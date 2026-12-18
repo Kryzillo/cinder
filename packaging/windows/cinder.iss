@@ -1,0 +1,65 @@
+; Cinder's Windows installer (Inno Setup 6). Per-user: no administrator rights, installs to
+; %LOCALAPPDATA%\Programs\Cinder. Build with packaging\windows\package.ps1.
+
+#define AppVersion GetEnv("CINDER_VERSION")
+#if AppVersion == ""
+  #define AppVersion "0.0.0-dev"
+#endif
+
+[Setup]
+AppId={{6E2D7C3A-58B1-4B7E-9C0F-3A1D2B4C5E6F}
+AppName=Cinder
+AppVersion={#AppVersion}
+AppVerName=Cinder {#AppVersion}
+AppPublisher=Cinder contributors
+DefaultDirName={localappdata}\Programs\Cinder
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.17763
+OutputDir=..\..\dist
+OutputBaseFilename=Cinder-{#AppVersion}-Setup-x64
+SetupIconFile=..\..\assets\cinder.ico
+UninstallDisplayIcon={app}\cinder.exe
+UninstallDisplayName=Cinder
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+CloseApplications=yes
+RestartApplications=no
+LicenseFile=..\..\LICENSE
+
+[Tasks]
+Name: "autostart"; Description: "Open Cinder when I sign in"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+
+[Files]
+Source: "..\..\dist\windows\cinder.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
+Source: "..\..\assets\fonts\Inter-LICENSE.txt"; DestDir: "{app}"
+
+[Icons]
+; the id matches the app's, so Windows shows notifications under Cinder's name and groups its taskbar button
+Name: "{userprograms}\Cinder"; Filename: "{app}\cinder.exe"; AppUserModelID: "io.github.cinder_app.Cinder"
+Name: "{userdesktop}\Cinder"; Filename: "{app}\cinder.exe"; Tasks: desktopicon
+; for when the window won't open: draws in software and leaves out graphics driver add-ons
+Name: "{userprograms}\Cinder (safe mode)"; Filename: "{app}\cinder.exe"; Parameters: "--safe-mode"
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Cinder"; ValueData: """{app}\cinder.exe"""; Tasks: autostart
+
+[Run]
+Filename: "{app}\cinder.exe"; Description: "{cm:LaunchProgram,Cinder}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{sys}\taskkill.exe"; Parameters: "/IM cinder.exe /F"; Flags: runhidden; RunOnceId: "StopCinder"
+
+[Code]
+// "Open at login" may also have been turned on from inside the app
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Cinder');
+end;

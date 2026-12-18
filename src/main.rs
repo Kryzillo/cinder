@@ -1,0 +1,148 @@
+//! Cinder: hardware monitor and tuner for Linux and Windows.
+#![cfg_attr(windows, windows_subsystem = "windows")] // no console window; --self-test attaches to the caller's
+// Tuning, the overlay and the root helper are Linux-only but compiled everywhere; Windows doesn't call them
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
+mod app;
+mod diag;
+mod nvml;
+mod overlay;
+mod pages;
+mod procs;
+mod sampler;
+mod settings;
+mod setup;
+mod sys;
+mod theme;
+#[allow(dead_code)] // also compiled into the root helper, which uses the rest
+mod tune;
+mod widgets;
+
+#[cfg(test)]
+mod shots;
+
+const USAGE: &str = "Usage: cinder [option]
+  --safe-mode   start with software drawing and without vendor GPU libraries
+  --self-test   check that Cinder can read this PC, print the result and exit (0 = passed)
+  --install     (Linux) add Cinder to the app menu and start it at login
+  --uninstall   (Linux) remove Cinder and its background service
+  --version     print the version";
+
+fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let has = |f: &str| args.iter().any(|a| a == f);
+    let known = ["--safe-mode", "--self-test", "--install", "--uninstall", "--version", "--help", "-h", "--restart"];
+    if let Some(bad) = args.iter().find(|a| !known.contains(&a.as_str())) {
+        sys::attach_console();
+        eprintln!("Unknown option {bad}\n{USAGE}");
+        std::process::exit(2);
+    }
+    if has("--help") || has("-h") || has("--version") {
+        sys::attach_console();
+        println!("{}", if has("--version") { concat!("Cinder ", env!("CARGO_PKG_VERSION")) } else { USAGE });
+        return Ok(());
+    }
+    if has("--self-test") {
+        sys::attach_console();
+        let (ok, text) = diag::self_test(has("--safe-mode"));
+        print!("{text}");
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+    if has("--install") || has("--uninstall") {
+        sys::attach_console();
+        let done = if has("--install") { setup::install().map(|p| format!("Installed Cinder to {}", p.display())) } else { setup::uninstall().map(|()| "Removed Cinder".into()) };
+        match done {
+            Ok(msg) => println!("{msg}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+    diag::install_panic_hook();
+    settings::migrate();
+
+    // Plasma starts apps without WAYLAND_DISPLAY; winit, unlike libwayland, won't assume the default socket
+    #[cfg(target_os = "linux")]
+    if ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"].iter().all(|v| std::env::var_os(v).is_none())
+        && std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::path::Path::new(&d).join("wayland-0").exists())
+    {
+        // SAFETY: nothing else is running yet
+        unsafe { std::env::set_var("WAYLAND_DISPLAY", "wayland-0") };
+    }
+    // a restart waits for the old window to close; any other launch hands over to a running one
+    let tries = if has("--restart") { 50 } else { 1 };
+    let running = (0..tries).all(|i| {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        sys::forward_to_running()
+    });
+    if running {
+        return Ok(());
+    }
+
+    let safe = diag::safe_mode(has("--safe-mode"));
+    diag::log(&format!("Cinder {} starting{}", env!("CARGO_PKG_VERSION"), if safe.is_some() { " in safe mode" } else { "" }));
+    let result = run(safe);
+    if let Err(e) = &result {
+        diag::log(&format!("couldn't open the window: {e}"));
+        if safe.is_none() {
+            // the graphics driver refused: try once more drawing in software
+            diag::set_safe(true);
+            diag::started_ok();
+            return app::restart();
+        }
+    }
+    result
+}
+
+fn run(safe: Option<&'static str>) -> eframe::Result {
+    #[cfg(target_os = "linux")]
+    if safe.is_some() {
+        // Mesa's software renderer, even where an NVIDIA driver would otherwise be picked
+        // SAFETY: nothing else is running yet
+        unsafe {
+            std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1");
+            std::env::set_var("__GLX_VENDOR_LIBRARY_NAME", "mesa");
+            let mesa = ["/usr/share/glvnd/egl_vendor.d/50_mesa.json", "/usr/share/glvnd/egl_vendor.d/51_mesa.json"];
+            if let Some(json) = mesa.iter().find(|p| std::path::Path::new(p).exists()) {
+                std::env::set_var("__EGL_VENDOR_LIBRARY_FILENAMES", json);
+            }
+        }
+    }
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/cinder-256.png")).unwrap_or_default();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Cinder")
+            .with_app_id(settings::APP_ID)
+            .with_icon(icon)
+            .with_inner_size([1320.0, 860.0])
+            .with_min_inner_size([980.0, 640.0]),
+        persist_window: true,
+        #[cfg(windows)]
+        wgpu_options: wgpu_options(safe.is_some()),
+        ..Default::default()
+    };
+    eframe::run_native("Cinder", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, safe)))))
+}
+
+/// Direct3D 12 on the power-saving GPU (a monitor shouldn't keep a laptop's fast GPU awake); safe mode draws with
+/// WARP, Windows' software renderer.
+#[cfg(windows)]
+fn wgpu_options(safe: bool) -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+    use eframe::wgpu;
+    let mut setup = WgpuSetupCreateNew::without_display_handle(); // eframe fills in the display
+    if wgpu::PowerPreference::from_env().is_none() {
+        setup.power_preference = wgpu::PowerPreference::LowPower;
+    }
+    if safe {
+        setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters: &[wgpu::Adapter], _surface: Option<&wgpu::Surface<'_>>| {
+            let soft = adapters.iter().find(|a| a.get_info().device_type == wgpu::DeviceType::Cpu);
+            soft.or(adapters.first()).cloned().ok_or_else(|| "no graphics adapter".to_string())
+        }));
+    }
+    WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(setup), ..Default::default() }
+}

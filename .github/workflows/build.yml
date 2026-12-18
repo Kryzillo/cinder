@@ -1,0 +1,82 @@
+# Builds, tests and packages Cinder on Linux and Windows. A tag like v3.0.0-beta.1 also makes a draft pre-release
+# with the installers attached (it stays a draft until you publish it on GitHub).
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    # the oldest supported runner: binaries built here need glibc 2.35 or newer, so they run on any current distro
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --release --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Self-test
+        run: ./target/release/cinder --self-test
+      - name: Package
+        run: packaging/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cinder-linux
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --release --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Self-test
+        shell: pwsh
+        # cinder.exe is a windowed program, so wait for it explicitly and read its report file
+        run: |
+          $p = Start-Process -FilePath target\release\cinder.exe -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow
+          Get-Content "$env:LOCALAPPDATA\Cinder\logs\self-test.txt"
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Package
+        shell: pwsh
+        run: packaging\windows\package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cinder-windows
+          path: |
+            dist/*.exe
+            dist/*.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Draft pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --prerelease --title "Cinder $GITHUB_REF_NAME" --notes "Test build. See TESTING.md for how to try it and report problems."

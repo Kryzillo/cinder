@@ -1,0 +1,362 @@
+//! Root daemon behind cinder.service. Applies the GPU and CPU tune at boot, re-applies it if it's reverted
+//! (tune guard) and runs the case fans on their custom rules.
+//! Cinder's one-time setup installs it root-owned at /etc/cinder/cinder-helper.
+#![allow(dead_code)] // tune.rs is shared with the app, which uses more of it
+
+#[path = "tune.rs"]
+mod tune;
+
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const STATUS_FILE: &str = "/run/cinder/status.json";
+/// Present while the daemon runs (StateDirectory=cinder); holds the boot it was written in.
+const MARKER: &str = "/var/lib/cinder/running";
+/// "header mode" lines: the motherboard's own control mode for each case fan we took over.
+const FAN_MODES: &str = "/var/lib/cinder/fan-modes";
+/// The CPU settings the BIOS left, recorded at the first start of each boot.
+const CPU_STOCK: &str = "/var/lib/cinder/cpu-stock.json";
+const TICK: Duration = Duration::from_secs(1);
+const GUARD_EVERY: u64 = 10; // ticks between drift checks (10 s)
+const GUARD_MAX: usize = 5; // restores per 10 minutes before the guard gives up
+const EASE_DOWN: i64 = 3; // % per second a fan may slow down, so it doesn't pulse
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+pub fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match (args.get(1).map(String::as_str), args.get(3).and_then(|u| u.parse::<u32>().ok())) {
+        (Some("daemon"), Some(uid)) if args.len() == 4 => std::process::exit(daemon(Path::new(&args[2]), uid)),
+        // ExecStopPost: runs even if the daemon crashed or was killed
+        (Some("release-fans"), _) => give_back_fans(),
+        (Some("--version"), _) => println!("{}", env!("CARGO_PKG_VERSION")),
+        _ => {
+            eprintln!("usage: cinder-helper daemon CONFIG.json UID | release-fans");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Sleep up to `d`, returning true as soon as SIGTERM/SIGINT arrives.
+fn nap(d: Duration) -> bool {
+    let end = Instant::now() + d;
+    while Instant::now() < end {
+        if STOP.load(Ordering::Relaxed) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    STOP.load(Ordering::Relaxed)
+}
+
+/// sd_notify(3) without libsystemd.
+fn notify(msg: &str) {
+    use std::os::unix::net::UnixDatagram;
+    let (Some(path), Ok(sock)) = (std::env::var_os("NOTIFY_SOCKET"), UnixDatagram::unbound()) else { return };
+    let bytes = path.as_encoded_bytes();
+    let _ = match bytes.strip_prefix(b"@") {
+        Some(name) => {
+            use std::os::linux::net::SocketAddrExt;
+            std::os::unix::net::SocketAddr::from_abstract_name(name).and_then(|a| sock.send_to_addr(msg.as_bytes(), &a))
+        }
+        None => sock.send_to(msg.as_bytes(), &path),
+    };
+}
+
+#[derive(Default, Clone, PartialEq)]
+struct Status {
+    applied_at: u64,
+    errors: Vec<String>,
+    guard: bool,
+    guard_paused: bool,
+    restores: u32,
+    last_restore: u64,
+    last_drift: String,
+    /// Case-fan header -> the speed we set, in %.
+    fans: BTreeMap<u8, i64>,
+    fan_panic: bool,
+    safe_start: bool,
+    cpu_w: Option<f32>,
+}
+
+impl Status {
+    fn summary(&self) -> String {
+        let tune = match (self.safe_start, self.errors.is_empty()) {
+            (true, _) => "Safe start: stock clocks and voltage",
+            (false, true) => "Tune applied",
+            (false, false) => "Tune applied with problems",
+        };
+        let guard = match (self.guard, self.guard_paused) {
+            (false, _) => "guard off",
+            (true, true) => "guard paused",
+            (true, false) => "guard on",
+        };
+        let fans = match (self.fans.len(), self.fan_panic) {
+            (0, _) => "case fans on motherboard".to_string(),
+            (_, true) => "case fans at 100% (hot)".to_string(),
+            (n, false) => format!("{n} case fan{} custom", if n == 1 { "" } else { "s" }),
+        };
+        format!("{tune} · {guard} · {fans}")
+    }
+
+    fn write(&self) {
+        let fans: serde_json::Map<String, Value> = self.fans.iter().map(|(n, p)| (n.to_string(), json!(p))).collect();
+        let v = json!({
+            "version": 3, "src": tune::HELPER_SRC, "pid": std::process::id(), "applied_at": self.applied_at, "errors": self.errors,
+            "guard": self.guard, "guard_paused": self.guard_paused, "restores": self.restores,
+            "last_restore": self.last_restore, "last_drift": self.last_drift,
+            "fans": fans, "fan_panic": self.fan_panic, "safe_start": self.safe_start, "cpu_w": self.cpu_w, "at": now(),
+        });
+        let tmp = format!("{STATUS_FILE}.tmp");
+        if fs::write(&tmp, v.to_string()).and_then(|_| fs::rename(&tmp, STATUS_FILE)).is_err() {
+            eprintln!("can't write {STATUS_FILE}");
+        }
+    }
+}
+
+// ---- case fans ----
+
+/// A case-fan header we run.
+struct Fan {
+    n: u8,
+    pwm: PathBuf,
+    rule: tune::FanRule,
+    pct: Option<i64>,
+}
+
+fn enable_path(pwm: &Path) -> PathBuf {
+    PathBuf::from(format!("{}_enable", pwm.display()))
+}
+
+fn is_mode(s: &str) -> bool {
+    s.len() == 1 && s.as_bytes()[0].is_ascii_digit()
+}
+
+fn saved_modes() -> BTreeMap<u8, String> {
+    tune::rd(FAN_MODES)
+        .lines()
+        .filter_map(|l| {
+            let (n, m) = l.split_once(' ')?;
+            Some((n.parse::<u8>().ok().filter(|n| (1..=9).contains(n))?, m.trim().to_string()))
+        })
+        .filter(|(_, m)| is_mode(m))
+        .collect()
+}
+
+/// Switch the header to manual control, first remembering the motherboard's mode so it can be put back.
+fn take_over(fan: &Fan, modes: &mut BTreeMap<u8, String>) -> std::io::Result<()> {
+    let mode = tune::rd(enable_path(&fan.pwm)).trim().to_string();
+    if mode != "1" && is_mode(&mode) {
+        // a leftover "1" is ours from a run that couldn't clean up; keep the mode saved back then
+        modes.insert(fan.n, mode);
+        let text: String = modes.iter().map(|(n, m)| format!("{n} {m}\n")).collect();
+        fs::write(FAN_MODES, text)?;
+    }
+    fs::write(enable_path(&fan.pwm), "1\n")
+}
+
+/// Hand every header we took over back to the motherboard.
+fn give_back_fans() {
+    let Some(hw) = tune::case_fan_hwmon() else { return };
+    for (n, mode) in saved_modes() {
+        let en = hw.join(format!("pwm{n}_enable"));
+        if tune::rd(&en).trim() == "1" && fs::write(&en, format!("{mode}\n")).is_ok() {
+            println!("case fan {n} back to motherboard control");
+        }
+    }
+}
+
+fn temp_c(p: Option<&PathBuf>) -> f32 {
+    p.and_then(|p| tune::rd(p).trim().parse::<f32>().ok()).map_or(f32::NAN, |t| t / 1000.0)
+}
+
+// ---- CPU ----
+
+/// The CPU settings the BIOS left this boot. Apply restarts the daemon, so only the first start of a boot reads them.
+fn cpu_stock(boot: &str) -> tune::CpuStock {
+    if let Ok(v) = serde_json::from_str::<Value>(&tune::rd(CPU_STOCK))
+        && v["boot"].as_str() == Some(boot)
+    {
+        return tune::CpuStock { pl1_uw: v["pl1_uw"].as_i64(), pl2_uw: v["pl2_uw"].as_i64(), turbo: v["turbo"].as_bool(), epp: v["epp"].as_str().map(String::from) };
+    }
+    let s = tune::read_cpu(Path::new("/")).stock();
+    let v = json!({"boot": boot, "pl1_uw": s.pl1_uw, "pl2_uw": s.pl2_uw, "turbo": s.turbo, "epp": s.epp});
+    if fs::write(CPU_STOCK, v.to_string()).is_err() {
+        eprintln!("can't write {CPU_STOCK}");
+    }
+    s
+}
+
+/// The CPU package energy counter and its wrap point. Root-only since Linux 5.10 (a power side channel), so the
+/// helper reports watts in its status file rather than the app reading the counter.
+fn rapl() -> Option<(PathBuf, f64)> {
+    let zone = fs::read_dir("/sys/class/powercap").ok()?.flatten().map(|e| e.path()).find(|z| tune::rd(z.join("name")).trim().starts_with("package"))?;
+    let range = tune::rd(zone.join("max_energy_range_uj")).trim().parse().unwrap_or(0.0);
+    Some((zone.join("energy_uj"), range))
+}
+
+fn report(what: &str, errs: &[String]) {
+    for e in errs {
+        println!("{what}: {e}");
+    }
+}
+
+fn daemon(cfg_path: &Path, uid: u32) -> i32 {
+    unsafe {
+        libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
+    }
+    let root = Path::new("/");
+    let mut st = Status::default();
+    let mut dev = None;
+    for _ in 0..30 {
+        dev = tune::find_gpu(); // at boot the GPU may still be initialising
+        if dev.is_some() || nap(TICK) {
+            break;
+        }
+    }
+    // A marker from an earlier boot means that boot ended without stopping us: a crash, hang or power cut. Like
+    // AMD's own driver after a crash, start once without the settings that can make the GPU unstable.
+    let boot = tune::rd("/proc/sys/kernel/random/boot_id").trim().to_string();
+    let crashed = fs::read_to_string(MARKER).is_ok_and(|b| b.trim() != boot);
+    if fs::write(MARKER, &boot).is_err() {
+        eprintln!("can't write {MARKER}");
+    }
+    let stock = cpu_stock(&boot);
+    let mut cfg = tune::load_config(cfg_path, Some(uid));
+    if crashed
+        && let Ok(c) = &mut cfg
+        && tune::RISKY.iter().any(|k| c.contains_key(*k))
+    {
+        for k in tune::RISKY {
+            c.remove(k);
+        }
+        st.safe_start = true;
+        println!("the last boot didn't end cleanly: starting without clock and voltage changes");
+    }
+    match (&dev, &cfg) {
+        (_, Err(e)) => st.errors.push(format!("{e}; nothing changed")), // keep whatever the hardware has
+        (None, Ok(_)) => st.errors.push("no AMD GPU with overdrive found".into()),
+        (Some(d), Ok(c)) => {
+            st.errors = tune::apply(d, c);
+            report("GPU", &st.errors);
+            println!("{} on {}: {}", if st.errors.is_empty() { "applied" } else { "applied with problems" }, d.display(), Value::Object(c.clone()));
+        }
+    }
+    if let Ok(c) = &cfg {
+        let errs = tune::apply_cpu(root, c, &stock);
+        report("CPU", &errs);
+        st.errors.extend(errs.into_iter().map(|e| format!("CPU: {e}")));
+        st.applied_at = now();
+    }
+    let cfg = cfg.unwrap_or_default();
+    let has_cpu = tune::has_cpu(&cfg);
+    st.guard = (dev.is_some() || has_cpu) && !cfg.is_empty() && cfg.get("guard").and_then(Value::as_bool).unwrap_or(true);
+
+    let mut fan_errs = Vec::new();
+    let rules = tune::fan_rules(&cfg, &mut fan_errs);
+    let fan_hw = tune::case_fan_hwmon();
+    let mut fans: Vec<Fan> = Vec::new();
+    for (n, rule) in rules {
+        match fan_hw.as_ref().map(|h| h.join(format!("pwm{n}"))).filter(|p| p.exists()) {
+            Some(pwm) => fans.push(Fan { n, pwm, rule, pct: None }),
+            None => fan_errs.push(format!("case fan header {n} not found")),
+        }
+    }
+    report("case fans", &fan_errs);
+    st.errors.extend(fan_errs);
+    st.write();
+    let mut summary = st.summary();
+    notify(&format!("READY=1\nSTATUS={summary}"));
+
+    let gpu_hw = dev.as_deref().and_then(tune::hwmon);
+    let (edge, cpu_t) = (gpu_hw.map(|h| h.join("temp1_input")), tune::cpu_temp_input()); // temp1 = edge
+    let mut modes = saved_modes();
+    let (mut restores, mut tick) = (Vec::<Instant>::new(), 0u64);
+    let (rapl, mut energy) = (rapl(), None::<(f64, Instant)>);
+    while !nap(if tick == 0 { Duration::ZERO } else { TICK }) {
+        tick += 1;
+        if let Some((path, range)) = &rapl
+            && let Ok(e) = tune::rd(path).trim().parse::<f64>()
+        {
+            let t = Instant::now();
+            st.cpu_w = energy.and_then(|(pe, pt)| {
+                let de = if e >= pe { e - pe } else { e - pe + range }; // counter wrapped
+                let w = de / 1e6 / t.duration_since(pt).as_secs_f64();
+                // a counter reset (e.g. after resume) reads as an absurd wrap: no desktop CPU draws 1 kW
+                (0.0..1000.0).contains(&w).then(|| (w * 10.0).round() as f32 / 10.0)
+            });
+            energy = Some((e, t));
+        }
+
+        // case fans: each header follows its rule; everything custom runs flat out when the CPU or GPU is very hot
+        if !fans.is_empty() {
+            let (c, g) = (temp_c(cpu_t.as_ref()), temp_c(edge.as_ref()));
+            st.fan_panic = c >= tune::FAN_PANIC_C.0 || g >= tune::FAN_PANIC_C.1;
+            for f in &mut fans {
+                let mut want = if st.fan_panic { 100 } else { f.rule.pct(c, g).clamp(0, 100) };
+                if let Some(prev) = f.pct {
+                    want = want.max(prev - EASE_DOWN);
+                }
+                if f.pct == Some(want) {
+                    continue;
+                }
+                let took = f.pct.is_some() || take_over(f, &mut modes).map_err(|e| eprintln!("case fan {}: {e}", f.n)).is_ok();
+                if took && fs::write(&f.pwm, format!("{}\n", (want * 255 + 50) / 100)).is_ok() {
+                    f.pct = Some(want);
+                    st.fans.insert(f.n, want);
+                }
+            }
+        }
+
+        // tune guard: re-apply if the hardware dropped the tune (a GPU reset, a resume from sleep)
+        if let (true, false) = (st.guard, st.guard_paused)
+            && tick % GUARD_EVERY == 0
+        {
+            let gpu_drift = dev.as_deref().map(|d| tune::drift(&tune::read_state(d), &cfg)).unwrap_or_default();
+            let cpu_drift = if has_cpu { tune::cpu_drift(&tune::read_cpu(root), &cfg) } else { Vec::new() };
+            if !gpu_drift.is_empty() || !cpu_drift.is_empty() {
+                let drifted = [gpu_drift.as_slice(), cpu_drift.as_slice()].concat().join(", ");
+                restores.retain(|t| t.elapsed() < Duration::from_secs(600));
+                if restores.len() >= GUARD_MAX {
+                    st.guard_paused = true;
+                    println!("tune guard paused: the tune keeps reverting ({drifted})");
+                } else {
+                    let mut errs = Vec::new();
+                    if let (false, Some(d)) = (gpu_drift.is_empty(), &dev) {
+                        errs.extend(tune::apply(d, &cfg));
+                    }
+                    if !cpu_drift.is_empty() {
+                        errs.extend(tune::apply_cpu(root, &cfg, &stock));
+                    }
+                    restores.push(Instant::now());
+                    st.restores += 1;
+                    st.last_restore = now();
+                    st.last_drift = drifted;
+                    println!("tune guard: {} had reverted; re-applied{}", st.last_drift, if errs.is_empty() { String::new() } else { format!(" with problems: {}", errs.join("; ")) });
+                }
+            }
+        }
+        st.write(); // every tick: it carries CPU power
+        if st.summary() != summary {
+            summary = st.summary();
+            notify(&format!("STATUS={summary}"));
+        }
+    }
+    give_back_fans();
+    let _ = fs::remove_file(MARKER); // a clean stop: the next boot applies everything
+    notify("STOPPING=1");
+    0
+}

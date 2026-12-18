@@ -1,0 +1,140 @@
+//! App preferences and the folders Cinder keeps its files in.
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Reverse-DNS id: the app menu entry, icon, Wayland app id and Windows notification sender.
+pub const APP_ID: &str = "io.github.cinder_app.Cinder";
+
+pub fn home() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(std::env::temp_dir)
+}
+
+/// Settings: ~/.config/cinder on Linux, %APPDATA%\Cinder on Windows.
+pub fn config_dir() -> PathBuf {
+    let base = dirs::config_dir().unwrap_or_else(|| home().join(".config"));
+    base.join(if cfg!(windows) { "Cinder" } else { "cinder" })
+}
+
+/// Logs and crash reports: ~/.local/state/cinder on Linux, %LOCALAPPDATA%\Cinder\logs on Windows.
+pub fn log_dir() -> PathBuf {
+    if cfg!(windows) {
+        dirs::data_local_dir().unwrap_or_else(home).join("Cinder").join("logs")
+    } else {
+        dirs::state_dir().unwrap_or_else(|| home().join(".local/state")).join("cinder")
+    }
+}
+
+/// The tune the root helper applies (numbers only; it validates them). Linux only.
+pub fn tune_path() -> PathBuf {
+    config_dir().join("tune.json")
+}
+
+pub fn recordings_dir() -> PathBuf {
+    dirs::document_dir().unwrap_or_else(home).join("Cinder")
+}
+
+/// Write via a temp file + rename so readers never see half a file.
+pub fn save_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path)
+}
+
+/// Copies settings from before the rename (HW Stats kept them in ~/.config/hwstats). The old folder stays until
+/// Setup has replaced the old service, which still reads its tune from there.
+pub fn migrate() {
+    let (old, new) = (home().join(".config/hwstats"), config_dir());
+    if cfg!(target_os = "linux") && old.is_dir() && !new.exists() && fs::create_dir_all(&new).is_ok() {
+        for (from, to) in [("settings.json", "settings.json"), ("gpu-tune.json", "tune.json")] {
+            if fs::copy(old.join(from), new.join(to)).is_ok() {
+                crate::diag::log(&format!("moved {from} over from HW Stats"));
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Preset {
+    pub name: String,
+    pub cfg: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub interval_ms: u64,
+    pub fahrenheit: bool,
+    pub alerts: bool,
+    pub alert_gpu_c: f32,
+    pub alert_cpu_c: f32,
+    pub alert_tune: bool,
+    pub chart_range_s: u32,
+    pub presets: Vec<Preset>,
+    /// Case-fan header number -> the name the user gave it.
+    pub fan_names: std::collections::BTreeMap<String, String>,
+    /// The in-game overlay as last applied.
+    pub overlay: crate::overlay::Overlay,
+    /// The graphics card the app shows (its PCI address), when there's more than one. None = the fastest.
+    pub gpu: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            interval_ms: 1000,
+            fahrenheit: false,
+            alerts: true,
+            alert_gpu_c: 105.0,
+            alert_cpu_c: 95.0,
+            alert_tune: true,
+            chart_range_s: 300,
+            presets: Vec::new(),
+            fan_names: Default::default(),
+            overlay: Default::default(),
+            gpu: None,
+        }
+    }
+}
+
+impl Settings {
+    pub fn fan_name(&self, n: u8) -> String {
+        self.fan_names.get(&n.to_string()).filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| format!("Fan {n}"))
+    }
+
+    pub fn path() -> PathBuf {
+        config_dir().join("settings.json")
+    }
+
+    pub fn load() -> Self {
+        let mut s: Self = fs::read(Self::path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        s.overlay = s.overlay.normalized();
+        s
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        save_atomic(&Self::path(), &serde_json::to_vec_pretty(self).unwrap_or_default())
+    }
+}
+
+/// Deletes HW Stats' settings folder once the new service no longer needs it (after Setup has replaced the old one).
+pub fn forget_old() {
+    let old = home().join(".config/hwstats");
+    for f in ["settings.json", "gpu-tune.json"] {
+        let _ = fs::remove_file(old.join(f));
+    }
+    let _ = fs::remove_dir(old); // only if nothing else is in it
+}
+
+/// The Linux app menu entry, which also serves as the autostart entry.
+pub fn desktop_entry(exe: &Path) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Cinder\nGenericName=Hardware Monitor\nComment=CPU and GPU temperatures, power and clocks, tuning, and an in-game overlay\n\
+         Exec=\"{}\"\nIcon={APP_ID}\nTerminal=false\nCategories=System;Monitor;\nKeywords=hw stats;hwstats;gpu;cpu;temperature;fan;power;tuning;\nStartupWMClass={APP_ID}\n",
+        exe.display()
+    )
+}

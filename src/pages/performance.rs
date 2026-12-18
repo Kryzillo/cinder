@@ -1,0 +1,174 @@
+//! Performance: history charts for power, temperatures, load, clocks, memory, fans, disk and network.
+
+use super::cols;
+use crate::app::App;
+use crate::sampler::{Shared, m};
+use crate::theme::*;
+use crate::widgets::*;
+use egui::{Align2, Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui_phosphor::regular as icon;
+
+pub const RANGES: [(u32, &str); 4] = [(60, "1 min"), (300, "5 min"), (900, "15 min"), (3600, "1 hour")];
+
+/// A line chart card. Series colours keep one hue per entity across the app (CPU blue, GPU orange),
+/// and no chart mixes colours that fail the colour-vision check against each other.
+struct Spec {
+    icon: &'static str,
+    title: &'static str,
+    series: Vec<(&'static str, Color32, usize)>,
+    floor: Option<f32>,
+    ceil: Option<f32>,
+    temp: bool,
+    axis: Box<dyn Fn(f32) -> String>,
+    value: Box<dyn Fn(f32) -> String>,
+}
+
+enum Card {
+    Chart(Spec),
+    Fans,
+}
+
+fn identity(x: f32) -> f32 {
+    x
+}
+fn to_f(x: f32) -> f32 {
+    x * 1.8 + 32.0
+}
+fn mbs_axis() -> Box<dyn Fn(f32) -> String> {
+    Box::new(|x| match x {
+        x if x <= 0.0 => "0".into(),
+        x if x >= 1000.0 => format!("{} GB/s", num(x / 1000.0, if (x / 1000.0).fract() == 0.0 { 0 } else { 1 })),
+        x => format!("{} MB/s", num(x, if x < 10.0 && x.fract() != 0.0 { 1 } else { 0 })),
+    })
+}
+
+fn cards(f: bool) -> Vec<Card> {
+    let unit = temp_unit(f);
+    let watts = || -> Box<dyn Fn(f32) -> String> { Box::new(|x| format!("{} W", num(x, 0))) };
+    let pct = || -> Box<dyn Fn(f32) -> String> { Box::new(|x| format!("{}%", num(x, 0))) };
+    vec![
+        Card::Chart(Spec { icon: icon::LIGHTNING, title: "Power", series: vec![("CPU", CPU, m::CPU_W), ("GPU", GPU, m::GPU_W), ("Total", AQUA, m::TOTAL_W)], floor: Some(0.0), ceil: None, temp: false, axis: watts(), value: watts() }),
+        // VRAM temperature lives on Overview and Sensors: orange and yellow lines are too alike to share a chart
+        Card::Chart(Spec {
+            icon: icon::THERMOMETER,
+            title: "Temperature",
+            series: vec![("CPU", CPU, m::CPU_TEMP), ("GPU hotspot", GPU, m::GPU_HOT), ("GPU edge", AQUA, m::GPU_EDGE)],
+            floor: None,
+            ceil: None,
+            temp: true,
+            axis: Box::new(|x| format!("{}°", num(x, 0))),
+            value: Box::new(move |x| format!("{} {unit}", num(x, 0))),
+        }),
+        Card::Chart(Spec { icon: icon::GAUGE, title: "Usage", series: vec![("CPU", CPU, m::CPU_USE), ("GPU", GPU, m::GPU_USE)], floor: Some(0.0), ceil: Some(100.0), temp: false, axis: pct(), value: pct() }),
+        Card::Chart(Spec {
+            icon: icon::WAVE_SINE,
+            title: "Clocks",
+            series: vec![("CPU", CPU, m::CPU_MHZ), ("GPU core", GPU, m::GPU_SCLK), ("GPU memory", AQUA, m::GPU_MCLK)],
+            floor: Some(0.0),
+            ceil: None,
+            temp: false,
+            axis: Box::new(|x| if x <= 0.0 { "0".into() } else { format!("{} GHz", num(x / 1000.0, if (x / 1000.0).fract() == 0.0 { 0 } else { 1 })) }),
+            value: Box::new(|x| format!("{} GHz", num(x / 1000.0, 2))),
+        }),
+        Card::Chart(Spec {
+            icon: icon::MEMORY,
+            title: "Memory",
+            series: vec![("System RAM", VIOLET, m::RAM), ("VRAM", GPU, m::VRAM)],
+            floor: Some(0.0),
+            ceil: None,
+            temp: false,
+            axis: Box::new(|x| format!("{} GB", num(x, 0))),
+            value: Box::new(|x| format!("{} GB", num(x, 1))),
+        }),
+        Card::Fans,
+        // separate charts: disk bursts run ~1000x higher than network traffic
+        Card::Chart(Spec { icon: icon::HARD_DRIVES, title: "Disk", series: vec![("Read", AQUA, m::DISK_R), ("Write", YELLOW, m::DISK_W)], floor: Some(0.0), ceil: Some(1.0), temp: false, axis: mbs_axis(), value: Box::new(rate) }),
+        Card::Chart(Spec { icon: icon::WIFI_HIGH, title: "Network", series: vec![("Download", MAGENTA, m::NET_RX), ("Upload", GREEN, m::NET_TX)], floor: Some(0.0), ceil: Some(1.0), temp: false, axis: mbs_axis(), value: Box::new(rate) }),
+    ]
+}
+
+pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
+    let f = app.settings.fahrenheit;
+    let range = app.settings.chart_range_s as f64;
+    let cards = cards(f);
+    for pair in cards.chunks(2) {
+        let rects = cols(ui, 290.0, pair.len(), 420.0);
+        for (card, rect) in pair.iter().zip(rects) {
+            card_at(ui, rect, |ui| match card {
+                Card::Chart(spec) => chart_card(ui, spec, data, f, range),
+                Card::Fans => fans_card(ui, data, range),
+            });
+        }
+        ui.add_space(GAP);
+    }
+}
+
+fn chart_card(ui: &mut Ui, spec: &Spec, data: &Shared, f: bool, range: f64) {
+    card_title(ui, spec.icon, spec.title, "");
+    ui.add_space(2.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        for (name, color, idx) in &spec.series {
+            let raw = data.now.v[*idx];
+            let shown = (spec.value)(if spec.temp && f { to_f(raw) } else { raw });
+            legend(ui, *color, name, if raw.is_finite() { &shown } else { "—" });
+        }
+    });
+    ui.add_space(10.0);
+    let c = Chart {
+        id: spec.title,
+        series: spec.series.iter().map(|(n, c, i)| Series { name: n.to_string(), color: *c, idx: *i }).collect(),
+        height: ui.available_height().max(120.0),
+        floor: spec.floor,
+        ceil: spec.ceil,
+        conv: if spec.temp && f { to_f } else { identity },
+        axis: &*spec.axis,
+        value: &*spec.value,
+    };
+    chart(ui, &c, &data.hist, data.now.t, range);
+}
+
+/// One row per fan: name, current speed and its own self-scaled sparkline, so identity never rests on colour.
+fn fans_card(ui: &mut Ui, data: &Shared, range: f64) {
+    card_title(ui, icon::FAN, "Fans", "");
+    ui.add_space(6.0);
+    let mut rows: Vec<(String, usize, Color32)> = vec![("GPU".into(), m::GPU_FAN, GPU)];
+    for &n in &data.info.fan_headers {
+        let k = m::FAN1 + n as usize - 1;
+        if data.now.v[k] > 0.0 {
+            rows.push((format!("Fan {n}"), k, AQUA));
+        }
+    }
+    let t0 = data.now.t - range;
+    let start = data.hist.partition_point(|fr| fr.t < t0);
+    let frames = data.hist.range(start..);
+    let row_h = (ui.available_height() / rows.len() as f32).clamp(28.0, 52.0);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for (i, (name, k, color)) in rows.iter().enumerate() {
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
+        let p = ui.painter();
+        let now = data.now.v[*k];
+        p.text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, name, regular(12.5), TEXT2);
+        p.text(pos2(rect.left() + 150.0, rect.center().y), Align2::RIGHT_CENTER, format!("{} RPM", num(now, 0)), medium(13.0), TEXT);
+        let spark = Rect::from_min_max(pos2(rect.left() + 170.0, rect.top() + 7.0), pos2(rect.right() - 4.0, rect.bottom() - 7.0));
+        let vals: Vec<f32> = frames.clone().map(|fr| fr.v[*k]).collect();
+        let peak = vals.iter().copied().fold(0.0f32, f32::max);
+        // scaled from zero, so a steady fan reads as a flat line instead of magnified noise
+        let (lo, hi) = (0.0, (peak * 1.15).max(1.0));
+        p.hline(spark.x_range(), spark.bottom().round() + 0.5, Stroke::new(1.0, GRID));
+        sparkline(p, spark, &vals, *color, lo, hi);
+        if i + 1 < rows.len() {
+            p.hline(rect.x_range(), rect.bottom().round() - 0.5, Stroke::new(1.0, BORDER));
+        }
+        if let Some(ptr) = resp.hover_pos().filter(|ptr| spark.contains(*ptr))
+            && !vals.is_empty()
+        {
+            let j = (((ptr.x - spark.left()) / spark.width()) * (vals.len() - 1) as f32).round() as usize;
+            let j = j.min(vals.len() - 1);
+            let x = spark.left() + spark.width() * j as f32 / (vals.len() - 1).max(1) as f32;
+            p.vline(x, spark.y_range(), Stroke::new(1.0, BORDER_HI));
+            let ago = data.now.t - data.hist.get(start + j).map_or(data.now.t, |fr| fr.t);
+            resp.on_hover_text_at_pointer(format!("{name}: {} RPM · {}", num(vals[j], 0), crate::widgets::ago(ago)));
+        }
+    }
+}

@@ -1,0 +1,211 @@
+//! Settings: start-up, units, update rate, alerts, recordings, setup and about.
+
+use crate::app::App;
+use crate::sampler::Shared;
+use crate::sys::{self, notify};
+use crate::settings;
+use crate::theme::*;
+use crate::widgets::*;
+use egui::{Align, Layout, RichText, Ui, vec2};
+use egui_phosphor::regular as icon;
+
+/// Title and description on the left, control on the right.
+fn row(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        // a fixed height before anything is placed, so a lone title centres on a taller control
+        ui.set_min_height(34.0);
+        let title = RichText::new(title).font(medium(13.5)).color(TEXT);
+        if desc.is_empty() {
+            ui.label(title);
+        } else {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(title);
+                ui.label(RichText::new(desc).font(regular(12.5)).color(TEXT3));
+            });
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), control);
+    });
+}
+
+pub fn divider(ui: &mut Ui) {
+    ui.add_space(10.0);
+    let r = ui.available_rect_before_wrap();
+    ui.painter().hline(r.x_range(), r.top().round() + 0.5, egui::Stroke::new(1.0, BORDER));
+    ui.add_space(11.0);
+}
+
+pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
+    // one readable column: full-width rows put each toggle a screen away from its label
+    let w = ui.available_width().min(720.0);
+    ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| body(app, ui, data));
+}
+
+fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
+    let mut changed = false;
+    let s = &mut app.settings;
+    let ctx = ui.ctx().clone();
+    let mut toast: Option<(String, bool)> = None;
+    card(ui, |ui| {
+        card_title(ui, icon::GEAR_SIX, "General", "");
+        ui.add_space(12.0);
+        let mut auto = app.autostart;
+        row(ui, "Open at login", "Start Cinder when the desktop starts", |ui| {
+            if toggle(ui, &mut auto, "Open at login").changed() {
+                match sys::set_autostart(auto) {
+                    Ok(()) => app.autostart = auto,
+                    Err(e) => toast = Some((format!("Couldn't change the login item: {e}"), false)),
+                }
+            }
+        });
+        divider(ui);
+        row(ui, "Update rate", "How often readings refresh. Faster uses a little more CPU.", |ui| {
+            let opts = [500, 1000, 2000];
+            let mut i = opts.iter().position(|v| *v == s.interval_ms).unwrap_or(1);
+            if segmented(ui, "rate", &mut i, &["0.5 s", "1 s", "2 s"]) {
+                s.interval_ms = opts[i];
+                changed = true;
+            }
+        });
+        divider(ui);
+        row(ui, "Temperature unit", "", |ui| {
+            let mut i = s.fahrenheit as usize;
+            if segmented(ui, "unit", &mut i, &["Celsius", "Fahrenheit"]) {
+                s.fahrenheit = i == 1;
+                changed = true;
+            }
+        });
+    });
+    ui.add_space(GAP);
+    card(ui, |ui| {
+        card_title(ui, icon::BELL, "Alerts", "Desktop notifications while Cinder is open");
+        ui.add_space(12.0);
+        row(ui, "Temperature alerts", "Notify me when a temperature crosses a limit (at most every 5 minutes)", |ui| {
+            changed |= toggle(ui, &mut s.alerts, "Temperature alerts").changed();
+        });
+        if s.alerts {
+            let fahrenheit = s.fahrenheit;
+            let gpu_desc = format!("Most graphics cards slow themselves down at {}–{} (hotspot, or core where there's no hotspot sensor)", temp_val(90.0, fahrenheit) as i32, temp(110.0, fahrenheit));
+            let cpu_desc = format!("Desktop CPUs slow themselves down at {}–{}", temp_val(95.0, fahrenheit) as i32, temp(100.0, fahrenheit));
+            for (label, desc, value, range) in [
+                ("GPU", gpu_desc.as_str(), &mut s.alert_gpu_c, (70, 110)),
+                ("CPU", cpu_desc.as_str(), &mut s.alert_cpu_c, (60, 100)),
+            ] {
+                divider(ui);
+                let mut v = *value as i64;
+                row(ui, label, desc, |ui| {
+                    ui.add_sized([70.0, 20.0], egui::Label::new(RichText::new(temp(v as f32, fahrenheit)).font(medium(13.0)).color(TEXT)));
+                    ui.add_space(8.0);
+                    ui.allocate_ui(egui::vec2(240.0, 28.0), |ui| {
+                        if slider(ui, &mut v, range, 1, None, label).changed() {
+                            *value = v as f32;
+                            changed = true;
+                        }
+                    });
+                });
+            }
+        }
+        divider(ui);
+        row(ui, "Tune restored", "Notify me when the tune guard puts my GPU tune back", |ui| {
+            changed |= toggle(ui, &mut s.alert_tune, "Tune restored").changed();
+        });
+        ui.add_space(12.0);
+        if button(ui, Some(icon::BELL_RINGING), "Send a test notification", Kind::Secondary).clicked() {
+            notify("Cinder", "Test notification", false);
+        }
+    });
+    ui.add_space(GAP);
+    card(ui, |ui| {
+        card_title(ui, icon::RECORD, "Recordings", "");
+        ui.add_space(12.0);
+        let dir = settings::recordings_dir();
+        row(ui, "Folder", &dir.display().to_string(), |ui| {
+            if button(ui, Some(icon::FOLDER_OPEN), "Open", Kind::Secondary).clicked() {
+                let _ = std::fs::create_dir_all(&dir);
+                sys::open(&dir);
+            }
+        });
+        ui.add_space(4.0);
+        ui.label(RichText::new("Record (Ctrl+R) writes every sample to a CSV file you can open in a spreadsheet.").font(regular(12.5)).color(TEXT3));
+    });
+    if crate::setup::bundled_helper_present() {
+        ui.add_space(GAP);
+        card(ui, |ui| {
+            card_title(ui, icon::SHIELD_CHECK, "Background service", "");
+            ui.add_space(12.0);
+            let state = if app.setup_needed { "Not installed or out of date" } else { "Installed" };
+            row(ui, state, "Applies your tune at boot, guards it, runs the case-fan boost and reads CPU power", |ui| {
+                let label = if app.setup_needed { "Set up…" } else { "Reinstall…" };
+                if ui.add_enabled_ui(app.busy.is_none(), |ui| button(ui, None, label, Kind::Secondary)).inner.clicked() {
+                    app.run_setup(&ctx);
+                }
+            });
+        });
+    }
+    ui.add_space(GAP);
+    card(ui, |ui| {
+        card_title(ui, icon::LIFEBUOY, "Troubleshooting", "");
+        ui.add_space(12.0);
+        if data.info.gpus.len() > 1 {
+            let current = data.info.gpus.iter().find(|g| g.0 == data.info.gpu_key).map_or("—", |g| g.1.as_str()).to_string();
+            row(ui, "Graphics card", "Which one Cinder shows", |ui| {
+                egui::ComboBox::from_id_salt("gpu-pick").width(260.0).icon(caret).selected_text(current).show_ui(ui, |ui| {
+                    for (key, name) in &data.info.gpus {
+                        if ui.selectable_label(*key == data.info.gpu_key, name).clicked() {
+                            app.settings.gpu = Some(key.clone());
+                            *app.ctl.gpu_pref.lock().unwrap() = Some(key.clone());
+                            app.ctl.rediscover.store(true, std::sync::atomic::Ordering::Relaxed);
+                            changed = true;
+                        }
+                    }
+                });
+            });
+            divider(ui);
+        }
+        row(ui, "Test report", "Saves a zip with this PC's hardware, readings and Cinder's logs to your Desktop, with your name and addresses removed. Nothing is uploaded.", |ui| {
+            if ui.add_enabled_ui(app.busy.is_none(), |ui| button(ui, Some(icon::FILE_ZIP), "Create test report", Kind::Secondary)).inner.clicked() {
+                app.create_report(&ctx, data);
+            }
+        });
+        divider(ui);
+        let logs = settings::log_dir();
+        row(ui, "Logs", &logs.display().to_string(), |ui| {
+            if button(ui, Some(icon::FOLDER_OPEN), "Open", Kind::Secondary).clicked() {
+                let _ = std::fs::create_dir_all(&logs);
+                sys::open(&logs);
+            }
+        });
+        divider(ui);
+        let safe = app.safe.is_some();
+        let desc = "Draws in software and leaves out graphics driver add-ons. Try it if Cinder crashes, flickers or shows a blank window.";
+        row(ui, if safe { "Safe mode is on" } else { "Safe mode" }, desc, |ui| {
+            let label = if safe { "Restart normally" } else { "Restart in safe mode" };
+            if button(ui, Some(icon::ARROW_CLOCKWISE), label, Kind::Secondary).clicked() {
+                app.restart_with_safe_mode(&ctx, !safe);
+            }
+        });
+        if cfg!(target_os = "linux") && !app.offer_install {
+            divider(ui);
+            row(ui, "Uninstall", "Removes Cinder and its background service from this PC", |ui| {
+                if ui.add_enabled_ui(app.busy.is_none(), |ui| button(ui, None, "Uninstall…", Kind::Danger)).inner.clicked() {
+                    app.confirm = Some(crate::app::Confirm::Uninstall);
+                }
+            });
+        }
+    });
+    ui.add_space(GAP);
+    card(ui, |ui| {
+        card_title(ui, icon::INFO, "About", "");
+        ui.add_space(10.0);
+        ui.label(RichText::new(format!("Cinder {}", env!("CARGO_PKG_VERSION"))).font(medium(13.5)).color(TEXT));
+        ui.label(RichText::new("Built with Rust and egui. Inter typeface (SIL Open Font License) and Phosphor icons (MIT).").font(regular(12.5)).color(TEXT3));
+        ui.label(RichText::new("Shortcuts: Ctrl+1–8 switch pages · Ctrl+R record · Ctrl+Q quit").font(regular(12.5)).color(TEXT3));
+        ui.label(RichText::new(format!("Drawing with {}", app.renderer)).font(regular(12.5)).color(TEXT3));
+    });
+    if let Some((t, ok)) = toast {
+        app.toast(t, ok);
+    }
+    if changed {
+        app.sync_settings();
+    }
+}

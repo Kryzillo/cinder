@@ -1,0 +1,85 @@
+# Testing Cinder
+
+Thanks for trying Cinder. It shows what your processor (CPU) and graphics card (GPU) are doing: temperatures,
+power, clock speeds, fan speeds and which programs are busy. This is a test version, so some things may be
+wrong or missing. The most useful thing you can do is tell me when something looks off.
+
+It takes about 10 minutes.
+
+## 1. Install it
+
+### Windows 10 or 11
+
+1. Download `Cinder-…-Setup-x64.exe`.
+2. Double-click it. Windows will probably show a blue box that says **"Windows protected your PC"**. That's
+   because the app isn't signed with a paid certificate yet. Click **More info**, then **Run anyway**.
+3. Click through the installer. It doesn't need an administrator password.
+4. Cinder opens at the end. It's also in the Start menu.
+
+Don't want to install anything? Download `Cinder-…-windows-x64-portable.zip` instead, unzip it and double-click
+`cinder.exe`.
+
+### Linux (including SteamOS desktop mode)
+
+1. Download `Cinder-…-linux-x86_64.tar.gz` and extract it (right-click it, then **Extract**).
+2. Open the extracted folder and double-click `cinder`. If your file manager asks, choose **Run** or
+   **Execute**.
+3. Cinder offers to install itself at the top of the window. Click **Install**. It's then in your app menu and
+   opens when you log in. No password needed. You can delete the downloaded folder afterwards.
+
+On SteamOS, do this in Desktop Mode.
+
+## 2. Try it
+
+Leave Cinder open while you use your computer normally, then play a game for 10 minutes if you can.
+Please check these and note anything strange:
+
+- [ ] **Overview**: does it name your processor and graphics card correctly?
+- [ ] Do the temperatures look believable? (Usually 30–50 °C when idle and 60–90 °C in games.)
+- [ ] Does the graphics card's usage and power go up when a game is running?
+- [ ] **Processes**: is your game near the top while it's running?
+- [ ] **Sensors**: are there readings, and do any show impossible numbers (like -40 °C or 9000 W)?
+- [ ] **System**: are your motherboard, memory and drives listed correctly?
+- [ ] **Settings**: turn on **Open at login**, restart your computer, and check that Cinder opens.
+- [ ] Does Cinder slow anything down or make a game stutter?
+- [ ] Linux only: **Overlay** lets you show stats inside games. Does it appear?
+
+If you have another monitoring app (Task Manager's Performance tab, HWiNFO, MSI Afterburner, or Adrenalin),
+compare a few numbers. Different apps disagree a little; a big difference is worth reporting.
+
+**Tuning (Linux only)** changes clock speeds, power limits and fan curves. You don't need to test it.
+If you do, change one thing at a time by small amounts. **Stock settings** followed by **Apply** undoes a
+tune. If the computer freezes or crashes after a tune, Cinder leaves out the risky settings when it starts again.
+
+## 3. Send me a test report
+
+Whenever something looks wrong, and once at the end even if everything was fine:
+
+1. Go to **Settings**, then **Troubleshooting**, then click **Create test report**.
+   (The **System** page has the same button.)
+2. A file called `Cinder-test-report-….zip` appears on your Desktop.
+3. Send me that file however you like, with a sentence about what went wrong.
+
+**What's in it:** your hardware model names, sensor readings, Cinder's settings and logs, and any crash details.
+
+**What's removed:** your user name, your computer's name, your home folder path, email addresses and network
+hardware (MAC) addresses are replaced with placeholders before the file is saved. You can open the zip and read
+everything in it before sending.
+
+Cinder never uploads anything. The report only leaves your computer if you send it.
+
+## If Cinder won't open or crashes
+
+- Open it again. If it failed to start last time, it opens in **safe mode** by itself: it draws the window
+  without the graphics card and skips the graphics driver add-ons. A yellow bar at the top says so.
+- On Windows you can also start **Cinder (safe mode)** from the Start menu.
+- On Linux, open a terminal in the Cinder folder and run `./cinder --safe-mode`.
+- If it now works, please still create a test report. It includes details about the crash.
+- Click **Try normal mode** in the yellow bar to go back.
+
+## Uninstall
+
+- **Windows:** Settings, then Apps, then Installed apps, then Cinder, then Uninstall. Your Cinder settings stay in
+  `%APPDATA%\Cinder`; delete that folder too if you want everything gone.
+- **Linux:** In Cinder, go to **Settings**, then **Troubleshooting**, then **Uninstall**. If you set up the
+  background service, it asks for your password to remove that too.

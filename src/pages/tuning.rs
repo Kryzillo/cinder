@@ -1,0 +1,1002 @@
+//! Tuning: the GPU (power, clocks, voltage, profile, fan curve, presets), the CPU (power limits, clocks, turbo,
+//! energy preference) and the case fans (motherboard, fixed, or a curve on CPU or GPU temperature), plus the
+//! tune guard. Everything lands in one settings file that the root helper applies.
+
+use crate::app::App;
+use crate::sampler::{Shared, m};
+use crate::settings::{self, Preset};
+use crate::theme::*;
+use crate::tune::{self, Cfg, CpuState, FanRule, Src, State};
+use crate::widgets::*;
+use egui::epaint::{Mesh, PathStroke};
+use egui::{Align, Align2, Color32, CursorIcon, Id, Layout, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
+use egui_phosphor::regular as icon;
+use serde_json::{Value, json};
+
+/// The editable tune. `None` = stock (the key is left out of gpu-tune.json).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Tune {
+    pub power_w: Option<i64>,
+    pub sclk_max: Option<i64>,
+    pub mclk_max: Option<i64>,
+    pub voltage_offset_mv: Option<i64>,
+    pub profile: Option<i64>,
+    pub zero_rpm: Option<bool>,
+    pub fan_min_pwm: Option<i64>,
+    pub fan_curve: Option<Vec<[i64; 2]>>,
+    pub cpu_pl1_w: Option<i64>,
+    pub cpu_pl2_w: Option<i64>,
+    /// Max clock of the P-cores (or of every core on a non-hybrid CPU), MHz.
+    pub cpu_p_max: Option<i64>,
+    pub cpu_e_max: Option<i64>,
+    pub cpu_turbo: Option<bool>,
+    pub cpu_epp: Option<String>,
+    /// Case-fan headers not listed stay on the motherboard's curve.
+    pub fans: tune::FanRules,
+    pub guard: Option<bool>,
+}
+
+const GPU_KEYS: [&str; 8] = ["power_w", "sclk_max", "mclk_max", "voltage_offset_mv", "profile", "zero_rpm", "fan_min_pwm", "fan_curve"];
+const FAN_CURVE_DEFAULT: [[i64; 2]; 5] = [[30, 30], [45, 40], [60, 60], [70, 85], [80, 100]];
+
+impl Tune {
+    pub fn from_cfg(c: &Cfg) -> Self {
+        let i = |k: &str| c.get(k).and_then(tune::int_of);
+        let curve = c.get("fan_curve").and_then(Value::as_array).and_then(|a| {
+            a.iter().map(|p| {
+                let p = p.as_array()?;
+                Some([tune::int_of(p.first()?)?, tune::int_of(p.get(1)?)?])
+            }).collect::<Option<Vec<_>>>()
+        });
+        Tune {
+            power_w: i("power_w"),
+            sclk_max: i("sclk_max"),
+            mclk_max: i("mclk_max"),
+            voltage_offset_mv: i("voltage_offset_mv"),
+            profile: i("profile"),
+            zero_rpm: c.get("zero_rpm").and_then(|v| v.as_bool().or(tune::int_of(v).map(|n| n != 0))),
+            fan_min_pwm: i("fan_min_pwm"),
+            fan_curve: curve,
+            cpu_pl1_w: i("cpu_pl1_w"),
+            cpu_pl2_w: i("cpu_pl2_w"),
+            cpu_p_max: i("cpu_p_max_mhz"),
+            cpu_e_max: i("cpu_e_max_mhz"),
+            cpu_turbo: c.get("cpu_turbo").and_then(Value::as_bool),
+            cpu_epp: c.get("cpu_epp").and_then(Value::as_str).map(String::from),
+            fans: tune::fan_rules(c, &mut Vec::new()),
+            guard: c.get("guard").and_then(Value::as_bool),
+        }
+    }
+
+    /// Write into `base`, keeping keys this version doesn't know about.
+    pub fn to_cfg(&self, base: &Cfg) -> Cfg {
+        let mut c = base.clone();
+        let mut set = |k: &str, v: Option<Value>| match v {
+            Some(v) => {
+                c.insert(k.to_string(), v);
+            }
+            None => {
+                c.remove(k);
+            }
+        };
+        set("power_w", self.power_w.map(Value::from));
+        set("sclk_max", self.sclk_max.map(Value::from));
+        set("mclk_max", self.mclk_max.map(Value::from));
+        set("voltage_offset_mv", self.voltage_offset_mv.map(Value::from));
+        set("profile", self.profile.map(Value::from));
+        set("zero_rpm", self.zero_rpm.map(Value::from));
+        set("fan_min_pwm", self.fan_min_pwm.map(Value::from));
+        set("fan_curve", self.fan_curve.as_ref().map(|c| json!(c)));
+        set("cpu_pl1_w", self.cpu_pl1_w.map(Value::from));
+        set("cpu_pl2_w", self.cpu_pl2_w.map(Value::from));
+        set("cpu_p_max_mhz", self.cpu_p_max.map(Value::from));
+        set("cpu_e_max_mhz", self.cpu_e_max.map(Value::from));
+        set("cpu_turbo", self.cpu_turbo.map(Value::from));
+        set("cpu_epp", self.cpu_epp.clone().map(Value::from));
+        let fans: serde_json::Map<String, Value> = self.fans.iter().map(|(n, r)| (n.to_string(), r.to_value())).collect();
+        set("case_fans", (!fans.is_empty()).then_some(Value::Object(fans)));
+        set("case_fan_header", None); // the old single-fan boost, now part of case_fans
+        set("case_fan_above_c", None);
+        set("guard", self.guard.map(Value::from));
+        c
+    }
+
+    fn gpu_only(&self) -> Cfg {
+        let mut c = self.to_cfg(&Cfg::new());
+        c.retain(|k, _| GPU_KEYS.contains(&k.as_str()));
+        c
+    }
+
+    /// Names of the settings that differ from `other`, for the unsaved-changes bar.
+    fn changes(&self, other: &Tune) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        let mut diff = |changed: bool, name| {
+            if changed {
+                out.push(name);
+            }
+        };
+        diff(self.power_w != other.power_w, "GPU power limit");
+        diff(self.sclk_max != other.sclk_max, "core clock");
+        diff(self.mclk_max != other.mclk_max, "memory clock");
+        diff(self.voltage_offset_mv != other.voltage_offset_mv, "voltage");
+        diff(self.profile != other.profile, "power profile");
+        diff(self.zero_rpm != other.zero_rpm, "zero RPM");
+        diff(self.fan_min_pwm != other.fan_min_pwm, "minimum fan speed");
+        diff(self.fan_curve != other.fan_curve, "GPU fan curve");
+        diff(self.cpu_pl1_w != other.cpu_pl1_w || self.cpu_pl2_w != other.cpu_pl2_w, "CPU power limits");
+        diff(self.cpu_p_max != other.cpu_p_max || self.cpu_e_max != other.cpu_e_max, "CPU clocks");
+        diff(self.cpu_turbo != other.cpu_turbo, "turbo");
+        diff(self.cpu_epp != other.cpu_epp, "energy preference");
+        diff(self.fans != other.fans, "case fans");
+        diff(self.guard != other.guard, "tune guard");
+        out
+    }
+
+    fn stock_gpu(&self) -> Tune {
+        self.with_gpu(&Tune::default())
+    }
+
+    fn stock_cpu(&self) -> Tune {
+        Tune { cpu_pl1_w: None, cpu_pl2_w: None, cpu_p_max: None, cpu_e_max: None, cpu_turbo: None, cpu_epp: None, ..self.clone() }
+    }
+
+    /// This tune with `g`'s GPU settings (a preset only holds those).
+    fn with_gpu(&self, g: &Tune) -> Tune {
+        Tune {
+            power_w: g.power_w,
+            sclk_max: g.sclk_max,
+            mclk_max: g.mclk_max,
+            voltage_offset_mv: g.voltage_offset_mv,
+            profile: g.profile,
+            zero_rpm: g.zero_rpm,
+            fan_min_pwm: g.fan_min_pwm,
+            fan_curve: g.fan_curve.clone(),
+            ..self.clone()
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct TuneUi {
+    pub draft: Option<Tune>,
+    pub base: Option<Tune>,
+    /// 0 Graphics, 1 Processor, 2 Case fans.
+    pub tab: usize,
+    pub preset_name: String,
+    pub naming: bool,
+    pub drift_since: Option<f64>,
+    /// The fan whose name is being edited, and the text so far.
+    pub renaming: Option<(u8, String)>,
+    /// (curve editor, point) being dragged: editor 0 is the GPU fan, n is case-fan header n.
+    drag: Option<(u8, usize)>,
+}
+
+fn profile_label(name: &str) -> &str {
+    match name {
+        "BOOTUP_DEFAULT" => "Default",
+        "3D_FULL_SCREEN" => "Games (3D full screen)",
+        "POWER_SAVING" => "Power saving",
+        "VIDEO" => "Video playback",
+        "VR" => "Virtual reality",
+        "COMPUTE" => "Compute",
+        "WINDOW_3D" => "Windowed 3D",
+        other => other,
+    }
+}
+
+fn epp_label(key: Option<&str>) -> &'static str {
+    match key {
+        None => "Default",
+        Some("performance") => "Performance",
+        Some("balance_performance") => "Balanced performance",
+        Some("balance_power") => "Balanced power saving",
+        Some("power") => "Power saver",
+        Some(_) => "Other",
+    }
+}
+
+fn src_label(s: Src) -> &'static str {
+    match s {
+        Src::Cpu => "CPU temperature",
+        Src::Gpu => "GPU temperature",
+        Src::Both => "Whichever is hotter",
+    }
+}
+
+pub fn header_actions(app: &mut App, ui: &mut Ui, _data: &mut Shared) {
+    let Some(draft) = app.tuning.draft.clone() else { return };
+    match app.tuning.tab {
+        0 => {
+            if button(ui, Some(icon::ARROW_COUNTER_CLOCKWISE), "Stock settings", Kind::Secondary).on_hover_text("Load the GPU's stock settings into the editor").clicked() {
+                app.tuning.draft = Some(draft.stock_gpu());
+            }
+            if button(ui, Some(icon::BOOKMARK_SIMPLE), "Save as preset", Kind::Ghost).clicked() {
+                app.tuning.naming = true;
+                app.tuning.preset_name = format!("Preset {}", app.settings.presets.len() + 1);
+            }
+        }
+        1 => {
+            if button(ui, Some(icon::ARROW_COUNTER_CLOCKWISE), "Stock settings", Kind::Secondary).on_hover_text("Load the CPU's stock settings into the editor").clicked() {
+                app.tuning.draft = Some(draft.stock_cpu());
+            }
+        }
+        _ => {
+            if button(ui, Some(icon::ARROW_COUNTER_CLOCKWISE), "All on motherboard", Kind::Secondary).on_hover_text("Give every case fan back to the motherboard's own curve").clicked() {
+                app.tuning.draft = Some(Tune { fans: Default::default(), ..draft });
+            }
+        }
+    }
+}
+
+fn load(app: &mut App, data: &Shared) {
+    // an unreadable file still gets an editor; applying replaces it
+    let saved = data.tune_saved.as_ref().map(Tune::from_cfg).unwrap_or_default();
+    let clean = app.tuning.draft.is_none() || app.tuning.draft == app.tuning.base;
+    if clean && app.tuning.base.as_ref() != Some(&saved) {
+        app.tuning.base = Some(saved.clone());
+        app.tuning.draft = Some(saved);
+    }
+}
+
+pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
+    app.setup_banner(ui);
+    load(app, data);
+    let Some(mut t) = app.tuning.draft.clone() else { return };
+    segmented(ui, "tune-tab", &mut app.tuning.tab, &["Graphics", "Processor", "Case fans"]);
+    ui.add_space(GAP);
+    if let Err(e) = &data.tune_saved {
+        ui.label(RichText::new(format!("{} {e}. Applying will replace the file.", icon::WARNING)).font(regular(13.0)).color(WARN));
+        ui.add_space(8.0);
+    }
+    match app.tuning.tab {
+        0 => gpu_tab(app, ui, data, &mut t),
+        1 => cpu_tab(ui, data, &mut t),
+        _ => fans_tab(app, ui, data, &mut t),
+    }
+    app.tuning.draft = Some(t);
+    preset_dialog(app, ui);
+    rename_dialog(app, ui);
+}
+
+/// Two columns when there's room, otherwise one after the other.
+fn split(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
+    if ui.available_width() >= 900.0 {
+        ui.spacing_mut().item_spacing.x = GAP;
+        ui.columns(2, |c| {
+            left(&mut c[0]);
+            right(&mut c[1]);
+        });
+    } else {
+        left(ui);
+        ui.add_space(GAP);
+        right(ui);
+    }
+}
+
+fn empty(ui: &mut Ui, title: &str, body: &str) {
+    card(ui, |ui| {
+        ui.label(RichText::new(title).font(semibold(15.0)).color(TEXT));
+        ui.label(RichText::new(body).font(regular(13.0)).color(TEXT2));
+    });
+}
+
+fn gpu_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
+    let Some(st) = data.tune.clone() else {
+        if crate::tune::overdrive_off() {
+            let how = std::fs::read_to_string(crate::setup::BOOT_OPTION).unwrap_or_default();
+            let arg = how.split_whitespace().nth(1).unwrap_or("amdgpu.ppfeaturemask=0xfff7ffff");
+            let body = match how.split_whitespace().next() {
+                Some("manual") => format!("Add {arg} to your kernel boot options (your distribution's boot loader settings), then restart."),
+                Some(_) => format!("Restart the PC to finish turning it on. If it's still off after that, add {arg} to your kernel boot options."),
+                None => "GPU tuning needs a boot option that's missing (a system update may have reset it). Click Set up… above to turn it on, then restart.".into(),
+            };
+            return empty(ui, "GPU tuning is off", &body);
+        }
+        return empty(ui, "No tunable AMD GPU found", "GPU tuning needs an amdgpu card with overdrive enabled.");
+    };
+    presets(app, ui, t);
+    ui.add_space(GAP);
+    let (f, setup_needed, drag) = (app.settings.fahrenheit, app.setup_needed, &mut app.tuning.drag);
+    let t = std::cell::RefCell::new(t);
+    split(
+        ui,
+        |ui| {
+            power_card(ui, &mut t.borrow_mut(), &st, data);
+            ui.add_space(GAP);
+            guard_card(ui, &mut t.borrow_mut(), data, setup_needed);
+        },
+        |ui| fan_card(ui, &mut t.borrow_mut(), &st, data, f, drag),
+    );
+}
+
+fn presets(app: &mut App, ui: &mut Ui, t: &mut Tune) {
+    card(ui, |ui| {
+        card_title(ui, icon::BOOKMARKS_SIMPLE, "Presets", "GPU settings · load one, then apply");
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            let current = t.gpu_only();
+            if chip(ui, "Stock", current.is_empty(), false).0.clicked() {
+                *t = t.stock_gpu();
+            }
+            let mut remove = None;
+            for (i, p) in app.settings.presets.iter().enumerate() {
+                let (r, x) = chip(ui, &p.name, current == p.cfg, true);
+                if x {
+                    remove = Some(i);
+                } else if r.clicked() {
+                    *t = t.with_gpu(&Tune::from_cfg(&p.cfg));
+                }
+            }
+            if let Some(i) = remove {
+                let p = app.settings.presets.remove(i);
+                app.sync_settings();
+                app.toast(format!("Deleted preset “{}”", p.name), true);
+            }
+            if app.settings.presets.is_empty() {
+                ui.label(RichText::new("Save your current settings as a preset to switch between tunes quickly.").font(regular(12.5)).color(TEXT3));
+            }
+        });
+    });
+}
+
+/// Preset chip; returns the response and whether its delete button was clicked.
+fn chip(ui: &mut Ui, label: &str, selected: bool, deletable: bool) -> (egui::Response, bool) {
+    let g = galley(ui.painter(), label, medium(13.0), TEXT);
+    let extra = if deletable { 22.0 } else { 0.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 28.0 + extra, 32.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, label));
+    let hovered = resp.hovered();
+    let p = ui.painter();
+    let (fill, stroke) = if selected { (mix(CARD, ACCENT, 0.22), ACCENT_FG) } else if hovered { (RAISED_HI, BORDER_HI) } else { (RAISED, BORDER) };
+    p.rect(rect, 16, fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    p.galley(pos2(rect.left() + 14.0, rect.center().y - g.size().y / 2.0), g, TEXT);
+    let mut deleted = false;
+    if deletable {
+        let xr = Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y), vec2(20.0, 20.0));
+        let x = ui.interact(xr, resp.id.with("x"), Sense::click()).on_hover_text("Delete preset");
+        let p = ui.painter();
+        if x.hovered() {
+            p.circle_filled(xr.center(), 10.0, HOVER);
+        }
+        p.text(xr.center(), Align2::CENTER_CENTER, icon::X, regular(12.0), if x.hovered() { TEXT } else { TEXT3 });
+        deleted = x.clicked();
+    }
+    (resp.on_hover_cursor(CursorIcon::PointingHand), deleted)
+}
+
+/// Label + number box on one line, slider beneath, hint under that.
+pub fn slider_row(ui: &mut Ui, label: &str, value: &mut i64, range: (i64, i64), step: i64, stock: Option<i64>, unit: &str, hint: &str) -> bool {
+    let before = *value;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).font(medium(13.5)).color(TEXT));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // the unit inside the box keeps every box's right edge in line
+            let suffix = if unit == "%" { unit.to_string() } else { format!(" {unit}") };
+            ui.add_sized([104.0, 28.0], egui::DragValue::new(value).range(range.0..=range.1).speed(step as f64 * 0.5).suffix(suffix));
+        });
+    });
+    slider(ui, value, range, step, stock, label);
+    if !hint.is_empty() {
+        ui.label(RichText::new(hint).font(regular(12.0)).color(TEXT3));
+    }
+    *value != before
+}
+
+fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared) {
+    card(ui, |ui| {
+        card_title(ui, icon::LIGHTNING, "Power & clocks", "");
+        ui.add_space(10.0);
+        if let Some((lo, hi)) = st.power_range {
+            let mut v = t.power_w.or(st.power_w).unwrap_or(lo).clamp(lo, hi);
+            let stock = st.power_default;
+            let hint = format!("Stock {} W · drawing {} W now", stock.map_or("—".into(), |s| s.to_string()), num(data.now.v[m::GPU_W], 0));
+            if slider_row(ui, "Power limit", &mut v, (lo, hi), 5, stock, "W", &hint) {
+                t.power_w = Some(v);
+            }
+            ui.add_space(14.0);
+        }
+        if let Some((lo, hi)) = st.sclk_range {
+            let mut v = t.sclk_max.or(st.sclk_max).unwrap_or(hi).clamp(lo, hi);
+            let hint = format!("Running at {} MHz now", num(data.now.v[m::GPU_SCLK], 0));
+            if slider_row(ui, "Max core clock", &mut v, (lo, hi), 10, None, "MHz", &hint) {
+                t.sclk_max = Some(v);
+            }
+            ui.add_space(14.0);
+        }
+        if let Some((lo, hi)) = st.mclk_range {
+            let mut v = t.mclk_max.or(st.mclk_max).unwrap_or(hi).clamp(lo, hi);
+            let hint = format!("{} Gbps effective", num(v as f32 * 16.0 / 1000.0, 1));
+            if slider_row(ui, "Max memory clock", &mut v, (lo, hi), 5, None, "MHz", &hint) {
+                t.mclk_max = Some(v);
+            }
+            ui.add_space(14.0);
+        }
+        if let Some((lo, hi)) = st.vo_range {
+            let mut v = t.voltage_offset_mv.or(st.voltage_offset_mv).unwrap_or(0).clamp(lo, hi);
+            if slider_row(ui, "Voltage offset", &mut v, (lo, hi), 5, Some(0), "mV", "Negative values undervolt. Too far can crash games; step down 10 mV at a time.") {
+                t.voltage_offset_mv = Some(v);
+            }
+            ui.add_space(14.0);
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Power profile").font(medium(13.5)).color(TEXT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let current = t.profile.and_then(|p| st.profiles.iter().find(|q| q.0 == p)).map_or("Automatic", |q| profile_label(&q.1));
+                egui::ComboBox::from_id_salt("profile").width(210.0).icon(caret).selected_text(current).show_ui(ui, |ui| {
+                    if ui.selectable_label(t.profile.is_none(), "Automatic").clicked() {
+                        t.profile = None;
+                    }
+                    for (i, name) in &st.profiles {
+                        if ui.selectable_label(t.profile == Some(*i), profile_label(name)).clicked() {
+                            t.profile = Some(*i);
+                        }
+                    }
+                });
+            });
+        });
+        ui.label(RichText::new("How eagerly the GPU clocks up. Games keeps clocks high; Automatic lets the driver decide.").font(regular(12.0)).color(TEXT3));
+    });
+}
+
+fn fan_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, f: bool, drag: &mut Option<(u8, usize)>) {
+    card(ui, |ui| {
+        let ty = card_title(ui, icon::FAN, "GPU fan", "");
+        let p = ui.painter();
+        let r = ui.max_rect();
+        p.text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("{} RPM · {}%", num(data.now.v[m::GPU_FAN], 0), num(data.now.v[m::GPU_FAN_PCT], 0)), medium(13.0), TEXT2);
+        ui.add_space(10.0);
+        if !st.fan_curve.is_empty() {
+            // a curve with another point count (old file, preset from another GPU) can't be applied: start from the GPU's
+            let mut pts = t.fan_curve.clone().filter(|p| p.len() == st.fan_curve.len()).unwrap_or_else(|| st.fan_curve.clone());
+            let (hot, pct) = (data.now.v[m::GPU_HOT], data.now.v[m::GPU_FAN_PCT]);
+            let c = Curve {
+                key: 0,
+                temps: st.fan_temp_range.unwrap_or((25, 100)),
+                pcts: st.fan_pct_range.unwrap_or((15, 100)),
+                markers: vec![("Hotspot", hot)],
+                op: (hot.is_finite() && pct.is_finite()).then_some((hot, pct)),
+                height: 250.0,
+            };
+            if curve_editor(ui, &mut pts, &c, f, drag) {
+                t.fan_curve = Some(pts);
+            }
+            ui.add_space(14.0);
+        }
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new("Zero RPM").font(medium(13.5)).color(TEXT));
+                ui.label(RichText::new("Let the fans stop when the GPU is cool").font(regular(12.0)).color(TEXT3));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut on = t.zero_rpm.or(st.zero_rpm).unwrap_or(true);
+                if toggle(ui, &mut on, "Zero RPM").changed() {
+                    t.zero_rpm = Some(on);
+                }
+            });
+        });
+        ui.add_space(14.0);
+        if let Some((lo, hi)) = st.fan_min_range {
+            let mut v = t.fan_min_pwm.or(st.fan_min_pwm).unwrap_or(lo).clamp(lo, hi);
+            if slider_row(ui, "Minimum fan speed", &mut v, (lo, hi), 1, None, "%", "The fans never spin slower than this while running.") {
+                t.fan_min_pwm = Some(v);
+            }
+        }
+    });
+}
+
+/// A label, then a control on the right, then an optional hint underneath.
+pub fn setting_row(ui: &mut Ui, label: &str, hint: &str, control: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(28.0);
+        ui.label(RichText::new(label).font(medium(13.5)).color(TEXT));
+        ui.with_layout(Layout::right_to_left(Align::Center), control);
+    });
+    if !hint.is_empty() {
+        ui.label(RichText::new(hint).font(regular(12.0)).color(TEXT3));
+    }
+}
+
+fn cpu_tab(ui: &mut Ui, data: &Shared, t: &mut Tune) {
+    let Some(cs) = data.cpu.clone() else {
+        return empty(ui, "No tunable CPU found", "CPU tuning needs a CPU frequency driver that allows limits (intel_pstate, amd-pstate or acpi-cpufreq).");
+    };
+    let t = std::cell::RefCell::new(t);
+    split(ui, |ui| cpu_power_card(ui, &mut t.borrow_mut(), &cs, data), |ui| cpu_clock_card(ui, &mut t.borrow_mut(), &cs, data));
+}
+
+fn cpu_power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, data: &Shared) {
+    card(ui, |ui| {
+        let ty = card_title(ui, icon::LIGHTNING, "Power limits", "");
+        let r = ui.max_rect();
+        ui.painter().text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("Drawing {} W", num(data.now.v[m::CPU_W], 0)), medium(13.0), TEXT2);
+        ui.add_space(10.0);
+        let tdp = cs.tdp_w.unwrap_or(125);
+        let mut on = t.cpu_pl1_w.is_some() || t.cpu_pl2_w.is_some();
+        let hint = if on { "" } else { "Off: the motherboard's own limits apply. Many boards ship with them effectively unlimited." };
+        setting_row(ui, "Limit CPU power", hint, |ui| {
+            if toggle(ui, &mut on, "Limit CPU power").changed() {
+                // Intel's own pair for this CPU's rating: PL2 about 1.5× PL1
+                (t.cpu_pl1_w, t.cpu_pl2_w) = if on { (Some(tdp), Some(((tdp as f32 * 1.52 / 5.0).round() * 5.0) as i64)) } else { (None, None) };
+            }
+        });
+        if on {
+            let (lo, hi) = tune::CPU_POWER;
+            ui.add_space(14.0);
+            let mut pl1 = t.cpu_pl1_w.unwrap_or(tdp).clamp(lo, hi);
+            if slider_row(ui, "Sustained power (PL1)", &mut pl1, (lo, hi), 5, Some(tdp), "W", &format!("What the CPU may draw indefinitely. Rated {tdp} W.")) {
+                t.cpu_pl1_w = Some(pl1);
+                t.cpu_pl2_w = Some(t.cpu_pl2_w.unwrap_or(pl1).max(pl1));
+            }
+            ui.add_space(14.0);
+            let mut pl2 = t.cpu_pl2_w.unwrap_or(pl1).clamp(lo, hi);
+            if slider_row(ui, "Boost power (PL2)", &mut pl2, (lo, hi), 5, None, "W", "Allowed in bursts of up to about a minute, then the CPU settles to PL1.") {
+                t.cpu_pl2_w = Some(pl2);
+                t.cpu_pl1_w = Some(t.cpu_pl1_w.unwrap_or(pl2).min(pl2));
+            }
+        }
+    });
+}
+
+fn cpu_clock_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, data: &Shared) {
+    card(ui, |ui| {
+        let ty = card_title(ui, icon::CPU, "Clocks", "");
+        let r = ui.max_rect();
+        let (v, u) = clock(data.now.v[m::CPU_MHZ_MAX]);
+        ui.painter().text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("Fastest core {v} {u}"), medium(13.0), TEXT2);
+        ui.add_space(10.0);
+        if let Some(stock) = cs.turbo {
+            let mut on = t.cpu_turbo.unwrap_or(stock);
+            setting_row(ui, "Turbo Boost", "Lets cores run above their base clock when there's power and thermal headroom.", |ui| {
+                if toggle(ui, &mut on, "Turbo Boost").changed() {
+                    t.cpu_turbo = (on != stock || t.cpu_turbo.is_some()).then_some(on);
+                }
+            });
+            ui.add_space(14.0);
+        }
+        let names: &[&str] = if cs.groups.len() > 1 { &["P-core max clock", "E-core max clock"] } else { &["Max clock"] };
+        for (i, g) in cs.groups.iter().enumerate().take(2) {
+            let field = if i == 0 { &mut t.cpu_p_max } else { &mut t.cpu_e_max };
+            let (lo, hi) = g.range;
+            let mut v = field.or(g.max).unwrap_or(hi).clamp(lo, hi);
+            let base = g.base.map_or(String::new(), |b| format!(" · base {b} MHz"));
+            if slider_row(ui, names[i], &mut v, (lo, hi), 100, Some(hi), "MHz", &format!("Stock {hi} MHz{base}")) {
+                *field = (v != hi).then_some(v); // the top clock is stock
+            }
+            ui.add_space(14.0);
+        }
+        if !cs.epps.is_empty() {
+            setting_row(ui, "Energy preference", "How eagerly cores clock up. Performance is the snappiest; Power saver runs cooler and quieter.", |ui| {
+                egui::ComboBox::from_id_salt("epp").width(210.0).icon(caret).selected_text(epp_label(t.cpu_epp.as_deref())).show_ui(ui, |ui| {
+                    if ui.selectable_label(t.cpu_epp.is_none(), "Default").clicked() {
+                        t.cpu_epp = None;
+                    }
+                    for e in &cs.epps {
+                        if ui.selectable_label(t.cpu_epp.as_ref() == Some(e), epp_label(Some(e.as_str()))).clicked() {
+                            t.cpu_epp = Some(e.clone());
+                        }
+                    }
+                });
+            });
+            ui.add_space(10.0);
+        }
+        ui.label(RichText::new("Voltage (undervolting) is set in the BIOS.").font(regular(12.0)).color(TEXT3));
+    });
+}
+
+fn fans_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
+    // headers with a fan on them, plus any already set up (a stopped fan still needs its rule shown)
+    let spinning = |n: &u8| data.now.v.get(m::FAN1 + *n as usize - 1).is_some_and(|r| *r > 0.0);
+    let mut headers: Vec<u8> = data.info.fan_headers.iter().copied().filter(|n| spinning(n) || t.fans.contains_key(n)).collect();
+    headers.extend(t.fans.keys().filter(|n| !headers.contains(n)).collect::<Vec<_>>());
+    headers.sort_unstable();
+    if headers.is_empty() {
+        return empty(ui, "No case fans found", "Case-fan control needs the motherboard's fan controller (nct6775 driver).");
+    }
+    let (lo_c, lo_g) = tune::FAN_PANIC_C;
+    let f = app.settings.fahrenheit;
+    ui.label(
+        RichText::new(format!(
+            "Custom fans go to 100% if the CPU reaches {} or the GPU {}, or if a temperature can't be read. Whenever Cinder's service stops, they go back to the motherboard.",
+            temp(lo_c, f),
+            temp(lo_g, f)
+        ))
+        .font(regular(12.5))
+        .color(TEXT2),
+    );
+    ui.add_space(12.0);
+    let names: Vec<String> = headers.iter().map(|&n| app.settings.fan_name(n)).collect();
+    let (drag, renaming) = (&mut app.tuning.drag, &mut app.tuning.renaming);
+    let mut each = |ui: &mut Ui, i: usize| {
+        fan_header_card(ui, t, headers[i], &names[i], data, f, drag, renaming);
+        ui.add_space(GAP);
+    };
+    if ui.available_width() >= 900.0 {
+        ui.spacing_mut().item_spacing.x = GAP;
+        ui.columns(2, |c| {
+            for i in 0..headers.len() {
+                each(&mut c[i % 2], i);
+            }
+        });
+    } else {
+        for i in 0..headers.len() {
+            each(ui, i);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, f: bool, drag: &mut Option<(u8, usize)>, renaming: &mut Option<(u8, String)>) {
+    let v = &data.now.v;
+    let rpm = v.get(m::FAN1 + n as usize - 1).copied().unwrap_or(f32::NAN);
+    let live = data.helper.as_ref().and_then(|h| h["fans"][n.to_string()].as_i64());
+    card(ui, |ui| {
+        let ty = card_title(ui, icon::FAN, name, &format!("Header {n}"));
+        let r = ui.max_rect();
+        let speed = match (rpm.is_finite(), live) {
+            (true, Some(p)) => format!("{} RPM · {p}%", num(rpm, 0)),
+            (true, None) => format!("{} RPM", num(rpm, 0)),
+            _ => "—".into(),
+        };
+        ui.painter().text(pos2(r.right(), ty), Align2::RIGHT_CENTER, speed, medium(13.0), TEXT2);
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let mut mode = match t.fans.get(&n) {
+                None => 0,
+                Some(FanRule::Fixed(_)) => 1,
+                Some(FanRule::Curve(..)) => 2,
+            };
+            if segmented(ui, &format!("fan-mode-{n}"), &mut mode, &["Motherboard", "Fixed", "Curve"]) {
+                match mode {
+                    0 => {
+                        t.fans.remove(&n);
+                    }
+                    1 => {
+                        t.fans.insert(n, FanRule::Fixed(live.unwrap_or(50)));
+                    }
+                    _ => {
+                        t.fans.insert(n, FanRule::Curve(Src::Both, FAN_CURVE_DEFAULT.to_vec()));
+                    }
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if button(ui, Some(icon::PENCIL_SIMPLE), "Rename", Kind::Ghost).clicked() {
+                    *renaming = Some((n, name.to_string()));
+                }
+            });
+        });
+        ui.add_space(12.0);
+        match t.fans.get_mut(&n) {
+            None => {
+                ui.label(RichText::new("The motherboard's own fan curve (set in the BIOS) controls this fan.").font(regular(12.5)).color(TEXT3));
+            }
+            Some(FanRule::Fixed(p)) => {
+                slider_row(ui, "Speed", p, (0, 100), 1, None, "%", "Runs at this speed all the time.");
+            }
+            Some(FanRule::Curve(src, pts)) => {
+                setting_row(ui, "Follows", "", |ui| {
+                    egui::ComboBox::from_id_salt(("fan-src", n)).width(190.0).icon(caret).selected_text(src_label(*src)).show_ui(ui, |ui| {
+                        for s in Src::ALL {
+                            ui.selectable_value(src, s, src_label(s));
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+                let (cpu, gpu) = (v[m::CPU_TEMP], v[m::GPU_EDGE]);
+                let markers = match src {
+                    Src::Cpu => vec![("CPU", cpu)],
+                    Src::Gpu => vec![("GPU", gpu)],
+                    Src::Both => vec![("CPU", cpu), ("GPU", gpu)],
+                };
+                // the operating point sits at whichever temperature is driving the fan
+                let driver = markers.iter().map(|m| m.1).filter(|t| t.is_finite()).max_by(|a, b| tune::curve_at(pts, *a).total_cmp(&tune::curve_at(pts, *b)));
+                let c = Curve { key: n, temps: tune::FAN_TEMP, pcts: (0, 100), markers, op: driver.zip(live.map(|p| p as f32)), height: 200.0 };
+                curve_editor(ui, pts, &c, f, drag);
+            }
+        }
+    });
+}
+
+fn rename_dialog(app: &mut App, ui: &mut Ui) {
+    let Some((n, mut text)) = app.tuning.renaming.take() else { return };
+    let frame = egui::Frame::new().fill(RAISED).stroke(Stroke::new(1.0, BORDER_HI)).corner_radius(16).inner_margin(24);
+    let resp = egui::Modal::new(Id::unique("fan-name")).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ui.ctx(), |ui| {
+        ui.set_width(360.0);
+        ui.label(RichText::new(format!("Rename fan header {n}")).font(semibold(17.0)).color(TEXT));
+        ui.add_space(4.0);
+        ui.label(RichText::new("For example “AIO radiator” or “Rear exhaust”. Leave it empty for the default name.").font(regular(13.0)).color(TEXT2));
+        ui.add_space(14.0);
+        let edit = ui.add(egui::TextEdit::singleline(&mut text).char_limit(40).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)).font(regular(13.5)));
+        edit.request_focus();
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.add_space(18.0);
+        let mut done = None;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if button(ui, None, "Save", Kind::Primary).clicked() || enter {
+                done = Some(true);
+            }
+            if button(ui, None, "Cancel", Kind::Secondary).clicked() {
+                done = Some(false);
+            }
+        });
+        done
+    });
+    if resp.inner == Some(true) {
+        let name = text.trim().to_string();
+        if name.is_empty() {
+            app.settings.fan_names.remove(&n.to_string());
+        } else {
+            app.settings.fan_names.insert(n.to_string(), name);
+        }
+        app.sync_settings();
+    } else if resp.inner.is_none() && !resp.should_close() {
+        app.tuning.renaming = Some((n, text));
+    }
+}
+
+/// What a curve editor draws besides the curve.
+struct Curve {
+    /// Which editor this is, for dragging: 0 = GPU fan, n = case-fan header n.
+    key: u8,
+    temps: (i64, i64),
+    /// Fan speeds allowed; anything under the minimum is shaded.
+    pcts: (i64, i64),
+    /// Live temperatures (label, °C) drawn as dashed lines.
+    markers: Vec<(&'static str, f32)>,
+    /// The fan's live operating point (°C, %).
+    op: Option<(f32, f32)>,
+    height: f32,
+}
+
+/// Draggable fan curve with the live temperatures marked, plus exact number boxes. Returns true if `pts` changed.
+fn curve_editor(ui: &mut Ui, pts: &mut [[i64; 2]], cv: &Curve, f: bool, drag: &mut Option<(u8, usize)>) -> bool {
+    let (tlo, thi) = cv.temps;
+    let (plo, phi) = cv.pcts;
+    let before = pts.to_vec();
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), cv.height), Sense::click_and_drag());
+    let plot = Rect::from_min_max(rect.min + vec2(40.0, 10.0), rect.max - vec2(10.0, 24.0));
+    let x = |c: f32| plot.left() + (c - tlo as f32) / (thi - tlo) as f32 * plot.width();
+    let y = |pct: f32| plot.bottom() - pct / 100.0 * plot.height();
+    let p = ui.painter();
+
+    // grid, the disallowed band under the minimum, labels
+    if plo > 0 {
+        p.rect_filled(Rect::from_min_max(pos2(plot.left(), y(plo as f32)), plot.max), 0, WELL);
+    }
+    for pct in [0, 25, 50, 75, 100] {
+        let yy = y(pct as f32).round() + 0.5;
+        p.hline(plot.x_range(), yy, Stroke::new(1.0, GRID));
+        p.text(pos2(plot.left() - 8.0, yy), Align2::RIGHT_CENTER, format!("{pct}%"), regular(11.0), TEXT3);
+    }
+    let mut c = ((tlo + 9) / 10) * 10;
+    while c <= thi {
+        let xx = x(c as f32).round() + 0.5;
+        p.vline(xx, plot.y_range(), Stroke::new(1.0, GRID.gamma_multiply(0.6)));
+        p.text(pos2(xx, plot.bottom() + 6.0), Align2::CENTER_TOP, format!("{}°", num(temp_val(c as f32, f), 0)), regular(11.0), TEXT3);
+        c += 10;
+    }
+
+    // curve with a wash beneath, flat beyond the first and last points
+    let mut line: Vec<egui::Pos2> = vec![pos2(plot.left(), y(pts[0][1] as f32))];
+    line.extend(pts.iter().map(|q| pos2(x(q[0] as f32), y(q[1] as f32))));
+    line.push(pos2(plot.right(), y(pts.last().map_or(100, |q| q[1]) as f32)));
+    let mut mesh = Mesh::default();
+    for (i, q) in line.iter().enumerate() {
+        mesh.colored_vertex(*q, ACCENT.gamma_multiply(0.28));
+        mesh.colored_vertex(pos2(q.x, plot.bottom()), ACCENT.gamma_multiply(0.02));
+        if i > 0 {
+            let b = 2 * i as u32;
+            mesh.add_triangle(b - 2, b - 1, b);
+            mesh.add_triangle(b - 1, b, b + 1);
+        }
+    }
+    p.add(Shape::mesh(mesh));
+    p.add(Shape::line(line, PathStroke::new(2.0, ACCENT_FG)));
+
+    // live temperatures; labels go wherever the curve isn't. With two, the cooler one's label sits left of its
+    // line and the hotter one's right, so they can't overlap.
+    let mut marks: Vec<_> = cv.markers.iter().filter(|m| m.1.is_finite()).collect();
+    marks.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let pair = marks.len() == 2;
+    for (i, (label, t)) in marks.into_iter().enumerate() {
+        let hx = x(t.clamp(tlo as f32, thi as f32));
+        p.extend(Shape::dashed_line(&[pos2(hx, plot.top()), pos2(hx, plot.bottom())], Stroke::new(1.5, TEXT2), 6.0, 4.0));
+        let right = if pair { i == 0 } else { hx > plot.center().x };
+        let dx = if right { -6.0 } else { 6.0 };
+        let low = tune::curve_at(pts, *t) > 55.0;
+        let (ly, valign) = if low { (y(plo.max(0) as f32) - 6.0, egui::Align::Max) } else { (plot.top() + 4.0, egui::Align::Min) };
+        let anchor = Align2([if right { egui::Align::Max } else { egui::Align::Min }, valign]);
+        p.text(pos2(hx + dx, ly), anchor, format!("{label} {}", temp(*t, f)), medium(11.5), TEXT);
+    }
+
+    // dragging
+    let to_point = |pos: egui::Pos2| -> (i64, i64) {
+        let c = tlo as f32 + (pos.x - plot.left()) / plot.width() * (thi - tlo) as f32;
+        let pct = (plot.bottom() - pos.y) / plot.height() * 100.0;
+        (c.round() as i64, pct.round() as i64)
+    };
+    let screen = |q: [i64; 2]| pos2(x(q[0] as f32), y(q[1] as f32));
+    if resp.drag_started()
+        && let Some(ptr) = resp.interact_pointer_pos()
+    {
+        let near = pts.iter().enumerate().map(|(i, q)| (i, screen(*q).distance(ptr))).filter(|(_, d)| *d < 18.0).min_by(|a, b| a.1.total_cmp(&b.1));
+        *drag = near.map(|(i, _)| (cv.key, i));
+    }
+    let mine = drag.filter(|d| d.0 == cv.key).map(|d| d.1);
+    if mine.is_some() && (!resp.dragged() || mine.is_some_and(|i| i >= pts.len())) {
+        *drag = None; // also clears a drag that ended while the editor wasn't drawn
+    }
+    let held = drag.filter(|d| d.0 == cv.key).map(|d| d.1);
+    let hover_pt = resp.hover_pos().and_then(|ptr| pts.iter().position(|q| screen(*q).distance(ptr) < 18.0));
+    if let (Some(i), Some(ptr)) = (held, resp.interact_pointer_pos()) {
+        let (c, pct) = to_point(ptr);
+        let tmin = if i == 0 { tlo } else { pts[i - 1][0] + 1 };
+        let tmax = if i + 1 == pts.len() { thi } else { pts[i + 1][0] - 1 };
+        let pmin = if i == 0 { plo } else { pts[i - 1][1].max(plo) };
+        let pmax = if i + 1 == pts.len() { phi } else { pts[i + 1][1].min(phi) };
+        pts[i] = [c.clamp(tmin, tmax.max(tmin)), pct.clamp(pmin, pmax.max(pmin))];
+    }
+    if hover_pt.is_some() || held.is_some() {
+        ui.ctx().set_cursor_icon(if held.is_some() { CursorIcon::Grabbing } else { CursorIcon::Grab });
+    }
+    let p = ui.painter();
+    for (i, q) in pts.iter().enumerate() {
+        let c = screen(*q);
+        let active = held == Some(i) || hover_pt == Some(i);
+        p.circle_filled(c, if active { 9.0 } else { 7.5 }, CARD);
+        p.circle(c, if active { 7.5 } else { 6.0 }, if active { ACCENT_FG } else { CARD }, Stroke::new(2.5, ACCENT_FG));
+        if active {
+            let label = format!("{} → {}%", temp(q[0] as f32, f), q[1]);
+            let g = galley(p, label, medium(12.0), TEXT);
+            let bx = Rect::from_center_size(c - vec2(0.0, 26.0), g.size() + vec2(16.0, 10.0));
+            let bx = bx.translate(vec2((plot.left() - bx.left()).max(0.0) + (plot.right() - bx.right()).min(0.0), (plot.top() - bx.top()).max(0.0)));
+            p.rect(bx, 7, RAISED, Stroke::new(1.0, BORDER_HI), egui::StrokeKind::Inside);
+            p.galley(bx.center() - g.size() / 2.0, g, TEXT);
+        }
+    }
+    // the fan's live operating point, over the handles so it never hides under one
+    if let Some((t, pct)) = cv.op {
+        let op = pos2(x(t.clamp(tlo as f32, thi as f32)), y(pct.clamp(0.0, 100.0)));
+        p.circle_filled(op, 6.0, CARD);
+        p.circle_filled(op, 4.0, GPU);
+    }
+
+    // exact values: also the keyboard-accessible way to edit the curve
+    ui.add_space(8.0);
+    let n = pts.len();
+    let label_w = 96.0;
+    let cell = ((ui.available_width() - label_w) / n as f32).floor();
+    for row in 0..2 {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (lr, _) = ui.allocate_exact_size(vec2(label_w, 30.0), Sense::hover());
+            ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, if row == 0 { "Temperature" } else { "Fan speed" }, regular(12.5), TEXT2);
+            for i in 0..n {
+                let (lo, hi) = if row == 0 {
+                    (if i == 0 { tlo } else { pts[i - 1][0] + 1 }, if i + 1 == n { thi } else { pts[i + 1][0] - 1 })
+                } else {
+                    (if i == 0 { plo } else { pts[i - 1][1].max(plo) }, if i + 1 == n { phi } else { pts[i + 1][1].min(phi) })
+                };
+                let mut dv = egui::DragValue::new(&mut pts[i][row]).range(lo..=hi.max(lo)).speed(0.25);
+                dv = match (row, f) {
+                    (0, true) => dv.custom_formatter(|c, _| format!("{:.0}°", c * 1.8 + 32.0)).custom_parser(|s| s.trim().trim_end_matches(['°', 'F']).parse::<f64>().ok().map(|x| ((x - 32.0) / 1.8).round())),
+                    (0, false) => dv.suffix("°"),
+                    _ => dv.suffix("%"),
+                };
+                ui.add_sized([cell - 6.0, 26.0], dv).on_hover_text(format!("Point {}", i + 1));
+                ui.add_space(6.0);
+            }
+        });
+        ui.add_space(4.0);
+    }
+    pts != before.as_slice()
+}
+
+fn guard_card(ui: &mut Ui, t: &mut Tune, data: &Shared, setup_needed: bool) {
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            card_title(ui, icon::SHIELD_CHECK, "Tune guard", "");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut on = t.guard.unwrap_or(true);
+                if toggle(ui, &mut on, "Tune guard").changed() {
+                    t.guard = Some(on);
+                }
+            });
+        });
+        ui.add_space(4.0);
+        ui.label(RichText::new("Checks every 10 seconds that the GPU and CPU still have your settings and puts them back if they were dropped, for example by a GPU reset or a resume from sleep.").font(regular(12.5)).color(TEXT2));
+        ui.add_space(8.0);
+        let status = match &data.helper {
+            _ if setup_needed => "Starts working after setup.".to_string(),
+            None => "Background service not running.".to_string(),
+            Some(h) if h["guard_paused"].as_bool() == Some(true) => "Paused: the tune kept reverting. Apply again to retry.".to_string(),
+            Some(h) if h["guard"].as_bool() == Some(true) => match h["restores"].as_u64().unwrap_or(0) {
+                0 => "Watching. Nothing has needed fixing since boot.".to_string(),
+                n => format!("Restored your tune {n} time{} since boot (last: {}).", if n == 1 { "" } else { "s" }, h["last_drift"].as_str().unwrap_or("settings")),
+            },
+            Some(_) => "Off.".to_string(),
+        };
+        ui.label(RichText::new(status).font(regular(12.5)).color(TEXT3));
+    });
+}
+
+/// Apply/Discard bar docked under the page (outside the scroll area, so it never covers a control) while the
+/// editor has unapplied changes.
+pub fn footer(app: &mut App, ui: &mut Ui, data: &mut Shared) {
+    let dirty = app.tuning.draft != app.tuning.base;
+    if !dirty && app.busy.is_none() {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let changed = match (&app.tuning.draft, &app.tuning.base) {
+        (Some(d), Some(b)) => d.changes(b),
+        _ => Vec::new(),
+    };
+    let text = match (app.busy, changed.len()) {
+        (Some(busy), _) => busy.to_string(),
+        (None, 1..=3) => format!("Unsaved: {}", changed.join(", ")),
+        (None, n) => format!("{n} unsaved changes"),
+    };
+    match save_bar(ui, "tune-footer", &text, app.busy.is_none(), true) {
+        Some(true) => apply(app, &ctx, data),
+        Some(false) => app.tuning.draft = app.tuning.base.clone(),
+        None => {}
+    }
+}
+
+fn apply(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
+    let Some(draft) = app.tuning.draft.clone() else { return };
+    let base = data.tune_saved.clone().unwrap_or_default();
+    let cfg = draft.to_cfg(&base);
+    match settings::save_atomic(&settings::tune_path(), serde_json::to_string_pretty(&Value::Object(cfg.clone())).unwrap_or_default().as_bytes()) {
+        Ok(()) => {
+            app.tuning.base = Some(draft);
+            data.tune_saved = Ok(cfg); // the sampler re-reads the file later; don't let the editor snap back meanwhile
+            app.apply_tune(ctx);
+        }
+        Err(e) => app.toast(format!("Couldn't save the tune: {e}"), false),
+    }
+}
+
+fn preset_dialog(app: &mut App, ui: &mut Ui) {
+    if !app.tuning.naming {
+        return;
+    }
+    let frame = egui::Frame::new().fill(RAISED).stroke(Stroke::new(1.0, BORDER_HI)).corner_radius(16).inner_margin(24);
+    let resp = egui::Modal::new(Id::unique("preset-name")).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ui.ctx(), |ui| {
+        ui.set_width(360.0);
+        ui.label(RichText::new("Save as preset").font(semibold(17.0)).color(TEXT));
+        ui.add_space(4.0);
+        ui.label(RichText::new("Saves the power, clock, voltage and fan settings in the editor.").font(regular(13.0)).color(TEXT2));
+        ui.add_space(14.0);
+        let edit = ui.add(egui::TextEdit::singleline(&mut app.tuning.preset_name).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)).font(regular(13.5)));
+        edit.request_focus();
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.add_space(18.0);
+        let mut done = None;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let name_ok = !app.tuning.preset_name.trim().is_empty();
+            if ui.add_enabled_ui(name_ok, |ui| button(ui, None, "Save", Kind::Primary)).inner.clicked() || (enter && name_ok) {
+                done = Some(true);
+            }
+            if button(ui, None, "Cancel", Kind::Secondary).clicked() {
+                done = Some(false);
+            }
+        });
+        done
+    });
+    let save = resp.inner == Some(true);
+    if save && let Some(d) = &app.tuning.draft {
+        let name = app.tuning.preset_name.trim().to_string();
+        let cfg = d.gpu_only();
+        app.settings.presets.retain(|p| p.name != name);
+        app.settings.presets.push(Preset { name: name.clone(), cfg });
+        app.sync_settings();
+        app.toast(format!("Saved preset “{name}”"), true);
+    }
+    if resp.inner.is_some() || resp.should_close() {
+        app.tuning.naming = false;
+    }
+}
+

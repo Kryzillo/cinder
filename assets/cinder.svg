@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4C8EF7"/>
+      <stop offset="1" stop-color="#2156D2"/>
+    </linearGradient>
+    <linearGradient id="hl" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.20"/>
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="wash" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="12" width="108" height="108" rx="26" fill="#0B1F4D" opacity="0.28"/>
+  <rect x="10" y="10" width="108" height="108" rx="26" fill="url(#bg)"/>
+  <rect x="10" y="10" width="108" height="108" rx="26" fill="url(#hl)"/>
+  <rect x="10.75" y="10.75" width="106.5" height="106.5" rx="25.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.5"/>
+  <g stroke="#FFFFFF" stroke-opacity="0.13" stroke-width="2" stroke-linecap="round">
+    <line x1="28" y1="42" x2="100" y2="42"/>
+    <line x1="28" y1="64" x2="100" y2="64"/>
+    <line x1="28" y1="86" x2="100" y2="86"/>
+  </g>
+  <path d="M26 66 H42 L51 44 L64 88 L75 54 L83 66 H102 V96 H26 Z" fill="url(#wash)" opacity="0.55"/>
+  <polyline points="26,66 42,66 51,44 64,88 75,54 83,66 102,66" fill="none" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

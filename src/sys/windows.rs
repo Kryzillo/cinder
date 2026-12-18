@@ -1,0 +1,834 @@
+//! Windows: CPU use, memory, drives, network and processes from sysinfo and performance counters (PDH); graphics
+//! cards from the Direct3D kernel interface (D3DKMT), with NVIDIA's NVML and AMD's ADL for the full picture.
+//! CPU temperature and power need a kernel driver, which Cinder doesn't install: they're listed as missing.
+
+use crate::nvml::{self, Nvml};
+use crate::procs::Proc;
+use crate::sampler::{Core, Disk, Info, Sample, Sensor, m, nvidia_limit};
+use std::collections::HashMap;
+use std::path::Path;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::time::Instant;
+use windows_sys::Wdk::Graphics::Direct3D::*;
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::System::Performance::*;
+use windows_sys::Win32::System::Registry::*;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+fn from_wide(w: &[u16]) -> String {
+    String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(w.len())]).trim().to_string()
+}
+
+fn reg_str(root: HKEY, key: &str, value: &str) -> Option<String> {
+    let (k, v) = (wide(key), wide(value));
+    let mut buf = vec![0u16; 512];
+    let mut size = (buf.len() * 2) as u32;
+    // SAFETY: the buffer and its size in bytes match
+    let r = unsafe { RegGetValueW(root, k.as_ptr(), v.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+    (r == 0).then(|| from_wide(&buf)).filter(|s| !s.is_empty())
+}
+
+fn reg_dword(root: HKEY, key: &str, value: &str) -> Option<u32> {
+    let (k, v) = (wide(key), wide(value));
+    let (mut out, mut size) = (0u32, 4u32);
+    // SAFETY: a u32 for a DWORD
+    let r = unsafe { RegGetValueW(root, k.as_ptr(), v.as_ptr(), RRF_RT_REG_DWORD, null_mut(), (&raw mut out).cast(), &mut size) };
+    (r == 0).then_some(out)
+}
+
+// ---- performance counters ----
+
+const PDH_FMT_NOCAP100: u32 = 0x8000;
+
+/// A PDH query. Counters that don't exist on this Windows simply read NaN.
+struct Pdh(PDH_HQUERY);
+
+#[derive(Clone, Copy)]
+struct Counter(PDH_HCOUNTER);
+
+impl Pdh {
+    fn new() -> Option<Pdh> {
+        let mut q = null_mut();
+        // SAFETY: out-pointer to a query handle
+        (unsafe { PdhOpenQueryW(null(), 0, &mut q) } == 0).then_some(Pdh(q))
+    }
+
+    fn add(&self, path: &str) -> Option<Counter> {
+        let (w, mut c) = (wide(path), null_mut());
+        // SAFETY: English counter names work in every display language
+        (unsafe { PdhAddEnglishCounterW(self.0, w.as_ptr(), 0, &mut c) } == 0).then_some(Counter(c))
+    }
+
+    fn collect(&self) {
+        // SAFETY: a valid query
+        unsafe { PdhCollectQueryData(self.0) };
+    }
+
+    fn value(&self, c: Option<Counter>) -> f32 {
+        let Some(c) = c else { return f32::NAN };
+        // SAFETY: plain struct out-param; the union holds a double for PDH_FMT_DOUBLE
+        unsafe {
+            let mut v: PDH_FMT_COUNTERVALUE = std::mem::zeroed();
+            if PdhGetFormattedCounterValue(c.0, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, null_mut(), &mut v) == 0 && v.CStatus <= 1 { v.Anonymous.doubleValue as f32 } else { f32::NAN }
+        }
+    }
+
+    /// Every instance of a wildcard counter: (instance name, value).
+    fn array(&self, c: Option<Counter>) -> Vec<(String, f64)> {
+        let Some(c) = c else { return Vec::new() };
+        let fmt = PDH_FMT_DOUBLE | PDH_FMT_NOCAP100;
+        let (mut size, mut count) = (0u32, 0u32);
+        // SAFETY: the first call sizes the buffer, the second fills it; names point into the same buffer
+        unsafe {
+            if PdhGetFormattedCounterArrayW(c.0, fmt, &mut size, &mut count, null_mut()) != PDH_MORE_DATA {
+                return Vec::new();
+            }
+            let mut buf = vec![0u64; (size as usize).div_ceil(8) + 1];
+            let items = buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+            if PdhGetFormattedCounterArrayW(c.0, fmt, &mut size, &mut count, items) != 0 {
+                return Vec::new();
+            }
+            std::slice::from_raw_parts(items, count as usize)
+                .iter()
+                .filter(|i| i.FmtValue.CStatus <= 1 && !i.szName.is_null())
+                .map(|i| {
+                    let len = (0..).take_while(|&k| *i.szName.add(k) != 0).count();
+                    (String::from_utf16_lossy(std::slice::from_raw_parts(i.szName, len)), i.FmtValue.Anonymous.doubleValue)
+                })
+                .collect()
+        }
+    }
+}
+
+impl Drop for Pdh {
+    fn drop(&mut self) {
+        // SAFETY: closing our own query
+        unsafe { PdhCloseQuery(self.0) };
+    }
+}
+
+/// "luid_0x00000000_0x0000D1E2" from a GPU counter instance name, upper-cased.
+fn luid_of(instance: &str) -> Option<String> {
+    let i = instance.find("luid_")?;
+    instance.get(i..i + 26).map(str::to_uppercase)
+}
+
+/// Busy % per GPU (by LUID), the busiest engine type like Task Manager: every process's use of an engine is summed
+/// first. `by_pid` keys by process instead.
+fn engine_busy(rows: &[(String, f64)], by_pid: bool) -> HashMap<String, f64> {
+    let mut per: HashMap<(String, String), f64> = HashMap::new();
+    for (name, v) in rows {
+        let key = if by_pid { name.strip_prefix("pid_").and_then(|r| r.split('_').next()).map(str::to_string) } else { luid_of(name) };
+        let (Some(key), Some(ty)) = (key, name.rsplit("engtype_").next()) else { continue };
+        *per.entry((key, ty.to_string())).or_default() += v;
+    }
+    let mut out: HashMap<String, f64> = HashMap::new();
+    for ((key, _), v) in per {
+        let e = out.entry(key).or_default();
+        *e = e.max(v.min(100.0));
+    }
+    out
+}
+
+// ---- graphics adapters ----
+
+#[derive(Clone)]
+struct Adapter {
+    handle: u32,
+    /// As the GPU counters name it: "LUID_0X00000000_0X0000D1E2".
+    luid: String,
+    key: String,
+    name: String,
+    ids: (u32, u32, u32, u32, u32),
+    bus: u32,
+    integrated: bool,
+    vram_total: u64,
+    driver: String,
+}
+
+fn kmt_query<T>(handle: u32, ty: KMTQUERYADAPTERINFOTYPE, data: &mut T) -> bool {
+    let mut q = D3DKMT_QUERYADAPTERINFO { hAdapter: handle, Type: ty, pPrivateDriverData: (data as *mut T).cast(), PrivateDriverDataSize: size_of::<T>() as u32 };
+    // SAFETY: `data` is the struct this query type fills, with its size
+    unsafe { D3DKMTQueryAdapterInfo(&mut q) >= 0 }
+}
+
+/// Every real graphics adapter (not Microsoft's software and remote ones), biggest VRAM first.
+fn adapters() -> Vec<Adapter> {
+    // SAFETY: the first call counts, the second fills a buffer of that many
+    let list = unsafe {
+        let mut e = D3DKMT_ENUMADAPTERS2 { NumAdapters: 0, pAdapters: null_mut() };
+        if D3DKMTEnumAdapters2(&mut e) < 0 {
+            return Vec::new();
+        }
+        let mut list = vec![std::mem::zeroed::<D3DKMT_ADAPTERINFO>(); e.NumAdapters as usize];
+        e.pAdapters = list.as_mut_ptr();
+        if D3DKMTEnumAdapters2(&mut e) < 0 {
+            return Vec::new();
+        }
+        list.truncate(e.NumAdapters as usize);
+        list
+    };
+    let mut out = Vec::new();
+    for a in list {
+        let h = a.hAdapter;
+        // SAFETY: plain C structs; all-zero is valid
+        let (mut ty, mut ids, mut addr, mut seg, mut reg, mut umd): (D3DKMT_ADAPTERTYPE, D3DKMT_QUERY_DEVICE_IDS, D3DKMT_ADAPTERADDRESS, D3DKMT_SEGMENTSIZEINFO, D3DKMT_ADAPTERREGISTRYINFO, D3DKMT_UMD_DRIVER_VERSION) = unsafe { std::mem::zeroed() };
+        let bits = if kmt_query(h, KMTQAITYPE_ADAPTERTYPE, &mut ty) { unsafe { ty.Anonymous.Value } } else { 0 };
+        let (render, software, hybrid_integrated) = (bits & 1 != 0, bits & 4 != 0, bits & 0x20 != 0);
+        kmt_query(h, KMTQAITYPE_PHYSICALADAPTERDEVICEIDS, &mut ids);
+        let d = ids.DeviceIds;
+        if !render || software || d.VendorID == 0x1414 || d.VendorID == 0 {
+            close_adapter(h);
+            continue;
+        }
+        kmt_query(h, KMTQAITYPE_ADAPTERADDRESS, &mut addr);
+        kmt_query(h, KMTQAITYPE_GETSEGMENTSIZE, &mut seg);
+        kmt_query(h, KMTQAITYPE_ADAPTERREGISTRYINFO, &mut reg);
+        let driver = if kmt_query(h, KMTQAITYPE_UMD_DRIVER_VERSION, &mut umd) {
+            let v = umd.DriverVersion as u64;
+            format!("{}.{}.{}.{}", v >> 48, (v >> 32) & 0xffff, (v >> 16) & 0xffff, v & 0xffff)
+        } else {
+            String::new()
+        };
+        let luid = format!("LUID_0X{:08X}_0X{:08X}", a.AdapterLuid.HighPart as u32, a.AdapterLuid.LowPart);
+        out.push(Adapter {
+            handle: h,
+            luid,
+            key: format!("0000:{:02x}:{:02x}.{}", addr.BusNumber, addr.DeviceNumber, addr.FunctionNumber),
+            name: from_wide(&reg.AdapterString),
+            ids: (d.VendorID, d.DeviceID, d.SubVendorID, d.SubSystemID, d.RevisionID),
+            bus: addr.BusNumber,
+            integrated: hybrid_integrated || (d.VendorID == 0x8086 && addr.BusNumber == 0),
+            vram_total: seg.DedicatedVideoMemorySize,
+            driver,
+        });
+    }
+    out.sort_by_key(|a| (a.integrated, std::cmp::Reverse(a.vram_total)));
+    out
+}
+
+fn close_adapter(h: u32) {
+    let c = D3DKMT_CLOSEADAPTER { hAdapter: h };
+    // SAFETY: closing a handle EnumAdapters2 opened
+    unsafe { D3DKMTCloseAdapter(&c) };
+}
+
+/// Common graphics card makers by PCI subsystem vendor.
+fn board_vendor(id: u32) -> &'static str {
+    match id {
+        0x1002 => "AMD",
+        0x10de => "NVIDIA",
+        0x8086 => "Intel",
+        0x1043 => "ASUS",
+        0x1462 => "MSI",
+        0x1458 => "Gigabyte",
+        0x1849 => "ASRock",
+        0x1682 => "XFX",
+        0x148c => "PowerColor",
+        0x174b | 0x1da2 => "Sapphire",
+        0x3842 => "EVGA",
+        0x19da => "Zotac",
+        0x196e => "PNY",
+        0x1569 => "Palit",
+        0x10b0 => "Gainward",
+        0x1b4c => "Galax",
+        0x7377 => "Colorful",
+        0x1028 => "Dell",
+        0x103c => "HP",
+        0x17aa => "Lenovo",
+        0x1025 => "Acer",
+        0x144d => "Samsung",
+        _ => "",
+    }
+}
+
+/// AMD Display Library: the Radeon driver's sensor log (temperatures, clocks, power, fan), loaded from System32.
+mod adl {
+    use std::ffi::{c_char, c_int, c_void};
+
+    type Ctx = *mut c_void;
+    type Alloc = extern "C" fn(c_int) -> *mut c_void;
+
+    /// ADL's AdapterInfo (Windows layout).
+    #[repr(C)]
+    struct AdapterInfo {
+        size: c_int,
+        index: c_int,
+        udid: [c_char; 256],
+        bus: c_int,
+        device: c_int,
+        function: c_int,
+        vendor: c_int,
+        name: [c_char; 256],
+        display: [c_char; 256],
+        present: c_int,
+        exist: c_int,
+        driver_path: [c_char; 256],
+        driver_path_ext: [c_char; 256],
+        pnp: [c_char; 256],
+        os_display_index: c_int,
+    }
+
+    // ADL_PMLOG_* sensor numbers
+    pub const GFXCLK: usize = 1;
+    pub const MEMCLK: usize = 2;
+    pub const EDGE: usize = 8;
+    pub const MEM_TEMP: usize = 9;
+    pub const FAN_RPM: usize = 14;
+    pub const FAN_PCT: usize = 15;
+    pub const ACTIVITY_GFX: usize = 19;
+    pub const ACTIVITY_MEM: usize = 20;
+    pub const GFX_VOLTAGE: usize = 21;
+    pub const ASIC_POWER: usize = 23;
+    pub const HOTSPOT: usize = 27;
+    pub const BOARD_POWER: usize = 73;
+
+    /// ADL asks the caller for memory in calls that return lists; the ones used here don't.
+    /// shortcut: never freed; fine while only the sensor and adapter-info calls are used
+    extern "C" fn alloc(size: c_int) -> *mut c_void {
+        Box::leak(vec![0u8; size.max(1) as usize].into_boxed_slice()).as_mut_ptr().cast()
+    }
+
+    pub struct Adl {
+        ctx: Ctx,
+        count: unsafe extern "C" fn(Ctx, *mut c_int) -> c_int,
+        info: unsafe extern "C" fn(Ctx, *mut AdapterInfo, c_int) -> c_int,
+        pmlog: unsafe extern "C" fn(Ctx, c_int, *mut c_void) -> c_int,
+        _lib: libloading::Library,
+    }
+
+    impl Adl {
+        pub fn load() -> Option<Adl> {
+            let lib = crate::nvml::open_system_lib("atiadlxx.dll")?;
+            // SAFETY: symbols cast to their adl_sdk.h prototypes
+            unsafe {
+                let create = *lib.get::<unsafe extern "C" fn(Alloc, c_int, *mut Ctx) -> c_int>(b"ADL2_Main_Control_Create\0").ok()?;
+                let count = *lib.get(b"ADL2_Adapter_NumberOfAdapters_Get\0").ok()?;
+                let info = *lib.get(b"ADL2_Adapter_AdapterInfo_Get\0").ok()?;
+                let pmlog = *lib.get(b"ADL2_New_QueryPMLogData_Get\0").ok()?;
+                let mut ctx = std::ptr::null_mut();
+                if create(alloc, 1, &mut ctx) != 0 {
+                    return None;
+                }
+                Some(Adl { ctx, count, info, pmlog, _lib: lib })
+            }
+        }
+
+        /// The ADL adapter index of the AMD GPU on PCI bus `bus`.
+        pub fn index_on_bus(&self, bus: u32) -> Option<c_int> {
+            let mut n: c_int = 0;
+            // SAFETY: the buffer holds n AdapterInfo structs and is passed with its size in bytes
+            unsafe {
+                if (self.count)(self.ctx, &mut n) != 0 || !(1..=64).contains(&n) {
+                    return None;
+                }
+                let mut list: Vec<AdapterInfo> = (0..n).map(|_| std::mem::zeroed()).collect();
+                if (self.info)(self.ctx, list.as_mut_ptr(), n * size_of::<AdapterInfo>() as c_int) != 0 {
+                    return None;
+                }
+                list.iter().find(|a| a.vendor == 0x1002 && a.bus as u32 == bus).map(|a| a.index)
+            }
+        }
+
+        /// Sensor log values by ADL_PMLOG number; None where the card doesn't report one.
+        pub fn sensors(&self, index: c_int) -> Option<Vec<Option<i32>>> {
+            // { int size; { int supported; int value; } sensors[256]; }, over-allocated: newer drivers write more
+            let mut buf = vec![0i32; 2048];
+            // SAFETY: the buffer is larger than the struct the driver fills
+            if unsafe { (self.pmlog)(self.ctx, index, buf.as_mut_ptr().cast()) } != 0 {
+                return None;
+            }
+            Some((0..256).map(|i| (buf[1 + 2 * i] != 0).then_some(buf[2 + 2 * i])).collect())
+        }
+    }
+}
+
+enum Vendor {
+    Nvidia(Nvml, nvml::Device),
+    Amd(adl::Adl, i32),
+    /// Whatever the Direct3D kernel interface reports (Intel, or a library that didn't load).
+    Basic,
+}
+
+struct Gpu {
+    a: Adapter,
+    vendor: Vendor,
+}
+
+impl Gpu {
+    fn open(a: Adapter, safe: bool) -> Gpu {
+        let vendor = match a.ids.0 {
+            0x10de if !safe => Nvml::load().and_then(|n| n.devices().into_iter().find(|d| d.2 == a.bus).map(|d| d.0).map(|d| Vendor::Nvidia(n, d))),
+            0x1002 if !safe => adl::Adl::load().and_then(|l| l.index_on_bus(a.bus).map(|i| Vendor::Amd(l, i))),
+            _ => None,
+        };
+        Gpu { a, vendor: vendor.unwrap_or(Vendor::Basic) }
+    }
+
+    fn sample(&self, s: &mut Sample) {
+        let v = &mut s.v;
+        match &self.vendor {
+            Vendor::Nvidia(nv, d) => {
+                v[m::GPU_EDGE] = nv.temp(*d);
+                (v[m::GPU_USE], v[m::GPU_MEM_BUSY]) = nv.util(*d);
+                v[m::GPU_SCLK] = nv.clock_mhz(*d, nvml::GRAPHICS);
+                v[m::GPU_MCLK] = nv.clock_mhz(*d, nvml::MEM);
+                v[m::GPU_W] = nv.power_w(*d);
+                v[m::GPU_FAN_PCT] = nv.fan_pct(*d);
+                v[m::VRAM] = nv.memory_gb(*d).0;
+                s.gpu_cap_w = nv.power_cap_w(*d);
+                s.gpu_limit = nvidia_limit(nv.limit_reasons(*d), v[m::GPU_USE]);
+            }
+            Vendor::Amd(l, i) => {
+                let Some(x) = l.sensors(*i) else { return };
+                let get = |k: usize| x[k].map_or(f32::NAN, |n| n as f32);
+                for (idx, k) in [(m::GPU_SCLK, adl::GFXCLK), (m::GPU_MCLK, adl::MEMCLK), (m::GPU_EDGE, adl::EDGE), (m::GPU_HOT, adl::HOTSPOT), (m::GPU_MEMT, adl::MEM_TEMP)] {
+                    v[idx] = get(k);
+                }
+                for (idx, k) in [(m::GPU_FAN, adl::FAN_RPM), (m::GPU_FAN_PCT, adl::FAN_PCT), (m::GPU_USE, adl::ACTIVITY_GFX), (m::GPU_MEM_BUSY, adl::ACTIVITY_MEM), (m::GPU_MV, adl::GFX_VOLTAGE)] {
+                    v[idx] = get(k);
+                }
+                // RDNA3 and newer report the whole board; older cards the chip
+                v[m::GPU_W] = if x[adl::BOARD_POWER].is_some() { get(adl::BOARD_POWER) } else { get(adl::ASIC_POWER) };
+            }
+            Vendor::Basic => {
+                // SAFETY: plain C structs; all-zero is valid
+                let (mut perf, mut node): (D3DKMT_ADAPTER_PERFDATA, D3DKMT_NODE_PERFDATA) = unsafe { std::mem::zeroed() };
+                if kmt_query(self.a.handle, KMTQAITYPE_ADAPTERPERFDATA, &mut perf) {
+                    // tenths of a degree; 0 = not reported
+                    v[m::GPU_EDGE] = if perf.Temperature > 0 { perf.Temperature as f32 / 10.0 } else { f32::NAN };
+                    v[m::GPU_FAN] = if perf.FanRPM > 0 { perf.FanRPM as f32 } else { f32::NAN };
+                    v[m::GPU_MCLK] = if perf.MemoryFrequency > 0 { perf.MemoryFrequency as f32 / 1e6 } else { f32::NAN };
+                }
+                if kmt_query(self.a.handle, KMTQAITYPE_NODEPERFDATA, &mut node) && node.Frequency > 0 {
+                    v[m::GPU_SCLK] = node.Frequency as f32 / 1e6;
+                }
+            }
+        }
+    }
+}
+
+// ---- the sampler ----
+
+pub struct Sampler {
+    start: Instant,
+    sys: sysinfo::System,
+    nets: sysinfo::Networks,
+    pdh: Option<Pdh>,
+    perf: Option<Counter>,
+    freq: Option<Counter>,
+    core_perf: Option<Counter>,
+    disk_r: Option<Counter>,
+    disk_w: Option<Counter>,
+    gpu_busy: Option<Counter>,
+    gpu_mem: Option<Counter>,
+    gpu: Option<Gpu>,
+    others: Vec<Adapter>,
+    /// Metric index behind each entry of `sensors()`.
+    sensor_idx: Vec<usize>,
+    last: [f32; m::N],
+    prev_net: Option<Instant>,
+}
+
+impl Sampler {
+    pub fn new(pref: Option<&str>, safe: bool) -> (Sampler, Info) {
+        use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+        let sys = System::new_with_specifics(RefreshKind::nothing().with_cpu(CpuRefreshKind::nothing().with_cpu_usage()).with_memory(MemoryRefreshKind::everything()));
+        let pdh = Pdh::new();
+        let add = |p: &str| pdh.as_ref().and_then(|q| q.add(p));
+        let (perf, freq, core_perf) = (add(r"\Processor Information(_Total)\% Processor Performance"), add(r"\Processor Information(_Total)\Processor Frequency"), add(r"\Processor Information(*)\% Processor Performance"));
+        let (disk_r, disk_w) = (add(r"\PhysicalDisk(_Total)\Disk Read Bytes/sec"), add(r"\PhysicalDisk(_Total)\Disk Write Bytes/sec"));
+        let (gpu_busy, gpu_mem) = (add(r"\GPU Engine(*)\Utilization Percentage"), add(r"\GPU Adapter Memory(*)\Dedicated Usage"));
+        if let Some(q) = &pdh {
+            q.collect();
+        }
+
+        let mut found = adapters();
+        let pick = pref.and_then(|k| found.iter().position(|a| a.key == k)).unwrap_or(0);
+        let gpu = (pick < found.len()).then(|| Gpu::open(found.remove(pick), safe));
+        let mut missing = vec!["CPU temperature and power: Windows only shares them with a kernel driver, which this version doesn't install".to_string()];
+        if let Some(g) = &gpu {
+            match (g.a.ids.0, &g.vendor) {
+                (0x10de, Vendor::Basic) => missing.push(if safe { "NVIDIA readings are off in safe mode".into() } else { "NVIDIA readings need the NVIDIA driver's nvml.dll".into() }),
+                (0x1002, Vendor::Basic) => missing.push(if safe { "AMD readings are off in safe mode".into() } else { "AMD readings need AMD Software (the Radeon driver)".into() }),
+                _ => {}
+            }
+        }
+        missing.push("Case fans and tuning: Linux only for now".into());
+
+        let cpus = sys.cpus();
+        let threads = cpus.len();
+        let cores = System::physical_core_count().unwrap_or(threads);
+        let hklm = HKEY_LOCAL_MACHINE;
+        let nt = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        let build: u32 = reg_str(hklm, nt, "CurrentBuild").and_then(|b| b.parse().ok()).unwrap_or(0);
+        let product = reg_str(hklm, nt, "ProductName").unwrap_or_else(|| "Windows".into());
+        // Windows 11 still calls itself Windows 10 here
+        let product = if build >= 22000 { product.replace("Windows 10", "Windows 11") } else { product };
+        let bios = r"HARDWARE\DESCRIPTION\System\BIOS";
+        let breg = |v: &str| reg_str(hklm, bios, v).unwrap_or_default();
+        let disks = sysinfo::Disks::new_with_refreshed_list();
+        let nets = sysinfo::Networks::new_with_refreshed_list();
+        let g = gpu.as_ref();
+        let (gpu_name, gpu_driver) = match g {
+            Some(Gpu { vendor: Vendor::Nvidia(nv, d), a }) => (nv.name(*d).unwrap_or_else(|| a.name.clone()), format!("NVIDIA {}", nv.driver_version())),
+            Some(g) => (g.a.name.clone(), g.a.driver.clone()),
+            None => ("No graphics card found".into(), String::new()),
+        };
+        let all: Vec<&Adapter> = g.map(|g| &g.a).into_iter().chain(&found).collect();
+        let info = Info {
+            cpu_name: cpus.first().map(|c| c.brand().replace("(R)", "").replace("(TM)", "").replace(" CPU", "").split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_else(|| "CPU".into()),
+            cpu_cores: format!("{cores} cores · {threads} threads"),
+            cpu_max_mhz: f32::NAN,
+            gpu_name,
+            gpu_vendor: g.map_or("", |g| board_vendor(g.a.ids.2)).to_string(),
+            gpu_ids: g.map(|g| format!("{:04x}:{:04x} rev {:02x} · board {:04x}:{:04x}", g.a.ids.0, g.a.ids.1, g.a.ids.4, g.a.ids.2, g.a.ids.3)).unwrap_or_default(),
+            gpu_driver,
+            gpu_dev: None,
+            gpu_link: None,
+            vbios: String::new(),
+            vram_total_gb: g.map_or(f32::NAN, |g| g.a.vram_total as f32 / 1073741824.0),
+            vram_vendor: String::new(),
+            gpus: all.iter().map(|a| (a.key.clone(), format!("{}{}", a.name, if a.integrated { " (integrated)" } else { "" }))).collect(),
+            gpu_key: g.map(|g| g.a.key.clone()).unwrap_or_default(),
+            board: format!("{} {}", breg("BaseBoardManufacturer"), breg("BaseBoardProduct")).trim().to_string(),
+            bios: format!("{} ({})", breg("BIOSVersion"), breg("BIOSReleaseDate")),
+            os: format!("{product} {}", reg_str(hklm, nt, "DisplayVersion").unwrap_or_default()).trim().to_string(),
+            kernel: format!("build {build}.{}", reg_dword(hklm, nt, "UBR").unwrap_or(0)),
+            disks: disks.list().iter().map(|d| Disk { name: d.mount_point().display().to_string(), model: d.name().to_string_lossy().into_owned(), size_gb: d.total_space() as f32 / 1e9 }).collect(),
+            nics: nets.iter().filter(|(_, n)| n.mac_address().0 != [0; 6]).map(|(name, _)| name.clone()).collect(),
+            fan_headers: Vec::new(),
+            missing,
+        };
+        let mut s = Sampler {
+            start: Instant::now(),
+            sys,
+            nets,
+            pdh,
+            perf,
+            freq,
+            core_perf,
+            disk_r,
+            disk_w,
+            gpu_busy,
+            gpu_mem,
+            gpu,
+            others: found,
+            sensor_idx: Vec::new(),
+            last: [f32::NAN; m::N],
+            prev_net: None,
+        };
+        // the Sensors page lists what this PC actually reports
+        let probe = s.sample(false, None);
+        s.sensor_idx = SENSORS.iter().map(|x| x.2).filter(|i| probe.v[*i].is_finite()).collect();
+        (s, info)
+    }
+
+    pub fn sample(&mut self, _read_fans: bool, _helper_cpu_w: Option<f32>) -> Sample {
+        let now = Instant::now();
+        let mut s = Sample { t: now.duration_since(self.start).as_secs_f64(), ..Sample::default() };
+        self.sys.refresh_cpu_usage();
+        self.sys.refresh_memory();
+        if let Some(q) = &self.pdh {
+            q.collect();
+        }
+        let pdh = self.pdh.as_ref();
+        let val = |c: Option<Counter>| pdh.map_or(f32::NAN, |q| q.value(c));
+        let base = val(self.freq);
+        // per-core "% of base clock", e.g. 130 = boosting to 1.3× the rated frequency
+        let mut core_perf: Vec<((u32, u32), f64)> = pdh.map_or_else(Vec::new, |q| q.array(self.core_perf)).into_iter().filter_map(|(n, x)| {
+            let (a, b) = n.split_once(',')?;
+            Some(((a.parse().ok()?, b.parse().ok()?), x))
+        }).collect();
+        core_perf.sort_by_key(|c| c.0);
+        s.cores = self.sys.cpus().iter().enumerate().map(|(i, c)| Core {
+            usage: c.cpu_usage(),
+            mhz: core_perf.get(i).map_or(f32::NAN, |p| p.1 as f32 * base / 100.0),
+            temp: f32::NAN,
+            kind: 0, // shortcut: hybrid P/E cores not told apart on Windows; read EfficiencyClass via GetLogicalProcessorInformationEx
+        }).collect();
+        let v = &mut s.v;
+        v[m::CPU_USE] = self.sys.global_cpu_usage();
+        v[m::CPU_MHZ] = val(self.perf) * base / 100.0;
+        v[m::CPU_MHZ_MAX] = s.cores.iter().map(|c| c.mhz).fold(f32::NAN, f32::max);
+        let gib = 1073741824.0;
+        s.ram_total_gb = self.sys.total_memory() as f32 / gib;
+        v[m::RAM] = (self.sys.total_memory() - self.sys.available_memory()) as f32 / gib;
+        s.swap_total_gb = self.sys.total_swap() as f32 / gib;
+        s.swap_used_gb = self.sys.used_swap() as f32 / gib;
+        v[m::DISK_R] = val(self.disk_r) / 1e6;
+        v[m::DISK_W] = val(self.disk_w) / 1e6;
+        self.nets.refresh(true);
+        if let Some(t) = self.prev_net {
+            let dt = now.duration_since(t).as_secs_f32().max(0.05);
+            v[m::NET_RX] = self.nets.iter().map(|(_, n)| n.received() as f32).sum::<f32>() / 1e6 / dt;
+            v[m::NET_TX] = self.nets.iter().map(|(_, n)| n.transmitted() as f32).sum::<f32>() / 1e6 / dt;
+        }
+        self.prev_net = Some(now);
+
+        if let Some(g) = &self.gpu {
+            g.sample(&mut s);
+            let luid = g.a.luid.as_str();
+            let v = &mut s.v;
+            if v[m::GPU_USE].is_nan() {
+                v[m::GPU_USE] = engine_busy(&pdh.map_or_else(Vec::new, |q| q.array(self.gpu_busy)), false).get(luid).map_or(f32::NAN, |x| *x as f32);
+            }
+            if v[m::VRAM].is_nan() {
+                let mem = pdh.map_or_else(Vec::new, |q| q.array(self.gpu_mem));
+                v[m::VRAM] = mem.iter().filter(|(n, _)| luid_of(n).as_deref() == Some(luid)).map(|(_, b)| *b as f32).sum::<f32>() / gib;
+            }
+        }
+        let v = &mut s.v;
+        let mut parts = vec![("GPU".to_string(), v[m::GPU_W])];
+        parts.retain(|p| p.1.is_finite());
+        if !parts.is_empty() {
+            v[m::TOTAL_W] = parts.iter().map(|p| p.1).sum();
+        }
+        s.power_parts = parts;
+        self.last = s.v;
+        s
+    }
+
+    pub fn sensors(&self) -> Vec<Sensor> {
+        let gpu = self.gpu.as_ref().map_or("Graphics".to_string(), |g| format!("Graphics ({})", g.a.name));
+        self.sensor_idx.iter().filter_map(|i| SENSORS.iter().find(|x| x.2 == *i)).map(|(label, unit, idx)| {
+            let chip = if *idx == m::CPU_USE || *idx == m::CPU_MHZ { "Processor" } else if *idx == m::RAM { "Memory" } else { gpu.as_str() };
+            Sensor::new(chip, label, unit)
+        }).collect()
+    }
+
+    pub fn refresh_sensors(&mut self, list: &mut [Sensor]) {
+        for (s, idx) in list.iter_mut().zip(&self.sensor_idx) {
+            s.update(self.last[*idx]);
+        }
+    }
+}
+
+impl Drop for Sampler {
+    fn drop(&mut self) {
+        for a in self.gpu.iter().map(|g| &g.a).chain(&self.others) {
+            close_adapter(a.handle);
+        }
+    }
+}
+
+/// What the Sensors page can show on Windows: label, unit, metric.
+const SENSORS: [(&str, &str, usize); 15] = [
+    ("Usage", "%", m::CPU_USE),
+    ("Effective clock", "MHz", m::CPU_MHZ),
+    ("Used", "GB", m::RAM),
+    ("Temperature", "°C", m::GPU_EDGE),
+    ("Hotspot", "°C", m::GPU_HOT),
+    ("Memory temperature", "°C", m::GPU_MEMT),
+    ("Usage", "%", m::GPU_USE),
+    ("Memory controller", "%", m::GPU_MEM_BUSY),
+    ("Core clock", "MHz", m::GPU_SCLK),
+    ("Memory clock", "MHz", m::GPU_MCLK),
+    ("Power", "W", m::GPU_W),
+    ("Core voltage", "mV", m::GPU_MV),
+    ("Fan", "RPM", m::GPU_FAN),
+    ("Fan", "%", m::GPU_FAN_PCT),
+    ("VRAM used", "GB", m::VRAM),
+];
+
+// ---- processes ----
+
+pub struct ProcSampler {
+    sys: sysinfo::System,
+    me: Option<sysinfo::Uid>,
+    pdh: Option<Pdh>,
+    busy: Option<Counter>,
+    vram: Option<Counter>,
+    ncpu: f32,
+}
+
+impl ProcSampler {
+    pub fn new() -> Self {
+        let pdh = Pdh::new();
+        let busy = pdh.as_ref().and_then(|q| q.add(r"\GPU Engine(*)\Utilization Percentage"));
+        let vram = pdh.as_ref().and_then(|q| q.add(r"\GPU Process Memory(*)\Dedicated Usage"));
+        ProcSampler { sys: sysinfo::System::new(), me: None, pdh, busy, vram, ncpu: std::thread::available_parallelism().map_or(1, |n| n.get()) as f32 }
+    }
+
+    pub fn sample(&mut self) -> Vec<Proc> {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+        self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cpu().with_memory().with_user(UpdateKind::OnlyIfNotSet));
+        if self.me.is_none() {
+            self.me = sysinfo::get_current_pid().ok().and_then(|p| self.sys.process(p)).and_then(|p| p.user_id().cloned());
+        }
+        let (mut busy, mut vram) = (HashMap::new(), HashMap::<String, f64>::new());
+        if let Some(q) = &self.pdh {
+            q.collect();
+            busy = engine_busy(&q.array(self.busy), true);
+            for (name, bytes) in q.array(self.vram) {
+                if let Some(pid) = name.strip_prefix("pid_").and_then(|r| r.split('_').next()) {
+                    *vram.entry(pid.to_string()).or_default() += bytes;
+                }
+            }
+        }
+        self.sys.processes().iter().map(|(pid, p)| {
+            let key = pid.as_u32().to_string();
+            Proc {
+                pid: pid.as_u32(),
+                name: p.name().to_string_lossy().trim_end_matches(".exe").to_string(),
+                cpu: p.cpu_usage() / self.ncpu,
+                mem_mb: p.memory() as f32 / 1048576.0,
+                gpu: busy.get(&key).map_or(0.0, |x| *x as f32),
+                vram_mb: vram.get(&key).map_or(0.0, |x| *x as f32 / 1048576.0),
+                mine: self.me.is_some() && p.user_id() == self.me.as_ref(),
+            }
+        }).filter(|p| p.pid != 0).collect()
+    }
+}
+
+// ---- desktop integration ----
+
+/// Lets `--self-test` and `--help` print to the terminal that started Cinder (it's a windowed program).
+pub fn attach_console() {
+    // SAFETY: fails harmlessly when there's no parent console
+    unsafe { windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS) };
+}
+
+/// Local time as [year, month, day, hour, minute, second].
+pub fn local_time() -> [u32; 6] {
+    // SAFETY: fills the struct
+    let t = unsafe {
+        let mut t = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+        t
+    };
+    [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond].map(u32::from)
+}
+
+pub fn uptime_s() -> u64 {
+    // SAFETY: plain call
+    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() / 1000 }
+}
+
+const NO_WINDOW: u32 = 0x0800_0000;
+
+fn quiet(cmd: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut c = std::process::Command::new(cmd);
+    c.creation_flags(NO_WINDOW);
+    c
+}
+
+/// A toast notification. Windows shows it under Cinder's name once the installer has made its Start menu
+/// shortcut; a copy that was never installed borrows PowerShell's.
+pub fn notify(title: &str, body: &str, _urgent: bool) {
+    let (title, body) = (title.to_string(), body.to_string());
+    std::thread::spawn(move || {
+        use tauri_winrt_notification::Toast;
+        let shortcut = dirs::data_dir().map(|d| d.join(r"Microsoft\Windows\Start Menu\Programs\Cinder.lnk"));
+        let id = if shortcut.is_some_and(|p| p.exists()) { crate::settings::APP_ID } else { Toast::POWERSHELL_APP_ID };
+        let _ = Toast::new(id).title(&title).text1(&body).show();
+    });
+}
+
+/// Open a folder or file in File Explorer.
+pub fn open(path: &Path) {
+    let p = path.to_path_buf();
+    std::thread::spawn(move || quiet("explorer").arg(p).status());
+}
+
+/// Ask a program to close, like clicking its close button (taskkill without /F).
+pub fn end_process(pid: u32) -> std::io::Result<()> {
+    let out = quiet("taskkill").args(["/PID", &pid.to_string()]).output()?;
+    if out.status.success() { Ok(()) } else { Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())) }
+}
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+pub fn autostart_enabled() -> bool {
+    reg_str(HKEY_CURRENT_USER, RUN_KEY, "Cinder").is_some()
+}
+
+/// The same login item the installer's "Open at login" option writes.
+pub fn set_autostart(on: bool) -> std::io::Result<()> {
+    let (key, name) = (wide(RUN_KEY), wide("Cinder"));
+    // SAFETY: wide strings with their byte length including the terminator
+    let r = unsafe {
+        if on {
+            let cmd = wide(&format!("\"{}\"", std::env::current_exe()?.display()));
+            RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, cmd.as_ptr().cast(), (cmd.len() * 2) as u32)
+        } else {
+            match RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) {
+                2 => 0, // ERROR_FILE_NOT_FOUND: already off
+                r => r,
+            }
+        }
+    };
+    if r == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(r as i32)) }
+}
+
+// ---- single instance ----
+
+/// The running copy's "show yourself" event, kept for `listen`.
+static EVENT: AtomicUsize = AtomicUsize::new(0);
+
+/// If Cinder is already running, ask it to show its window and return true. Otherwise this copy becomes the one
+/// that later launches hand over to.
+pub fn forward_to_running() -> bool {
+    use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
+    let name = wide(r"Local\io.github.cinder_app.Cinder.Show");
+    // SAFETY: plain Win32 calls on a handle we own
+    unsafe {
+        let h = CreateEventW(null(), 0, 0, name.as_ptr());
+        if h.is_null() {
+            return false;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            // we were just started by the user, so we may hand the foreground to the running copy
+            windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY);
+            SetEvent(h);
+            CloseHandle(h);
+            return true;
+        }
+        EVENT.store(h as usize, Relaxed);
+        // taskbar grouping and notifications match the Start menu shortcut's id; must be set before the window exists
+        let id = wide(crate::settings::APP_ID);
+        windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(id.as_ptr());
+    }
+    false
+}
+
+/// Wait for later launches; each one sets `flag` and wakes the UI.
+pub fn listen(ctx: egui::Context, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    let h = EVENT.load(Relaxed);
+    if h == 0 {
+        return;
+    }
+    std::thread::spawn(move || {
+        use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+        // SAFETY: the event stays open for the life of the process
+        while unsafe { WaitForSingleObject(h as HANDLE, INFINITE) } == WAIT_OBJECT_0 {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            ctx.request_repaint();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_counter_names() {
+        let rows = [
+            ("pid_100_luid_0x00000000_0x0000d1e2_phys_0_eng_0_engtype_3D".to_string(), 30.0),
+            ("pid_200_luid_0x00000000_0x0000D1E2_phys_0_eng_0_engtype_3D".to_string(), 25.0),
+            ("pid_200_luid_0x00000000_0x0000D1E2_phys_0_eng_5_engtype_Video Decode".to_string(), 40.0),
+            ("pid_300_luid_0x00000000_0x0000AAAA_phys_0_eng_0_engtype_3D".to_string(), 5.0),
+        ];
+        let gpu = engine_busy(&rows, false);
+        assert_eq!(gpu["LUID_0X00000000_0X0000D1E2"], 55.0); // 3D summed over processes beats video decode
+        assert_eq!(gpu["LUID_0X00000000_0X0000AAAA"], 5.0);
+        let procs = engine_busy(&rows, true);
+        assert_eq!((procs["100"], procs["200"]), (30.0, 40.0));
+    }
+}

@@ -1,0 +1,347 @@
+//! Logs, crash files, safe mode, `--self-test` and the test report. Nothing here is ever uploaded: the report is a
+//! zip on the Desktop that the tester sends on themselves.
+
+use crate::sampler::{Info, Sample, Sensor, m, stamp};
+use crate::settings;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const LOG_MAX: u64 = 512 * 1024;
+
+/// Appends a timestamped line to cinder.log, keeping one older file (cinder.log.1).
+pub fn log(msg: &str) {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _g = LOCK.lock();
+    let dir = settings::log_dir();
+    let path = dir.join("cinder.log");
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    if fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX) {
+        let _ = fs::rename(&path, dir.join("cinder.log.1"));
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{} {msg}", stamp(false));
+    }
+}
+
+/// Every panic writes crash-<time>.txt next to the log (the release build aborts right after, so this is the record).
+pub fn install_panic_hook() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
+        let text = format!(
+            "Cinder {} crashed\nSystem: {} {}\nThread: {thread}\n{info}\n\nBacktrace:\n{}\n",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            std::backtrace::Backtrace::force_capture()
+        );
+        let dir = settings::log_dir();
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(dir.join(format!("crash-{}.txt", stamp(true))), scrub(&text));
+        log(&format!("crashed: {}", info.to_string().replace('\n', " ")));
+        default(info);
+    }));
+}
+
+// ---- safe mode ----
+
+fn sticky() -> PathBuf {
+    settings::config_dir().join("safe-mode")
+}
+
+fn marker() -> PathBuf {
+    settings::config_dir().join("starting")
+}
+
+/// Whether this launch uses safe mode, and why. A start that never reached a few seconds of drawing (a crash or hang
+/// in the graphics driver) leaves its marker behind, which turns safe mode on until the user tries normal mode again.
+pub fn safe_mode(forced: bool) -> Option<&'static str> {
+    let why = if forced {
+        Some("Started with --safe-mode.")
+    } else if sticky().exists() {
+        Some("Safe mode is on.")
+    } else if marker().exists() {
+        let _ = settings::save_atomic(&sticky(), b"");
+        log("the last start didn't finish: safe mode on");
+        Some("Cinder didn't start properly last time, so it's in safe mode.")
+    } else {
+        None
+    };
+    let _ = settings::save_atomic(&marker(), b"");
+    why
+}
+
+/// The window has drawn for a few seconds (or closed normally): the start worked.
+pub fn started_ok() {
+    let _ = fs::remove_file(marker());
+}
+
+/// Safe mode on or off for the next start.
+pub fn set_safe(on: bool) {
+    let _ = if on { settings::save_atomic(&sticky(), b"") } else { fs::remove_file(sticky()) };
+}
+
+// ---- self-test ----
+
+struct Checks {
+    ok: bool,
+    text: String,
+}
+
+impl Checks {
+    fn check(&mut self, pass: bool, what: impl AsRef<str>) {
+        self.ok &= pass;
+        self.text += &format!("{} {}\n", if pass { "PASS" } else { "FAIL" }, what.as_ref());
+    }
+
+    fn info(&mut self, what: impl AsRef<str>) {
+        self.text += &format!("INFO {}\n", what.as_ref());
+    }
+
+    /// A reading that's either missing (fine: not every PC has it) or within `range`.
+    fn reading(&mut self, s: &Sample, idx: usize, range: (f32, f32)) {
+        let (v, name) = (s.v[idx], m::NAMES[idx]);
+        if v.is_finite() {
+            self.check((range.0..=range.1).contains(&v), format!("{name} = {v:.1}"));
+        } else {
+            self.info(format!("{name} not available"));
+        }
+    }
+}
+
+/// `--self-test`: finds the hardware, takes three samples a moment apart and checks they make sense. Missing
+/// readings are listed, not failed: what a PC exposes varies. Also checks Cinder can write its folders.
+pub fn self_test(safe: bool) -> (bool, String) {
+    let mut c = Checks { ok: true, text: format!("Cinder {} self-test, {}\n", env!("CARGO_PKG_VERSION"), stamp(false)) };
+    let t0 = Instant::now();
+    let (mut sampler, info) = crate::sys::Sampler::new(None, safe);
+    let took = t0.elapsed();
+    c.check(took < Duration::from_secs(10), format!("hardware found in {} ms", took.as_millis()));
+    c.info(format!("system: {} · {}", info.os, info.kernel));
+    c.check(!info.cpu_name.is_empty(), format!("processor: {} · {}", info.cpu_name, info.cpu_cores));
+    c.info(format!("graphics: {} · {} · {}", info.gpu_name, info.gpu_driver, info.gpu_ids));
+    for (key, name) in &info.gpus {
+        c.info(format!("graphics card {key}: {name}"));
+    }
+    for why in &info.missing {
+        c.info(format!("missing: {why}"));
+    }
+    let mut s = sampler.sample(true, None);
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_millis(500));
+        s = sampler.sample(true, None);
+    }
+    c.check(!s.cores.is_empty(), format!("{} logical processors", s.cores.len()));
+    c.reading(&s, m::CPU_USE, (0.0, 100.0));
+    c.check(s.v[m::CPU_USE].is_finite(), "processor usage is measured");
+    c.check(s.ram_total_gb > 0.0 && (0.0..=s.ram_total_gb).contains(&s.v[m::RAM]), format!("memory {:.1} of {:.1} GB in use", s.v[m::RAM], s.ram_total_gb));
+    for idx in [m::CPU_TEMP, m::CPU_HOT, m::GPU_EDGE, m::GPU_HOT, m::GPU_MEMT] {
+        c.reading(&s, idx, (-20.0, 150.0));
+    }
+    for idx in [m::CPU_W, m::GPU_W, m::TOTAL_W] {
+        c.reading(&s, idx, (0.0, 2000.0));
+    }
+    c.reading(&s, m::CPU_MHZ, (100.0, 10000.0));
+    c.reading(&s, m::GPU_USE, (0.0, 100.0));
+    c.reading(&s, m::GPU_SCLK, (0.0, 10000.0));
+    let mut sensors = sampler.sensors();
+    sampler.refresh_sensors(&mut sensors);
+    c.info(format!("{} sensors, {} with a reading", sensors.len(), sensors.iter().filter(|x| x.value.is_finite()).count()));
+    let procs = crate::procs::ProcSampler::new().sample();
+    c.check(!procs.is_empty(), format!("{} processes listed", procs.len()));
+    for (what, dir) in [("settings", settings::config_dir()), ("log", settings::log_dir())] {
+        let probe = dir.join(".write-test");
+        let ok = fs::create_dir_all(&dir).and_then(|_| fs::write(&probe, b"ok")).and_then(|_| fs::remove_file(&probe)).is_ok();
+        c.check(ok, format!("{what} folder is writable"));
+    }
+    c.text += &format!("Result: {}\n", if c.ok { "PASS" } else { "FAIL" });
+    let _ = fs::create_dir_all(settings::log_dir());
+    let _ = fs::write(settings::log_dir().join("self-test.txt"), &c.text);
+    (c.ok, c.text)
+}
+
+// ---- test report ----
+
+/// What the test report describes besides what it measures itself.
+pub struct ReportInput {
+    pub info: Info,
+    pub now: Sample,
+    pub sensors: Vec<Sensor>,
+    pub renderer: String,
+    pub safe: Option<String>,
+}
+
+/// Builds Cinder-test-report-<time>.zip on the Desktop (or in the home folder) and returns its path. Names, the
+/// home folder, e-mail and network addresses are removed from everything in it.
+pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
+    let ReportInput { info, now, sensors, renderer, safe } = input;
+    let (_, selftest) = self_test(safe.is_some());
+    let mut r = format!("Cinder {} test report, {}\n\n", env!("CARGO_PKG_VERSION"), stamp(false));
+    r += &format!("System: {} · {}\nProcessor: {} · {}\nBoard: {} · BIOS {}\n", info.os, info.kernel, info.cpu_name, info.cpu_cores, info.board, info.bios);
+    r += &format!("Graphics: {} ({}) · driver {} · {}\n", info.gpu_name, info.gpu_vendor, info.gpu_driver, info.gpu_ids);
+    for (key, name) in &info.gpus {
+        r += &format!("  card {key}: {name}{}\n", if *key == info.gpu_key { " (shown)" } else { "" });
+    }
+    r += &format!("Drawing with: {renderer}\nSafe mode: {}\n\n", safe.as_deref().unwrap_or("off"));
+    r += "Missing:\n";
+    for why in &info.missing {
+        r += &format!("  {why}\n");
+    }
+    r += &format!("\n{selftest}\nReadings now:\n");
+    for (name, v) in m::NAMES.iter().zip(now.v) {
+        r += &format!("  {name}: {}\n", if v.is_finite() { format!("{v:.1}") } else { "-".into() });
+    }
+    r += &format!("  power parts: {:?}\n  GPU limit: {:?} · asleep: {}\n\nSensors ({}):\n", now.power_parts, now.gpu_limit, now.gpu_asleep, sensors.len());
+    for s in &sensors {
+        r += &format!("  {} · {}: {:.2} {} (low {:.2}, high {:.2})\n", s.chip, s.label, s.value, s.unit, s.min, s.max);
+    }
+
+    let mut files: Vec<(String, Vec<u8>)> = vec![("report.txt".into(), r.into_bytes())];
+    let logs = settings::log_dir();
+    for name in ["cinder.log", "cinder.log.1"] {
+        if let Ok(b) = fs::read(logs.join(name)) {
+            files.push((name.into(), b));
+        }
+    }
+    let mut crashes: Vec<PathBuf> = fs::read_dir(&logs).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("crash-"))).collect();
+    crashes.sort();
+    for p in crashes.iter().rev().take(5) {
+        if let (Some(n), Ok(b)) = (p.file_name(), fs::read(p)) {
+            files.push((n.to_string_lossy().into_owned(), b));
+        }
+    }
+    let extra = [("settings.json", settings::Settings::path()), ("tune.json", settings::tune_path()), ("helper-status.json", PathBuf::from(crate::sampler::STATUS_FILE))];
+    for (name, p) in extra {
+        if let Ok(b) = fs::read(p) {
+            files.push((name.into(), b));
+        }
+    }
+
+    let dir = dirs::desktop_dir().filter(|d| d.is_dir()).unwrap_or_else(settings::home);
+    let path = dir.join(format!("Cinder-test-report-{}.zip", stamp(true)));
+    write_zip(&path, &files).map_err(|e| format!("Couldn't write the test report: {e}"))?;
+    log(&format!("test report saved: {}", scrub(&path.display().to_string())));
+    Ok(path)
+}
+
+fn write_zip(path: &Path, files: &[(String, Vec<u8>)]) -> zip::result::ZipResult<()> {
+    let mut z = zip::ZipWriter::new(fs::File::create(path)?);
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, bytes) in files {
+        z.start_file(name.as_str(), opts)?;
+        z.write_all(scrub(&String::from_utf8_lossy(bytes)).as_bytes())?;
+    }
+    z.finish()?;
+    Ok(())
+}
+
+// ---- personal details ----
+
+/// Removes the home folder, user and computer names, e-mail addresses and MAC addresses.
+pub fn scrub(text: &str) -> String {
+    let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
+    let host = std::env::var("COMPUTERNAME").ok().or_else(|| fs::read_to_string("/proc/sys/kernel/hostname").ok()).unwrap_or_default();
+    scrub_with(text, &settings::home().to_string_lossy(), &user, host.trim())
+}
+
+fn scrub_with(text: &str, home: &str, user: &str, host: &str) -> String {
+    let mut s = text.to_string();
+    if home.len() >= 3 {
+        s = s.replace(&home.replace('\\', "\\\\"), "~").replace(home, "~"); // JSON escapes Windows paths
+    }
+    s = macs(&emails(&s)); // before names: an address can contain the user name
+    for (word, with) in [(user, "<user>"), (host, "<computer>")] {
+        if word.len() >= 3 {
+            s = replace_word(&s, word, with);
+        }
+    }
+    s
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn replace_word(s: &str, word: &str, with: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find(word) {
+        out += &rest[..i];
+        let (before, after) = (out.chars().last(), rest[i + word.len()..].chars().next());
+        out += if before.is_some_and(is_word) || after.is_some_and(is_word) { word } else { with };
+        rest = &rest[i + word.len()..];
+    }
+    out + rest
+}
+
+fn emails(s: &str) -> String {
+    let local = |c: char| c.is_ascii_alphanumeric() || "._%+-".contains(c);
+    let domain = |c: char| c.is_ascii_alphanumeric() || ".-".contains(c);
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(at) = rest.find('@') {
+        let start = rest[..at].rfind(|c: char| !local(c)).map_or(0, |i| i + 1);
+        let end = rest[at + 1..].find(|c: char| !domain(c)).map_or(rest.len(), |i| at + 1 + i);
+        let dom = rest[at + 1..end].trim_end_matches('.');
+        if start < at && dom.contains('.') {
+            out += &rest[..start];
+            out += "<email>";
+            rest = &rest[at + 1 + dom.len()..];
+        } else {
+            out += &rest[..=at];
+            rest = &rest[at + 1..];
+        }
+    }
+    out + rest
+}
+
+/// aa:bb:cc:dd:ee:ff or aa-bb-cc-dd-ee-ff, on its own (not part of a longer run of hex groups).
+fn macs(s: &str) -> String {
+    let b = s.as_bytes();
+    let edge = |c: &u8| !(c.is_ascii_alphanumeric() || *c == b':' || *c == b'-');
+    let is_mac = |i: usize| {
+        i + 17 <= b.len()
+            && (0..6).all(|k| b[i + 3 * k].is_ascii_hexdigit() && b[i + 3 * k + 1].is_ascii_hexdigit())
+            && (0..5).all(|k| b[i + 3 * k + 2] == b[i + 2] && matches!(b[i + 2], b':' | b'-'))
+            && (i == 0 || edge(&b[i - 1]))
+            && b.get(i + 17).is_none_or(edge)
+    };
+    let (mut out, mut i) = (String::new(), 0);
+    let mut last = 0;
+    while i < b.len() {
+        if is_mac(i) {
+            out += &s[last..i];
+            out += "<mac>";
+            i += 17;
+            last = i;
+        } else {
+            i += 1;
+        }
+    }
+    out + &s[last..]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn personal_details_are_removed() {
+        let text = "log /home/alex/.config/cinder/x and C:\\\\Users\\\\alex\\\\AppData by alex on alexpc, not alexander. \
+                    mail alex.r+x@example.co.uk or a@b, mac 0a:1B:2c:3d:4e:5f and 00-11-22-33-44-55, not 00:11:22:33:44:55:66";
+        let out = scrub_with(text, "/home/alex", "alex", "alexpc");
+        assert_eq!(
+            out,
+            "log ~/.config/cinder/x and C:\\\\Users\\\\<user>\\\\AppData by <user> on <computer>, not alexander. \
+             mail <email> or a@b, mac <mac> and <mac>, not 00:11:22:33:44:55:66"
+        );
+        assert_eq!(scrub_with("C:\\Users\\Kim\\x", "C:\\Users\\Kim", "Kim", ""), "~\\x");
+        assert_eq!(scrub_with("ab here", "/x", "ab", "ab"), "ab here"); // too short to replace safely
+    }
+}

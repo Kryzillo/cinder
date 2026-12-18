@@ -1,0 +1,118 @@
+//! Sensors: every hwmon reading, grouped by chip, with lows and highs since launch.
+
+use crate::app::App;
+use crate::sampler::{Sensor, Shared};
+use crate::theme::*;
+use crate::widgets::*;
+use egui::{Align2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui_phosphor::regular as icon;
+
+fn show_value(s: &Sensor, v: f32, f: bool) -> String {
+    if !v.is_finite() {
+        return "—".into();
+    }
+    match s.unit {
+        "°C" => temp(v, f),
+        "V" => format!("{} V", num(v, 3)),
+        "A" => format!("{} A", num(v, 2)),
+        "W" => format!("{} W", num(v, 1)),
+        u => format!("{} {u}", num(v, 0)),
+    }
+}
+
+/// Processor, graphics and board first; ACPI's coarse zone last.
+fn chip_rank(chip: &str) -> u8 {
+    match chip {
+        c if c.starts_with("Processor") => 0,
+        c if c.starts_with("Graphics") => 1,
+        c if c.starts_with("Motherboard") => 2,
+        c if c.starts_with("NVMe") => 3,
+        "Wi-Fi" => 4,
+        "ACPI thermal zone" => 6,
+        _ => 5,
+    }
+}
+
+fn chip_icon(chip: &str) -> &'static str {
+    match chip {
+        c if c.starts_with("Processor") => icon::CPU,
+        c if c.starts_with("Graphics") => icon::GRAPHICS_CARD,
+        c if c.starts_with("NVMe") => icon::HARD_DRIVE,
+        c if c.starts_with("Motherboard") => icon::CIRCUITRY,
+        c if c.starts_with("Wi-Fi") => icon::WIFI_HIGH,
+        _ => icon::THERMOMETER,
+    }
+}
+
+pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
+    let f = app.settings.fahrenheit;
+    let q = app.query.trim().to_lowercase();
+    let matches = |s: &Sensor| q.is_empty() || s.label.to_lowercase().contains(&q) || s.chip.to_lowercase().contains(&q);
+    let mut groups: Vec<(&str, Vec<&Sensor>)> = Vec::new();
+    for s in data.sensors.iter().filter(|s| matches(s)) {
+        match groups.iter_mut().find(|g| g.0 == s.chip) {
+            Some(g) => g.1.push(s),
+            None => groups.push((&s.chip, vec![s])),
+        }
+    }
+    groups.sort_by_key(|g| chip_rank(g.0)); // stable, so drives keep their order
+    let empty = if data.sensors.is_empty() { Some("Reading sensors…") } else if groups.is_empty() { Some("No sensors match your search.") } else { None };
+    if let Some(msg) = empty {
+        ui.label(RichText::new(msg).font(regular(13.0)).color(TEXT3));
+        return;
+    }
+    if ui.available_width() < 900.0 {
+        for (chip, rows) in &groups {
+            chip_card(ui, chip, rows, f);
+            ui.add_space(GAP);
+        }
+        return;
+    }
+    // two columns, each card going to the shorter one
+    let mut split: [Vec<usize>; 2] = Default::default();
+    let mut height = [0usize; 2];
+    for (i, g) in groups.iter().enumerate() {
+        let c = usize::from(height[1] < height[0]);
+        split[c].push(i);
+        height[c] += g.1.len() + 3;
+    }
+    ui.spacing_mut().item_spacing.x = GAP;
+    ui.columns(2, |cols| {
+        for (col, idx) in cols.iter_mut().zip(&split) {
+            for &i in idx {
+                chip_card(col, groups[i].0, &groups[i].1, f);
+                col.add_space(GAP);
+            }
+        }
+    });
+}
+
+fn chip_card(ui: &mut Ui, chip: &str, rows: &[&Sensor], f: bool) {
+    card(ui, |ui| {
+        let n = rows.len();
+        card_title(ui, chip_icon(chip), chip, &format!("{n} sensor{}", if n == 1 { "" } else { "s" }));
+        ui.add_space(6.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let w = ui.available_width();
+        let (hr, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+        let colx = [hr.right() - 168.0, hr.right() - 84.0, hr.right()];
+        let p = ui.painter();
+        p.text(pos2(hr.left(), hr.center().y), Align2::LEFT_CENTER, "Sensor", medium(12.0), TEXT3);
+        for (x, h) in colx.iter().zip(["Now", "Low", "High"]) {
+            p.text(pos2(*x, hr.center().y), Align2::RIGHT_CENTER, h, medium(12.0), TEXT3);
+        }
+        for s in rows {
+            let (rr, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
+            let p = ui.painter();
+            if resp.hovered() {
+                p.rect_filled(rr.expand2(vec2(6.0, 0.0)), 6, HOVER);
+            }
+            p.hline(rr.x_range(), rr.top().round() + 0.5, Stroke::new(1.0, BORDER));
+            let label_clip = Rect::from_min_max(rr.min, pos2(colx[0] - 76.0, rr.max.y));
+            p.with_clip_rect(label_clip.intersect(p.clip_rect())).text(pos2(rr.left(), rr.center().y), Align2::LEFT_CENTER, &s.label, regular(13.0), TEXT);
+            p.text(pos2(colx[0], rr.center().y), Align2::RIGHT_CENTER, show_value(s, s.value, f), medium(13.0), TEXT);
+            p.text(pos2(colx[1], rr.center().y), Align2::RIGHT_CENTER, show_value(s, s.min, f), regular(13.0), TEXT2);
+            p.text(pos2(colx[2], rr.center().y), Align2::RIGHT_CENTER, show_value(s, s.max, f), regular(13.0), TEXT2);
+        }
+    });
+}
