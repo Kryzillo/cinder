@@ -241,7 +241,8 @@ impl Overlay {
                         "V" => ("%.2f V".into(), ""),
                         "A" => ("%.1f A".into(), ""),
                         "%" => ("%.0f%%".into(), ""),
-                        u => (format!("%.0f {}", clean(u)), ""),
+                        // letters only: it lands inside a single-quoted shell argument and an awk format string
+                        u => (format!("%.0f {}", u.chars().filter(|c| c.is_alphanumeric()).take(8).collect::<String>()), ""),
                     };
                     o.push(format!("custom_text={}", clean(&s.label)));
                     o.push(format!("exec=awk '{{printf \"{fmt}\", $1/{}{conv}}}' {}", s.div, s.path));

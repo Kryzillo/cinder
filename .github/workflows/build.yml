@@ -1,4 +1,5 @@
-# Builds, tests and packages Cinder on Linux and Windows. A tag like v3.0.0-beta.1 also makes a draft pre-release
+# Builds, tests and packages Cinder on Linux and Windows. Third-party actions are pinned to commits (the Linux
+# package includes a helper testers install as root); Dependabot proposes updates. A tag like v3.0.0-beta.1 also makes a draft pre-release
 # with the installers attached (it stays a draft until you publish it on GitHub).
 name: build
 
@@ -20,9 +21,13 @@ jobs:
     # the oldest supported runner: binaries built here need glibc 2.35 or newer, so they run on any current distro
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Test
         run: cargo test --release --locked
       - name: Build
@@ -31,7 +36,7 @@ jobs:
         run: ./target/release/cinder --self-test
       - name: Package
         run: packaging/package-linux.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cinder-linux
           path: dist/*.tar.gz
@@ -40,9 +45,13 @@ jobs:
   windows:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Test
         run: cargo test --release --locked
       - name: Build
@@ -57,7 +66,7 @@ jobs:
       - name: Package
         shell: pwsh
         run: packaging\windows\package.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cinder-windows
           path: |
@@ -72,10 +81,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - name: Draft pre-release
         env:
           GH_TOKEN: ${{ github.token }}

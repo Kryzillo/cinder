@@ -99,7 +99,9 @@ fn gpu_names(dev: &Path) -> (String, String, String) {
     for suffix in [" Incorporation", " Inc.", " Corporation", " Co., Ltd.", " Technology", " International"] {
         vendor = vendor.replace(suffix, "");
     }
-    (name.unwrap_or_else(|| format!("GPU {ven}:{did}")), vendor, format!("{ven}:{did} rev {rev} · board {sv}:{sd}").to_lowercase())
+    // a card newer than this PC's ID lists still gets a readable name
+    let fallback = || format!("{} ({did})", match ven.as_str() { "1002" => "AMD Radeon graphics", "10DE" => "NVIDIA graphics", "8086" => "Intel graphics", _ => "Graphics card" });
+    (name.unwrap_or_else(fallback), vendor, format!("{ven}:{did} rev {rev} · board {sv}:{sd}").to_lowercase())
 }
 
 fn capitalize(s: &str) -> String {
@@ -474,7 +476,11 @@ impl Sampler {
             gpu_key: g.map(|g| g.f.key.clone()).unwrap_or_default(),
             board: format!("{} {}", dmi("board_vendor").replace("ASUSTeK COMPUTER INC.", "ASUS"), dmi("board_name")).trim().to_string(),
             bios: format!("{} ({})", dmi("bios_version"), dmi("bios_date")),
-            os: format!("{} {}", osr.get("PRETTY_NAME").map_or("Linux", |s| s), osr.get("VERSION_ID").map_or("", |s| s)).trim().to_string(),
+            os: {
+                // most PRETTY_NAMEs already carry the version ("Ubuntu 22.04.5 LTS"); SteamOS's doesn't
+                let (pretty, ver) = (osr.get("PRETTY_NAME").map_or("Linux", |s| s), osr.get("VERSION_ID").map_or("", |s| s));
+                if pretty.contains(ver) { pretty.to_string() } else { format!("{pretty} {ver}") }
+            },
             kernel: rd(sys("/proc/sys/kernel/osrelease")).unwrap_or_default(),
             disks: blocks.iter().map(|b| {
                 let dev = sys("/sys/block").join(b);

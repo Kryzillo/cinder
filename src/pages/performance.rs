@@ -96,7 +96,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
         for (card, rect) in pair.iter().zip(rects) {
             card_at(ui, rect, |ui| match card {
                 Card::Chart(spec) => chart_card(ui, spec, data, f, range),
-                Card::Fans => fans_card(ui, data, range),
+                Card::Fans => fans_card(ui, data, range, &app.settings),
             });
         }
         ui.add_space(GAP);
@@ -106,9 +106,13 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
 fn chart_card(ui: &mut Ui, spec: &Spec, data: &Shared, f: bool, range: f64) {
     card_title(ui, spec.icon, spec.title, "");
     ui.add_space(2.0);
+    // sensors this PC doesn't have get no legend entry or line; a lone GPU temperature is just "GPU"
+    let has = |i: usize| data.now.v[i].is_finite() || data.stats[i].max.is_finite();
+    let series: Vec<(&str, Color32, usize)> =
+        spec.series.iter().filter(|s| has(s.2)).map(|&(n, c, i)| (if i == m::GPU_EDGE && !has(m::GPU_HOT) { "GPU" } else { n }, c, i)).collect();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 16.0;
-        for (name, color, idx) in &spec.series {
+        for (name, color, idx) in &series {
             let raw = data.now.v[*idx];
             let shown = (spec.value)(if spec.temp && f { to_f(raw) } else { raw });
             legend(ui, *color, name, if raw.is_finite() { &shown } else { "—" });
@@ -117,7 +121,7 @@ fn chart_card(ui: &mut Ui, spec: &Spec, data: &Shared, f: bool, range: f64) {
     ui.add_space(10.0);
     let c = Chart {
         id: spec.title,
-        series: spec.series.iter().map(|(n, c, i)| Series { name: n.to_string(), color: *c, idx: *i }).collect(),
+        series: series.iter().map(|(n, c, i)| Series { name: n.to_string(), color: *c, idx: *i }).collect(),
         height: ui.available_height().max(120.0),
         floor: spec.floor,
         ceil: spec.ceil,
@@ -129,15 +133,22 @@ fn chart_card(ui: &mut Ui, spec: &Spec, data: &Shared, f: bool, range: f64) {
 }
 
 /// One row per fan: name, current speed and its own self-scaled sparkline, so identity never rests on colour.
-fn fans_card(ui: &mut Ui, data: &Shared, range: f64) {
+fn fans_card(ui: &mut Ui, data: &Shared, range: f64, names: &crate::settings::Settings) {
     card_title(ui, icon::FAN, "Fans", "");
     ui.add_space(6.0);
-    let mut rows: Vec<(String, usize, Color32)> = vec![("GPU".into(), m::GPU_FAN, GPU)];
+    let mut rows: Vec<(String, usize, Color32)> = Vec::new();
+    if data.now.v[m::GPU_FAN].is_finite() {
+        rows.push(("GPU".into(), m::GPU_FAN, GPU));
+    }
     for &n in &data.info.fan_headers {
         let k = m::FAN1 + n as usize - 1;
         if data.now.v[k] > 0.0 {
-            rows.push((format!("Fan {n}"), k, AQUA));
+            rows.push((names.fan_name(n), k, AQUA));
         }
+    }
+    if rows.is_empty() {
+        ui.label(egui::RichText::new("No fan speeds reported").font(regular(13.0)).color(TEXT3));
+        return;
     }
     let t0 = data.now.t - range;
     let start = data.hist.partition_point(|fr| fr.t < t0);

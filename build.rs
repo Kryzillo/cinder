@@ -16,5 +16,9 @@ fn main() {
         std::fs::write(&path, rc).unwrap();
         println!("cargo:rerun-if-changed=assets/cinder.ico");
         embed_resource::compile(&path, embed_resource::NONE).manifest_optional().unwrap();
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            // the exe's own DLL imports come from System32 only, never from the folder it sits in
+            println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+        }
     }
 }

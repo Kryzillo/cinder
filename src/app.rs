@@ -36,6 +36,9 @@ pub const PAGES: [(Page, &str, &str); 8] = [
 ];
 
 /// Tuning and the game overlay need Linux's driver interfaces and the root helper; Windows hides them.
+const WAITING_PASSWORD: &str = "Waiting for your password…";
+const INSTALLING: &str = "Installing…";
+
 pub fn page_shown(page: Page) -> bool {
     cfg!(target_os = "linux") || !matches!(page, Page::Tuning | Page::Overlay)
 }
@@ -226,7 +229,7 @@ impl App {
 
     pub fn run_setup(&mut self, ctx: &egui::Context) {
         if self.busy.is_none() {
-            self.spawn_job(ctx, "Waiting for your password…", || Job::Setup(setup::run()));
+            self.spawn_job(ctx, WAITING_PASSWORD, || Job::Setup(setup::run()));
         }
     }
 
@@ -299,7 +302,7 @@ impl App {
 
     pub fn install(&mut self, ctx: &egui::Context) {
         if self.busy.is_none() {
-            self.spawn_job(ctx, "Installing…", || Job::Install(setup::install()));
+            self.spawn_job(ctx, INSTALLING, || Job::Install(setup::install()));
         }
     }
 
@@ -412,7 +415,7 @@ impl App {
             }
             let custom = h["fans"].as_object().map_or(0, |f| f.len());
             if h["fan_panic"].as_bool() == Some(true) && custom > 0 {
-                out.push((WARN, icon::FAN, "Case fans at 100% (hot)".into()));
+                out.push((WARN, icon::FAN, "Case fans at 100% (safety)".into()));
             } else if custom > 0 {
                 out.push((AQUA, icon::FAN, format!("{custom} case fan{} custom", if custom == 1 { "" } else { "s" })));
             }
@@ -457,7 +460,7 @@ impl App {
                             self.create_report(ui.ctx(), data);
                         }
                         if button(ui, Some(icon::COPY), "Copy system info", Kind::Secondary).clicked() {
-                            ui.ctx().copy_text(pages::system::summary(data));
+                            ui.ctx().copy_text(diag::scrub(&pages::system::summary(data))); // testers paste this into bug reports
                             self.toast("System info copied to the clipboard", true);
                         }
                     }
@@ -487,13 +490,13 @@ impl App {
         let ctx = ui.ctx().clone();
         if let Some(why) = self.safe {
             let body = format!("{why} Cinder draws in software and leaves out graphics driver add-ons, so some GPU readings may be missing.");
-            if notice(ui, icon::LIFEBUOY, "Safe mode", &body, "Try normal mode") {
+            if notice(ui, icon::LIFEBUOY, "Safe mode", &body, "Try normal mode", self.busy.is_none()) {
                 self.restart_with_safe_mode(&ctx, false);
             }
         }
         if self.offer_install {
-            let label = self.busy.unwrap_or("Install");
-            if notice(ui, icon::DOWNLOAD_SIMPLE, "Install Cinder for this account?", "Adds it to your app menu and opens it at login. No password needed.", label) && self.busy.is_none() {
+            let label = if self.busy == Some(INSTALLING) { INSTALLING } else { "Install" };
+            if notice(ui, icon::DOWNLOAD_SIMPLE, "Install Cinder for this account?", "Adds it to your app menu and opens it at login. No password needed.", label, self.busy.is_none()) {
                 self.install(&ctx);
             }
         }
@@ -505,7 +508,7 @@ impl App {
             return;
         }
         let ctx = ui.ctx().clone();
-        let label = self.busy.unwrap_or("Set up…");
+        let label = if self.busy == Some(WAITING_PASSWORD) { WAITING_PASSWORD } else { "Set up…" };
         egui::Frame::new()
             .fill(mix_accent())
             .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.6)))
@@ -544,7 +547,9 @@ impl App {
         if self.toasts.is_empty() {
             return;
         }
-        egui::Area::new(Id::unique("toasts")).anchor(Align2::RIGHT_BOTTOM, vec2(-24.0, -24.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+        // above the Tuning and Overlay pages' save bar, so they never hide Apply
+        let lift = if matches!(self.page, Page::Tuning | Page::Overlay) { 72.0 } else { 0.0 };
+        egui::Area::new(Id::unique("toasts")).anchor(Align2::RIGHT_BOTTOM, vec2(-24.0, -24.0 - lift)).order(egui::Order::Foreground).show(ctx, |ui| {
             for t in &self.toasts {
                 egui::Frame::new()
                     .fill(RAISED)
@@ -617,7 +622,7 @@ fn mix_accent() -> Color32 {
 }
 
 /// A full-width notice with one action; true when the action was clicked.
-fn notice(ui: &mut egui::Ui, ic: &str, title: &str, body: &str, action: &str) -> bool {
+fn notice(ui: &mut egui::Ui, ic: &str, title: &str, body: &str, action: &str, enabled: bool) -> bool {
     let mut clicked = false;
     egui::Frame::new()
         .fill(widgets::mix(CARD, WARN, 0.10))
@@ -636,7 +641,7 @@ fn notice(ui: &mut egui::Ui, ic: &str, title: &str, body: &str, action: &str) ->
                     ui.add(egui::Label::new(RichText::new(body).font(regular(13.0)).color(TEXT2)).wrap());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    clicked = button(ui, None, action, Kind::Secondary).clicked();
+                    clicked = ui.add_enabled_ui(enabled, |ui| button(ui, None, action, Kind::Secondary)).inner.clicked();
                 });
             });
         });

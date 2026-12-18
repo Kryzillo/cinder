@@ -285,8 +285,9 @@ pub fn open_system_lib(name: &str) -> Option<libloading::Library> {
     // SAFETY: loading a vendor driver library runs its initialisers, which is what using it means
     #[cfg(windows)]
     unsafe {
-        use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library};
-        let flags = if name.contains('\\') { 0 } else { LOAD_LIBRARY_SEARCH_SYSTEM32 };
+        use libloading::os::windows::{LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library};
+        // never the folder Cinder runs from (a portable copy may sit in Downloads next to planted DLLs)
+        let flags = if name.contains('\\') { LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32 } else { LOAD_LIBRARY_SEARCH_SYSTEM32 };
         Library::load_with_flags(name, flags).ok().map(Into::into)
     }
     #[cfg(not(windows))]

@@ -203,9 +203,11 @@ fn src_label(s: Src) -> &'static str {
     }
 }
 
-pub fn header_actions(app: &mut App, ui: &mut Ui, _data: &mut Shared) {
+pub fn header_actions(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     let Some(draft) = app.tuning.draft.clone() else { return };
     match app.tuning.tab {
+        0 if data.tune.is_none() => {}
+        1 if data.cpu.is_none() => {}
         0 => {
             if button(ui, Some(icon::ARROW_COUNTER_CLOCKWISE), "Stock settings", Kind::Secondary).on_hover_text("Load the GPU's stock settings into the editor").clicked() {
                 app.tuning.draft = Some(draft.stock_gpu());
@@ -292,7 +294,8 @@ fn gpu_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
             };
             return empty(ui, "GPU tuning is off", &body);
         }
-        return empty(ui, "No tunable AMD GPU found", "GPU tuning needs an amdgpu card with overdrive enabled.");
+        let body = format!("GPU tuning works with AMD Radeon graphics cards. Your {} can still be monitored on the other pages.", data.info.gpu_name);
+        return empty(ui, "Nothing to tune on this graphics card", &body);
     };
     presets(app, ui, t);
     ui.add_space(GAP);
@@ -500,7 +503,7 @@ pub fn setting_row(ui: &mut Ui, label: &str, hint: &str, control: impl FnOnce(&m
 
 fn cpu_tab(ui: &mut Ui, data: &Shared, t: &mut Tune) {
     let Some(cs) = data.cpu.clone() else {
-        return empty(ui, "No tunable CPU found", "CPU tuning needs a CPU frequency driver that allows limits (intel_pstate, amd-pstate or acpi-cpufreq).");
+        return empty(ui, "Nothing to tune on this processor", "Linux doesn't offer adjustable power or clock limits for it. It can still be monitored on the other pages.");
     };
     let t = std::cell::RefCell::new(t);
     split(ui, |ui| cpu_power_card(ui, &mut t.borrow_mut(), &cs, data), |ui| cpu_clock_card(ui, &mut t.borrow_mut(), &cs, data));

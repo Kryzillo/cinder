@@ -47,6 +47,10 @@ Please check these and note anything strange:
 If you have another monitoring app (Task Manager's Performance tab, HWiNFO, MSI Afterburner, or Adrenalin),
 compare a few numbers. Different apps disagree a little; a big difference is worth reporting.
 
+**Background service (Linux only).** Cinder may offer to set up a background service for tuning and fan
+control. It asks for your password once, in a box that shows a long technical command starting with
+`/bin/sh`. That's expected. You don't need the service to test monitoring, so skip it if you're unsure.
+
 **Tuning (Linux only)** changes clock speeds, power limits and fan curves. You don't need to test it.
 If you do, change one thing at a time by small amounts. **Stock settings** followed by **Apply** undoes a
 tune. If the computer freezes or crashes after a tune, Cinder leaves out the risky settings when it starts again.
@@ -66,7 +70,8 @@ Whenever something looks wrong, and once at the end even if everything was fine:
 hardware (MAC) addresses are replaced with placeholders before the file is saved. You can open the zip and read
 everything in it before sending.
 
-Cinder never uploads anything. The report only leaves your computer if you send it.
+Cinder never uploads anything. The report only leaves your computer if you send it. (If your Desktop is
+backed up to OneDrive or another cloud service, that service will copy the report like any other file.)
 
 ## If Cinder won't open or crashes
 

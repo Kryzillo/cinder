@@ -64,7 +64,10 @@ fn sections(data: &Shared) -> Vec<(&'static str, &'static str, Vec<(&'static str
             ("Cores", i.cpu_cores.clone()),
             ("Max boost", format!("{} GHz", num(i.cpu_max_mhz / 1000.0, 1))),
             ("Thermal throttle events", data.now.cpu_throttle.to_string()),
-        ]),
+        ]
+        .into_iter()
+        .filter(|r| !r.1.starts_with('—')) // not reported on this PC
+        .collect()),
         ("Graphics", icon::GRAPHICS_CARD, vec![
             ("Model", if i.gpu_vendor.is_empty() { i.gpu_name.clone() } else { format!("{} · {}", i.gpu_name, i.gpu_vendor) }),
             ("VRAM", if i.vram_vendor.is_empty() { format!("{} GB", num(i.vram_total_gb, 0)) } else { format!("{} GB · {}", num(i.vram_total_gb, 0), capitalize(&i.vram_vendor)) }),
@@ -76,7 +79,7 @@ fn sections(data: &Shared) -> Vec<(&'static str, &'static str, Vec<(&'static str
         ]
         .into_iter()
         .chain(i.gpus.iter().filter(|g| g.0 != i.gpu_key).map(|g| ("Also installed", g.1.clone())))
-        .filter(|r| !r.1.is_empty())
+        .filter(|r| !r.1.is_empty() && !r.1.starts_with('—'))
         .collect()),
         ("Motherboard, memory & storage", icon::HARD_DRIVES, {
             let total = data.now.ram_total_gb;

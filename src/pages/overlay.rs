@@ -31,6 +31,9 @@ fn written(app: &mut App) -> bool {
 }
 
 pub fn header_actions(app: &mut App, ui: &mut Ui) {
+    if !mangohud_installed() {
+        return;
+    }
     if button(ui, Some(icon::ARROW_COUNTER_CLOCKWISE), "Default layout", Kind::Secondary).on_hover_text("Load the starting layout into the editor").clicked() {
         app.overlay.draft = Some(Overlay::default());
     }
@@ -46,6 +49,9 @@ pub fn header_actions(app: &mut App, ui: &mut Ui) {
 }
 
 pub fn footer(app: &mut App, ui: &mut Ui, data: &Shared) {
+    if !mangohud_installed() {
+        return;
+    }
     let o = draft(app).clone();
     let dirty = o != app.settings.overlay;
     if !dirty && written(app) {
@@ -72,15 +78,20 @@ fn apply(app: &mut App, data: &Shared, o: Overlay) {
     }
 }
 
+/// Checked once per run: installing it means restarting Cinder.
 fn mangohud_installed() -> bool {
-    ["/usr/bin/mangohud", "/usr/bin/mangoapp"].iter().any(|p| std::path::Path::new(p).exists())
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path).chain([std::path::PathBuf::from("/usr/bin")]).any(|d| d.join("mangohud").exists() || d.join("mangoapp").exists())
+    })
 }
 
 pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
     if !mangohud_installed() {
         card(ui, |ui| {
             ui.label(RichText::new("MangoHud isn't installed").font(semibold(15.0)).color(TEXT));
-            ui.label(RichText::new("The overlay is drawn by MangoHud, which comes with SteamOS. Install it to use this page.").font(regular(13.0)).color(TEXT2));
+            ui.label(RichText::new("The overlay is drawn by MangoHud. Install the mangohud package from your software store, then restart Cinder.").font(regular(13.0)).color(TEXT2));
         });
         return;
     }

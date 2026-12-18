@@ -252,7 +252,9 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
         (Some(d), Ok(c)) => {
             st.errors = tune::apply(d, c);
             report("GPU", &st.errors);
-            println!("{} on {}: {}", if st.errors.is_empty() { "applied" } else { "applied with problems" }, d.display(), Value::Object(c.clone()));
+            // just the short numeric settings: the file is the user's and could hold any text
+            let brief: serde_json::Map<String, Value> = c.iter().filter(|(k, v)| k.len() <= 32 && (v.is_number() || v.is_boolean())).map(|(k, v)| (k.clone(), v.clone())).collect();
+            println!("{} on {}: {}", if st.errors.is_empty() { "applied" } else { "applied with problems" }, d.display(), Value::Object(brief));
         }
     }
     if let Ok(c) = &cfg {
@@ -301,10 +303,11 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
             energy = Some((e, t));
         }
 
-        // case fans: each header follows its rule; everything custom runs flat out when the CPU or GPU is very hot
+        // case fans: each header follows its rule; everything custom runs flat out when the CPU or GPU is very hot,
+        // or when neither temperature can be read (a fixed low speed must never outlast a sensor going missing)
         if !fans.is_empty() {
             let (c, g) = (temp_c(cpu_t.as_ref()), temp_c(edge.as_ref()));
-            st.fan_panic = c >= tune::FAN_PANIC_C.0 || g >= tune::FAN_PANIC_C.1;
+            st.fan_panic = c >= tune::FAN_PANIC_C.0 || g >= tune::FAN_PANIC_C.1 || (c.is_nan() && g.is_nan());
             for f in &mut fans {
                 let mut want = if st.fan_panic { 100 } else { f.rule.pct(c, g).clamp(0, 100) };
                 if let Some(prev) = f.pct {
@@ -349,6 +352,7 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
                 }
             }
         }
+        notify("WATCHDOG=1"); // a hung helper gets restarted, and ExecStopPost gives the fans back meanwhile
         st.write(); // every tick: it carries CPU power
         if st.summary() != summary {
             summary = st.summary();

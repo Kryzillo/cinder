@@ -185,13 +185,16 @@ exit 0"#;
         p.to_str().is_some_and(|s| s.bytes().all(|c| c.is_ascii_alphanumeric() || b"._/-".contains(&c)))
     }
 
+    /// shortcut: no CapabilityBoundingSet/SystemCallFilter/ProtectClock yet; amdgpu, RAPL and hwmon writes need
+    /// testing under them on real hardware first (ProtectKernelTunables would make /sys read-only, so never that)
     pub fn unit_text() -> String {
         let (cfg, uid) = (settings::tune_path(), crate::tune::my_uid());
         format!(
             "[Unit]\nDescription=Cinder tuning and fan control\nAfter=multi-user.target\n\n[Service]\nType=notify\n\
-             ExecStart={HELPER_DST} daemon \"{}\" {uid}\nExecStopPost={HELPER_DST} release-fans\nRestart=on-failure\nRestartSec=5\nRuntimeDirectory=cinder\nRuntimeDirectoryMode=0755\n\
+             ExecStart={HELPER_DST} daemon \"{}\" {uid}\nExecStopPost={HELPER_DST} release-fans\nRestart=on-failure\nRestartSec=5\nWatchdogSec=10\nRuntimeDirectory=cinder\nRuntimeDirectoryMode=0755\n\
              StateDirectory=cinder\nNoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=read-only\nPrivateTmp=yes\nPrivateNetwork=yes\nRestrictAddressFamilies=AF_UNIX\n\
-             LockPersonality=yes\nMemoryDenyWriteExecute=yes\nRestrictRealtime=yes\nSystemCallArchitectures=native\n\n[Install]\nWantedBy=multi-user.target",
+             LockPersonality=yes\nMemoryDenyWriteExecute=yes\nRestrictRealtime=yes\nSystemCallArchitectures=native\n\
+             ProtectKernelModules=yes\nProtectKernelLogs=yes\nProtectHostname=yes\nProtectControlGroups=yes\nRestrictNamespaces=yes\nRestrictSUIDSGID=yes\n\n[Install]\nWantedBy=multi-user.target",
             cfg.display()
         )
     }
@@ -347,6 +350,9 @@ exit 0"#;
         let exe = std::env::current_exe().map_err(err)?;
         let dir = install_dir();
         fs::create_dir_all(&dir).map_err(err)?;
+        let mode = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755);
+        // Set up refuses a helper in a folder others can write to; a umask of 002 would make this one group-writable
+        fs::set_permissions(&dir, mode.clone()).map_err(err)?;
         let helper = exe.with_file_name("cinder-helper");
         for (from, name) in [(exe.clone(), "cinder"), (helper, "cinder-helper")] {
             let to = dir.join(name);
@@ -355,8 +361,7 @@ exit 0"#;
             }
             // copy then rename, so a running copy keeps working until it restarts
             let tmp = dir.join(format!("{name}.new"));
-            let mode = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755);
-            fs::copy(&from, &tmp).and_then(|_| fs::set_permissions(&tmp, mode)).and_then(|_| fs::rename(&tmp, &to)).map_err(err)?;
+            fs::copy(&from, &tmp).and_then(|_| fs::set_permissions(&tmp, mode.clone())).and_then(|_| fs::rename(&tmp, &to)).map_err(err)?;
         }
         let entry = settings::desktop_entry(&dir.join("cinder"));
         settings::save_atomic(&icon_path(), include_bytes!("../assets/cinder.svg")).map_err(err)?;

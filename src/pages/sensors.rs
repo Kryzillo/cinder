@@ -110,6 +110,11 @@ fn chip_card(ui: &mut Ui, chip: &str, rows: &[&Sensor], f: bool) {
             p.hline(rr.x_range(), rr.top().round() + 0.5, Stroke::new(1.0, BORDER));
             let label_clip = Rect::from_min_max(rr.min, pos2(colx[0] - 76.0, rr.max.y));
             p.with_clip_rect(label_clip.intersect(p.clip_rect())).text(pos2(rr.left(), rr.center().y), Align2::LEFT_CENTER, &s.label, regular(13.0), TEXT);
+            // motherboard inputs with nothing plugged in read 0 °C or 127 °C (and up) the whole time
+            if s.unit == "°C" && s.max.is_finite() && (s.max <= 0.0 || s.min >= 127.0) {
+                p.text(pos2(colx[0], rr.center().y), Align2::RIGHT_CENTER, "Not connected", regular(13.0), TEXT3);
+                continue;
+            }
             p.text(pos2(colx[0], rr.center().y), Align2::RIGHT_CENTER, show_value(s, s.value, f), medium(13.0), TEXT);
             p.text(pos2(colx[1], rr.center().y), Align2::RIGHT_CENTER, show_value(s, s.min, f), regular(13.0), TEXT2);
             p.text(pos2(colx[2], rr.center().y), Align2::RIGHT_CENTER, show_value(s, s.max, f), regular(13.0), TEXT2);

@@ -29,6 +29,8 @@ const USAGE: &str = "Usage: cinder [option]
   --version     print the version";
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    sys::system_dlls_only();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |f: &str| args.iter().any(|a| a == f);
     let known = ["--safe-mode", "--self-test", "--install", "--uninstall", "--version", "--help", "-h", "--restart"];

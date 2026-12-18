@@ -9,22 +9,26 @@ use crate::widgets::*;
 use egui::{Align, Layout, RichText, Ui, vec2};
 use egui_phosphor::regular as icon;
 
-/// Title and description on the left, control on the right.
+/// Title and description on the left, control on the right. The control is placed first, so the text wraps in
+/// the space it leaves instead of running underneath it.
 fn row(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         // a fixed height before anything is placed, so a lone title centres on a taller control
         ui.set_min_height(34.0);
-        let title = RichText::new(title).font(medium(13.5)).color(TEXT);
-        if desc.is_empty() {
-            ui.label(title);
-        } else {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
+        control(ui);
+        ui.add_space(16.0);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let title = RichText::new(title).font(medium(13.5)).color(TEXT);
+            if desc.is_empty() {
                 ui.label(title);
-                ui.label(RichText::new(desc).font(regular(12.5)).color(TEXT3));
-            });
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), control);
+            } else {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(title);
+                    ui.add(egui::Label::new(RichText::new(desc).font(regular(12.5)).color(TEXT3)).wrap());
+                });
+            }
+        });
     });
 }
 
@@ -179,7 +183,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         let safe = app.safe.is_some();
         let desc = "Draws in software and leaves out graphics driver add-ons. Try it if Cinder crashes, flickers or shows a blank window.";
         row(ui, if safe { "Safe mode is on" } else { "Safe mode" }, desc, |ui| {
-            let label = if safe { "Restart normally" } else { "Restart in safe mode" };
+            let label = if safe { "Try normal mode" } else { "Restart in safe mode" };
             if button(ui, Some(icon::ARROW_CLOCKWISE), label, Kind::Secondary).clicked() {
                 app.restart_with_safe_mode(&ctx, !safe);
             }

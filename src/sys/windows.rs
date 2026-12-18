@@ -295,6 +295,7 @@ mod adl {
 
     pub struct Adl {
         ctx: Ctx,
+        destroy: unsafe extern "C" fn(Ctx) -> c_int,
         count: unsafe extern "C" fn(Ctx, *mut c_int) -> c_int,
         info: unsafe extern "C" fn(Ctx, *mut AdapterInfo, c_int) -> c_int,
         pmlog: unsafe extern "C" fn(Ctx, c_int, *mut c_void) -> c_int,
@@ -310,11 +311,20 @@ mod adl {
                 let count = *lib.get(b"ADL2_Adapter_NumberOfAdapters_Get\0").ok()?;
                 let info = *lib.get(b"ADL2_Adapter_AdapterInfo_Get\0").ok()?;
                 let pmlog = *lib.get(b"ADL2_New_QueryPMLogData_Get\0").ok()?;
+                let destroy = *lib.get(b"ADL2_Main_Control_Destroy\0").ok()?;
                 let mut ctx = std::ptr::null_mut();
                 if create(alloc, 1, &mut ctx) != 0 {
                     return None;
                 }
-                Some(Adl { ctx, count, info, pmlog, _lib: lib })
+                Some(Adl { ctx, destroy, count, info, pmlog, _lib: lib })
+            }
+        }
+
+        pub fn close(&mut self) {
+            // SAFETY: our own context, destroyed once
+            if !self.ctx.is_null() {
+                unsafe { (self.destroy)(self.ctx) };
+                self.ctx = std::ptr::null_mut();
             }
         }
 
@@ -412,6 +422,12 @@ impl Gpu {
     }
 }
 
+impl Drop for adl::Adl {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 // ---- the sampler ----
 
 pub struct Sampler {
@@ -499,7 +515,16 @@ impl Sampler {
             bios: format!("{} ({})", breg("BIOSVersion"), breg("BIOSReleaseDate")),
             os: format!("{product} {}", reg_str(hklm, nt, "DisplayVersion").unwrap_or_default()).trim().to_string(),
             kernel: format!("build {build}.{}", reg_dword(hklm, nt, "UBR").unwrap_or(0)),
-            disks: disks.list().iter().map(|d| Disk { name: d.mount_point().display().to_string(), model: d.name().to_string_lossy().into_owned(), size_gb: d.total_space() as f32 / 1e9 }).collect(),
+            // the drive letter and kind, not the volume label, which is often the owner's name
+            disks: disks.list().iter().map(|d| Disk {
+                name: d.mount_point().display().to_string(),
+                model: match d.kind() {
+                    sysinfo::DiskKind::SSD => format!("{} SSD", d.mount_point().display()),
+                    sysinfo::DiskKind::HDD => format!("{} hard drive", d.mount_point().display()),
+                    _ => String::new(),
+                },
+                size_gb: d.total_space() as f32 / 1e9,
+            }).collect(),
             nics: nets.iter().filter(|(_, n)| n.mac_address().0 != [0; 6]).map(|(name, _)| name.clone()).collect(),
             fan_headers: Vec::new(),
             missing,
@@ -687,6 +712,15 @@ impl ProcSampler {
 
 // ---- desktop integration ----
 
+/// Libraries loaded by name (Direct3D, Vulkan, vendor drivers) come from System32 only, never from the folder
+/// Cinder runs from: a portable copy may sit in Downloads next to a planted DLL. If a graphics driver can't cope,
+/// the failed start puts the next one in safe mode.
+pub fn system_dlls_only() {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+    // SAFETY: plain call, before any other thread exists
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+}
+
 /// Lets `--self-test` and `--help` print to the terminal that started Cinder (it's a windowed program).
 pub fn attach_console() {
     // SAFETY: fails harmlessly when there's no parent console
@@ -711,9 +745,14 @@ pub fn uptime_s() -> u64 {
 
 const NO_WINDOW: u32 = 0x0800_0000;
 
-fn quiet(cmd: &str) -> std::process::Command {
+/// A Windows program by full path: a bare name would be searched for in Cinder's own folder first.
+fn quiet(exe: &str) -> std::process::Command {
     use std::os::windows::process::CommandExt;
-    let mut c = std::process::Command::new(cmd);
+    let mut buf = [0u16; 260];
+    // SAFETY: the buffer and its length match
+    let n = unsafe { windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let windir = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n.min(buf.len())]));
+    let mut c = std::process::Command::new(windir.join(exe));
     c.creation_flags(NO_WINDOW);
     c
 }
@@ -733,12 +772,12 @@ pub fn notify(title: &str, body: &str, _urgent: bool) {
 /// Open a folder or file in File Explorer.
 pub fn open(path: &Path) {
     let p = path.to_path_buf();
-    std::thread::spawn(move || quiet("explorer").arg(p).status());
+    std::thread::spawn(move || quiet("explorer.exe").arg(p).status());
 }
 
 /// Ask a program to close, like clicking its close button (taskkill without /F).
 pub fn end_process(pid: u32) -> std::io::Result<()> {
-    let out = quiet("taskkill").args(["/PID", &pid.to_string()]).output()?;
+    let out = quiet(r"System32\taskkill.exe").args(["/PID", &pid.to_string()]).output()?;
     if out.status.success() { Ok(()) } else { Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())) }
 }
 

@@ -219,15 +219,28 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     let extra = [("settings.json", settings::Settings::path()), ("tune.json", settings::tune_path()), ("helper-status.json", PathBuf::from(crate::sampler::STATUS_FILE))];
     for (name, p) in extra {
         if let Ok(b) = fs::read(p) {
-            files.push((name.into(), b));
+            files.push((name.into(), if name == "settings.json" { without_names(&b) } else { b }));
         }
     }
 
     let dir = dirs::desktop_dir().filter(|d| d.is_dir()).unwrap_or_else(settings::home);
     let path = dir.join(format!("Cinder-test-report-{}.zip", stamp(true)));
     write_zip(&path, &files).map_err(|e| format!("Couldn't write the test report: {e}"))?;
-    log(&format!("test report saved: {}", scrub(&path.display().to_string())));
+    // just the name: a redirected or OneDrive Desktop path can contain a full or employer name
+    log(&format!("test report saved: {}", path.file_name().unwrap_or_default().to_string_lossy()));
     Ok(path)
+}
+
+/// settings.json without the names the user typed (fans, overlay presets), which can be anything.
+fn without_names(json: &[u8]) -> Vec<u8> {
+    let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(json) else { return Vec::new() };
+    if let Some(f) = v.get_mut("fan_names").and_then(|f| f.as_object_mut()) {
+        f.values_mut().for_each(|n| *n = "<name>".into());
+    }
+    for p in v.get_mut("presets").and_then(|p| p.as_array_mut()).into_iter().flatten().filter_map(|p| p.as_object_mut()) {
+        p.insert("name".into(), "<name>".into());
+    }
+    serde_json::to_vec_pretty(&v).unwrap_or_default()
 }
 
 fn write_zip(path: &Path, files: &[(String, Vec<u8>)]) -> zip::result::ZipResult<()> {
@@ -247,18 +260,25 @@ fn write_zip(path: &Path, files: &[(String, Vec<u8>)]) -> zip::result::ZipResult
 pub fn scrub(text: &str) -> String {
     let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
     let host = std::env::var("COMPUTERNAME").ok().or_else(|| fs::read_to_string("/proc/sys/kernel/hostname").ok()).unwrap_or_default();
-    scrub_with(text, &settings::home().to_string_lossy(), &user, host.trim())
+    scrub_with(text, &settings::home().to_string_lossy(), &user, host.trim(), cfg!(windows))
 }
 
-fn scrub_with(text: &str, home: &str, user: &str, host: &str) -> String {
+/// `ci`: match names in any letter case, as Windows treats them.
+/// shortcut: 8.3 short names (C:\Users\ALEXRI~1) aren't caught; they don't appear in anything Cinder collects today
+fn scrub_with(text: &str, home: &str, user: &str, host: &str, ci: bool) -> String {
     let mut s = text.to_string();
     if home.len() >= 3 {
-        s = s.replace(&home.replace('\\', "\\\\"), "~").replace(home, "~"); // JSON escapes Windows paths
+        // as written, JSON-escaped, and with forward slashes
+        for h in [home.replace('\\', "\\\\"), home.replace('\\', "/"), home.to_string()] {
+            s = replace_word(&s, &h, "~", ci);
+        }
     }
-    s = macs(&emails(&s)); // before names: an address can contain the user name
-    for (word, with) in [(user, "<user>"), (host, "<computer>")] {
+    s = mac_names(&macs(&emails(&s))); // before names: an address can contain the user name
+    // the profile folder can differ from the account name (a renamed account, or "Alex Rivera")
+    let profile = home.rsplit(['/', '\\']).next().unwrap_or("");
+    for (word, with) in [(user, "<user>"), (profile, "<user>"), (host, "<computer>")] {
         if word.len() >= 3 {
-            s = replace_word(&s, word, with);
+            s = replace_word(&s, word, with, ci);
         }
     }
     s
@@ -268,25 +288,30 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-fn replace_word(s: &str, word: &str, with: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find(word) {
-        out += &rest[..i];
-        let (before, after) = (out.chars().last(), rest[i + word.len()..].chars().next());
-        out += if before.is_some_and(is_word) || after.is_some_and(is_word) { word } else { with };
-        rest = &rest[i + word.len()..];
+/// Replaces `word` where it isn't part of a longer word. ASCII lower-casing keeps byte offsets, so matches found
+/// in the lower-cased copy map straight back.
+fn replace_word(s: &str, word: &str, with: &str, ci: bool) -> String {
+    let (hay, needle) = if ci { (s.to_ascii_lowercase(), word.to_ascii_lowercase()) } else { (s.to_string(), word.to_string()) };
+    let (mut out, mut last, mut from) = (String::with_capacity(s.len()), 0, 0);
+    while let Some(i) = hay[from..].find(&needle).map(|i| i + from) {
+        let end = i + needle.len();
+        if !(s[..i].chars().next_back().is_some_and(is_word) || s[end..].chars().next().is_some_and(is_word)) {
+            out += &s[last..i];
+            out += with;
+            last = end;
+        }
+        from = end;
     }
-    out + rest
+    out + &s[last..]
 }
 
 fn emails(s: &str) -> String {
-    let local = |c: char| c.is_ascii_alphanumeric() || "._%+-".contains(c);
-    let domain = |c: char| c.is_ascii_alphanumeric() || ".-".contains(c);
+    let local = |c: char| c.is_alphanumeric() || "._%+-".contains(c);
+    let domain = |c: char| c.is_alphanumeric() || ".-".contains(c);
     let mut out = String::new();
     let mut rest = s;
     while let Some(at) = rest.find('@') {
-        let start = rest[..at].rfind(|c: char| !local(c)).map_or(0, |i| i + 1);
+        let start = rest[..at].rfind(|c: char| !local(c)).map_or(0, |i| i + rest[i..].chars().next().map_or(1, char::len_utf8));
         let end = rest[at + 1..].find(|c: char| !domain(c)).map_or(rest.len(), |i| at + 1 + i);
         let dom = rest[at + 1..end].trim_end_matches('.');
         if start < at && dom.contains('.') {
@@ -327,6 +352,27 @@ fn macs(s: &str) -> String {
     out + &s[last..]
 }
 
+/// USB network adapters are named after their MAC: enx001122334455, wlx001122334455.
+fn mac_names(s: &str) -> String {
+    let b = s.as_bytes();
+    let (mut out, mut last, mut i) = (String::new(), 0, 0);
+    while i + 15 <= b.len() {
+        if (b[i..].starts_with(b"enx") || b[i..].starts_with(b"wlx"))
+            && b[i + 3..i + 15].iter().all(u8::is_ascii_hexdigit)
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+            && b.get(i + 15).is_none_or(|c| !c.is_ascii_alphanumeric())
+        {
+            out += &s[last..i + 3];
+            out += "<mac>";
+            i += 15;
+            last = i;
+        } else {
+            i += 1;
+        }
+    }
+    out + &s[last..]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,13 +381,27 @@ mod tests {
     fn personal_details_are_removed() {
         let text = "log /home/alex/.config/cinder/x and C:\\\\Users\\\\alex\\\\AppData by alex on alexpc, not alexander. \
                     mail alex.r+x@example.co.uk or a@b, mac 0a:1B:2c:3d:4e:5f and 00-11-22-33-44-55, not 00:11:22:33:44:55:66";
-        let out = scrub_with(text, "/home/alex", "alex", "alexpc");
+        let out = scrub_with(text, "/home/alex", "alex", "alexpc", false);
         assert_eq!(
             out,
             "log ~/.config/cinder/x and C:\\\\Users\\\\<user>\\\\AppData by <user> on <computer>, not alexander. \
              mail <email> or a@b, mac <mac> and <mac>, not 00:11:22:33:44:55:66"
         );
-        assert_eq!(scrub_with("C:\\Users\\Kim\\x", "C:\\Users\\Kim", "Kim", ""), "~\\x");
-        assert_eq!(scrub_with("ab here", "/x", "ab", "ab"), "ab here"); // too short to replace safely
+        assert_eq!(scrub_with("C:\\Users\\Kim\\x", "C:\\Users\\Kim", "Kim", "", true), "~\\x");
+        assert_eq!(scrub_with("ab here", "/x", "ab", "ab", false), "ab here"); // too short to replace safely
+        // Windows: any case, forward slashes, a profile folder that isn't the account name
+        let win = scrub_with("c:/users/alex rivera/x on desktop-7qk2m by ARIVERA", "C:\\Users\\Alex Rivera", "arivera", "DESKTOP-7QK2M", true);
+        assert_eq!(win, "~/x on <computer> by <user>");
+        assert_eq!(scrub_with("Alex Rivera's PC", "C:\\Users\\Alex Rivera", "kc", "", true), "<user>'s PC");
+        // non-ASCII before an address used to panic; adapter names carry MACs
+        assert_eq!(scrub_with("café@example.com 🔥me@example.com", "/x", "", "", false), "<email> 🔥<email>");
+        assert_eq!(scrub_with("enx001122334455, wlxa1b2c3d4e5f6 up", "/x", "", "", false), "enx<mac>, wlx<mac> up");
+    }
+
+    #[test]
+    fn report_settings_lose_typed_names() {
+        let s = br#"{"fan_names":{"2":"Alex's AIO"},"presets":[{"name":"Alex","x":1}],"theme":"dark"}"#;
+        let out = String::from_utf8(without_names(s)).unwrap();
+        assert!(!out.contains("Alex") && out.contains("dark") && out.contains("\"x\": 1"), "{out}");
     }
 }

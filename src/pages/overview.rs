@@ -85,20 +85,28 @@ fn recent(data: &Shared, idx: usize, secs: f64) -> Vec<f32> {
 
 fn power_hero(ui: &mut Ui, data: &Shared) {
     let names: Vec<&str> = data.now.power_parts.iter().map(|(n, _)| n.as_str()).collect();
-    let head = card_title(ui, icon::LIGHTNING, "Total power", &names.join(" + "));
+    let mut detail = names.join(" + ");
+    if !names.is_empty() && !names.contains(&"CPU") {
+        detail += " · CPU power not available";
+    }
+    let head = card_title(ui, icon::LIGHTNING, "Total power", &detail);
     let rect = ui.max_rect();
     let p = ui.painter();
     let left_w = (rect.width() * 0.4).clamp(280.0, 420.0);
     let fr = figure(p, pos2(rect.left() - 2.0, rect.top() + 24.0), &num(data.now.v[m::TOTAL_W], 0), "W", 56.0, TEXT);
 
     // what the total is made of: a split bar 12 px under the figure's baseline, its legend right beneath
-    let colors = [CPU, GPU, AQUA];
-    let parts: Vec<(f32, Color32)> = data.now.power_parts.iter().enumerate().map(|(i, (_, w))| (*w, colors[i.min(2)])).collect();
+    let color = |n: &str| match n {
+        "CPU" => CPU,
+        "GPU" => GPU,
+        _ => AQUA,
+    };
+    let parts: Vec<(f32, Color32)> = data.now.power_parts.iter().map(|(n, w)| (*w, color(n))).collect();
     let bar = Rect::from_min_size(pos2(rect.left(), fr.bottom() - 1.0), vec2(left_w - 8.0, 6.0));
     segbar(p, bar, &parts);
     let (mut x, y) = (rect.left(), bar.bottom() + 16.0);
-    for (i, (name, w)) in data.now.power_parts.iter().enumerate() {
-        dot(p, pos2(x + 4.0, y), colors[i.min(2)]);
+    for (name, w) in &data.now.power_parts {
+        dot(p, pos2(x + 4.0, y), color(name));
         let nr = p.text(pos2(x + 13.0, y), Align2::LEFT_CENTER, name, regular(12.5), TEXT2);
         let vr = p.text(pos2(nr.right() + 5.0, y), Align2::LEFT_CENTER, format!("{} W", num(*w, 0)), medium(12.5), TEXT);
         x = vr.right() + 16.0;
@@ -193,6 +201,10 @@ fn gpu_card(ui: &mut Ui, data: &Shared, f: bool) {
     let ty = card_title(ui, icon::GRAPHICS_CARD, "Graphics", &data.info.gpu_name);
     let rect = ui.max_rect();
     let p = ui.painter();
+    if data.info.gpu_key.is_empty() {
+        p.text(pos2(rect.left(), rect.top() + 48.0), Align2::LEFT_TOP, "Cinder couldn't find a graphics card it can read on this PC.", regular(13.0), TEXT2);
+        return;
+    }
     if let Some((level, text)) = s.gpu_limit {
         chip_at(p, pos2(rect.right(), ty), text, level_color(level));
     } else if s.gpu_asleep {
@@ -261,7 +273,8 @@ fn temps_card(ui: &mut Ui, data: &Shared, f: bool) {
         ("CPU", m::CPU_TEMP),
         ("CPU hottest core", m::CPU_HOT),
         ("GPU hotspot", m::GPU_HOT),
-        ("GPU edge", m::GPU_EDGE),
+        // NVIDIA and Intel report one GPU temperature; "edge" only means something next to a hotspot
+        (if v[m::GPU_HOT].is_finite() || st[m::GPU_HOT].max.is_finite() { "GPU edge" } else { "GPU" }, m::GPU_EDGE),
         ("GPU memory", m::GPU_MEMT),
     ]
     .into_iter()
@@ -272,6 +285,9 @@ fn temps_card(ui: &mut Ui, data: &Shared, f: bool) {
         rows.push((name, *t, data.disk_max.get(i).copied().unwrap_or(f32::NAN)));
     }
     rows.retain(|r| r.1.is_finite());
+    if rows.is_empty() {
+        p.text(pos2(rect.left(), rect.top() + 48.0), Align2::LEFT_TOP, "No temperature sensors found", regular(13.0), TEXT3);
+    }
     let row_h = ((rect.height() - 34.0) / rows.len().max(1) as f32).min(30.0);
     for (i, (name, now, max)) in rows.iter().enumerate() {
         let y = rect.top() + 34.0 + row_h * (i as f32 + 0.5);
@@ -294,13 +310,20 @@ fn cooling_card(ui: &mut Ui, data: &Shared, names: &crate::settings::Settings) {
     if data.helper.as_ref().is_some_and(|h| h["fan_panic"].as_bool() == Some(true)) && custom.is_some_and(|c| !c.is_empty()) {
         chip_at(p, pos2(rect.right(), ty), "Fans at 100%", WARN);
     }
-    let mut rows = vec![("GPU fan".to_string(), format!("{} RPM · {}%", num(v[m::GPU_FAN], 0), num(v[m::GPU_FAN_PCT], 0)))];
+    let mut rows = Vec::new();
+    if v[m::GPU_FAN].is_finite() || v[m::GPU_FAN_PCT].is_finite() {
+        let pct = if v[m::GPU_FAN_PCT].is_finite() { format!(" · {}%", num(v[m::GPU_FAN_PCT], 0)) } else { String::new() };
+        rows.push(("GPU fan".to_string(), format!("{} RPM{pct}", num(v[m::GPU_FAN], 0))));
+    }
     for &n in &data.info.fan_headers {
         let rpm = v[m::FAN1 + n as usize - 1];
         if rpm.is_finite() && rpm > 0.0 {
             let pct = custom.and_then(|c| c.get(&n.to_string())).and_then(|p| p.as_i64());
             rows.push((names.fan_name(n), pct.map_or(format!("{} RPM", num(rpm, 0)), |p| format!("{} RPM · {p}%", num(rpm, 0)))));
         }
+    }
+    if rows.is_empty() {
+        p.text(pos2(rect.left(), rect.top() + 48.0), Align2::LEFT_TOP, "No fan speeds reported", regular(13.0), TEXT3);
     }
     // five rows fit; past that, four and a pointer to the rest
     let shown = if rows.len() > 5 { 4 } else { rows.len() };
