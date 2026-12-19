@@ -1,8 +1,8 @@
-//! Overview: CPU and GPU first, then every temperature with its session max, cooling and power, then memory and I/O.
+//! Overview: CPU and GPU first, then every temperature with its session max, memory and power, then cooling and I/O.
 
 use super::cols;
 use crate::app::{App, TuneStatus, tune_status};
-use crate::sampler::{Level, Sample, Shared, m};
+use crate::sampler::{Level, Shared, m};
 use crate::theme::*;
 use crate::widgets::*;
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
@@ -19,14 +19,15 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     ui.add_space(GAP);
     let r = cols(ui, 262.0, 3, 300.0);
     card_at(ui, r[0], |ui| temps_card(ui, data, f));
-    card_at(ui, r[1], |ui| cooling_card(ui, data, &app.settings));
+    card_at(ui, r[1], |ui| memory_card(ui, data));
     card_at(ui, r[2], |ui| power_card(ui, data));
     ui.add_space(GAP);
-    let cells = strip_cells(&data.now);
-    let lines = strip_lines(ui.painter(), &cells, ui.available_width() - 2.0 * PAD);
-    // a value too wide for its column goes on two lines, and the strip grows to fit
-    let r = row(ui, if lines.iter().any(|l| l.len() > 1) { 112.0 } else { 92.0 }, &[1.0])[0];
-    card_at(ui, r, |ui| memory_strip(ui, data, &cells, &lines));
+    let cells = strip_cells(data, &app.settings);
+    let grid = strip_grid(ui.painter(), &cells, ui.available_width() - 2.0 * PAD);
+    // parts that don't fit side by side go on more rows, and the strip grows to fit
+    let rows = cells.iter().zip(&grid).map(|(c, (_, cols))| c.2.len().div_ceil(*cols)).max().unwrap_or(1);
+    let r = row(ui, 72.0 + 20.0 * rows as f32, &[1.0])[0];
+    card_at(ui, r, |ui| strip(ui, data, &cells, &grid));
 }
 
 // what the (i) beside a red temperature says
@@ -168,7 +169,7 @@ fn power_card(ui: &mut Ui, data: &Shared) {
     // what the total is made of; anything past CPU and GPU is grey, it's "the rest"
     let color = |n: &str| match n {
         "CPU" => pal().cpu,
-        "GPU" => pal().gpu,
+        "GPU" => gpu_color(),
         _ => pal().text3,
     };
     let parts: Vec<(f32, Color32)> = data.now.power_parts.iter().map(|(n, w)| (*w, color(n))).collect();
@@ -187,7 +188,7 @@ fn power_card(ui: &mut Ui, data: &Shared) {
     let vals = recent(data, m::TOTAL_W, 180.0);
     let peak = vals.iter().copied().filter(|x| x.is_finite()).fold(0.0, f32::max);
     p.hline(spark.x_range(), spark.bottom() - 0.5, Stroke::new(1.0, pal().grid));
-    sparkline(p, spark.shrink2(vec2(0.0, 1.0)), &vals, pal().accent_fg, 0.0, ((peak / 100.0).ceil() * 100.0).max(100.0));
+    sparkline(p, spark.shrink2(vec2(0.0, 1.0)), &vals, pal().text2, 0.0, ((peak / 100.0).ceil() * 100.0).max(100.0));
     p.text(pos2(rect.left(), rect.bottom()), Align2::LEFT_BOTTOM, "Last 3 minutes", regular(SMALL), pal().text3);
 }
 
@@ -306,59 +307,108 @@ fn gpu_card(ui: &mut Ui, data: &Shared, f: bool) {
         p.text(pos2(x, y), Align2::LEFT_TOP, label, regular(SMALL), pal().text3);
         p.text(pos2(x, y + 18.0), Align2::LEFT_TOP, value, medium(BODY), pal().text);
         if frac.is_finite() {
-            meter(p, Rect::from_min_size(pos2(x, y + 44.0), vec2(w * span - GAP, 6.0)), frac, pal().gpu);
+            meter(p, Rect::from_min_size(pos2(x, y + 44.0), vec2(w * span - GAP, 6.0)), frac, gpu_color());
         }
     }
 }
 
-/// Memory, swap, disk and network on one line: they rarely need more than a glance.
-type Cell = (&'static str, &'static str, String);
-const STRIP_WEIGHTS: [f32; 4] = [1.05, 0.8, 1.075, 1.075];
-/// The widest the moving rates get in normal use, so the strip doesn't change height as disk and network traffic
-/// come and go (Memory and Swap barely change width).
-const STRIP_WIDEST: [&str; 4] = ["", "", "Read 8,888 MB/s · Write 8,888 MB/s", "Down 8,888 MB/s · Up 8,888 MB/s"];
-
-fn strip_cells(s: &Sample) -> [Cell; 4] {
-    let used = s.v[m::RAM];
-    let swap = if s.swap_total_gb > 0.01 { format!("{} of {} GB", num(s.swap_used_gb, 1), num(s.swap_total_gb, 0)) } else { "Off".into() };
-    [
-        (icon::MEMORY, "Memory", format!("{} of {} GB · {}%", num(used, 1), num(installed_gb(s.ram_total_gb), 0), num(used / s.ram_total_gb * 100.0, 0))),
-        (icon::SWAP, "Swap", swap),
-        (icon::HARD_DRIVES, "Disk", format!("Read {} · Write {}", rate(s.v[m::DISK_R]), rate(s.v[m::DISK_W]))),
-        (icon::WIFI_HIGH, "Network", format!("Down {} · Up {}", rate(s.v[m::NET_RX]), rate(s.v[m::NET_TX]))),
-    ]
-}
-
-/// Each value as the lines it's drawn on: one where it fits its column, else split at " · ". Disk and Network
-/// wrap together so they read as a pair.
-fn strip_lines(p: &egui::Painter, cells: &[Cell; 4], width: f32) -> Vec<Vec<String>> {
-    let total: f32 = STRIP_WEIGHTS.iter().sum();
-    let w = |s: &str| galley(p, s, medium(BODY), pal().text).size().x;
-    let fits: Vec<bool> = cells.iter().zip(STRIP_WEIGHTS).zip(STRIP_WIDEST).map(|(((_, _, v), wt), widest)| w(v).max(w(widest)) <= width * wt / total - GAP).collect();
-    let rates_fit = fits[2] && fits[3];
-    cells
-        .iter()
-        .enumerate()
-        .map(|(i, (_, _, v))| if if i >= 2 { rates_fit } else { fits[i] } { vec![v.clone()] } else { v.split(" · ").map(str::to_owned).collect() })
-        .collect()
-}
-
-fn memory_strip(ui: &mut Ui, data: &Shared, cells: &[Cell; 4], lines: &[Vec<String>]) {
+/// System memory and swap now, with the last three minutes of memory use (laid out like the power card).
+fn memory_card(ui: &mut Ui, data: &Shared) {
     let s = &data.now;
+    card_title(ui, icon::MEMORY, "Memory", "");
+    let rect = ui.max_rect();
+    let p = ui.painter();
+    let used = s.v[m::RAM];
+    let fr = figure(p, pos2(rect.left(), rect.top() + 34.0), &num(used, 1), "GB", HERO, pal().text);
+    let of = format!("{}% of {} GB", num(used / s.ram_total_gb * 100.0, 0), num(installed_gb(s.ram_total_gb), 0));
+    p.text(pos2(rect.right(), fr.bottom() - 6.0), Align2::RIGHT_BOTTOM, of, regular(SMALL), pal().text3);
+    // System RAM's colour on the Performance page, where it shares a chart with VRAM
+    let color = gpu_partner();
+    let bar = Rect::from_min_size(pos2(rect.left(), fr.bottom() + 8.0), vec2(rect.width(), 6.0));
+    meter(p, bar, used / s.ram_total_gb, color);
+    let y = bar.bottom() + 16.0;
+    let swap = if s.swap_total_gb > 0.01 { format!("{} of {} GB", num(s.swap_used_gb, 1), num(s.swap_total_gb, 0)) } else { "Off".into() };
+    let nr = p.text(pos2(rect.left(), y), Align2::LEFT_CENTER, "Swap", regular(SMALL), pal().text2);
+    p.text(pos2(nr.right() + 5.0, y), Align2::LEFT_CENTER, swap, medium(SMALL), pal().text);
+    let spark = Rect::from_min_max(pos2(rect.left(), y + 22.0), pos2(rect.right(), rect.bottom() - 18.0));
+    p.hline(spark.x_range(), spark.bottom() - 0.5, Stroke::new(1.0, pal().grid));
+    sparkline(p, spark.shrink2(vec2(0.0, 1.0)), &recent(data, m::RAM, 180.0), color, 0.0, s.ram_total_gb);
+    p.text(pos2(rect.left(), rect.bottom()), Align2::LEFT_BOTTOM, "Last 3 minutes", regular(SMALL), pal().text3);
+}
+
+/// Cooling, disk and network side by side: they rarely need more than a glance.
+/// (icon, label, its parts, the widest each part gets in normal use: parts sit in columns sized to those, so nothing
+/// shifts or rewraps as fans speed up and traffic comes and goes)
+type Cell = (&'static str, &'static str, Vec<String>, Vec<String>);
+const STRIP_WEIGHTS: [f32; 3] = [1.85, 1.075, 1.075];
+const COL_GAP: f32 = 16.0;
+
+fn strip_cells(data: &Shared, names: &crate::settings::Settings) -> [Cell; 3] {
+    let v = &data.now.v;
+    // (name, RPM, the custom curve's duty when Cinder drives that fan)
+    let custom = data.helper.as_ref().and_then(|h| h["fans"].as_object());
+    let mut fans: Vec<(String, f32, Option<i64>)> = Vec::new();
+    if v[m::GPU_FAN].is_finite() || v[m::GPU_FAN_PCT].is_finite() {
+        fans.push(("GPU fan".into(), v[m::GPU_FAN], v[m::GPU_FAN_PCT].is_finite().then(|| v[m::GPU_FAN_PCT].round() as i64)));
+    }
+    for &n in &data.info.fan_headers {
+        let rpm = v[m::FAN1 + n as usize - 1];
+        if rpm.is_finite() && rpm > 0.0 {
+            fans.push((names.fan_name(n), rpm, custom.and_then(|c| c.get(&n.to_string())).and_then(|p| p.as_i64())));
+        }
+    }
+    let fan = |name: &str, rpm: String, pct: Option<String>| format!("{name}: {rpm} RPM{}", pct.map_or(String::new(), |p| format!(" ({p}%)")));
+    // six fit; past that, five and a pointer to the rest
+    let more = (fans.len() > 6).then(|| format!("{} more on the Sensors page", fans.len() - 5));
+    fans.truncate(if more.is_some() { 5 } else { 6 });
+    let mut now: Vec<String> = fans.iter().map(|(n, r, p)| fan(n, num(*r, 0), p.map(|p| p.to_string()))).chain(more.clone()).collect();
+    let widest: Vec<String> = fans.iter().map(|(n, _, p)| fan(n, "8,888".into(), p.map(|_| "88".into()))).chain(more).collect();
+    if now.is_empty() {
+        now.push("No fan speeds reported".into());
+    }
+    let pair = |a: &str, b: &str, x: f32, y: f32| (vec![format!("{a} {}", rate(x)), format!("{b} {}", rate(y))], vec![format!("{a} 8,888 MB/s"), format!("{b} 8,888 MB/s")]);
+    let (disk, disk_w) = pair("Read", "Write", v[m::DISK_R], v[m::DISK_W]);
+    let (net, net_w) = pair("Down", "Up", v[m::NET_RX], v[m::NET_TX]);
+    [(icon::FAN, "Cooling", now, widest), (icon::HARD_DRIVES, "Disk", disk, disk_w), (icon::WIFI_HIGH, "Network", net, net_w)]
+}
+
+/// Each cell's column width and how many columns fit in it. Disk and Network drop to one column together so they
+/// read as a pair.
+fn strip_grid(p: &egui::Painter, cells: &[Cell; 3], width: f32) -> Vec<(f32, usize)> {
+    let total: f32 = STRIP_WEIGHTS.iter().sum();
+    let w = |s: &String| galley(p, s.as_str(), medium(BODY), pal().text).size().x;
+    let mut grid: Vec<(f32, usize)> = cells
+        .iter()
+        .zip(STRIP_WEIGHTS)
+        .map(|((_, _, parts, widest), wt)| {
+            let col = parts.iter().chain(widest).map(w).fold(0.0, f32::max) + COL_GAP;
+            // the last column needs no gap after it
+            (col, (((width * wt / total - GAP + COL_GAP) / col) as usize).clamp(1, parts.len().max(1)))
+        })
+        .collect();
+    if grid[1].1 < cells[1].2.len() || grid[2].1 < cells[2].2.len() {
+        (grid[1].1, grid[2].1) = (1, 1);
+    }
+    grid
+}
+
+fn strip(ui: &mut Ui, data: &Shared, cells: &[Cell; 3], grid: &[(f32, usize)]) {
     let rect = ui.max_rect();
     let p = ui.painter();
     let total: f32 = STRIP_WEIGHTS.iter().sum();
+    let panic = data.helper.as_ref().is_some_and(|h| h["fan_panic"].as_bool() == Some(true) && h["fans"].as_object().is_some_and(|c| !c.is_empty()));
     let mut x = rect.left();
-    for (((ic, label, _), wt), value) in cells.iter().zip(STRIP_WEIGHTS).zip(lines) {
+    for (((ic, label, parts, _), wt), (col, cols)) in cells.iter().zip(STRIP_WEIGHTS).zip(grid) {
         let w = rect.width() * wt / total;
         p.text(pos2(x, rect.top() + 8.0), Align2::LEFT_CENTER, *ic, regular(15.0), pal().text2);
-        p.text(pos2(x + 22.0, rect.top() + 8.0), Align2::LEFT_CENTER, *label, medium(SMALL), pal().text2);
-        let clip = p.with_clip_rect(Rect::from_min_max(pos2(x, rect.top()), pos2(x + w - GAP, rect.bottom())));
-        for (k, line) in value.iter().enumerate() {
-            clip.text(pos2(x, rect.top() + 32.0 + k as f32 * 20.0), Align2::LEFT_CENTER, line, medium(BODY), pal().text);
+        let lr = p.text(pos2(x + 22.0, rect.top() + 8.0), Align2::LEFT_CENTER, *label, medium(SMALL), pal().text2);
+        if *label == "Cooling" && panic {
+            chip_at(p, pos2(lr.right() + 10.0 + chip_width(p, "Fans at 100%"), rect.top() + 8.0), "Fans at 100%", pal().warn);
         }
-        if *label == "Memory" {
-            meter(p, Rect::from_min_size(pos2(x, rect.bottom() - 6.0), vec2(w - GAP * 1.5, 6.0)), s.v[m::RAM] / s.ram_total_gb, pal().aqua);
+        let clip = p.with_clip_rect(Rect::from_min_max(pos2(x, rect.top()), pos2(x + w - GAP, rect.bottom())));
+        for (k, part) in parts.iter().enumerate() {
+            let at = pos2(x + (k % cols) as f32 * col, rect.top() + 32.0 + (k / cols) as f32 * 20.0);
+            clip.text(at, Align2::LEFT_CENTER, part, medium(BODY), pal().text);
         }
         x += w;
     }
@@ -411,43 +461,28 @@ fn temps_card(ui: &mut Ui, data: &Shared, f: bool) {
     }
 }
 
-fn cooling_card(ui: &mut Ui, data: &Shared, names: &crate::settings::Settings) {
-    let v = &data.now.v;
-    let ty = card_title(ui, icon::FAN, "Cooling", "");
-    let rect = ui.max_rect();
-    let p = ui.painter();
-    let custom = data.helper.as_ref().and_then(|h| h["fans"].as_object());
-    if data.helper.as_ref().is_some_and(|h| h["fan_panic"].as_bool() == Some(true)) && custom.is_some_and(|c| !c.is_empty()) {
-        chip_at(p, pos2(rect.right(), ty), "Fans at 100%", pal().warn);
-    }
-    let mut rows = Vec::new();
-    if v[m::GPU_FAN].is_finite() || v[m::GPU_FAN_PCT].is_finite() {
-        let pct = if v[m::GPU_FAN_PCT].is_finite() { format!(" · {}%", num(v[m::GPU_FAN_PCT], 0)) } else { String::new() };
-        rows.push(("GPU fan".to_string(), format!("{} RPM{pct}", num(v[m::GPU_FAN], 0))));
-    }
-    for &n in &data.info.fan_headers {
-        let rpm = v[m::FAN1 + n as usize - 1];
-        if rpm.is_finite() && rpm > 0.0 {
-            let pct = custom.and_then(|c| c.get(&n.to_string())).and_then(|p| p.as_i64());
-            rows.push((names.fan_name(n), pct.map_or(format!("{} RPM", num(rpm, 0)), |p| format!("{} RPM · {p}%", num(rpm, 0)))));
-        }
-    }
-    if rows.is_empty() {
-        p.text(pos2(rect.left(), rect.top() + 48.0), Align2::LEFT_TOP, "No fan speeds reported", regular(BODY), pal().text3);
-    }
-    // five rows fit; past that, four and a pointer to the rest
-    let shown = if rows.len() > 5 { 4 } else { rows.len() };
-    let top = rect.top() + 30.0;
-    list_rows(p, rect, top, &rows[..shown]);
-    if rows.len() > shown {
-        p.text(pos2(rect.left(), top + 32.0 * shown as f32 + 16.0), Align2::LEFT_CENTER, format!("{} more on the Sensors page", rows.len() - shown), regular(SMALL), pal().text3);
-    }
-}
-
 /// The size printed on the box: MemTotal is a little under it (firmware and kernel reservations).
 pub fn installed_gb(total: f32) -> f32 {
     let step = if total < 16.0 { 2.0 } else { 8.0 };
     (total / step).ceil() * step
+}
+
+#[test]
+fn strip_parts_fit_their_columns() {
+    let ctx = egui::Context::default();
+    let _ = ctx.run_pass(Default::default(), |ctx| {
+        let p = ctx.layer_painter(egui::LayerId::background());
+        let fans: Vec<String> = (1..=5).map(|i| format!("Fan {i}: 1,234 RPM")).collect();
+        let net = |down: &str| vec![format!("Down {down}"), "Up 1 MB/s".to_string()];
+        let cells = |down: &str| -> [Cell; 3] {
+            [("", "Cooling", fans.clone(), fans.clone()), ("", "Disk", vec!["Read 1 MB/s".into(), "Write 1 MB/s".into()], vec![]), ("", "Network", net(down), vec![])]
+        };
+        let cols = |c: &[Cell; 3], w: f32| strip_grid(&p, c, w).iter().map(|g| g.1).collect::<Vec<_>>();
+        assert_eq!(cols(&cells("1 MB/s"), 2400.0), [5, 2, 2]);
+        assert_eq!(cols(&cells("1 MB/s"), 300.0), [1, 1, 1]);
+        // a Network part too wide to sit beside the other takes Disk down to one column with it
+        assert_eq!(cols(&cells(&"8".repeat(60)), 2400.0), [5, 1, 1]);
+    });
 }
 
 #[test]

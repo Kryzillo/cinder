@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.0-beta.10
+
+- No more violet: buttons, switches, sliders and highlights are black or white (the opposite of the window), and the
+  logo is grey. The processor stays blue; the graphics card wears its maker's colour: red for AMD, green for NVIDIA,
+  teal for Intel (Intel's own blue would look like the processor's).
+- Overview: memory and swap, with a 3-minute chart, moved up beside temperatures and power; cooling moved down beside
+  disk and network, with the fans in columns.
+- Sidebar: the page you're on and the one under the pointer get a slightly bigger bubble.
+- KDE Plasma (Wayland): the title bar follows Cinder's Light or Dark setting. It used to stay in the desktop's colours.
+- Button and option labels use their intended colours: white on red for warnings, grey for quieter buttons and
+  unselected options until you point at them. They were always drawn in the plain text colour.
+
 ## 3.0.0-beta.9
 
 - New look: a violet accent, the Geist typeface, fewer text sizes, a darker dark mode and brighter chart colours.

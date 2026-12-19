@@ -581,7 +581,7 @@ dependencies = [
 
 [[package]]
 name = "cinder"
-version = "3.0.0-beta.9"
+version = "3.0.0-beta.10"
 dependencies = [
  "dirs",
  "eframe",
@@ -592,10 +592,14 @@ dependencies = [
  "image",
  "libc",
  "libloading",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sysinfo",
  "tauri-winrt-notification",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols-plasma",
  "windows-sys 0.61.2",
  "zip",
 ]

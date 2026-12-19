@@ -158,7 +158,7 @@ fn chip(ui: &mut Ui, label: &str, on: bool) -> bool {
     if crate::widgets::focus_visible(&resp) {
         p.rect_stroke(r.expand(2.0), 15, Stroke::new(2.0, pal().accent_fg), StrokeKind::Outside);
     }
-    p.galley(r.center() - g.size() / 2.0, g, fg);
+    p.galley_with_override_text_color(r.center() - g.size() / 2.0, g, fg);
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 

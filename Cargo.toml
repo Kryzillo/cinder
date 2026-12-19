@@ -1,6 +1,6 @@
 [package]
 name = "cinder"
-version = "3.0.0-beta.9"
+version = "3.0.0-beta.10"
 edition = "2024"
 rust-version = "1.88"
 description = "Hardware monitor and tuner for Linux and Windows"
@@ -31,6 +31,11 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11"] }
+# the window's handles, and KWin's title-bar colours: crates eframe's window library already brings in
+raw-window-handle = "0.6"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["wgpu"] }
