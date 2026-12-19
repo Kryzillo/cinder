@@ -113,7 +113,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
                 });
             }
         }
-        if crate::app::page_shown(crate::app::Page::Tuning) {
+        if crate::app::page_shown(crate::app::Page::Tuning) && cfg!(target_os = "linux") {
             divider(ui);
             row(ui, "Tune restored", "Notify me when the tune guard puts my GPU tune back", |ui| {
                 changed |= toggle(ui, &mut s.alert_tune, "Tune restored").changed();
@@ -148,6 +148,21 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
                 let label = if app.setup_needed { "Set up…" } else { "Reinstall…" };
                 if ui.add_enabled_ui(app.busy.is_none(), |ui| button(ui, None, label, Kind::Secondary)).inner.clicked() {
                     app.run_setup(&ctx);
+                }
+            });
+        });
+    }
+    if cfg!(windows) {
+        ui.add_space(GAP);
+        card(ui, |ui| {
+            card_title(ui, icon::SLIDERS_HORIZONTAL, "Graphics tuning", "Experimental");
+            ui.add_space(12.0);
+            let desc = "Power limit, clocks, voltage and fan curve for AMD Radeon cards, through AMD's driver. Not yet tested on real cards. \
+                        Turning it off leaves the card as it is: click Stock settings, then Apply, to undo a tune first.";
+            row(ui, "AMD graphics tuning", desc, |ui| {
+                if toggle(ui, &mut app.settings.amd_tuning, "AMD graphics tuning").changed() {
+                    crate::app::WIN_TUNING.store(app.settings.amd_tuning && app.safe.is_none(), std::sync::atomic::Ordering::Relaxed);
+                    changed = true;
                 }
             });
         });

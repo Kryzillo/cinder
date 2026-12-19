@@ -133,6 +133,9 @@ pub fn self_test(safe: bool) -> (bool, String) {
     for why in &info.missing {
         c.info(format!("missing: {why}"));
     }
+    // read-only: which controls AMD's driver offers, so a tester can check without changing anything
+    #[cfg(windows)]
+    c.info(format!("AMD tuning: {}", if safe { "skipped in safe mode".into() } else { crate::sys::adlx::describe() }));
     let mut s = sampler.sample(true, None);
     for _ in 0..2 {
         std::thread::sleep(Duration::from_millis(500));

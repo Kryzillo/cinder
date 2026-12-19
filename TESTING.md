@@ -51,9 +51,15 @@ compare a few numbers. Different apps disagree a little; a big difference is wor
 control. It asks for your password once, in a box that shows a long technical command starting with
 `/bin/sh`. That's expected. You don't need the service to test monitoring, so skip it if you're unsure.
 
-**Tuning (Linux only)** changes clock speeds, power limits and fan curves. You don't need to test it.
+**Tuning** changes clock speeds, power limits and fan curves. You don't need to test it.
 If you do, change one thing at a time by small amounts. **Stock settings** followed by **Apply** undoes a
 tune. If the computer freezes or crashes after a tune, Cinder leaves out the risky settings when it starts again.
+
+On Windows, tuning is for AMD Radeon cards only, is experimental and hasn't been tried on a real card yet. It's
+off until you turn on **Settings → Graphics tuning**. If you have an AMD card and want to help: first make a test
+report (it lists what your card offers, without changing anything). Then try the fan curve or a small power-limit
+change, and check that AMD Software's own Tuning page shows the same values. Don't use AMD Software's tuning and
+Cinder's at the same time.
 
 ## 3. Send me a test report
 

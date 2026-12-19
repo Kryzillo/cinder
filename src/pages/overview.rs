@@ -46,7 +46,13 @@ fn tune_banner(app: &mut App, ui: &mut Ui, data: &Shared) {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
                 return;
             }
-            ("Your GPU tune isn't active", format!("The GPU's {} no longer match what you saved.", d.join(", ")), "Re-apply now")
+            let body = if cfg!(windows) {
+                // no guard on Windows: Cinder doesn't fight the driver, it says what happened
+                format!("AMD's driver changed the GPU's {}. That happens after a driver crash, or when AMD Software's Tuning page is used.", d.join(", "))
+            } else {
+                format!("The GPU's {} no longer match what you saved.", d.join(", "))
+            };
+            ("Your GPU tune isn't active", body, "Re-apply now")
         }
         _ => return,
     };

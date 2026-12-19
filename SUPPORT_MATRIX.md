@@ -33,6 +33,11 @@ These have code paths but have never been run on the real thing:
 - **NVIDIA graphics cards** on Linux and Windows (NVML: temperature, power, clocks, fan, usage, VRAM, limit
   reasons). Only a stand-in library was used.
 - **AMD graphics cards on Windows** (ADL sensor log: temperatures, hotspot, clocks, power, fan).
+- **AMD graphics tuning on Windows** (beta.8, experimental, off by default): reading and applying power limit,
+  clocks, voltage, memory clock, fan curve and Zero RPM through AMD's ADLX library; re-applying at sign-in; the
+  crash check that leaves out the risky settings; whether it works without administrator rights. The function
+  tables were checked against AMD's ADLX 2.0 headers (`tools/check_adlx_vtables.py`), and on the VM, which has no
+  AMD driver, Cinder said so and changed nothing. RX 500 and Vega cards stay monitoring-only.
 - **Intel graphics** on real Linux (i915 and xe) and Windows (Direct3D kernel counters).
 - **Any real graphics card on Windows**, including whether the graphics driver loads normally now that Cinder
   only loads system libraries from System32. If it doesn't, Cinder falls back to safe mode.
@@ -63,5 +68,6 @@ These have code paths but have never been run on the real thing:
 ## Not supported
 
 - 32-bit and ARM computers, macOS.
-- Tuning, fan control and the in-game overlay on Windows (monitoring only).
+- Tuning on Windows for NVIDIA and Intel graphics cards and for processors; case-fan control and the in-game
+  overlay on Windows.
 - CPU temperature and power on Windows (needs a kernel driver; see RELEASE_PLAN.md).

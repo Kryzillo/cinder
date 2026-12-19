@@ -82,6 +82,8 @@ pub struct Settings {
     pub overlay: crate::overlay::Overlay,
     /// The graphics card the app shows (its PCI address), when there's more than one. None = the fastest.
     pub gpu: Option<String>,
+    /// Windows: the experimental AMD graphics tuning (off until the user turns it on).
+    pub amd_tuning: bool,
 }
 
 impl Default for Settings {
@@ -98,6 +100,7 @@ impl Default for Settings {
             fan_names: Default::default(),
             overlay: Default::default(),
             gpu: None,
+            amd_tuning: false,
         }
     }
 }

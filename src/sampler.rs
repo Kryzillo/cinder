@@ -526,8 +526,16 @@ impl Feeder {
             self.sensors = self.sampler.sensors();
             info
         });
+        let win_tuning = cfg!(windows) && crate::app::WIN_TUNING.load(Relaxed);
+        // Windows has no boot-time service: Cinder puts the saved AMD tune back when it starts at sign-in
+        #[cfg(windows)]
+        if self.tick == 1 && win_tuning && let Ok(cfg) = tune::load_config(&self.cfg_path, None) {
+            sys::adlx::startup(&cfg);
+        }
         // a tiny tmpfs file; it also carries CPU power when the energy counter is root-only
         let helper = if cfg!(target_os = "linux") { fs::read(STATUS_FILE).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) } else { None };
+        #[cfg(windows)]
+        let helper = helper.or_else(|| win_tuning.then(sys::adlx::status));
         let fresh = |h: &&Value| h["at"].as_u64().is_some_and(|at| unix_now().abs_diff(at) <= 3);
         let helper_cpu_w = helper.as_ref().filter(fresh).and_then(|h| h["cpu_w"].as_f64()).map(|w| w as f32);
         let visible = ctl.visible();
@@ -537,8 +545,8 @@ impl Feeder {
         // and the GPU's power-management lock (overdrive tables) alone.
         let plist = (visible && ctl.want_procs.load(Relaxed) && tick % 2 == 0).then(|| self.procs.sample());
         let refresh = ctl.refresh_tune.swap(false, Relaxed);
-        let tune = (cfg!(target_os = "linux") && (refresh || tick % 60 == 0 || (visible && ctl.want_tune.load(Relaxed) && tick % 5 == 0)))
-            .then(|| (tune::find_gpu().as_deref().map(tune::read_state), tune::load_config(&self.cfg_path, Some(tune::my_uid())), tune::read_cpu(Path::new("/"))));
+        let tune = ((cfg!(target_os = "linux") || win_tuning) && (refresh || tick % 60 == 0 || (visible && ctl.want_tune.load(Relaxed) && tick % 5 == 0)))
+            .then(|| (gpu_tune_state(), tune::load_config(&self.cfg_path, Some(tune::my_uid())), if cfg!(target_os = "linux") { tune::read_cpu(Path::new("/")) } else { Default::default() }));
         let sensors = tick % 30 == 0 || (visible && ctl.want_sensors.load(Relaxed) && tick % 2 == 0);
         if sensors {
             self.sampler.refresh_sensors(&mut self.sensors);
@@ -566,6 +574,13 @@ impl Feeder {
         }
         g.push(sample);
     }
+}
+
+fn gpu_tune_state() -> Option<tune::State> {
+    #[cfg(windows)]
+    return sys::adlx::state().ok().filter(|s| *s != tune::State::default()); // a card with no controls has nothing to show
+    #[cfg(not(windows))]
+    tune::find_gpu().as_deref().map(tune::read_state)
 }
 
 fn unix_now() -> u64 {

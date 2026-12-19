@@ -35,7 +35,11 @@ mod other {
     pub fn run() -> Result<(), String> {
         Err(NO.into())
     }
+    /// Windows has no service: the AMD tune is applied right here.
     pub fn restart_service() -> Restart {
+        #[cfg(windows)]
+        return crate::sys::adlx::apply_saved();
+        #[cfg(not(windows))]
         Restart::Failed(NO.into())
     }
     pub fn install() -> Result<PathBuf, String> {

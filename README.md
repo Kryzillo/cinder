@@ -2,7 +2,8 @@
 
 A hardware monitor and tuner for Linux and Windows: temperatures, power, clocks, fans, memory, drives,
 network and per-program CPU and GPU use, with history graphs, alerts and recordings. On Linux it can also tune
-the graphics card and processor, control case fans by temperature, and show an in-game overlay.
+the graphics card and processor, control case fans by temperature, and show an in-game overlay. On Windows it
+can tune AMD Radeon graphics cards (experimental, off by default).
 
 **Status: beta.** See [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md) for what has actually been tested.
 Friends testing it: see [TESTING.md](TESTING.md).
@@ -53,6 +54,8 @@ CI builds and tests both platforms on every push, and a `v*` tag makes a draft p
 - `src/helper.rs`: the Linux root service (`cinder.service`) that applies tunes and drives fans. The app
   installs it through pkexec and checks its fingerprint; it only reads its settings from a file the user owns.
 - `src/tune.rs`: GPU and CPU tuning shared by the app and the service.
+- `src/sys/adlx.rs`: AMD graphics tuning on Windows through AMD's ADLX library, loaded at run time. After editing
+  its function tables, run `python3 tools/check_adlx_vtables.py <ADLX SDK>/SDK/Include`.
 - `src/diag.rs`: logs, crash reports, safe mode, the self-test and test reports.
 
 ## License

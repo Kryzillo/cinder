@@ -35,12 +35,20 @@ pub const PAGES: [(Page, &str, &str); 8] = [
     (Page::Settings, icon::GEAR_SIX, "Settings"),
 ];
 
-/// Tuning and the game overlay need Linux's driver interfaces and the root helper; Windows hides them.
 const WAITING_PASSWORD: &str = "Waiting for your password…";
 const INSTALLING: &str = "Installing…";
 
+/// Windows: the experimental AMD tuning switch in Settings (read by the sampler too).
+pub static WIN_TUNING: AtomicBool = AtomicBool::new(false);
+
+/// The game overlay needs MangoHud, so it's Linux-only; tuning on Windows waits for the experimental switch.
 pub fn page_shown(page: Page) -> bool {
-    cfg!(target_os = "linux") || !matches!(page, Page::Tuning | Page::Overlay)
+    match page {
+        _ if cfg!(target_os = "linux") => true,
+        Page::Overlay => false,
+        Page::Tuning => WIN_TUNING.load(Relaxed),
+        _ => true,
+    }
 }
 
 pub enum Job {
@@ -76,12 +84,10 @@ pub enum TuneStatus {
     SafeStart,
 }
 
-const TUNE_KEYS: [&str; 8] = ["power_w", "sclk_max", "mclk_max", "voltage_offset_mv", "profile", "zero_rpm", "fan_min_pwm", "fan_curve"];
-
 pub fn tune_status(data: &Shared) -> TuneStatus {
     match (&data.tune_saved, &data.tune) {
         (Err(_), _) => TuneStatus::Invalid,
-        (Ok(cfg), _) if !TUNE_KEYS.iter().any(|k| cfg.contains_key(*k)) => TuneStatus::Stock,
+        (Ok(cfg), _) if !tune::GPU_KEYS.iter().any(|k| cfg.contains_key(*k)) => TuneStatus::Stock,
         _ if data.helper.as_ref().is_some_and(|h| h["safe_start"] == true) => TuneStatus::SafeStart,
         (Ok(cfg), Some(st)) => {
             let d = tune::drift(st, cfg);
@@ -159,6 +165,8 @@ impl App {
     pub fn build(ctx: &egui::Context, live: bool, safe: Option<&'static str>) -> Self {
         crate::theme::install(ctx);
         let settings = Settings::load();
+        // safe mode keeps vendor libraries out, AMD's tuning one included
+        WIN_TUNING.store(cfg!(windows) && settings.amd_tuning && safe.is_none(), Relaxed);
         let shared = Arc::new(Mutex::new(Shared::default()));
         let ctl = Arc::new(Control::new(settings.interval_ms, settings.gpu.clone(), safe.is_some()));
         let show_request = Arc::new(AtomicBool::new(false));
@@ -245,9 +253,11 @@ impl App {
             match job {
                 Job::SetupNeeded(n) => self.setup_needed = n,
                 Job::Apply(setup::Restart::Ok) => {
-                    let errors: Vec<String> = std::fs::read(sampler::STATUS_FILE)
-                        .ok()
-                        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                    #[cfg(windows)]
+                    let status = Some(crate::sys::adlx::status());
+                    #[cfg(not(windows))]
+                    let status = std::fs::read(sampler::STATUS_FILE).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+                    let errors: Vec<String> = status
                         .and_then(|v| v["errors"].as_array().map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect()))
                         .unwrap_or_default();
                     match errors.first() {

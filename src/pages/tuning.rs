@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 pub struct Tune {
     pub power_w: Option<i64>,
     pub sclk_max: Option<i64>,
+    /// Windows (ADLX) only.
+    pub sclk_min: Option<i64>,
     pub mclk_max: Option<i64>,
     pub voltage_offset_mv: Option<i64>,
     pub profile: Option<i64>,
@@ -36,7 +38,6 @@ pub struct Tune {
     pub guard: Option<bool>,
 }
 
-const GPU_KEYS: [&str; 8] = ["power_w", "sclk_max", "mclk_max", "voltage_offset_mv", "profile", "zero_rpm", "fan_min_pwm", "fan_curve"];
 const FAN_CURVE_DEFAULT: [[i64; 2]; 5] = [[30, 30], [45, 40], [60, 60], [70, 85], [80, 100]];
 
 impl Tune {
@@ -51,6 +52,7 @@ impl Tune {
         Tune {
             power_w: i("power_w"),
             sclk_max: i("sclk_max"),
+            sclk_min: i("sclk_min"),
             mclk_max: i("mclk_max"),
             voltage_offset_mv: i("voltage_offset_mv"),
             profile: i("profile"),
@@ -81,6 +83,7 @@ impl Tune {
         };
         set("power_w", self.power_w.map(Value::from));
         set("sclk_max", self.sclk_max.map(Value::from));
+        set("sclk_min", self.sclk_min.map(Value::from));
         set("mclk_max", self.mclk_max.map(Value::from));
         set("voltage_offset_mv", self.voltage_offset_mv.map(Value::from));
         set("profile", self.profile.map(Value::from));
@@ -103,7 +106,7 @@ impl Tune {
 
     fn gpu_only(&self) -> Cfg {
         let mut c = self.to_cfg(&Cfg::new());
-        c.retain(|k, _| GPU_KEYS.contains(&k.as_str()));
+        c.retain(|k, _| tune::GPU_KEYS.contains(&k.as_str()));
         c
     }
 
@@ -116,7 +119,7 @@ impl Tune {
             }
         };
         diff(self.power_w != other.power_w, "GPU power limit");
-        diff(self.sclk_max != other.sclk_max, "core clock");
+        diff(self.sclk_max != other.sclk_max || self.sclk_min != other.sclk_min, "core clock");
         diff(self.mclk_max != other.mclk_max, "memory clock");
         diff(self.voltage_offset_mv != other.voltage_offset_mv, "voltage");
         diff(self.profile != other.profile, "power profile");
@@ -145,6 +148,7 @@ impl Tune {
         Tune {
             power_w: g.power_w,
             sclk_max: g.sclk_max,
+            sclk_min: g.sclk_min,
             mclk_max: g.mclk_max,
             voltage_offset_mv: g.voltage_offset_mv,
             profile: g.profile,
@@ -244,7 +248,13 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     app.setup_banner(ui);
     load(app, data);
     let Some(mut t) = app.tuning.draft.clone() else { return };
-    segmented(ui, "tune-tab", &mut app.tuning.tab, &["Graphics", "Processor", "Case fans"]);
+    if cfg!(windows) {
+        app.tuning.tab = 0; // Windows tunes the graphics card only
+        let note = "Experimental on Windows: not yet tested on real AMD cards. If games crash or the screen flickers, click Stock settings, then Apply.";
+        ui.label(RichText::new(format!("{} {note}", icon::WARNING)).font(regular(13.0)).color(WARN));
+    } else {
+        segmented(ui, "tune-tab", &mut app.tuning.tab, &["Graphics", "Processor", "Case fans"]);
+    }
     ui.add_space(GAP);
     if let Err(e) = &data.tune_saved {
         ui.label(RichText::new(format!("{} {e}. Applying will replace the file.", icon::WARNING)).font(regular(13.0)).color(WARN));
@@ -284,22 +294,10 @@ fn empty(ui: &mut Ui, title: &str, body: &str) {
 
 fn gpu_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
     let Some(st) = data.tune.clone() else {
-        if crate::tune::overdrive_off() && crate::sys::amd_graphics_card() {
-            let how = std::fs::read_to_string(crate::setup::BOOT_OPTION).unwrap_or_default();
-            let arg = how.split_whitespace().nth(1).unwrap_or("amdgpu.ppfeaturemask=0xfff7ffff");
-            let body = match how.split_whitespace().next() {
-                Some("manual") => format!("Add {arg} to your kernel boot options (your distribution's boot loader settings), then restart."),
-                Some(_) => format!("Restart the PC to finish turning it on. If it's still off after that, add {arg} to your kernel boot options."),
-                None => "GPU tuning needs a boot option that's missing (a system update may have reset it). Click Set up… above to turn it on, then restart.".into(),
-            };
-            return empty(ui, "GPU tuning is off", &body);
-        }
-        let body = if data.info.gpu_vendor.contains("AMD") || data.info.gpu_name.contains("AMD") {
-            format!("Your {} doesn't offer clock or power controls to Linux. It can still be monitored on the other pages.", data.info.gpu_name)
-        } else {
-            format!("GPU tuning works with AMD Radeon graphics cards. Your {} can still be monitored on the other pages.", data.info.gpu_name)
-        };
-        return empty(ui, "Nothing to tune on this graphics card", &body);
+        #[cfg(windows)]
+        return empty(ui, "Nothing to tune on this graphics card", &crate::sys::adlx::unavailable());
+        #[cfg(not(windows))]
+        return nothing_on_linux(ui, data);
     };
     presets(app, ui, t);
     ui.add_space(GAP);
@@ -309,11 +307,34 @@ fn gpu_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
         ui,
         |ui| {
             power_card(ui, &mut t.borrow_mut(), &st, data);
-            ui.add_space(GAP);
-            guard_card(ui, &mut t.borrow_mut(), data, setup_needed);
+            // Windows has no background service to guard the tune
+            if cfg!(target_os = "linux") {
+                ui.add_space(GAP);
+                guard_card(ui, &mut t.borrow_mut(), data, setup_needed);
+            }
         },
         |ui| fan_card(ui, &mut t.borrow_mut(), &st, data, f, drag),
     );
+}
+
+#[cfg(not(windows))]
+fn nothing_on_linux(ui: &mut Ui, data: &Shared) {
+    if crate::tune::overdrive_off() && crate::sys::amd_graphics_card() {
+        let how = std::fs::read_to_string(crate::setup::BOOT_OPTION).unwrap_or_default();
+        let arg = how.split_whitespace().nth(1).unwrap_or("amdgpu.ppfeaturemask=0xfff7ffff");
+        let body = match how.split_whitespace().next() {
+            Some("manual") => format!("Add {arg} to your kernel boot options (your distribution's boot loader settings), then restart."),
+            Some(_) => format!("Restart the PC to finish turning it on. If it's still off after that, add {arg} to your kernel boot options."),
+            None => "GPU tuning needs a boot option that's missing (a system update may have reset it). Click Set up… above to turn it on, then restart.".into(),
+        };
+        return empty(ui, "GPU tuning is off", &body);
+    }
+    let body = if data.info.gpu_vendor.contains("AMD") || data.info.gpu_name.contains("AMD") {
+        format!("Your {} doesn't offer clock or power controls to Linux. It can still be monitored on the other pages.", data.info.gpu_name)
+    } else {
+        format!("GPU tuning works with AMD Radeon graphics cards. Your {} can still be monitored on the other pages.", data.info.gpu_name)
+    };
+    empty(ui, "Nothing to tune on this graphics card", &body)
 }
 
 fn presets(app: &mut App, ui: &mut Ui, t: &mut Tune) {
@@ -397,8 +418,14 @@ fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared) {
         if let Some((lo, hi)) = st.power_range {
             let mut v = t.power_w.or(st.power_w).unwrap_or(lo).clamp(lo, hi);
             let stock = st.power_default;
-            let hint = format!("Stock {} W · drawing {} W now", stock.map_or("—".into(), |s| s.to_string()), num(data.now.v[m::GPU_W], 0));
-            if slider_row(ui, "Power limit", &mut v, (lo, hi), 5, stock, "W", &hint) {
+            let now = num(data.now.v[m::GPU_W], 0);
+            // AMD's Windows driver only takes a percentage of the card's stock limit
+            let (unit, step, hint) = if cfg!(windows) {
+                ("%", 1, format!("Relative to the card's stock limit · drawing {now} W now"))
+            } else {
+                ("W", 5, format!("Stock {} W · drawing {now} W now", stock.map_or("—".into(), |s| s.to_string())))
+            };
+            if slider_row(ui, "Power limit", &mut v, (lo, hi), step, stock, unit, &hint) {
                 t.power_w = Some(v);
             }
             ui.add_space(14.0);
@@ -406,25 +433,45 @@ fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared) {
         if let Some((lo, hi)) = st.sclk_range {
             let mut v = t.sclk_max.or(st.sclk_max).unwrap_or(hi).clamp(lo, hi);
             let hint = format!("Running at {} MHz now", num(data.now.v[m::GPU_SCLK], 0));
-            if slider_row(ui, "Max core clock", &mut v, (lo, hi), 10, None, "MHz", &hint) {
+            // RX 9000 on Windows: an offset from the card's own maximum
+            let label = if lo < 0 { "Core clock offset" } else { "Max core clock" };
+            if slider_row(ui, label, &mut v, (lo, hi), 10, None, "MHz", &hint) {
                 t.sclk_max = Some(v);
+            }
+            ui.add_space(14.0);
+        }
+        if let Some((lo, hi)) = st.sclk_min_range {
+            let mut v = t.sclk_min.or(st.sclk_min).unwrap_or(lo).clamp(lo, hi);
+            if slider_row(ui, "Min core clock", &mut v, (lo, hi), 10, None, "MHz", "Raising it can smooth out stutter, at the cost of power at idle.") {
+                t.sclk_min = Some(v);
             }
             ui.add_space(14.0);
         }
         if let Some((lo, hi)) = st.mclk_range {
             let mut v = t.mclk_max.or(st.mclk_max).unwrap_or(hi).clamp(lo, hi);
-            let hint = format!("{} Gbps effective", num(v as f32 * 16.0 / 1000.0, 1));
+            // Linux reports GDDR6 at 1/16 of its data rate; Windows' MHz don't map to Gbps the same way
+            let hint = if cfg!(windows) { String::new() } else { format!("{} Gbps effective", num(v as f32 * 16.0 / 1000.0, 1)) };
             if slider_row(ui, "Max memory clock", &mut v, (lo, hi), 5, None, "MHz", &hint) {
                 t.mclk_max = Some(v);
             }
             ui.add_space(14.0);
         }
         if let Some((lo, hi)) = st.vo_range {
-            let mut v = t.voltage_offset_mv.or(st.voltage_offset_mv).unwrap_or(0).clamp(lo, hi);
-            if slider_row(ui, "Voltage offset", &mut v, (lo, hi), 5, Some(0), "mV", "Negative values undervolt. Too far can crash games; step down 10 mV at a time.") {
+            // RX 6000 and 7000 on Windows: the highest voltage itself rather than an offset
+            let absolute = lo > 0;
+            let mut v = t.voltage_offset_mv.or(st.voltage_offset_mv).unwrap_or(if absolute { hi } else { 0 }).clamp(lo, hi);
+            let (label, stock, hint) = if absolute {
+                ("Max voltage", None, "Lower values undervolt. Too low can crash games; step down 10 mV at a time.")
+            } else {
+                ("Voltage offset", Some(0), "Negative values undervolt. Too far can crash games; step down 10 mV at a time.")
+            };
+            if slider_row(ui, label, &mut v, (lo, hi), 5, stock, "mV", hint) {
                 t.voltage_offset_mv = Some(v);
             }
             ui.add_space(14.0);
+        }
+        if st.profiles.is_empty() {
+            return; // Windows: AMD's driver picks its own
         }
         ui.horizontal(|ui| {
             ui.label(RichText::new("Power profile").font(medium(13.5)).color(TEXT));
@@ -470,20 +517,22 @@ fn fan_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, f: bool, drag:
             }
             ui.add_space(14.0);
         }
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(RichText::new("Zero RPM").font(medium(13.5)).color(TEXT));
-                ui.label(RichText::new("Let the fans stop when the GPU is cool").font(regular(12.0)).color(TEXT3));
+        if st.zero_rpm.is_some() || cfg!(target_os = "linux") {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new("Zero RPM").font(medium(13.5)).color(TEXT));
+                    ui.label(RichText::new("Let the fans stop when the GPU is cool").font(regular(12.0)).color(TEXT3));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let mut on = t.zero_rpm.or(st.zero_rpm).unwrap_or(true);
+                    if toggle(ui, &mut on, "Zero RPM").changed() {
+                        t.zero_rpm = Some(on);
+                    }
+                });
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let mut on = t.zero_rpm.or(st.zero_rpm).unwrap_or(true);
-                if toggle(ui, &mut on, "Zero RPM").changed() {
-                    t.zero_rpm = Some(on);
-                }
-            });
-        });
-        ui.add_space(14.0);
+            ui.add_space(14.0);
+        }
         if let Some((lo, hi)) = st.fan_min_range {
             let mut v = t.fan_min_pwm.or(st.fan_min_pwm).unwrap_or(lo).clamp(lo, hi);
             if slider_row(ui, "Minimum fan speed", &mut v, (lo, hi), 1, None, "%", "The fans never spin slower than this while running.") {

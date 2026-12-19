@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.0-beta.8
+
+- Windows, experimental: tuning for AMD Radeon graphics cards (RX 5000 and newer) through AMD's own driver library.
+  Power limit, max and min core clock, voltage, max memory clock, a 5-point fan curve and Zero RPM. Off until you
+  turn on Settings → Graphics tuning. The tune is applied again when Cinder starts at sign-in; after a crash only
+  the fan curve and power limit are, and Cinder says so. Not yet tried on a real AMD card.
+- The self-test and test reports say which AMD tuning controls the card offers (read only).
+- Linux: the background service changed, so Cinder asks you to click Set up… (your password) once more.
+
 ## 3.0.0-beta.7
 
 - Windows: the official build starts on PCs without Microsoft's Visual C++ runtime. Beta.6's GitHub build needed

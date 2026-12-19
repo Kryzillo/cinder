@@ -137,6 +137,8 @@ pub fn hwmon(dev: &Path) -> Option<PathBuf> {
 pub struct State {
     pub power_w: Option<i64>,
     pub sclk_max: Option<i64>,
+    /// Windows (ADLX) only.
+    pub sclk_min: Option<i64>,
     pub mclk_max: Option<i64>,
     pub voltage_offset_mv: Option<i64>,
     pub profile: Option<i64>,
@@ -145,6 +147,7 @@ pub struct State {
     pub fan_curve: Vec<[i64; 2]>,
     pub power_range: Range,
     pub sclk_range: Range,
+    pub sclk_min_range: Range,
     pub mclk_range: Range,
     pub vo_range: Range,
     pub fan_min_range: Range,
@@ -189,6 +192,7 @@ pub fn read_state(dev: &Path) -> State {
     State {
         power_w: watts("power1_cap"),
         sclk_max: level1("OD_SCLK"),
+        sclk_min: None,
         mclk_max: level1("OD_MCLK"),
         voltage_offset_mv: first(&od, "OD_VDDGFX_OFFSET"),
         profile,
@@ -197,6 +201,7 @@ pub fn read_state(dev: &Path) -> State {
         fan_curve: curve_pts.iter().map(|l| ints(l)).filter(|n| n.len() >= 3).map(|n| [n[1], n[2]]).collect(),
         power_range: watts("power1_cap_min").zip(watts("power1_cap_max")).filter(|(a, b)| a <= b),
         sclk_range: rng.get("SCLK").copied(),
+        sclk_min_range: None,
         mclk_range: rng.get("MCLK").copied(),
         vo_range: rng.get("VDDGFX_OFFSET").copied(),
         fan_min_range: frng.get("MINIMUM_PWM").copied(),
@@ -209,14 +214,39 @@ pub fn read_state(dev: &Path) -> State {
 
 /// Settings that can crash the GPU if pushed too far. After an unclean shutdown the helper
 /// starts without them once (fans and power limit still apply), like AMD's own driver does.
-pub const RISKY: [&str; 3] = ["sclk_max", "mclk_max", "voltage_offset_mv"];
+pub const RISKY: [&str; 4] = ["sclk_max", "sclk_min", "mclk_max", "voltage_offset_mv"];
+
+/// The graphics card's keys in the settings file.
+pub const GPU_KEYS: [&str; 9] = ["power_w", "sclk_max", "sclk_min", "mclk_max", "voltage_offset_mv", "profile", "zero_rpm", "fan_min_pwm", "fan_curve"];
+
+/// What Windows does with the saved tune when Cinder starts (it opens at sign-in).
+#[derive(Debug, PartialEq)]
+pub enum Start {
+    Full,
+    /// Without RISKY: Windows hasn't shut down cleanly since the tune was applied.
+    Safe,
+    /// Same boot as the last apply (Cinder was restarted): the driver still has it, or reset it on purpose.
+    Leave,
+}
+
+/// `applied`: when the full tune was last applied; `boot`: this boot; `clean_shutdown`: Windows' last clean shutdown
+/// (all unix seconds). A clean shutdown since applying wins, so Windows' Fast Startup (which keeps the boot clock)
+/// still gets the full tune back.
+pub fn start_mode(applied: Option<u64>, boot: u64, clean_shutdown: Option<u64>) -> Start {
+    match applied {
+        None => Start::Full,
+        Some(a) if clean_shutdown.is_some_and(|s| s >= a) => Start::Full,
+        Some(a) if a >= boot => Start::Leave,
+        Some(_) => Start::Safe,
+    }
+}
 
 /// A plain JSON integer (not a bool, float or string).
 pub fn int_of(v: &Value) -> Option<i64> {
     if v.is_boolean() { None } else { v.as_i64() }
 }
 
-fn check(errs: &mut Vec<String>, key: &str, v: &Value, rng: Range) -> Option<i64> {
+pub fn check(errs: &mut Vec<String>, key: &str, v: &Value, rng: Range) -> Option<i64> {
     match (int_of(v), rng) {
         (Some(n), Some((lo, hi))) if lo <= n && n <= hi => Some(n),
         _ => {
@@ -235,7 +265,7 @@ fn put(errs: &mut Vec<String>, path: &Path, text: impl std::fmt::Display) {
     }
 }
 
-fn valid_curve(errs: &mut Vec<String>, v: &Value, st: &State) -> Option<Vec<[i64; 2]>> {
+pub fn valid_curve(errs: &mut Vec<String>, v: &Value, st: &State) -> Option<Vec<[i64; 2]>> {
     let n = st.fan_curve.len();
     let pts = v.as_array().filter(|a| n > 0 && a.len() == n).and_then(|a| {
         a.iter()
@@ -330,6 +360,7 @@ pub fn drift(st: &State, cfg: &Cfg) -> Vec<&'static str> {
     }
     for (k, live, name) in [
         ("sclk_max", st.sclk_max, "core clock"),
+        ("sclk_min", st.sclk_min, "minimum core clock"),
         ("mclk_max", st.mclk_max, "memory clock"),
         ("voltage_offset_mv", st.voltage_offset_mv, "voltage offset"),
         ("profile", st.profile, "power profile"),
@@ -938,5 +969,19 @@ mod tests {
         fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(load_config(&p, Some(uid)).is_ok());
         let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn windows_start_mode() {
+        let (applied, boot) = (1_000, 2_000);
+        assert_eq!(start_mode(None, boot, None), Start::Full);
+        // restarted or shut down cleanly after applying (also Fast Startup, where the boot clock keeps running)
+        assert_eq!(start_mode(Some(applied), boot, Some(1_500)), Start::Full);
+        assert_eq!(start_mode(Some(applied), 500, Some(1_500)), Start::Full);
+        // rebooted without a clean shutdown since: a crash or power loss
+        assert_eq!(start_mode(Some(applied), boot, Some(900)), Start::Safe);
+        assert_eq!(start_mode(Some(applied), boot, None), Start::Safe);
+        // only Cinder restarted
+        assert_eq!(start_mode(Some(applied), 500, Some(900)), Start::Leave);
     }
 }
