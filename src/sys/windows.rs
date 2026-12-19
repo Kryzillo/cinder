@@ -751,7 +751,8 @@ fn quiet(exe: &str) -> std::process::Command {
     let mut buf = [0u16; 260];
     // SAFETY: the buffer and its length match
     let n = unsafe { windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    let windir = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n.min(buf.len())]));
+    // never a bare name, which Windows would also look for in the current folder
+    let windir = if n == 0 || n > buf.len() { r"C:\Windows".into() } else { std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n])) };
     let mut c = std::process::Command::new(windir.join(exe));
     c.creation_flags(NO_WINDOW);
     c

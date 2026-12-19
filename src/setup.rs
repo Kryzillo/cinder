@@ -137,13 +137,8 @@ elif [ "$4" = 1 ] && [ -d /sys/module/amdgpu ] && [ ! -f /var/lib/cinder/boot-op
             grubby --update-kernel=ALL --args="$arg" >/dev/null 2>&1 && how=grubby
         elif command -v kernelstub >/dev/null; then
             kernelstub -a "$arg" >/dev/null 2>&1 && how=kernelstub
-        elif command -v grub-mkconfig >/dev/null && [ -f /boot/grub/grub.cfg ]; then
-            # Arch and its relatives: grub-mkconfig reads /etc/default/grub.d too
-            install -d -m 755 /etc/default/grub.d
-            printf 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT %s"\n' "$arg" > $cfg
-            chmod 644 $cfg
-            if grub-mkconfig -o /boot/grub/grub.cfg >/dev/null 2>&1; then how=grub-mkconfig; else rm -f $cfg; fi
         fi
+        # shortcut: Arch's GRUB doesn't read /etc/default/grub.d and may not be the boot loader, so it's manual there
         echo "$how $arg" > /var/lib/cinder/boot-option
     fi
 fi
@@ -163,7 +158,6 @@ rmdir /etc/cinder 2>/dev/null
 set -- $(cat /var/lib/cinder/boot-option 2>/dev/null)
 case "$1" in
     grub) rm -f /etc/default/grub.d/cinder-overdrive.cfg; update-grub >/dev/null 2>&1 ;;
-    grub-mkconfig) rm -f /etc/default/grub.d/cinder-overdrive.cfg; grub-mkconfig -o /boot/grub/grub.cfg >/dev/null 2>&1 ;;
     rpm-ostree) rpm-ostree kargs --delete-if-present="$2" >/dev/null ;;
     grubby) grubby --update-kernel=ALL --remove-args="$2" ;;
     kernelstub) kernelstub -d "$2" ;;

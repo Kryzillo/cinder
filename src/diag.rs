@@ -240,6 +240,10 @@ fn without_names(json: &[u8]) -> Vec<u8> {
     for p in v.get_mut("presets").and_then(|p| p.as_array_mut()).into_iter().flatten().filter_map(|p| p.as_object_mut()) {
         p.insert("name".into(), "<name>".into());
     }
+    let rows = v.pointer_mut("/overlay/rows").and_then(|r| r.as_array_mut());
+    for s in rows.into_iter().flatten().filter_map(|r| r.get_mut("sensor")).filter_map(|s| s.as_object_mut()) {
+        s.insert("label".into(), "<name>".into());
+    }
     serde_json::to_vec_pretty(&v).unwrap_or_default()
 }
 
@@ -290,6 +294,7 @@ fn is_word(c: char) -> bool {
 
 /// Replaces `word` where it isn't part of a longer word. ASCII lower-casing keeps byte offsets, so matches found
 /// in the lower-cased copy map straight back.
+/// shortcut: on Windows a non-ASCII name in other case ("ünal" for "Ünal") isn't caught; fold Unicode case if it matters
 fn replace_word(s: &str, word: &str, with: &str, ci: bool) -> String {
     let (hay, needle) = if ci { (s.to_ascii_lowercase(), word.to_ascii_lowercase()) } else { (s.to_string(), word.to_string()) };
     let (mut out, mut last, mut from) = (String::with_capacity(s.len()), 0, 0);
@@ -400,7 +405,8 @@ mod tests {
 
     #[test]
     fn report_settings_lose_typed_names() {
-        let s = br#"{"fan_names":{"2":"Alex's AIO"},"presets":[{"name":"Alex","x":1}],"theme":"dark"}"#;
+        let s = br#"{"fan_names":{"2":"Alex's AIO"},"presets":[{"name":"Alex","x":1}],"theme":"dark",
+            "overlay":{"rows":[{"id":"cpu","sensor":null},{"id":"s","sensor":{"chip":"nct6798","label":"Alex's pump"}}]}}"#;
         let out = String::from_utf8(without_names(s)).unwrap();
         assert!(!out.contains("Alex") && out.contains("dark") && out.contains("\"x\": 1"), "{out}");
     }

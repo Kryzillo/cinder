@@ -283,6 +283,7 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
     let mut summary = st.summary();
     notify(&format!("READY=1\nSTATUS={summary}"));
 
+    // shortcut: NVIDIA's driver has no hwmon, so with an NVIDIA card case fans follow the CPU only; read NVML here to fix
     let gpu_hw = dev.as_deref().and_then(tune::hwmon);
     let (edge, cpu_t) = (gpu_hw.map(|h| h.join("temp1_input")), tune::cpu_temp_input()); // temp1 = edge
     let mut modes = saved_modes();
