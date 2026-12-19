@@ -1,4 +1,4 @@
-//! Settings: start-up, units, update rate, alerts, recordings, setup and about.
+//! Settings: start-up, appearance, units, update rate, alerts, recordings, setup, bug reports and about.
 
 use crate::app::App;
 use crate::sampler::Shared;
@@ -18,14 +18,14 @@ fn row(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
         control(ui);
         ui.add_space(16.0);
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            let title = RichText::new(title).font(medium(13.5)).color(TEXT);
+            let title = RichText::new(title).font(medium(BODY)).color(pal().text);
             if desc.is_empty() {
                 ui.label(title);
             } else {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(title);
-                    ui.add(egui::Label::new(RichText::new(desc).font(regular(12.5)).color(TEXT3)).wrap());
+                    ui.add(egui::Label::new(RichText::new(desc).font(regular(SMALL)).color(pal().text3)).wrap());
                 });
             }
         });
@@ -35,7 +35,7 @@ fn row(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
 pub fn divider(ui: &mut Ui) {
     ui.add_space(10.0);
     let r = ui.available_rect_before_wrap();
-    ui.painter().hline(r.x_range(), r.top().round() + 0.5, egui::Stroke::new(1.0, BORDER));
+    ui.painter().hline(r.x_range(), r.top().round() + 0.5, egui::Stroke::new(1.0, pal().border));
     ui.add_space(11.0);
 }
 
@@ -60,6 +60,14 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
                     Ok(()) => app.autostart = auto,
                     Err(e) => toast = Some((format!("Couldn't change the login item: {e}"), false)),
                 }
+            }
+        });
+        divider(ui);
+        row(ui, "Appearance", "System follows your desktop's light or dark setting", |ui| {
+            let mut i = s.appearance.min(2) as usize;
+            if segmented(ui, "appearance", &mut i, &["System", "Light", "Dark"]) {
+                s.appearance = i as u8;
+                changed = true;
             }
         });
         divider(ui);
@@ -102,7 +110,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
                 divider(ui);
                 let mut v = *value as i64;
                 row(ui, label, desc, |ui| {
-                    ui.add_sized([70.0, 20.0], egui::Label::new(RichText::new(temp(v as f32, fahrenheit)).font(medium(13.0)).color(TEXT)));
+                    ui.add_sized([70.0, 20.0], egui::Label::new(RichText::new(temp(v as f32, fahrenheit)).font(medium(BODY)).color(pal().text)));
                     ui.add_space(8.0);
                     ui.allocate_ui(egui::vec2(240.0, 28.0), |ui| {
                         if slider(ui, &mut v, range, 1, None, label).changed() {
@@ -136,7 +144,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             }
         });
         ui.add_space(4.0);
-        ui.label(RichText::new("Record (Ctrl+R) writes every sample to a CSV file you can open in a spreadsheet.").font(regular(12.5)).color(TEXT3));
+        ui.label(RichText::new("Record (Ctrl+R) writes every sample to a CSV file you can open in a spreadsheet.").font(regular(SMALL)).color(pal().text3));
     });
     if crate::setup::bundled_helper_present() {
         ui.add_space(GAP);
@@ -171,6 +179,12 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     card(ui, |ui| {
         card_title(ui, icon::LIFEBUOY, "Troubleshooting", "");
         ui.add_space(12.0);
+        row(ui, "Report a bug", "Describe what went wrong and Cinder saves it with a test report you can send. Nothing is uploaded.", |ui| {
+            if ui.add_enabled_ui(app.busy.is_none(), |ui| button(ui, Some(icon::BUG), "Report a bug…", Kind::Secondary)).inner.clicked() {
+                app.bug = Some(String::new());
+            }
+        });
+        divider(ui);
         if data.info.gpus.len() > 1 {
             let current = data.info.gpus.iter().find(|g| g.0 == data.info.gpu_key).map_or("—", |g| g.1.as_str()).to_string();
             row(ui, "Graphics card", "Which one Cinder shows", |ui| {
@@ -189,7 +203,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         }
         row(ui, "Test report", "Saves a zip with this PC's hardware, readings and Cinder's logs to your Desktop, with your name and addresses removed. Nothing is uploaded.", |ui| {
             if ui.add_enabled_ui(app.busy.is_none(), |ui| button(ui, Some(icon::FILE_ZIP), "Create test report", Kind::Secondary)).inner.clicked() {
-                app.create_report(&ctx, data);
+                app.create_report(&ctx, data, None);
             }
         });
         divider(ui);
@@ -226,11 +240,24 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     card(ui, |ui| {
         card_title(ui, icon::INFO, "About", "");
         ui.add_space(10.0);
-        ui.label(RichText::new(format!("Cinder {}", env!("CARGO_PKG_VERSION"))).font(medium(13.5)).color(TEXT));
-        ui.label(RichText::new("Built with Rust and egui. Inter typeface (SIL Open Font License) and Phosphor icons (MIT).").font(regular(12.5)).color(TEXT3));
+        ui.label(RichText::new(format!("Cinder {}", env!("CARGO_PKG_VERSION"))).font(medium(BODY)).color(pal().text));
+        ui.label(RichText::new("Made by Kyle and Claude").font(regular(BODY)).color(pal().text2));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for (label, url) in [("GitHub", REPO.to_string()), ("Releases", format!("{REPO}/releases")), ("Issues", format!("{REPO}/issues"))] {
+                if button(ui, Some(icon::ARROW_SQUARE_OUT), label, Kind::Secondary).on_hover_text(&url).clicked() {
+                    sys::open(std::path::Path::new(&url));
+                }
+            }
+        });
+        ui.add_space(6.0);
+        ui.label(RichText::new("Built with Rust and egui. Geist typeface (SIL Open Font License) and Phosphor icons (MIT).").font(regular(SMALL)).color(pal().text3));
         let pages = crate::app::PAGES.iter().filter(|p| crate::app::page_shown(p.0)).count();
-        ui.label(RichText::new(format!("Shortcuts: Ctrl+1–{pages} switch pages · Ctrl+R record · Ctrl+Q quit")).font(regular(12.5)).color(TEXT3));
-        ui.label(RichText::new(format!("Drawing with {}", app.renderer)).font(regular(12.5)).color(TEXT3));
+        ui.label(RichText::new(format!("Shortcuts: Ctrl+1–{pages} switch pages · Ctrl+R record · Ctrl+Q quit")).font(regular(SMALL)).color(pal().text3));
+        if !app.renderer.is_empty() {
+            ui.label(RichText::new(format!("Drawing with {}", app.renderer)).font(regular(SMALL)).color(pal().text3));
+        }
     });
     if let Some((t, ok)) = toast {
         app.toast(t, ok);
@@ -238,4 +265,91 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     if changed {
         app.sync_settings();
     }
+    bug_dialog(app, &ctx, data);
+}
+
+pub const REPO: &str = "https://github.com/Kryzillo/cinder";
+
+/// Report a bug: the tester's words go into a zip with the test report, or into a GitHub issue they review first.
+fn bug_dialog(app: &mut App, ctx: &egui::Context, data: &Shared) {
+    let Some(mut text) = app.bug.take() else { return };
+    let mut close = false;
+    let resp = modal("bug-report").show(ctx, |ui| {
+        ui.set_width(480.0);
+        ui.label(RichText::new("Report a bug").font(semibold(TITLE)).color(pal().text));
+        ui.add_space(6.0);
+        ui.add(egui::Label::new(RichText::new("What went wrong, and what were you doing when it happened?").font(regular(BODY)).color(pal().text2)).wrap());
+        ui.add_space(10.0);
+        let edit = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(6).desired_width(f32::INFINITY).char_limit(4000).font(regular(BODY))
+            .hint_text(RichText::new("For example: the fans stopped after I applied a tune and restarted").color(pal().text3)));
+        if edit.gained_focus() || ui.memory(|m| m.focused().is_none()) {
+            edit.request_focus();
+        }
+        ui.add_space(8.0);
+        ui.add(egui::Label::new(RichText::new("Save bug report puts this and a test report (hardware, readings and logs, with your name and addresses removed) in a zip on your Desktop for you to send. Open GitHub issue fills in a new issue that you check before submitting; it needs access to the Cinder repository.").font(regular(SMALL)).color(pal().text3)).wrap());
+        ui.add_space(16.0);
+        let ready = !text.trim().is_empty();
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_enabled_ui(ready && app.busy.is_none(), |ui| {
+                if button(ui, Some(icon::FILE_ZIP), "Save bug report", Kind::Primary).clicked() {
+                    app.create_report(ctx, data, Some(text.trim().to_string()));
+                    close = true;
+                }
+            });
+            ui.add_enabled_ui(ready, |ui| {
+                if button(ui, Some(icon::GITHUB_LOGO), "Open GitHub issue", Kind::Secondary).clicked() {
+                    sys::open(std::path::Path::new(&issue_url(text.trim(), data, &app.renderer)));
+                }
+            });
+            if button(ui, None, "Cancel", Kind::Ghost).clicked() {
+                close = true;
+            }
+        });
+    });
+    // Escape or a click outside closes it only while it's empty, so a stray click doesn't lose what was typed
+    if !(close || (resp.should_close() && text.trim().is_empty())) {
+        app.bug = Some(text);
+    }
+}
+
+/// A prefilled new-issue link: the tester's words plus version and hardware, with names and addresses removed.
+fn issue_url(text: &str, data: &Shared, renderer: &str) -> String {
+    let i = &data.info;
+    // names and addresses come out before anything is cut, so a cut can't leave part of one behind
+    let text = crate::diag::scrub(text);
+    let title: String = text.lines().next().unwrap_or("").trim().chars().take(70).collect();
+    let system = crate::diag::scrub(&format!(
+        "**System**\n\n- Cinder {}\n- {} · {}\n- Processor: {}\n- Graphics: {} · {}\n- Drawing with: {renderer}\n",
+        env!("CARGO_PKG_VERSION"), i.os, i.kernel, i.cpu_name, i.gpu_name, i.gpu_driver
+    ));
+    let link = |words: &str| format!("{REPO}/issues/new?title={}&body={}", encode(&title), encode(&format!("**What went wrong**\n\n{words}\n\n{system}")));
+    // Windows hands links to the browser through the shell, which cuts them at about 2,000 characters; the saved
+    // bug report keeps the whole description
+    let mut words: Vec<char> = text.chars().collect();
+    let mut url = link(&text);
+    while url.len() > 2000 && !words.is_empty() {
+        words.truncate(words.len() * 4 / 5);
+        url = link(&format!("{}…", words.iter().collect::<String>()));
+    }
+    url
+}
+
+#[test]
+fn issue_links_stay_openable() {
+    let url = issue_url(&"Вентилятор не крутится после перезагрузки. ".repeat(60), &Shared::default(), "wgpu");
+    assert!(url.len() <= 2000 && url.starts_with(REPO), "{}", url.len());
+    assert!(url.contains("%E2%80%A6")); // the "…" that marks the cut
+    assert!(issue_url("Fans stop", &Shared::default(), "wgpu").contains("Fans%20stop"));
+}
+
+/// Percent-encodes everything but unreserved URL characters.
+fn encode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+#[test]
+fn url_encoding() {
+    assert_eq!(encode("Fans stop & restart?"), "Fans%20stop%20%26%20restart%3F");
+    assert_eq!(encode("°C ü"), "%C2%B0C%20%C3%BC");
+    assert_eq!(encode("a-b_c.d~e"), "a-b_c.d~e");
 }

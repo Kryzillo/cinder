@@ -90,6 +90,8 @@ pub struct Sample {
     pub power_parts: Vec<(String, f32)>,
     pub cpu_locked: bool,
     pub cpu_throttle: u64,
+    /// The CPU is thermal throttling now: its throttle counters rose, or it's at its temperature limit.
+    pub cpu_hot: bool,
 }
 
 impl Default for Sample {
@@ -109,6 +111,7 @@ impl Default for Sample {
             power_parts: Vec::new(),
             cpu_locked: false,
             cpu_throttle: 0,
+            cpu_hot: false,
         }
     }
 }
@@ -118,6 +121,8 @@ pub struct Disk {
     pub name: String,
     pub model: String,
     pub size_gb: f32,
+    /// The drive's own warning temperature, where it starts slowing down (NVMe WCTEMP, from hwmon temp1_max).
+    pub warn_c: Option<f32>,
 }
 
 /// One raw reading for the Sensors page, with its low and high since launch.
@@ -533,11 +538,10 @@ impl Feeder {
             sys::adlx::startup(&cfg);
         }
         // a tiny tmpfs file; it also carries CPU power when the energy counter is root-only
-        let helper = if cfg!(target_os = "linux") { fs::read(STATUS_FILE).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) } else { None };
+        let helper = helper_status();
         #[cfg(windows)]
         let helper = helper.or_else(|| win_tuning.then(sys::adlx::status));
-        let fresh = |h: &&Value| h["at"].as_u64().is_some_and(|at| unix_now().abs_diff(at) <= 3);
-        let helper_cpu_w = helper.as_ref().filter(fresh).and_then(|h| h["cpu_w"].as_f64()).map(|w| w as f32);
+        let helper_cpu_w = helper_cpu_w(helper.as_ref());
         let visible = ctl.visible();
         let sample = self.sampler.sample(visible || tick % 10 == 0, helper_cpu_w);
 
@@ -581,6 +585,16 @@ fn gpu_tune_state() -> Option<tune::State> {
     return sys::adlx::state().ok().filter(|s| *s != tune::State::default()); // a card with no controls has nothing to show
     #[cfg(not(windows))]
     tune::find_gpu().as_deref().map(tune::read_state)
+}
+
+/// CPU power the root service measured, when its status is fresh (Linux, where the energy counter is root-only).
+pub fn helper_cpu_w(helper: Option<&Value>) -> Option<f32> {
+    helper.filter(|h| h["at"].as_u64().is_some_and(|at| unix_now().abs_diff(at) <= 3)).and_then(|h| h["cpu_w"].as_f64()).map(|w| w as f32)
+}
+
+/// The root service's status file, on Linux.
+pub fn helper_status() -> Option<Value> {
+    if cfg!(target_os = "linux") { fs::read(STATUS_FILE).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) } else { None }
 }
 
 fn unix_now() -> u64 {

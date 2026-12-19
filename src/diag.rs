@@ -136,10 +136,11 @@ pub fn self_test(safe: bool) -> (bool, String) {
     // read-only: which controls AMD's driver offers, so a tester can check without changing anything
     #[cfg(windows)]
     c.info(format!("AMD tuning: {}", if safe { "skipped in safe mode".into() } else { crate::sys::adlx::describe() }));
-    let mut s = sampler.sample(true, None);
+    let cpu_w = || crate::sampler::helper_cpu_w(crate::sampler::helper_status().as_ref());
+    let mut s = sampler.sample(true, cpu_w());
     for _ in 0..2 {
         std::thread::sleep(Duration::from_millis(500));
-        s = sampler.sample(true, None);
+        s = sampler.sample(true, cpu_w());
     }
     c.check(!s.cores.is_empty(), format!("{} logical processors", s.cores.len()));
     c.reading(&s, m::CPU_USE, (0.0, 100.0));
@@ -179,12 +180,14 @@ pub struct ReportInput {
     pub sensors: Vec<Sensor>,
     pub renderer: String,
     pub safe: Option<String>,
+    /// What the user wrote in Report a bug.
+    pub description: Option<String>,
 }
 
 /// Builds Cinder-test-report-<time>.zip on the Desktop (or in the home folder) and returns its path. Names, the
 /// home folder, e-mail and network addresses are removed from everything in it.
 pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
-    let ReportInput { info, now, sensors, renderer, safe } = input;
+    let ReportInput { info, now, sensors, renderer, safe, description } = input;
     let (_, selftest) = self_test(safe.is_some());
     let mut r = format!("Cinder {} test report, {}\n\n", env!("CARGO_PKG_VERSION"), stamp(false));
     r += &format!("System: {} · {}\nProcessor: {} · {}\nBoard: {} · BIOS {}\n", info.os, info.kernel, info.cpu_name, info.cpu_cores, info.board, info.bios);
@@ -207,6 +210,9 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     }
 
     let mut files: Vec<(String, Vec<u8>)> = vec![("report.txt".into(), r.into_bytes())];
+    if let Some(d) = &description {
+        files.insert(0, ("bug.txt".into(), format!("What went wrong:\n\n{d}\n").into_bytes()));
+    }
     let logs = settings::log_dir();
     for name in ["cinder.log", "cinder.log.1"] {
         if let Ok(b) = fs::read(logs.join(name)) {
@@ -229,7 +235,8 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     }
 
     let dir = dirs::desktop_dir().filter(|d| d.is_dir()).unwrap_or_else(settings::home);
-    let path = dir.join(format!("Cinder-test-report-{}.zip", stamp(true)));
+    let kind = if description.is_some() { "bug-report" } else { "test-report" };
+    let path = dir.join(format!("Cinder-{kind}-{}.zip", stamp(true)));
     write_zip(&path, &files).map_err(|e| format!("Couldn't write the test report: {e}"))?;
     // just the name: a redirected or OneDrive Desktop path can contain a full or employer name
     log(&format!("test report saved: {}", path.file_name().unwrap_or_default().to_string_lossy()));
@@ -286,7 +293,10 @@ fn scrub_with(text: &str, home: &str, user: &str, host: &str, ci: bool) -> Strin
     // the profile folder can differ from the account name (a renamed account, or "Alex Rivera")
     let profile = home.rsplit(['/', '\\']).next().unwrap_or("");
     for (word, with) in [(user, "<user>"), (profile, "<user>"), (host, "<computer>")] {
-        if word.len() >= 3 {
+        // default account and computer names identify nobody and are everyday words in a description ("my Steam
+        // Deck's fan", "the owner")
+        let generic = ["deck", "steamdeck", "user", "owner", "admin", "administrator", "guest", "default", "public", "root"];
+        if word.len() >= 3 && !generic.iter().any(|g| g.eq_ignore_ascii_case(word)) {
             s = replace_word(&s, word, with, ci);
         }
     }
@@ -324,7 +334,9 @@ fn emails(s: &str) -> String {
         let start = rest[..at].rfind(|c: char| !local(c)).map_or(0, |i| i + rest[i..].chars().next().map_or(1, char::len_utf8));
         let end = rest[at + 1..].find(|c: char| !domain(c)).map_or(rest.len(), |i| at + 1 + i);
         let dom = rest[at + 1..end].trim_end_matches('.');
-        if start < at && dom.contains('.') {
+        // a real top-level domain is letters: "5800X3D@4.7GHz" is a clock speed, not an address
+        let tld = dom.rsplit('.').next().unwrap_or("");
+        if start < at && dom.contains('.') && tld.chars().count() >= 2 && tld.chars().all(char::is_alphabetic) {
             out += &rest[..start];
             out += "<email>";
             rest = &rest[at + 1 + dom.len()..];
@@ -406,6 +418,10 @@ mod tests {
         // non-ASCII before an address used to panic; adapter names carry MACs
         assert_eq!(scrub_with("café@example.com 🔥me@example.com", "/x", "", "", false), "<email> 🔥<email>");
         assert_eq!(scrub_with("enx001122334455, wlxa1b2c3d4e5f6 up", "/x", "", "", false), "enx<mac>, wlx<mac> up");
+        // a tuning report's facts survive: default names and clock speeds aren't personal
+        let deck = scrub_with("my deck's fan at 5800X3D@4.7GHz and 2600MHz@1.05V, logs in /home/deck/x", "/home/deck", "deck", "steamdeck", false);
+        assert_eq!(deck, "my deck's fan at 5800X3D@4.7GHz and 2600MHz@1.05V, logs in ~/x");
+        assert_eq!(scrub_with("the user and owner", "C:\\Users\\User", "User", "DESKTOP-7QK2M", true), "the user and owner");
     }
 
     #[test]

@@ -37,7 +37,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 [Files]
 Source: "..\..\dist\windows\cinder.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
-Source: "..\..\assets\fonts\Inter-LICENSE.txt"; DestDir: "{app}"
+Source: "..\..\assets\fonts\Geist-LICENSE.txt"; DestDir: "{app}"
 
 [UninstallDelete]
 ; logs and crash reports; settings in %APPDATA%\Cinder stay for a reinstall

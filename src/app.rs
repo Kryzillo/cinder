@@ -17,6 +17,7 @@ pub enum Page {
     Overview,
     Performance,
     Processes,
+    Network,
     Tuning,
     Overlay,
     Sensors,
@@ -24,10 +25,11 @@ pub enum Page {
     Settings,
 }
 
-pub const PAGES: [(Page, &str, &str); 8] = [
+pub const PAGES: [(Page, &str, &str); 9] = [
     (Page::Overview, icon::SQUARES_FOUR, "Overview"),
     (Page::Performance, icon::CHART_LINE, "Performance"),
     (Page::Processes, icon::LIST_BULLETS, "Processes"),
+    (Page::Network, icon::WIFI_HIGH, "Network"),
     (Page::Tuning, icon::SLIDERS_HORIZONTAL, "Tuning"),
     (Page::Overlay, icon::GAME_CONTROLLER, "Game overlay"),
     (Page::Sensors, icon::THERMOMETER, "Sensors"),
@@ -106,6 +108,9 @@ pub struct App {
     pub tuning: pages::tuning::TuneUi,
     pub overlay: pages::overlay::OverlayUi,
     pub procs: pages::processes::ProcsUi,
+    pub net: crate::net::NetPage,
+    /// Report a bug: the description while its dialog is open.
+    pub bug: Option<String>,
     pub query: String,
     pub busy: Option<&'static str>,
     pub setup_needed: bool,
@@ -165,6 +170,7 @@ impl App {
     pub fn build(ctx: &egui::Context, live: bool, safe: Option<&'static str>) -> Self {
         crate::theme::install(ctx);
         let settings = Settings::load();
+        crate::theme::follow(ctx, settings.appearance);
         // safe mode keeps vendor libraries out, AMD's tuning one included
         WIN_TUNING.store(cfg!(windows) && settings.amd_tuning && safe.is_none(), Relaxed);
         let shared = Arc::new(Mutex::new(Shared::default()));
@@ -190,6 +196,8 @@ impl App {
             tuning: Default::default(),
             overlay: Default::default(),
             procs: Default::default(),
+            net: Default::default(),
+            bug: None,
             query: String::new(),
             busy: None,
             setup_needed: false,
@@ -304,7 +312,7 @@ impl App {
     }
 
     /// Saves the test report zip on a worker thread (it runs the self-test, which takes a second).
-    pub fn create_report(&mut self, ctx: &egui::Context, data: &Shared) {
+    pub fn create_report(&mut self, ctx: &egui::Context, data: &Shared, description: Option<String>) {
         if self.busy.is_some() {
             return;
         }
@@ -314,6 +322,7 @@ impl App {
             sensors: data.sensors.clone(),
             renderer: self.renderer.clone(),
             safe: self.safe.map(String::from),
+            description,
         };
         self.spawn_job(ctx, "Creating test report…", move || Job::Report(diag::test_report(input)));
     }
@@ -367,7 +376,7 @@ impl App {
 
     fn shortcuts(&mut self, ctx: &egui::Context, data: &mut Shared) {
         use egui::{Key, Modifiers};
-        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8];
+        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
         for (k, page) in keys.iter().zip(PAGES.iter().filter(|p| page_shown(p.0))) {
             if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, *k)) {
                 self.page = page.0;
@@ -392,32 +401,43 @@ impl App {
             egui::Rect::from_min_size(pos2(r.left() + 6.0, r.center().y - 15.0), vec2(30.0, 30.0))
         };
         let p = ui.painter();
-        p.rect_filled(logo, 8, ACCENT);
+        p.rect_filled(logo, 8, pal().accent);
         p.text(logo.center(), Align2::CENTER_CENTER, icon::PULSE, regular(19.0), Color32::WHITE);
         if !compact {
-            p.text(pos2(logo.right() + 11.0, r.center().y - 8.0), Align2::LEFT_CENTER, "Cinder", semibold(15.0), TEXT);
-            p.text(pos2(logo.right() + 11.0, r.center().y + 9.0), Align2::LEFT_CENTER, "Hardware monitor", regular(11.5), TEXT3);
+            p.text(pos2(logo.right() + 11.0, r.center().y - 8.0), Align2::LEFT_CENTER, "Cinder", semibold(TITLE), pal().text);
+            p.text(pos2(logo.right() + 11.0, r.center().y + 9.0), Align2::LEFT_CENTER, "Hardware monitor", regular(SMALL), pal().text3);
         }
         ui.add_space(18.0);
         ui.spacing_mut().item_spacing.y = 4.0;
-        for (i, (page, ic, name)) in PAGES.iter().filter(|p| page_shown(p.0)).enumerate() {
+        let shown: Vec<_> = PAGES.iter().filter(|p| page_shown(p.0)).collect();
+        let mut go = None;
+        for (i, (page, ic, name)) in shown.iter().enumerate().filter(|(_, p)| p.0 != Page::Settings) {
             if nav_item(ui, ic, name, self.page == *page, &format!("Ctrl+{}", i + 1), compact).clicked() {
-                self.page = *page;
-                self.query.clear(); // Processes and Sensors each search their own list
+                go = Some(*page);
             }
         }
 
-        // status block, pinned to the bottom
+        // Settings pinned to the bottom, with the status block above it
+        let avail = ui.available_rect_before_wrap();
+        let settings_r = egui::Rect::from_min_max(pos2(avail.left(), (avail.bottom() - 36.0).max(avail.top())), avail.max);
+        let hint = format!("Ctrl+{}", shown.len());
+        if ui.scope_builder(egui::UiBuilder::new().max_rect(settings_r), |ui| nav_item(ui, icon::GEAR_SIX, "Settings", self.page == Page::Settings, &hint, compact)).inner.clicked() {
+            go = Some(Page::Settings);
+        }
+        if let Some(page) = go {
+            self.page = page;
+            self.query.clear(); // Processes and Sensors each search their own list
+        }
         let lines = self.status_lines(data);
         let h = 18.0 + lines.len() as f32 * 24.0;
-        let avail = ui.available_rect_before_wrap();
+        let avail = egui::Rect::from_min_max(avail.min, pos2(avail.right(), settings_r.top() - 10.0));
         // a short window keeps the pages reachable instead
         if lines.is_empty() || avail.height() < h + 8.0 {
             return;
         }
         let block = egui::Rect::from_min_max(pos2(avail.left(), avail.bottom() - h), avail.max);
         let p = ui.painter();
-        p.rect(block, 10, CARD, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.rect(block, 10, pal().card, Stroke::new(1.0, pal().border), StrokeKind::Inside);
         for (i, (color, ic, text)) in lines.iter().enumerate() {
             let y = block.top() + 21.0 + i as f32 * 24.0;
             if compact {
@@ -425,8 +445,8 @@ impl App {
                 ui.painter().text(cell.center(), Align2::CENTER_CENTER, *ic, regular(15.0), *color);
                 ui.interact(cell, Id::unique("status").with(i), egui::Sense::hover()).on_hover_text(text);
             } else {
-                p.text(pos2(block.left() + 12.0, y), Align2::LEFT_CENTER, *ic, regular(14.0), *color);
-                p.text(pos2(block.left() + 34.0, y), Align2::LEFT_CENTER, text, medium(12.0), TEXT2);
+                p.text(pos2(block.left() + 12.0, y), Align2::LEFT_CENTER, *ic, regular(BODY), *color);
+                p.text(pos2(block.left() + 34.0, y), Align2::LEFT_CENTER, text, medium(SMALL), pal().text2);
             }
         }
     }
@@ -435,35 +455,35 @@ impl App {
         let mut out = Vec::new();
         if let Some(r) = &data.rec {
             let s = r.started.elapsed().as_secs();
-            out.push((CRIT, icon::RECORD, format!("Recording {:02}:{:02}", s / 60, s % 60)));
+            out.push((pal().crit, icon::RECORD, format!("Recording {:02}:{:02}", s / 60, s % 60)));
         }
         if let Some(b) = self.busy {
-            out.push((TEXT2, icon::CIRCLE_NOTCH, b.to_string()));
+            out.push((pal().text2, icon::CIRCLE_NOTCH, b.to_string()));
         }
         if self.safe.is_some() {
-            out.push((WARN, icon::LIFEBUOY, "Safe mode".into()));
+            out.push((pal().warn, icon::LIFEBUOY, "Safe mode".into()));
         }
         if !page_shown(Page::Tuning) {
             return out;
         }
         out.push(match tune_status(data) {
-            TuneStatus::Active => (GOOD, icon::CHECK_CIRCLE, "GPU tune active".into()),
-            TuneStatus::Drifted(_) => (WARN, icon::WARNING, "GPU tune not applied".into()),
-            TuneStatus::Stock => (TEXT3, icon::CIRCLE, "Stock GPU settings".into()),
-            TuneStatus::Invalid => (WARN, icon::WARNING, "Tune file unreadable".into()),
-            TuneStatus::Unknown => (TEXT3, icon::CIRCLE, "No tunable GPU".into()),
-            TuneStatus::SafeStart => (WARN, icon::SHIELD_WARNING, "Safe start: stock clocks".into()),
+            TuneStatus::Active => (pal().good, icon::CHECK_CIRCLE, "GPU tune active".into()),
+            TuneStatus::Drifted(_) => (pal().warn, icon::WARNING, "GPU tune not applied".into()),
+            TuneStatus::Stock => (pal().text3, icon::CIRCLE, "Stock GPU settings".into()),
+            TuneStatus::Invalid => (pal().warn, icon::WARNING, "Tune file unreadable".into()),
+            TuneStatus::Unknown => (pal().text3, icon::CIRCLE, "No tunable GPU".into()),
+            TuneStatus::SafeStart => (pal().warn, icon::SHIELD_WARNING, "Safe start: stock clocks".into()),
         });
         if let Some(h) = &data.helper {
             if h["guard"].as_bool() == Some(true) {
                 let paused = h["guard_paused"].as_bool() == Some(true);
-                out.push(if paused { (WARN, icon::SHIELD_WARNING, "Tune guard paused".into()) } else { (GOOD, icon::SHIELD_CHECK, "Tune guard on".into()) });
+                out.push(if paused { (pal().warn, icon::SHIELD_WARNING, "Tune guard paused".into()) } else { (pal().good, icon::SHIELD_CHECK, "Tune guard on".into()) });
             }
             let custom = h["fans"].as_object().map_or(0, |f| f.len());
             if h["fan_panic"].as_bool() == Some(true) && custom > 0 {
-                out.push((WARN, icon::FAN, "Case fans at 100% (safety)".into()));
+                out.push((pal().warn, icon::FAN, "Case fans at 100% (safety)".into()));
             } else if custom > 0 {
-                out.push((AQUA, icon::FAN, format!("{custom} case fan{} custom", if custom == 1 { "" } else { "s" })));
+                out.push((pal().aqua, icon::FAN, format!("{custom} case fan{} custom", if custom == 1 { "" } else { "s" })));
             }
         }
         out
@@ -473,7 +493,7 @@ impl App {
         let (_, _, title) = PAGES.iter().find(|p| p.0 == self.page).copied().unwrap_or(PAGES[0]);
         ui.horizontal(|ui| {
             ui.set_min_height(34.0);
-            ui.label(RichText::new(title).font(semibold(24.0)).color(TEXT));
+            ui.label(RichText::new(title).font(semibold(PAGE)).color(pal().text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 match self.page {
@@ -503,14 +523,14 @@ impl App {
                             .on_hover_text("Saves a zip with this PC's hardware, readings and Cinder's logs to your Desktop. Nothing is uploaded.")
                             .clicked()
                         {
-                            self.create_report(ui.ctx(), data);
+                            self.create_report(ui.ctx(), data, None);
                         }
                         if button(ui, Some(icon::COPY), "Copy system info", Kind::Secondary).clicked() {
                             ui.ctx().copy_text(diag::scrub(&pages::system::summary(data))); // testers paste this into bug reports
                             self.toast("System info copied to the clipboard", true);
                         }
                     }
-                    Page::Settings => {}
+                    Page::Network | Page::Settings => {}
                 }
             });
         });
@@ -557,19 +577,19 @@ impl App {
         let label = if self.busy == Some(WAITING_PASSWORD) { WAITING_PASSWORD } else { "Set up…" };
         egui::Frame::new()
             .fill(mix_accent())
-            .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.6)))
+            .stroke(Stroke::new(1.0, pal().accent.gamma_multiply(0.6)))
             .corner_radius(RADIUS)
             .inner_margin(egui::Margin::symmetric(20, 16))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(icon::SHIELD_CHECK).font(regular(26.0)).color(ACCENT_FG));
+                    ui.label(RichText::new(icon::SHIELD_CHECK).font(regular(26.0)).color(pal().accent_fg));
                     ui.add_space(6.0);
                     ui.vertical(|ui| {
                         ui.set_max_width(ui.available_width() - widgets::button_w(ui, None, label) - 24.0);
                         ui.spacing_mut().item_spacing.y = 3.0;
-                        ui.label(RichText::new("Finish setting up Cinder").font(semibold(14.5)).color(TEXT));
-                        ui.label(RichText::new("Installs the background service that applies your GPU tune at boot, puts it back if the GPU drops it, and runs the case-fan boost. Asks for your password once.").font(regular(13.0)).color(TEXT2));
+                        ui.label(RichText::new("Finish setting up Cinder").font(semibold(TITLE)).color(pal().text));
+                        ui.label(RichText::new("Installs the background service that applies your GPU tune at boot, puts it back if the GPU drops it, and runs the case-fan boost. Asks for your password once.").font(regular(BODY)).color(pal().text2));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let enabled = self.busy.is_none();
@@ -598,17 +618,17 @@ impl App {
         egui::Area::new(Id::unique("toasts")).anchor(Align2::RIGHT_BOTTOM, vec2(-24.0, -24.0 - lift)).order(egui::Order::Foreground).show(ctx, |ui| {
             for t in &self.toasts {
                 egui::Frame::new()
-                    .fill(RAISED)
-                    .stroke(Stroke::new(1.0, BORDER_HI))
+                    .fill(pal().popup)
+                    .stroke(Stroke::new(1.0, pal().border_hi))
                     .corner_radius(12)
                     .inner_margin(egui::Margin::symmetric(16, 12))
-                    .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(120) })
+                    .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(pal().shadow) })
                     .show(ui, |ui| {
                         ui.set_max_width(420.0);
                         ui.horizontal(|ui| {
-                            let (ic, c) = if t.ok { (icon::CHECK_CIRCLE, GOOD) } else { (icon::WARNING_CIRCLE, CRIT) };
+                            let (ic, c) = if t.ok { (icon::CHECK_CIRCLE, pal().good) } else { (icon::WARNING_CIRCLE, pal().crit) };
                             ui.label(RichText::new(ic).font(regular(18.0)).color(c));
-                            ui.add(egui::Label::new(RichText::new(&t.text).font(regular(13.0)).color(TEXT)).wrap());
+                            ui.add(egui::Label::new(RichText::new(&t.text).font(regular(BODY)).color(pal().text)).wrap());
                         });
                     });
                 ui.add_space(8.0);
@@ -628,12 +648,11 @@ impl App {
                 "Uninstall",
             ),
         };
-        let frame = egui::Frame::new().fill(RAISED).stroke(Stroke::new(1.0, BORDER_HI)).corner_radius(16).inner_margin(24);
-        let resp = egui::Modal::new(Id::unique("confirm")).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
+        let resp = widgets::modal("confirm").show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.label(RichText::new(title).font(semibold(17.0)).color(TEXT));
+            ui.label(RichText::new(title).font(semibold(TITLE)).color(pal().text));
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new(body).font(regular(13.0)).color(TEXT2)).wrap());
+            ui.add(egui::Label::new(RichText::new(body).font(regular(BODY)).color(pal().text2)).wrap());
             ui.add_space(18.0);
             let mut close = false;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -664,27 +683,27 @@ impl App {
 }
 
 fn mix_accent() -> Color32 {
-    widgets::mix(CARD, ACCENT, 0.16)
+    widgets::mix(pal().card, pal().accent, 0.16)
 }
 
 /// A full-width notice with one action; true when the action was clicked.
 fn notice(ui: &mut egui::Ui, ic: &str, title: &str, body: &str, action: &str, enabled: bool) -> bool {
     let mut clicked = false;
     egui::Frame::new()
-        .fill(widgets::mix(CARD, WARN, 0.10))
-        .stroke(Stroke::new(1.0, WARN.gamma_multiply(0.5)))
+        .fill(widgets::mix(pal().card, pal().warn, 0.10))
+        .stroke(Stroke::new(1.0, pal().warn.gamma_multiply(0.5)))
         .corner_radius(RADIUS)
         .inner_margin(egui::Margin::symmetric(20, 14))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(ic).font(regular(24.0)).color(WARN));
+                ui.label(RichText::new(ic).font(regular(24.0)).color(pal().warn));
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.set_max_width(ui.available_width() - widgets::button_w(ui, None, action) - 24.0);
                     ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(RichText::new(title).font(semibold(14.5)).color(TEXT));
-                    ui.add(egui::Label::new(RichText::new(body).font(regular(13.0)).color(TEXT2)).wrap());
+                    ui.label(RichText::new(title).font(semibold(TITLE)).color(pal().text));
+                    ui.add(egui::Label::new(RichText::new(body).font(regular(BODY)).color(pal().text2)).wrap());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     clicked = ui.add_enabled_ui(enabled, |ui| button(ui, None, action, Kind::Secondary)).inner.clicked();
@@ -710,6 +729,7 @@ impl eframe::App for App {
         if !self.fitted {
             self.fit_to_screen(ctx);
         }
+        crate::theme::follow(ctx, self.settings.appearance);
     }
 
     /// Scroll offsets aren't worth keeping between runs (a restart would open halfway down a page).
@@ -750,9 +770,9 @@ impl eframe::App for App {
         egui::Panel::left("nav")
             .exact_size(self.sidebar_w)
             .resizable(false)
-            .frame(egui::Frame::new().fill(SIDEBAR).inner_margin(egui::Margin { left: 12, right: 12, top: 16, bottom: 14 }))
+            .frame(egui::Frame::new().fill(pal().sidebar).inner_margin(egui::Margin { left: 12, right: 12, top: 16, bottom: 14 }))
             .show(ui, |ui| self.sidebar(ui, &data, compact));
-        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
+        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(pal().bg)).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin { left: 32, right: 32, top: 22, bottom: 14 }).show(ui, |ui| self.header(ui, &mut data));
             if self.page == Page::Tuning {
                 pages::tuning::footer(self, ui, &mut data);
@@ -770,6 +790,7 @@ impl eframe::App for App {
                         Page::Overview => pages::overview::show(self, ui, &mut data),
                         Page::Performance => pages::performance::show(self, ui, &data),
                         Page::Processes => pages::processes::show(self, ui, &data),
+                        Page::Network => pages::network::show(self, ui, &data),
                         Page::Tuning => pages::tuning::show(self, ui, &mut data),
                         Page::Overlay => pages::overlay::show(self, ui, &data),
                         Page::Sensors => pages::sensors::show(self, ui, &data),

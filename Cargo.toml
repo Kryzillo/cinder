@@ -1,6 +1,6 @@
 [package]
 name = "cinder"
-version = "3.0.0-beta.8"
+version = "3.0.0-beta.9"
 edition = "2024"
 rust-version = "1.88"
 description = "Hardware monitor and tuner for Linux and Windows"
@@ -17,7 +17,7 @@ name = "cinder-helper"
 path = "src/bin/cinder-helper.rs"
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "persistence"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "persistence"] }
 egui = "0.38"
 egui-phosphor = "0.15"
 serde = { version = "1", features = ["derive"] }

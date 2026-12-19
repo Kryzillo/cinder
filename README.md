@@ -2,7 +2,7 @@
 
 A fast, lightweight hardware monitor and tuner for Linux and Windows 11. It's built in Rust and compiles to a native binary with no garbage collector, so it stays responsive and uses less than 200 MB of RAM.
 
-It tracks temperatures, power, clocks, fans, memory, drives, network, and per-program CPU and GPU use, with history graphs, alerts and recordings.
+It tracks temperatures, power, clocks, fans, memory, drives, network, and per-program CPU and GPU use, with history graphs, alerts, recordings and a network speed test, in light or dark.
 
 **On Linux**, it can also tune your graphics card and processor, control case fans by temperature, and show an in-game overlay.
 
@@ -13,11 +13,16 @@ Friends testing it: see [TESTING.md](TESTING.md).
 
 ## Download
 
-Builds are on the GitHub Releases page:
+**Latest: 3.0.0-beta.9** (beta)
 
-- Windows 10/11 (x64): `Cinder-<version>-Setup-x64.exe`, or the portable zip.
-- Linux (x86-64, glibc 2.34 or newer: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9, SteamOS 3.5 and later):
-  `Cinder-<version>-linux-x86_64.tar.gz`. Extract it, open `cinder` and click Install (or run `./install.sh`).
+| | |
+|---|---|
+| **Windows 10/11** (x64) | [Installer](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.9/Cinder-3.0.0-beta.9-Setup-x64.exe) · [Portable zip](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.9/Cinder-3.0.0-beta.9-windows-x64-portable.zip) |
+| **Linux** (x86-64) | [Cinder-3.0.0-beta.9-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.9/Cinder-3.0.0-beta.9-linux-x86_64.tar.gz): extract it, open `cinder` and click Install (or run `./install.sh`) |
+
+Linux needs glibc 2.34 or newer: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9, SteamOS 3.5 and later.
+[Checksums](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.9/SHA256SUMS.txt) ·
+[What's new](CHANGELOG.md) · [All releases](https://github.com/Kryzillo/cinder/releases)
 
 ## Command line
 
@@ -32,8 +37,13 @@ cinder --version
 
 ## Privacy
 
-Cinder makes no network connections. **Create test report** saves a zip to the Desktop with personal details
-(user and computer names, home folder, email and MAC addresses) removed; sending it is up to you.
+Cinder connects to nothing on its own. The one exception is the Network page's speed test. It runs only when
+you click Start, and it talks to Cloudflare's speed test server (`speed.cloudflare.com`), which sees your public
+IP address like any website does. The GitHub buttons in Settings open your web browser.
+
+**Create test report** and **Report a bug** save a zip to the Desktop with personal details removed (user and
+computer names, home folder, email and MAC addresses). Sending it is up to you. **Open GitHub issue** fills in
+an issue in your browser for you to check before you submit it.
 
 ## Building
 
@@ -59,8 +69,11 @@ CI builds and tests both platforms on every push, and a `v*` tag makes a draft p
 - `src/tune.rs`: GPU and CPU tuning shared by the app and the service.
 - `src/sys/adlx.rs`: AMD graphics tuning on Windows through AMD's ADLX library, loaded at run time. After editing
   its function tables, run `python3 tools/check_adlx_vtables.py <ADLX SDK>/SDK/Include`.
-- `src/diag.rs`: logs, crash reports, safe mode, the self-test and test reports.
+- `src/diag.rs`: logs, crash reports, safe mode, the self-test, test reports and bug reports.
+- `src/net.rs`: the Network page's speed test (the system's curl, six connections each way, against Cloudflare)
+  and adapter list.
+- `src/theme.rs`: the light and dark palettes, type sizes and fonts.
 
 ## License
 
-MIT. The bundled Inter font is under the SIL Open Font License (`assets/fonts/Inter-LICENSE.txt`).
+MIT. The bundled Geist font is under the SIL Open Font License (`assets/fonts/Geist-LICENSE.txt`).

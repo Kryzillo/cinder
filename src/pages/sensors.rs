@@ -59,7 +59,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
     groups.sort_by_key(|g| chip_rank(g.0)); // stable, so drives keep their order
     let empty = if data.sensors.is_empty() { Some("Reading sensors…") } else if groups.is_empty() { Some("No sensors match your search.") } else { None };
     if let Some(msg) = empty {
-        ui.label(RichText::new(msg).font(regular(13.0)).color(TEXT3));
+        ui.label(RichText::new(msg).font(regular(BODY)).color(pal().text3));
         return;
     }
     if ui.available_width() < 900.0 {
@@ -98,27 +98,27 @@ fn chip_card(ui: &mut Ui, chip: &str, rows: &[&Sensor], f: bool) {
         let (hr, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
         let colx = [hr.right() - 168.0, hr.right() - 84.0, hr.right()];
         let p = ui.painter();
-        p.text(pos2(hr.left(), hr.center().y), Align2::LEFT_CENTER, "Sensor", medium(12.0), TEXT3);
+        p.text(pos2(hr.left(), hr.center().y), Align2::LEFT_CENTER, "Sensor", medium(SMALL), pal().text3);
         for (x, h) in colx.iter().zip(["Now", "Low", "High"]) {
-            p.text(pos2(*x, hr.center().y), Align2::RIGHT_CENTER, h, medium(12.0), TEXT3);
+            p.text(pos2(*x, hr.center().y), Align2::RIGHT_CENTER, h, medium(SMALL), pal().text3);
         }
         for s in rows {
             let (rr, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
             let p = ui.painter();
             if resp.hovered() {
-                p.rect_filled(rr.expand2(vec2(6.0, 0.0)), 6, HOVER);
+                p.rect_filled(rr.expand2(vec2(6.0, 0.0)), 6, pal().hover);
             }
-            p.hline(rr.x_range(), rr.top().round() + 0.5, Stroke::new(1.0, BORDER));
+            p.hline(rr.x_range(), rr.top().round() + 0.5, Stroke::new(1.0, pal().border));
             let label_clip = Rect::from_min_max(rr.min, pos2(colx[0] - 76.0, rr.max.y));
-            p.with_clip_rect(label_clip.intersect(p.clip_rect())).text(pos2(rr.left(), rr.center().y), Align2::LEFT_CENTER, &s.label, regular(13.0), TEXT);
+            p.with_clip_rect(label_clip.intersect(p.clip_rect())).text(pos2(rr.left(), rr.center().y), Align2::LEFT_CENTER, &s.label, regular(BODY), pal().text);
             // motherboard inputs with nothing plugged in read 0 °C or 127 °C (and up) the whole time
             if s.unit == "°C" && s.max.is_finite() && (s.max <= 0.0 || s.min >= 127.0) {
-                p.text(pos2(colx[0], rr.center().y), Align2::RIGHT_CENTER, "Not connected", regular(13.0), TEXT3);
+                p.text(pos2(colx[0], rr.center().y), Align2::RIGHT_CENTER, "Not connected", regular(BODY), pal().text3);
                 continue;
             }
-            p.text(pos2(colx[0], rr.center().y), Align2::RIGHT_CENTER, show_value(s, s.value, f), medium(13.0), TEXT);
-            p.text(pos2(colx[1], rr.center().y), Align2::RIGHT_CENTER, show_value(s, s.min, f), regular(13.0), TEXT2);
-            p.text(pos2(colx[2], rr.center().y), Align2::RIGHT_CENTER, show_value(s, s.max, f), regular(13.0), TEXT2);
+            p.text(pos2(colx[0], rr.center().y), Align2::RIGHT_CENTER, show_value(s, s.value, f), medium(BODY), pal().text);
+            p.text(pos2(colx[1], rr.center().y), Align2::RIGHT_CENTER, show_value(s, s.min, f), regular(BODY), pal().text2);
+            p.text(pos2(colx[2], rr.center().y), Align2::RIGHT_CENTER, show_value(s, s.max, f), regular(BODY), pal().text2);
         }
     });
 }

@@ -1,51 +1,172 @@
-//! Design tokens: palette, type, and the egui style built from them.
+//! Design tokens: two palettes (dark and light), the type scale, and the egui styles built from them.
 //!
-//! Series colours are the dark steps of a categorical palette validated for colour-blind separation
-//! on the CARD surface (adjacent-pair ΔE ≥ 10, contrast ≥ 3:1). CPU is always blue, GPU always orange.
+//! Series colours are max-chroma steps validated for colour-blind separation on each mode's CARD surface
+//! (adjacent-pair ΔE ≥ 8, contrast ≥ 3:1). CPU is always blue, GPU always orange.
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke, vec2};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-// surfaces
-pub const BG: Color32 = rgb(0x101113);
-pub const SIDEBAR: Color32 = rgb(0x0C0D0F);
-pub const CARD: Color32 = rgb(0x191A1D);
-pub const RAISED: Color32 = rgb(0x24262A);
-pub const RAISED_HI: Color32 = rgb(0x2D3035);
-pub const WELL: Color32 = rgb(0x121315);
-pub const HOVER: Color32 = rgb(0x1E2023);
-pub const BORDER: Color32 = rgb(0x27292D);
-pub const BORDER_HI: Color32 = rgb(0x383B41);
-pub const GRID: Color32 = rgb(0x2A2C30);
+pub struct Palette {
+    // surfaces
+    pub bg: Color32,
+    pub sidebar: Color32,
+    pub card: Color32,
+    pub raised: Color32,
+    pub raised_hi: Color32,
+    pub pressed: Color32,
+    /// The selected sidebar page.
+    pub selected: Color32,
+    /// Dialogs, menus, toasts and tooltips.
+    pub popup: Color32,
+    pub well: Color32,
+    pub hover: Color32,
+    pub border: Color32,
+    pub border_hi: Color32,
+    pub grid: Color32,
+    /// A switch's track while off and hovered.
+    pub track_hover: Color32,
+    // ink
+    pub text: Color32,
+    pub text2: Color32,
+    pub text3: Color32,
+    /// Fills that carry white text at ≥ 4.5:1.
+    pub accent: Color32,
+    /// The accent for icons and text on a card.
+    pub accent_fg: Color32,
+    // series
+    pub aqua: Color32,
+    pub yellow: Color32,
+    pub magenta: Color32,
+    pub green: Color32,
+    /// CPU series: blue.
+    pub cpu: Color32,
+    /// GPU series: orange.
+    pub gpu: Color32,
+    // status: always shown with an icon and a label, never colour alone
+    pub good: Color32,
+    pub warn: Color32,
+    /// Red text and icons: a part that is thermal throttling, errors.
+    pub crit: Color32,
+    /// Red fills that carry white text.
+    pub danger: Color32,
+    /// Shadow strength (black alpha) under windows and popups.
+    pub shadow: u8,
+    /// How much a dialog dims the page behind it.
+    pub scrim: u8,
+}
 
-// ink
-pub const TEXT: Color32 = rgb(0xEFEFEF);
-pub const TEXT2: Color32 = rgb(0x9C9C9C);
-pub const TEXT3: Color32 = rgb(0x86888D);
+pub static DARK: Palette = Palette {
+    bg: rgb(0x0B0B0D),
+    sidebar: rgb(0x08080A),
+    card: rgb(0x131416),
+    raised: rgb(0x1C1D20),
+    raised_hi: rgb(0x25272A),
+    pressed: rgb(0x2C2E32),
+    selected: rgb(0x25272A),
+    popup: rgb(0x1C1D20),
+    well: rgb(0x0E0F11),
+    hover: rgb(0x18191B),
+    border: rgb(0x212225),
+    border_hi: rgb(0x303236),
+    grid: rgb(0x222326),
+    track_hover: rgb(0x3F4248),
+    text: rgb(0xF2F2F3),
+    text2: rgb(0xA0A2A7),
+    text3: rgb(0x85878C),
+    accent: rgb(0x7457E0),
+    accent_fg: rgb(0xA78BFA),
+    aqua: rgb(0x00B6A0),
+    yellow: rgb(0xCD8F00),
+    magenta: rgb(0xFF50A1),
+    green: rgb(0x00BD3D),
+    cpu: rgb(0x3E8FFF),
+    gpu: rgb(0xFA6B00),
+    good: rgb(0x00BD3D),
+    warn: rgb(0xFBB315),
+    crit: rgb(0xF25555),
+    danger: rgb(0xD23B3B),
+    shadow: 120,
+    scrim: 150,
+};
 
-// interaction: ACCENT fills carry white text at ≥ 4.5:1; ACCENT_FG is for icons and focus on dark
-pub const ACCENT: Color32 = rgb(0x2E6FDB);
-pub const ACCENT_FG: Color32 = rgb(0x6AA6FF);
+pub static LIGHT: Palette = Palette {
+    bg: rgb(0xF4F5F7),
+    sidebar: rgb(0xECEDF0),
+    card: rgb(0xFFFFFF),
+    raised: rgb(0xF1F2F4),
+    raised_hi: rgb(0xE7E9EC),
+    pressed: rgb(0xDDE0E4),
+    selected: rgb(0xDEE1E6),
+    popup: rgb(0xFFFFFF),
+    well: rgb(0xF4F5F7),
+    hover: rgb(0xE9EBEE),
+    border: rgb(0xE3E5E8),
+    border_hi: rgb(0xD3D6DB),
+    grid: rgb(0xECEDEF),
+    track_hover: rgb(0xB4B9C1),
+    text: rgb(0x16181C),
+    text2: rgb(0x55585E),
+    text3: rgb(0x6A6D74),
+    accent: rgb(0x6D4FE0),
+    accent_fg: rgb(0x6D4FE0),
+    aqua: rgb(0x008E7D),
+    yellow: rgb(0xA46E00),
+    magenta: rgb(0xDA007F),
+    green: rgb(0x00942E),
+    cpu: rgb(0x0072F6),
+    gpu: rgb(0xD25800),
+    good: rgb(0x0A8A1F),
+    warn: rgb(0xB45309),
+    crit: rgb(0xC62828),
+    danger: rgb(0xC62828),
+    shadow: 40,
+    scrim: 77,
+};
 
-// series
-pub const BLUE: Color32 = rgb(0x338CED);
-pub const ORANGE: Color32 = rgb(0xE76624);
-pub const AQUA: Color32 = rgb(0x00A888);
-pub const YELLOW: Color32 = rgb(0xD28E05);
-pub const MAGENTA: Color32 = rgb(0xE24D8B);
-pub const GREEN: Color32 = rgb(0x0AAC23);
-pub const VIOLET: Color32 = rgb(0x9887EF);
-pub const CPU: Color32 = BLUE;
-pub const GPU: Color32 = ORANGE;
+static LIGHT_ON: AtomicBool = AtomicBool::new(false);
 
-// status: always shown with an icon and a label, never colour alone
-pub const GOOD: Color32 = rgb(0x0AAC23);
-pub const WARN: Color32 = rgb(0xFBB315);
-pub const CRIT: Color32 = rgb(0xDC3C3D);
+/// The palette for the current appearance.
+pub fn pal() -> &'static Palette {
+    if LIGHT_ON.load(Relaxed) { &LIGHT } else { &DARK }
+}
+
+/// Follows Settings → Appearance (0 the desktop, 1 light, 2 dark) with egui's widgets and Cinder's palette
+/// together; call every frame. Cinder asks the desktop itself (the portal on Linux, the registry on Windows),
+/// as the window seldom knows on Linux and lags a change behind on Windows. Unknown falls back to what the
+/// window reports, then to dark, Cinder's original look.
+pub fn follow(ctx: &egui::Context, appearance: u8) {
+    use egui::ThemePreference as P;
+    let want = match appearance {
+        1 => P::Light,
+        2 => P::Dark,
+        _ => match crate::sys::desktop_light() {
+            Some(true) => P::Light,
+            Some(false) => P::Dark,
+            None => P::System,
+        },
+    };
+    // shortcut: on Windows a settings broadcast (a new wallpaper, say) puts a forced Light or Dark window's title bar
+    // back to the system colours until the next change here; resend ViewportCommand::SetTheme if testers notice
+    if ctx.options(|o| o.theme_preference) != want {
+        ctx.set_theme(want);
+        // this pass was laid out in the old colours: run it again rather than show a mix
+        ctx.request_discard("appearance changed");
+    }
+    LIGHT_ON.store(ctx.theme() == egui::Theme::Light, Relaxed);
+}
+
+// the type scale: four text sizes and two figure sizes
+pub const SMALL: f32 = 12.0;
+pub const BODY: f32 = 13.5;
+pub const TITLE: f32 = 15.0;
+pub const PAGE: f32 = 22.0;
+pub const FIGURE: f32 = 26.0;
+pub const HERO: f32 = 34.0;
 
 pub const RADIUS: u8 = 14;
 pub const GAP: f32 = 16.0;
@@ -63,35 +184,35 @@ pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
 }
 
-/// The bundled Inter faces have U+002D remapped to Inter's own U+2010 hyphen glyph: this build's default
-/// hyphen is figure-width, and egui can't apply the OpenType features that would narrow it.
+/// Fonts and both styles; `follow` picks the appearance.
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let faces: [(&str, &'static [u8]); 3] = [
-        ("inter", include_bytes!("../assets/fonts/Inter-Regular.ttf")),
-        ("inter-medium", include_bytes!("../assets/fonts/Inter-Medium.ttf")),
-        ("inter-semibold", include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
+        ("geist", include_bytes!("../assets/fonts/Geist-Regular.ttf")),
+        ("geist-medium", include_bytes!("../assets/fonts/Geist-Medium.ttf")),
+        ("geist-semibold", include_bytes!("../assets/fonts/Geist-SemiBold.ttf")),
     ];
     for (name, bytes) in faces {
         fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
     }
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-    let fallback: Vec<String> = ["phosphor", "NotoEmoji-Regular", "emoji-icon-font"]
+    // Geist has Latin only: egui's Ubuntu covers Greek and Cyrillic in process, fan and adapter names
+    let fallback: Vec<String> = ["phosphor", "Ubuntu-Light", "NotoEmoji-Regular", "emoji-icon-font"]
         .iter()
         .filter(|n| fonts.font_data.contains_key(**n))
         .map(|n| n.to_string())
         .collect();
-    for (family, face) in [(FontFamily::Proportional, "inter"), (FontFamily::Name("medium".into()), "inter-medium"), (FontFamily::Name("semibold".into()), "inter-semibold")] {
+    for (family, face) in [(FontFamily::Proportional, "geist"), (FontFamily::Name("medium".into()), "geist-medium"), (FontFamily::Name("semibold".into()), "geist-semibold")] {
         fonts.families.insert(family, std::iter::once(face.to_string()).chain(fallback.iter().cloned()).collect());
     }
     ctx.set_fonts(fonts);
-    ctx.options_mut(|o| o.theme_preference = egui::ThemePreference::Dark);
-    ctx.style_mut_of(egui::Theme::Dark, style);
+    ctx.style_mut_of(egui::Theme::Dark, |s| style(s, &DARK, true));
+    ctx.style_mut_of(egui::Theme::Light, |s| style(s, &LIGHT, false));
 }
 
-fn style(s: &mut egui::Style) {
+fn style(s: &mut egui::Style, p: &Palette, dark: bool) {
     use egui::TextStyle::*;
-    s.text_styles = [(Small, regular(12.0)), (Body, regular(13.5)), (Button, medium(13.5)), (Heading, semibold(22.0)), (Monospace, FontId::monospace(12.5))].into();
+    s.text_styles = [(Small, regular(SMALL)), (Body, regular(BODY)), (Button, medium(BODY)), (Heading, semibold(PAGE)), (Monospace, FontId::monospace(12.5))].into();
     s.spacing.item_spacing = vec2(8.0, ITEM_GAP);
     s.spacing.button_padding = vec2(12.0, 6.0);
     s.spacing.interact_size = vec2(40.0, 30.0);
@@ -102,35 +223,35 @@ fn style(s: &mut egui::Style) {
     s.animation_time = 0.12;
 
     let v = &mut s.visuals;
-    v.dark_mode = true;
-    v.panel_fill = BG;
-    v.window_fill = RAISED;
-    v.extreme_bg_color = WELL;
-    v.faint_bg_color = CARD;
-    v.window_stroke = Stroke::new(1.0, BORDER_HI);
+    *v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    v.panel_fill = p.bg;
+    v.window_fill = p.popup;
+    v.extreme_bg_color = p.well;
+    v.faint_bg_color = p.card;
+    v.window_stroke = Stroke::new(1.0, p.border_hi);
     v.window_corner_radius = CornerRadius::same(12);
     v.menu_corner_radius = CornerRadius::same(10);
-    v.window_shadow = Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(120) };
-    v.popup_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(110) };
-    v.selection.bg_fill = ACCENT.gamma_multiply(0.55);
-    v.selection.stroke = Stroke::new(1.0, ACCENT_FG);
-    v.hyperlink_color = ACCENT_FG;
-    v.text_cursor.stroke = Stroke::new(2.0, ACCENT_FG);
+    v.window_shadow = Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(p.shadow) };
+    v.popup_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(p.shadow.saturating_sub(10)) };
+    v.selection.bg_fill = p.accent.gamma_multiply(if dark { 0.55 } else { 0.3 });
+    v.selection.stroke = Stroke::new(1.0, p.accent_fg);
+    v.hyperlink_color = p.accent_fg;
+    v.text_cursor.stroke = Stroke::new(2.0, p.accent_fg);
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Circle;
 
     let r = CornerRadius::same(8);
     let w = &mut v.widgets;
-    w.noninteractive.bg_fill = CARD;
-    w.noninteractive.weak_bg_fill = CARD;
-    w.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+    w.noninteractive.bg_fill = p.card;
+    w.noninteractive.weak_bg_fill = p.card;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
     w.noninteractive.corner_radius = r;
-    for (wv, fill, stroke) in [(&mut w.inactive, RAISED, BORDER), (&mut w.hovered, RAISED_HI, BORDER_HI), (&mut w.active, rgb(0x34373D), BORDER_HI), (&mut w.open, RAISED_HI, BORDER_HI)] {
+    for (wv, fill, stroke) in [(&mut w.inactive, p.raised, p.border), (&mut w.hovered, p.raised_hi, p.border_hi), (&mut w.active, p.pressed, p.border_hi), (&mut w.open, p.raised_hi, p.border_hi)] {
         wv.bg_fill = fill;
         wv.weak_bg_fill = fill;
         wv.bg_stroke = Stroke::new(1.0, stroke);
-        wv.fg_stroke = Stroke::new(1.0, TEXT);
+        wv.fg_stroke = Stroke::new(1.0, p.text);
         wv.corner_radius = r;
         wv.expansion = 0.0;
     }

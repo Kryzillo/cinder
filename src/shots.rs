@@ -124,10 +124,23 @@ fn shots() {
         img.save(&path).unwrap();
         println!("wrote {}", path.display());
     };
+    // a finished speed test and two adapters (the build container has no physical network adapter)
+    let wired = crate::net::Adapter {
+        name: "enp5s0".into(), up: true, link_mbps: Some(1000), ipv4: vec!["192.168.1.20".into()], ipv6: vec!["fe80::1".into()],
+        gateway: Some("192.168.1.1".into()), rx: 48_300_000_000, tx: 6_100_000_000, ..Default::default()
+    };
+    let wifi = crate::net::Adapter { name: "wlan0".into(), wifi: true, signal_dbm: Some(-61), ..Default::default() };
+    *h.state().net.adapters.lock().unwrap() = vec![wired, wifi];
+    h.state_mut().net.asked = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+    *h.state().net.test.lock().unwrap() = crate::net::SpeedTest {
+        ping_ms: Some(17.0), jitter_ms: Some(1.4), down_mbps: Some(941.3), up_mbps: Some(38.6), server: Some("BOS".into()),
+        finished: Some(std::time::Instant::now()), ..Default::default()
+    };
     let pages = [
         (Page::Overview, "overview"),
         (Page::Performance, "performance"),
         (Page::Processes, "processes"),
+        (Page::Network, "network"),
         (Page::Tuning, "tuning"),
         (Page::Overlay, "overlay"),
         (Page::Sensors, "sensors"),
@@ -135,13 +148,49 @@ fn shots() {
         (Page::Settings, "settings"),
     ];
     h.state_mut().setup_needed = false;
+    h.state_mut().settings.appearance = 2; // dark, whatever the desktop prefers
     for (page, name) in pages {
         h.state_mut().page = page;
         shoot(&mut h, name);
     }
+    // light mode
+    h.state_mut().settings.appearance = 1;
+    for (page, name) in [(Page::Overview, "light-overview"), (Page::Performance, "light-performance"), (Page::Network, "light-network"), (Page::Tuning, "light-tuning"), (Page::Settings, "light-settings")] {
+        h.state_mut().page = page;
+        shoot(&mut h, name);
+    }
+    h.state_mut().bug = Some("After a restart the GPU fan stays at 1700 RPM until I open Cinder.".into());
+    shoot(&mut h, "light-bug-dialog");
+    h.state_mut().settings.appearance = 2;
+    shoot(&mut h, "bug-dialog");
+    h.state_mut().bug = None;
+    // thermal throttling: red readings with an (i), and its bubble
+    let calm = {
+        let d = shared.lock().unwrap();
+        (d.now.gpu_limit, d.now.v[m::GPU_HOT], d.now.cpu_hot, d.now.v[m::CPU_TEMP])
+    };
+    {
+        let mut d = shared.lock().unwrap();
+        d.now.gpu_limit = Some((crate::sampler::Level::Warn, "Limited by hotspot temp"));
+        d.now.v[m::GPU_HOT] = 110.0;
+        d.now.cpu_hot = true;
+        d.now.v[m::CPU_TEMP] = 100.0;
+    }
+    h.state_mut().page = Page::Overview;
+    shoot(&mut h, "overview-hot");
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    h.hover_at(egui::pos2(873.0, 180.0));
+    h.run_steps(3);
+    shoot(&mut h, "overview-hot-hover");
+    h.hover_at(egui::pos2(5.0, 840.0));
+    {
+        let mut d = shared.lock().unwrap();
+        (d.now.gpu_limit, d.now.v[m::GPU_HOT], d.now.cpu_hot, d.now.v[m::CPU_TEMP]) = calm;
+    }
+    seed_session(h.state_mut());
     // whole pages, below the fold
     h.set_size(vec2(1320.0, 1900.0));
-    for (page, name) in [(Page::Performance, "performance-full"), (Page::Tuning, "tuning-full"), (Page::Settings, "settings-full"), (Page::Sensors, "sensors-full")] {
+    for (page, name) in [(Page::Performance, "performance-full"), (Page::Tuning, "tuning-full"), (Page::Settings, "settings-full"), (Page::Sensors, "sensors-full"), (Page::Network, "network-full")] {
         h.state_mut().page = page;
         shoot(&mut h, name);
     }
@@ -205,16 +254,33 @@ fn shots() {
     h.state_mut().page = Page::Overview;
     shoot(&mut h, "overview-setup");
     h.state_mut().setup_needed = false;
-    // after an unclean shutdown the helper holds back clocks and voltage
+    // after an unclean shutdown the helper holds back the saved tune's clocks and voltage
     let shared = h.state().shared.clone();
-    shared.lock().unwrap().helper.as_mut().unwrap()["safe_start"] = json!(true);
+    {
+        let mut d = shared.lock().unwrap();
+        d.helper.as_mut().unwrap()["safe_start"] = json!(true);
+        d.tune_saved = Ok([("power_w".to_string(), json!(330))].into_iter().collect());
+    }
     shoot(&mut h, "overview-safe-start");
-    shared.lock().unwrap().helper.as_mut().unwrap()["safe_start"] = json!(false);
+    {
+        let mut d = shared.lock().unwrap();
+        d.helper.as_mut().unwrap()["safe_start"] = json!(false);
+        d.tune_saved = Ok(crate::tune::Cfg::new());
+    }
+    h.set_size(vec2(1180.0, 681.0)); // Windows' first-run size on a 1080p screen
+    h.state_mut().page = Page::Network;
+    shoot(&mut h, "network-1180");
+    h.state_mut().page = Page::Overview;
+    shoot(&mut h, "overview-1180");
     h.set_size(vec2(760.0, 520.0)); // the minimum window
-    for (page, name) in [(Page::Overview, "overview-small"), (Page::Tuning, "tuning-small"), (Page::Performance, "performance-small")] {
+    for (page, name) in [(Page::Overview, "overview-small"), (Page::Tuning, "tuning-small"), (Page::Performance, "performance-small"), (Page::Network, "network-small")] {
         h.state_mut().page = page;
         shoot(&mut h, name);
     }
+    // the whole narrow Overview, down to the memory strip's two-line values
+    h.set_size(vec2(760.0, 1600.0));
+    h.state_mut().page = Page::Overview;
+    shoot(&mut h, "overview-small-full");
 }
 
 /// CPU cost of one UI frame per page (layout + tessellation, no GPU), with a full hour of history.
@@ -235,7 +301,7 @@ fn frame_cost() {
     seed_session(h.state_mut());
     h.state_mut().setup_needed = false;
     h.state_mut().settings.chart_range_s = 3600;
-    for page in [Page::Overview, Page::Performance, Page::Processes, Page::Tuning, Page::Overlay, Page::Sensors, Page::System, Page::Settings] {
+    for page in [Page::Overview, Page::Performance, Page::Processes, Page::Network, Page::Tuning, Page::Overlay, Page::Sensors, Page::System, Page::Settings] {
         h.state_mut().page = page;
         h.run_steps(3);
         let t = std::time::Instant::now();

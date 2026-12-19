@@ -1,7 +1,7 @@
 # Support matrix
 
 Only combinations Cinder has actually been run on are listed as tested. Everything else is untested, even when
-the code is written for it. Last updated for **3.0.0-beta.7**.
+the code is written for it. Last updated for **3.0.0-beta.9**.
 
 Builds: x86-64 only. Linux binaries need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35, RHEL/Alma/Rocky
 9, SteamOS 3.5 and later); Debian 11 and Ubuntu 20.04 are too old. Windows needs Windows 10 version 1809 or newer.
@@ -12,6 +12,7 @@ Nothing is compiled for a specific CPU model.
 | Where | Hardware | What was run | Result |
 |---|---|---|---|
 | SteamOS 3.9.8 (KDE Plasma 6, Wayland), real PC | Intel Core i7-12700KF, AMD Radeon RX 7900 XTX (amdgpu), ASUS board with nct6798 | `--self-test`, unit tests, screenshots of every page drawn from this PC's live sensors, install from the tarball over HW Stats 2.3.0, the app window on the real desktop, Setup of `cinder.service` | Pass: settings and tune carried over from HW Stats, the old service replaced, the tune (power limit, GPU fan curve) and a custom case-fan curve applied at start, watchdog running. Found and fixed one bug here (settings not copied when Cinder's folder already existed). Not yet run here: a reboot with the new service, a SteamOS update. |
+| Same PC, beta.9 | Same | Network page reading the real adapters (2.5 GbE wired, Wi-Fi switched off), the speed test against Cloudflare from this PC, Appearance set to System reading the desktop's dark setting, screenshots of every page in light and dark, the throttling look with simulated readings | Pass. The speed test first used one connection, which read about a third of this line's speed, so it now uses six; the final version read 1,049 Mbps down and 318 Mbps up with 12 ms ping, in 7 s. Found while testing: Cloudflare refuses single downloads of 100 MB or more, and turns tests away for a while after several in a row; Cinder says so. Not run here: real thermal throttling. |
 
 ## Tested in virtual machines and containers
 
@@ -51,6 +52,11 @@ These have code paths but have never been run on the real thing:
   update-grub (Debian, Ubuntu), rpm-ostree (Fedora Atomic, Bazzite), grubby (Fedora, RHEL) and kernelstub
   (Pop!_OS).
 - **Display scaling above 150%**, and 150% chosen in Windows Settings (the VM only offers it through the registry).
+- **Real thermal throttling** (beta.9's red temperatures): only shown with simulated readings. Linux reads
+  Intel's throttle counters, the CPU's own limit (Intel) or 95 °C (Ryzen), and each NVMe drive's warning
+  temperature; the GPU uses the driver's limit reasons.
+- **Wi-Fi** on the Network page (signal strength, Linux); the PC above has Wi-Fi switched off.
+- **Appearance set to System on other desktops** (GNOME, KDE elsewhere): Linux asks the desktop portal.
 - **Updating with a full set of real settings on Windows**: beta.6 to beta.7 was tried with saved window state
   only. On Linux, beta.4 to beta.6 over HW Stats with real settings, on the PC above.
 
@@ -64,6 +70,13 @@ These have code paths but have never been run on the real thing:
   temperature where the background service reads it).
 - Case fans are only read and controlled on Nuvoton (nct67xx) motherboard chips, not ITE or nct6687.
 - On Windows, Command Prompt doesn't wait for Cinder's command-line options; use `start /wait cinder --self-test`.
+- Network page on Windows: no link speed, Wi-Fi signal or router address yet.
+- The speed test needs curl. Windows 10 (1803 and later), Windows 11 and SteamOS include it; a few minimal Linux
+  installs don't. After several tests in a row Cloudflare turns tests away for a while; Cinder says so rather than showing a wrong figure.
+- No red throttling temperature for the CPU or drives on Windows, because Windows gives Cinder no CPU or drive
+  temperatures.
+- On Windows, with Appearance forced to Light or Dark (not System), changing a Windows setting such as the
+  wallpaper can turn the title bar back to Windows' own light or dark until Cinder's appearance changes again.
 
 ## Not supported
 
