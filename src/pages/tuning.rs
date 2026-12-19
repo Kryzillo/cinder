@@ -250,7 +250,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     let Some(mut t) = app.tuning.draft.clone() else { return };
     if cfg!(windows) {
         app.tuning.tab = 0; // Windows tunes the graphics card only
-        let note = "Experimental on Windows: not yet tested on real AMD cards. If games crash or the screen flickers, click Stock settings, then Apply.";
+        let note = "Experimental on Windows: tried on one card so far. If games crash or the screen flickers, click Stock settings, then Apply.";
         ui.label(RichText::new(format!("{} {note}", icon::WARNING)).font(regular(BODY)).color(pal().warn));
     } else {
         segmented(ui, "tune-tab", &mut app.tuning.tab, &["Graphics", "Processor", "Case fans"]);

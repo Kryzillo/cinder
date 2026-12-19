@@ -279,6 +279,13 @@ mod adl {
         os_display_index: c_int,
     }
 
+    impl AdapterInfo {
+        /// Windows' ADL gives AMD's PCI vendor 0x1002 as the decimal number 1002 (and -1002 for a card it can't drive).
+        fn amd_on(&self, bus: u32) -> bool {
+            matches!(self.vendor, 1002 | 0x1002) && self.bus as u32 == bus
+        }
+    }
+
     // ADL_PMLOG_* sensor numbers
     pub const GFXCLK: usize = 1;
     pub const MEMCLK: usize = 2;
@@ -286,7 +293,6 @@ mod adl {
     pub const MEM_TEMP: usize = 9;
     pub const FAN_RPM: usize = 14;
     pub const FAN_PCT: usize = 15;
-    pub const ACTIVITY_GFX: usize = 19;
     pub const ACTIVITY_MEM: usize = 20;
     pub const GFX_VOLTAGE: usize = 21;
     pub const ASIC_POWER: usize = 23;
@@ -297,6 +303,22 @@ mod adl {
     /// shortcut: never freed; fine while only the sensor and adapter-info calls are used
     extern "C" fn alloc(size: c_int) -> *mut c_void {
         Box::leak(vec![0u8; size.max(1) as usize].into_boxed_slice()).as_mut_ptr().cast()
+    }
+
+    /// Logs why ADL gave no readings. Numbers and ADL's own names only: never the UDID, PnP string, paths or card names.
+    fn fail<T>(why: &str) -> Option<T> {
+        crate::diag::log(&format!("ADL: {why}"));
+        None
+    }
+
+    /// One ADL export, or None (logged) when this driver lacks it. `T` must be the export's adl_sdk.h prototype, and
+    /// `lib` must stay loaded while the result is called.
+    unsafe fn sym<T: Copy>(lib: &libloading::Library, name: &str) -> Option<T> {
+        // SAFETY: the caller names the prototype
+        match unsafe { lib.get::<T>(name.as_bytes()) } {
+            Ok(s) => Some(*s),
+            Err(_) => fail(&format!("{name} missing")),
+        }
     }
 
     pub struct Adl {
@@ -310,17 +332,18 @@ mod adl {
 
     impl Adl {
         pub fn load() -> Option<Adl> {
-            let lib = crate::nvml::open_system_lib("atiadlxx.dll")?;
+            let Some(lib) = crate::nvml::open_system_lib("atiadlxx.dll") else { return fail("atiadlxx.dll didn't load from System32") };
             // SAFETY: symbols cast to their adl_sdk.h prototypes
             unsafe {
-                let create = *lib.get::<unsafe extern "C" fn(Alloc, c_int, *mut Ctx) -> c_int>(b"ADL2_Main_Control_Create\0").ok()?;
-                let count = *lib.get(b"ADL2_Adapter_NumberOfAdapters_Get\0").ok()?;
-                let info = *lib.get(b"ADL2_Adapter_AdapterInfo_Get\0").ok()?;
-                let pmlog = *lib.get(b"ADL2_New_QueryPMLogData_Get\0").ok()?;
-                let destroy = *lib.get(b"ADL2_Main_Control_Destroy\0").ok()?;
+                let create = sym::<unsafe extern "C" fn(Alloc, c_int, *mut Ctx) -> c_int>(&lib, "ADL2_Main_Control_Create")?;
+                let count = sym(&lib, "ADL2_Adapter_NumberOfAdapters_Get")?;
+                let info = sym(&lib, "ADL2_Adapter_AdapterInfo_Get")?;
+                let pmlog = sym(&lib, "ADL2_New_QueryPMLogData_Get")?;
+                let destroy = sym(&lib, "ADL2_Main_Control_Destroy")?;
                 let mut ctx = std::ptr::null_mut();
-                if create(alloc, 1, &mut ctx) != 0 {
-                    return None;
+                let rc = create(alloc, 1, &mut ctx);
+                if rc != 0 {
+                    return fail(&format!("ADL2_Main_Control_Create returned {rc}"));
                 }
                 Some(Adl { ctx, destroy, count, info, pmlog, _lib: lib })
             }
@@ -334,20 +357,35 @@ mod adl {
             }
         }
 
-        /// The ADL adapter index of the AMD GPU on PCI bus `bus`.
+        /// The ADL adapter index of the AMD GPU on PCI bus `bus`: the first of its logical adapters (one per output)
+        /// whose sensor log answers.
         pub fn index_on_bus(&self, bus: u32) -> Option<c_int> {
             let mut n: c_int = 0;
             // SAFETY: the buffer holds n AdapterInfo structs and is passed with its size in bytes
-            unsafe {
-                if (self.count)(self.ctx, &mut n) != 0 || !(1..=64).contains(&n) {
-                    return None;
+            let list = unsafe {
+                let rc = (self.count)(self.ctx, &mut n);
+                if rc != 0 || !(1..=64).contains(&n) {
+                    return fail(&format!("ADL2_Adapter_NumberOfAdapters_Get returned {rc}, {n} adapters"));
                 }
                 let mut list: Vec<AdapterInfo> = (0..n).map(|_| std::mem::zeroed()).collect();
-                if (self.info)(self.ctx, list.as_mut_ptr(), n * size_of::<AdapterInfo>() as c_int) != 0 {
-                    return None;
+                let rc = (self.info)(self.ctx, list.as_mut_ptr(), n * size_of::<AdapterInfo>() as c_int);
+                if rc != 0 {
+                    return fail(&format!("ADL2_Adapter_AdapterInfo_Get returned {rc}"));
                 }
-                list.iter().find(|a| a.vendor == 0x1002 && a.bus as u32 == bus).map(|a| a.index)
+                list
+            };
+            let on_bus: Vec<c_int> = list.iter().filter(|a| a.amd_on(bus)).map(|a| a.index).collect();
+            for &i in &on_bus {
+                // ADL_PMLOG numbers the card reports, so a missing reading can be traced from a test report
+                let ids: Vec<String> = self.sensors(i).unwrap_or_default().iter().enumerate().filter(|(_, s)| s.is_some()).map(|(n, _)| n.to_string()).collect();
+                if !ids.is_empty() {
+                    crate::diag::log(&format!("ADL: adapter {i} on bus {bus}, sensors {}", ids.join(" ")));
+                    return Some(i);
+                }
             }
+            let seen: Vec<String> = list.iter().take(16).map(|a| format!("{}/{}/{}", a.vendor, a.bus, a.present)).collect();
+            let why = if on_bus.is_empty() { "no AMD adapter" } else { "no sensor log from the adapters" };
+            fail(&format!("{why} on bus {bus}; vendor/bus/present of the {n} listed: {}", seen.join(" ")))
         }
 
         /// Sensor log values by ADL_PMLOG number; None where the card doesn't report one.
@@ -359,6 +397,19 @@ mod adl {
                 return None;
             }
             Some((0..256).map(|i| (buf[1 + 2 * i] != 0).then_some(buf[2 + 2 * i])).collect())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn amd_adapters_match_decimal_1002() {
+            // SAFETY: plain C struct; all-zero is valid
+            let mut a: super::AdapterInfo = unsafe { std::mem::zeroed() };
+            for (vendor, bus, want) in [(1002, 5, true), (0x1002, 5, true), (-1002, 5, false), (0x10de, 5, false), (1002, -1, false)] {
+                (a.vendor, a.bus) = (vendor, bus);
+                assert_eq!(a.amd_on(5), want, "vendor {vendor} on bus {bus}");
+            }
         }
     }
 }
@@ -400,30 +451,40 @@ impl Gpu {
                 s.gpu_limit = nvidia_limit(nv.limit_reasons(*d), v[m::GPU_USE]);
             }
             Vendor::Amd(l, i) => {
+                // Windows' own readings first: ADL replaces what it reports, and they stay if it stops answering
+                self.d3d(v);
                 let Some(x) = l.sensors(*i) else { return };
-                let get = |k: usize| x[k].map_or(f32::NAN, |n| n as f32);
                 for (idx, k) in [(m::GPU_SCLK, adl::GFXCLK), (m::GPU_MCLK, adl::MEMCLK), (m::GPU_EDGE, adl::EDGE), (m::GPU_HOT, adl::HOTSPOT), (m::GPU_MEMT, adl::MEM_TEMP)] {
-                    v[idx] = get(k);
+                    if let Some(n) = x[k] {
+                        v[idx] = n as f32;
+                    }
                 }
-                for (idx, k) in [(m::GPU_FAN, adl::FAN_RPM), (m::GPU_FAN_PCT, adl::FAN_PCT), (m::GPU_USE, adl::ACTIVITY_GFX), (m::GPU_MEM_BUSY, adl::ACTIVITY_MEM), (m::GPU_MV, adl::GFX_VOLTAGE)] {
-                    v[idx] = get(k);
+                // usage stays with Windows' counters (averaged between samples, like Task Manager): ADL's is a snapshot, reported to jump
+                // on RX 7000 (LibreHardwareMonitor issue 1285)
+                for (idx, k) in [(m::GPU_FAN, adl::FAN_RPM), (m::GPU_FAN_PCT, adl::FAN_PCT), (m::GPU_MEM_BUSY, adl::ACTIVITY_MEM), (m::GPU_MV, adl::GFX_VOLTAGE)] {
+                    if let Some(n) = x[k] {
+                        v[idx] = n as f32;
+                    }
                 }
                 // RDNA3 and newer report the whole board; older cards the chip
-                v[m::GPU_W] = if x[adl::BOARD_POWER].is_some() { get(adl::BOARD_POWER) } else { get(adl::ASIC_POWER) };
+                v[m::GPU_W] = x[adl::BOARD_POWER].or(x[adl::ASIC_POWER]).map_or(f32::NAN, |n| n as f32);
             }
-            Vendor::Basic => {
-                // SAFETY: plain C structs; all-zero is valid
-                let (mut perf, mut node): (D3DKMT_ADAPTER_PERFDATA, D3DKMT_NODE_PERFDATA) = unsafe { std::mem::zeroed() };
-                if kmt_query(self.a.handle, KMTQAITYPE_ADAPTERPERFDATA, &mut perf) {
-                    // tenths of a degree; 0 = not reported
-                    v[m::GPU_EDGE] = if perf.Temperature > 0 { perf.Temperature as f32 / 10.0 } else { f32::NAN };
-                    v[m::GPU_FAN] = if perf.FanRPM > 0 { perf.FanRPM as f32 } else { f32::NAN };
-                    v[m::GPU_MCLK] = if perf.MemoryFrequency > 0 { perf.MemoryFrequency as f32 / 1e6 } else { f32::NAN };
-                }
-                if kmt_query(self.a.handle, KMTQAITYPE_NODEPERFDATA, &mut node) && node.Frequency > 0 {
-                    v[m::GPU_SCLK] = node.Frequency as f32 / 1e6;
-                }
-            }
+            Vendor::Basic => self.d3d(v),
+        }
+    }
+
+    /// What Windows' Direct3D kernel interface reports for any card: temperature, fan speed and clocks.
+    fn d3d(&self, v: &mut [f32; m::N]) {
+        // SAFETY: plain C structs; all-zero is valid
+        let (mut perf, mut node): (D3DKMT_ADAPTER_PERFDATA, D3DKMT_NODE_PERFDATA) = unsafe { std::mem::zeroed() };
+        if kmt_query(self.a.handle, KMTQAITYPE_ADAPTERPERFDATA, &mut perf) {
+            // tenths of a degree; 0 = not reported
+            v[m::GPU_EDGE] = if perf.Temperature > 0 { perf.Temperature as f32 / 10.0 } else { f32::NAN };
+            v[m::GPU_FAN] = if perf.FanRPM > 0 { perf.FanRPM as f32 } else { f32::NAN };
+            v[m::GPU_MCLK] = if perf.MemoryFrequency > 0 { perf.MemoryFrequency as f32 / 1e6 } else { f32::NAN };
+        }
+        if kmt_query(self.a.handle, KMTQAITYPE_NODEPERFDATA, &mut node) && node.Frequency > 0 {
+            v[m::GPU_SCLK] = node.Frequency as f32 / 1e6;
         }
     }
 }
@@ -476,11 +537,12 @@ impl Sampler {
         if let Some(g) = &gpu {
             match (g.a.ids.0, &g.vendor) {
                 (0x10de, Vendor::Basic) => missing.push(if safe { "NVIDIA readings are off in safe mode".into() } else { "NVIDIA readings need the NVIDIA driver's nvml.dll".into() }),
-                (0x1002, Vendor::Basic) => missing.push(if safe { "AMD readings are off in safe mode".into() } else { "AMD readings need AMD Software (the Radeon driver)".into() }),
+                (0x1002, Vendor::Basic) => missing.push(if safe { "AMD readings are off in safe mode".into() } else { "AMD readings need AMD Software (the Radeon driver); if it's installed, a test report shows why they're missing".into() }),
                 _ => {}
             }
         }
-        missing.push("Case fans and tuning: Linux only for now".into());
+        // Windows has experimental AMD graphics tuning; processor tuning and case fans are Linux-only
+        missing.push("Case fans and processor tuning: Linux only for now".into());
 
         let cpus = sys.cpus();
         let threads = cpus.len();
@@ -741,7 +803,7 @@ pub fn attach_console() {
     }
 }
 
-/// Tuning is Linux-only for now.
+/// Only Linux asks (its boot option and Tuning page); Windows tunes AMD cards through adlx.rs instead.
 pub fn amd_graphics_card() -> bool {
     false
 }

@@ -26,7 +26,7 @@ pub fn log_dir() -> PathBuf {
     }
 }
 
-/// The tune the root helper applies (numbers only; it validates them). Linux only.
+/// The saved tune: the root helper applies it on Linux, sys/adlx.rs on Windows, and both check its values.
 pub fn tune_path() -> PathBuf {
     config_dir().join("tune.json")
 }

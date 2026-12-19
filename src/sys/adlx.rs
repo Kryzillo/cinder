@@ -531,8 +531,11 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn apply_full(cfg: &Cfg) -> Vec<String> {
-    let errs = match with(|l| l.apply(cfg)) {
+/// Applies the whole saved tune.
+fn apply_full(cfg: &Cfg, from: &str) -> Vec<String> {
+    let r = with(|l| l.apply(cfg));
+    log_apply(from, cfg, &r);
+    let errs = match r {
         Ok(e) => e,
         Err(e) => return vec![e],
     };
@@ -545,6 +548,28 @@ fn apply_full(cfg: &Cfg) -> Vec<String> {
     errs
 }
 
+/// One cinder.log line per apply: what was asked for, and what Cinder's range checks or AMD's driver refused (quoting a
+/// hand-typed bad value, as the Tuning page does; test reports include tune.json anyway) or why nothing was applied.
+fn log_apply(from: &str, cfg: &Cfg, r: &Result<Vec<String>, String>) {
+    let line = match r {
+        Err(e) => format!("not applied, {e}"),
+        Ok(errs) if errs.is_empty() => format!("applied {}", summary(cfg)),
+        Ok(errs) => format!("applied {}; refused: {}", summary(cfg), errs.join("; ")),
+    };
+    crate::diag::log(&format!("tune {from}: {line}"));
+}
+
+/// A tune for the log: key names and numbers only, since tune.json isn't type-checked.
+fn summary(cfg: &Cfg) -> String {
+    let vals: Vec<String> = tune::GPU_KEYS.iter().filter_map(|k| match cfg.get(*k)? {
+        Value::Number(n) => Some(format!("{k} {n}")),
+        Value::Bool(b) => Some(format!("{k} {b}")),
+        Value::Array(a) => Some(format!("{k} {} points", a.len())),
+        _ => None,
+    }).collect();
+    if vals.is_empty() { "stock settings".into() } else { vals.join(", ") }
+}
+
 /// The Apply button: the saved tune, now. `Failed` only when there's no tuning at all.
 pub fn apply_saved() -> crate::setup::Restart {
     let cfg = match tune::load_config(&crate::settings::tune_path(), None) {
@@ -554,7 +579,7 @@ pub fn apply_saved() -> crate::setup::Restart {
     if let Err(e) = with(|_| ()) {
         return crate::setup::Restart::Failed(e);
     }
-    apply_full(&cfg);
+    apply_full(&cfg, "from Apply");
     crate::setup::Restart::Ok
 }
 
@@ -579,18 +604,27 @@ pub fn startup(cfg: &Cfg) {
     let boot = unix_now().saturating_sub(super::uptime_s());
     match tune::start_mode(applied, boot, shutdown_time()) {
         tune::Start::Full => {
-            let errs = apply_full(cfg);
-            if !errs.is_empty() {
-                crate::diag::log(&format!("tune at sign-in: {}", errs.join("; ")));
-            }
+            apply_full(cfg, "at sign-in");
         }
         tune::Start::Safe => {
             let mut c = cfg.clone();
             c.retain(|k, _| !tune::RISKY.contains(&k.as_str()));
-            let errs = with(|l| l.apply(&c)).unwrap_or_else(|e| vec![e]);
-            crate::diag::log("tune at sign-in: Windows didn't shut down cleanly after the tune, so clocks and voltage stay at stock");
-            set_status(&errs, true);
+            let r = with(|l| l.apply(&c));
+            log_apply("at sign-in after an unclean shutdown (clocks and voltage left at stock)", &c, &r);
+            set_status(&r.unwrap_or_else(|e| vec![e]), true);
         }
         tune::Start::Leave => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_summary_keeps_numbers_only() {
+        let cfg: Cfg = serde_json::from_str(r#"{"power_w": 15, "sclk_max": 2700, "profile": "Alex Rivera", "zero_rpm": true, "fan_curve": [[40, 30], ["x", 80]], "fan_names": 1}"#).unwrap();
+        assert_eq!(summary(&cfg), "power_w 15, sclk_max 2700, zero_rpm true, fan_curve 2 points");
+        assert_eq!(summary(&Cfg::new()), "stock settings");
     }
 }
