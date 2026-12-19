@@ -49,9 +49,10 @@ pub fn save_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Setup has replaced the old service, which still reads its tune from there.
 pub fn migrate() {
     let (old, new) = (home().join(".config/hwstats"), config_dir());
-    if cfg!(target_os = "linux") && old.is_dir() && !new.exists() && fs::create_dir_all(&new).is_ok() {
+    // file by file, not by folder: a self-test or a start marker may already have made the folder
+    if cfg!(target_os = "linux") && old.is_dir() && fs::create_dir_all(&new).is_ok() {
         for (from, to) in [("settings.json", "settings.json"), ("gpu-tune.json", "tune.json")] {
-            if fs::copy(old.join(from), new.join(to)).is_ok() {
+            if !new.join(to).exists() && fs::copy(old.join(from), new.join(to)).is_ok() {
                 crate::diag::log(&format!("moved {from} over from HW Stats"));
             }
         }

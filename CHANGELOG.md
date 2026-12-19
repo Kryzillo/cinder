@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.0-beta.5
+
+- Moving from HW Stats: your settings and GPU tune are copied over even if a Cinder settings folder already exists
+  (for example after running `--self-test` first).
+
 ## 3.0.0-beta.4
 
 - Small windows (down to 760×520, or smaller on a small scaled screen): the Game overlay preview moves above its
