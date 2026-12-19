@@ -1,7 +1,7 @@
 # Support matrix
 
 Only combinations Cinder has actually been run on are listed as tested. Everything else is untested, even when
-the code is written for it. Last updated for **3.0.0-beta.5**.
+the code is written for it. Last updated for **3.0.0-beta.6**.
 
 Builds: x86-64 only. Linux binaries need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35, RHEL/Alma/Rocky
 9, SteamOS 3.5 and later); Debian 11 and Ubuntu 20.04 are too old. Windows needs Windows 10 version 1809 or newer.
@@ -20,7 +20,7 @@ reads what's there, not that its readings are right on a real machine of that ki
 
 | Where | What was run | Result |
 |---|---|---|
-| Windows 11 Enterprise 26H2 (build 26300), Proxmox VM, 4 virtual cores, no graphics card (Microsoft's software renderer) | Installer (normal and silent), Start menu entries, open at sign-in after a reboot, every page, safe mode, single instance, test report, uninstall, portable zip, 100% and 125% scaling | Pass after fixes (End process button, window size, safe-mode shortcut, uninstall leftovers fixed in beta.3). Processor, memory, drives, network and processes read; no GPU, CPU temperature or CPU power, as expected in a VM. |
+| Windows 11 Enterprise 26H2 (build 26300), Proxmox VM, 4 virtual cores, no graphics card (Microsoft's software renderer) | Installer (normal and silent), installing over a running copy, Start menu entries, open at sign-in after a reboot, every page, safe mode, single instance, window size remembered, test report, command-line options, uninstall, portable zip, 100%, 125% and 150% scaling | Pass after fixes in beta.3 and beta.6 (End process button, window size, safe-mode shortcut, updating while Cinder runs, uninstall leftovers). Processor, memory, drives, network and processes read; no GPU, CPU temperature or CPU power, as expected in a VM. |
 | Debian 12, Ubuntu 24.04, Fedora 45, Arch, openSUSE Tumbleweed, AlmaLinux 9.9 (containers, Xvfb, Mesa llvmpipe) | `--self-test`, install from the tarball, window open for 15 s in normal and safe mode, uninstall | Pass. |
 | Debian 11 (container) | `install.sh` | Refuses with "Cinder needs a newer Linux: glibc 2.34 or later", as intended. |
 | Background-service Setup script, with system commands stubbed (containers) | Ubuntu 22.04 with polkit 0.105, no systemd, Debian with `update-grub` working and failing, no AMD card | Pass: installs, refuses cleanly without systemd, never aborts on a boot-loader failure, and uninstalls everything. No real boot loader was changed. |
@@ -45,7 +45,9 @@ These have code paths but have never been run on the real thing:
 - **The background service and tuning on any real machine running 3.0**, including the boot-option methods for
   update-grub (Debian, Ubuntu), rpm-ostree (Fedora Atomic, Bazzite), grubby (Fedora, RHEL) and kernelstub
   (Pop!_OS).
-- **150% and higher display scaling.**
+- **Display scaling above 150%**, and 150% chosen in Windows Settings (the VM only offers it through the registry).
+- **Updating from one beta to the next with real settings**: only reinstalling the same version was tried on
+  Windows; on Linux, beta.4 to beta.6 over HW Stats on the PC above.
 
 ## Known limits
 
