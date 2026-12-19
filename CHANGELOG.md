@@ -1,10 +1,20 @@
 # Changelog
 
+## 3.0.0-beta.11
+
+- Disabled buttons are readable again. In beta.10 their label faded almost to nothing: Save bug report before you
+  type, "Waiting for your password…", "Applying…" and "Testing…". They're now grey with dimmed text.
+- Overview: a long fan name is cut short with "…" so its speed always shows, and the cooling columns no longer move
+  when a fan reaches 100%.
+- KDE Plasma (Wayland): with Cinder set to Light or Dark, the title bar always uses Breeze Light or Breeze Dark, so it
+  matches the window as soon as the desktop's theme changes, and on desktops with dark title bars over light windows.
+- The keyboard focus ring in the sidebar follows the bigger bubble.
+
 ## 3.0.0-beta.10
 
-- No more violet: buttons, switches, sliders and highlights are black or white (the opposite of the window), and the
-  logo is grey. The processor stays blue; the graphics card wears its maker's colour: red for AMD, green for NVIDIA,
-  teal for Intel (Intel's own blue would look like the processor's).
+- No more violet: buttons, switches and sliders are black or white (the opposite of the window), highlights are grey,
+  and the logo is grey. The processor stays blue; the graphics card wears its maker's colour: red for AMD, green for
+  NVIDIA, teal for Intel (Intel's own blue would look like the processor's).
 - Overview: memory and swap, with a 3-minute chart, moved up beside temperatures and power; cooling moved down beside
   disk and network, with the fans in columns.
 - Sidebar: the page you're on and the one under the pointer get a slightly bigger bubble.

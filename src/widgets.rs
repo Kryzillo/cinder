@@ -471,7 +471,7 @@ pub fn focus_visible(r: &Response) -> bool {
     r.focused_via().is_some_and(|d| d != egui::FocusDirection::None)
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
     Primary,
     Secondary,
@@ -486,6 +486,21 @@ pub fn button_w(ui: &Ui, icon: Option<&str>, label: &str) -> f32 {
     (if label.is_empty() { 16.0 } else { 28.0 }) + iw + tw
 }
 
+/// A button's fill, outline and label colours. A disabled one goes grey with plain text whatever its kind: egui already
+/// fades the whole button to half, and a faded accent or red behind a faded label left it unreadable.
+pub fn button_colors(p: &Palette, kind: Kind, enabled: bool, hov: bool, down: bool) -> (Color32, Color32, Color32) {
+    if !enabled {
+        return if kind == Kind::Ghost { (Color32::TRANSPARENT, Color32::TRANSPARENT, p.text) } else { (p.raised, p.border, p.text) };
+    }
+    match kind {
+        // the accent is the text colour, so hovering eases it toward the card rather than toward white or black
+        Kind::Primary => (if down { mix(p.accent, p.card, 0.25) } else if hov { mix(p.accent, p.card, 0.12) } else { p.accent }, Color32::TRANSPARENT, p.on_accent),
+        Kind::Secondary => (if down { p.raised } else if hov { p.raised_hi } else { p.raised }, if hov { p.border_hi } else { p.border }, p.text),
+        Kind::Ghost => (if hov { p.hover } else { Color32::TRANSPARENT }, Color32::TRANSPARENT, if hov { p.text } else { p.text2 }),
+        Kind::Danger => (if hov { mix(p.danger, Color32::BLACK, 0.1) } else { p.danger }, Color32::TRANSPARENT, Color32::WHITE),
+    }
+}
+
 pub fn button(ui: &mut Ui, icon: Option<&str>, label: &str, kind: Kind) -> Response {
     let font = medium(BODY);
     let tg = galley(ui.painter(), label, font, pal().text);
@@ -496,13 +511,7 @@ pub fn button(ui: &mut Ui, icon: Option<&str>, label: &str, kind: Kind) -> Respo
     let enabled = ui.is_enabled();
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     let (hov, down) = (resp.hovered() && enabled, resp.is_pointer_button_down_on());
-    let (fill, stroke, fg) = match kind {
-        // the accent is the text colour, so hovering eases it toward the card rather than toward white or black
-        Kind::Primary => (if down { mix(pal().accent, pal().card, 0.25) } else if hov { mix(pal().accent, pal().card, 0.12) } else { pal().accent }, Color32::TRANSPARENT, pal().on_accent),
-        Kind::Secondary => (if down { pal().raised } else if hov { pal().raised_hi } else { pal().raised }, if hov { pal().border_hi } else { pal().border }, pal().text),
-        Kind::Ghost => (if hov { pal().hover } else { Color32::TRANSPARENT }, Color32::TRANSPARENT, if hov { pal().text } else { pal().text2 }),
-        Kind::Danger => (if hov { mix(pal().danger, Color32::BLACK, 0.1) } else { pal().danger }, Color32::TRANSPARENT, Color32::WHITE),
-    };
+    let (fill, stroke, fg) = button_colors(pal(), kind, enabled, hov, down);
     let alpha = if enabled { 1.0 } else { 0.4 };
     let p = ui.painter();
     p.rect(rect, 8, fill.gamma_multiply(alpha), Stroke::new(1.0, stroke.gamma_multiply(alpha)), StrokeKind::Inside);
@@ -511,11 +520,11 @@ pub fn button(ui: &mut Ui, icon: Option<&str>, label: &str, kind: Kind) -> Respo
     }
     let mut x = rect.left() + pad;
     if let Some(g) = ig {
-        p.galley_with_override_text_color(pos2(x, rect.center().y - g.size().y / 2.0), g.clone(), fg.gamma_multiply(alpha));
+        p.galley_with_override_text_color(pos2(x, rect.center().y - g.size().y / 2.0), g.clone(), fg);
         x += iw;
     }
-    // the label was laid out in the text colour for measuring; each kind paints it in its own
-    p.galley_with_override_text_color(pos2(x, rect.center().y - tg.size().y / 2.0), tg, fg.gamma_multiply(alpha));
+    // the label was laid out in the text colour for measuring; each kind paints it in its own (egui fades a disabled one)
+    p.galley_with_override_text_color(pos2(x, rect.center().y - tg.size().y / 2.0), tg, fg);
     if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
 }
 
@@ -667,11 +676,12 @@ pub fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool, hint: &str
     let hov = resp.hovered();
     // the bubble grows a little as the pointer arrives and stays grown on the page you're on, so both stand out
     let grow = ui.ctx().animate_bool_with_time(resp.id.with("grow"), selected || hov, 0.12);
+    let (bubble, radius) = (rect.expand2(vec2(3.0, 1.5) * grow), 9.0 + 1.5 * grow);
     if selected || hov {
-        p.rect_filled(rect.expand2(vec2(3.0, 1.5) * grow), 9.0 + 1.5 * grow, if selected { pal().selected } else { pal().hover });
+        p.rect_filled(bubble, radius, if selected { pal().selected } else { pal().hover });
     }
     if focus_visible(&resp) {
-        p.rect_stroke(rect, 9, Stroke::new(2.0, pal().text2), StrokeKind::Inside);
+        p.rect_stroke(bubble, radius, Stroke::new(2.0, pal().text2), StrokeKind::Inside);
     }
     let (ic, tc) = if selected || hov { (pal().text, pal().text) } else { (pal().text2, pal().text2) };
     if compact {
@@ -744,4 +754,47 @@ pub fn save_bar(ui: &mut Ui, id: &str, text: &str, enabled: bool, discard: bool)
     let r = resp.response.rect;
     ui.painter().hline(r.x_range(), r.top() + 0.5, Stroke::new(1.0, pal().border_hi));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `src` (premultiplied, as egui paints it) over an opaque `dst`, blended in gamma space like egui's renderer.
+    fn over(src: Color32, dst: Color32) -> Color32 {
+        let k = 1.0 - src.a() as f32 / 255.0;
+        let c = |s: u8, d: u8| (s as f32 + d as f32 * k).round().min(255.0) as u8;
+        Color32::from_rgb(c(src.r(), dst.r()), c(src.g(), dst.g()), c(src.b(), dst.b()))
+    }
+
+    /// WCAG 2 contrast ratio of two opaque colours.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let lum = |c: Color32| {
+            let f = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn button_labels_stay_readable() {
+        for (mode, p) in [("dark", &DARK), ("light", &LIGHT)] {
+            for kind in [Kind::Primary, Kind::Secondary, Kind::Ghost, Kind::Danger] {
+                for (enabled, hov, down) in [(true, false, false), (true, true, false), (true, true, true), (false, false, false)] {
+                    let (fill, _, fg) = button_colors(p, kind, enabled, hov, down);
+                    // disabled: button() fades the fill to 0.4 and egui fades the whole button to half
+                    let (fill, fg) = if enabled { (fill, fg) } else { (fill.gamma_multiply(0.2), fg.gamma_multiply(0.5)) };
+                    for base in [p.card, p.bg] {
+                        let behind = over(fill, base);
+                        let (ratio, need) = (contrast(over(fg, behind), behind), if enabled { 4.5 } else { 3.0 });
+                        assert!(ratio >= need, "{mode} {kind:?} enabled={enabled} hov={hov} down={down}: {ratio:.2}:1 < {need}:1");
+                    }
+                }
+            }
+        }
+    }
 }

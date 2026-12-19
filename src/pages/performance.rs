@@ -10,7 +10,8 @@ use egui_phosphor::regular as icon;
 
 pub const RANGES: [(u32, &str); 4] = [(60, "1 min"), (300, "5 min"), (900, "15 min"), (3600, "1 hour")];
 
-/// A line chart card. Series colours keep one hue per entity across the app (CPU blue, GPU orange),
+/// A line chart card. Series colours keep one hue per entity across the app (CPU blue, the GPU its maker's colour from
+/// gpu_color, a second GPU line gpu_partner),
 /// and no chart mixes colours that fail the colour-vision check against each other.
 struct Spec {
     icon: &'static str,
@@ -48,7 +49,8 @@ fn cards(f: bool) -> Vec<Card> {
     let pct = || -> Box<dyn Fn(f32) -> String> { Box::new(|x| format!("{}%", num(x, 0))) };
     vec![
         Card::Chart(Spec { icon: icon::LIGHTNING, title: "Power", series: vec![("CPU", pal().cpu, m::CPU_W), ("GPU", gpu_color(), m::GPU_W), ("Total", gpu_partner(), m::TOTAL_W)], floor: Some(0.0), ceil: None, temp: false, axis: watts(), value: watts() }),
-        // VRAM temperature lives on Overview and Sensors: orange and yellow lines are too alike to share a chart
+        // VRAM temperature lives on Overview and Sensors: a third GPU line has no colour left that stays clear of every
+        // maker's pair
         Card::Chart(Spec {
             icon: icon::THERMOMETER,
             title: "Temperature",
