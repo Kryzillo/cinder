@@ -9,7 +9,7 @@ use crate::theme::*;
 use crate::tune::{self, Cfg, CpuState, FanRule, Src, State};
 use crate::widgets::*;
 use egui::epaint::{Mesh, PathStroke};
-use egui::{Align, Align2, Color32, CursorIcon, Id, Layout, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
+use egui::{Align, Align2, CursorIcon, Layout, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 use serde_json::{Value, json};
 
@@ -251,13 +251,13 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     if cfg!(windows) {
         app.tuning.tab = 0; // Windows tunes the graphics card only
         let note = "Experimental on Windows: not yet tested on real AMD cards. If games crash or the screen flickers, click Stock settings, then Apply.";
-        ui.label(RichText::new(format!("{} {note}", icon::WARNING)).font(regular(13.0)).color(WARN));
+        ui.label(RichText::new(format!("{} {note}", icon::WARNING)).font(regular(BODY)).color(pal().warn));
     } else {
         segmented(ui, "tune-tab", &mut app.tuning.tab, &["Graphics", "Processor", "Case fans"]);
     }
     ui.add_space(GAP);
     if let Err(e) = &data.tune_saved {
-        ui.label(RichText::new(format!("{} {e}. Applying will replace the file.", icon::WARNING)).font(regular(13.0)).color(WARN));
+        ui.label(RichText::new(format!("{} {e}. Applying will replace the file.", icon::WARNING)).font(regular(BODY)).color(pal().warn));
         ui.add_space(8.0);
     }
     match app.tuning.tab {
@@ -287,8 +287,8 @@ fn split(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
 
 fn empty(ui: &mut Ui, title: &str, body: &str) {
     card(ui, |ui| {
-        ui.label(RichText::new(title).font(semibold(15.0)).color(TEXT));
-        ui.label(RichText::new(body).font(regular(13.0)).color(TEXT2));
+        ui.label(RichText::new(title).font(semibold(TITLE)).color(pal().text));
+        ui.label(RichText::new(body).font(regular(BODY)).color(pal().text2));
     });
 }
 
@@ -362,7 +362,7 @@ fn presets(app: &mut App, ui: &mut Ui, t: &mut Tune) {
                 app.toast(format!("Deleted preset “{}”", p.name), true);
             }
             if app.settings.presets.is_empty() {
-                ui.label(RichText::new("Save your current settings as a preset to switch between tunes quickly.").font(regular(12.5)).color(TEXT3));
+                ui.label(RichText::new("Save your current settings as a preset to switch between tunes quickly.").font(regular(SMALL)).color(pal().text3));
             }
         });
     });
@@ -370,24 +370,24 @@ fn presets(app: &mut App, ui: &mut Ui, t: &mut Tune) {
 
 /// Preset chip; returns the response and whether its delete button was clicked.
 fn chip(ui: &mut Ui, label: &str, selected: bool, deletable: bool) -> (egui::Response, bool) {
-    let g = galley(ui.painter(), label, medium(13.0), TEXT);
+    let g = galley(ui.painter(), label, medium(BODY), pal().text);
     let extra = if deletable { 22.0 } else { 0.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 28.0 + extra, 32.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, label));
     let hovered = resp.hovered();
     let p = ui.painter();
-    let (fill, stroke) = if selected { (mix(CARD, ACCENT, 0.22), ACCENT_FG) } else if hovered { (RAISED_HI, BORDER_HI) } else { (RAISED, BORDER) };
+    let (fill, stroke) = if selected { (mix(pal().card, pal().accent, 0.22), pal().accent_fg) } else if hovered { (pal().raised_hi, pal().border_hi) } else { (pal().raised, pal().border) };
     p.rect(rect, 16, fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
-    p.galley(pos2(rect.left() + 14.0, rect.center().y - g.size().y / 2.0), g, TEXT);
+    p.galley(pos2(rect.left() + 14.0, rect.center().y - g.size().y / 2.0), g, pal().text);
     let mut deleted = false;
     if deletable {
         let xr = Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y), vec2(20.0, 20.0));
         let x = ui.interact(xr, resp.id.with("x"), Sense::click()).on_hover_text("Delete preset");
         let p = ui.painter();
         if x.hovered() {
-            p.circle_filled(xr.center(), 10.0, HOVER);
+            p.circle_filled(xr.center(), 10.0, pal().hover);
         }
-        p.text(xr.center(), Align2::CENTER_CENTER, icon::X, regular(12.0), if x.hovered() { TEXT } else { TEXT3 });
+        p.text(xr.center(), Align2::CENTER_CENTER, icon::X, regular(SMALL), if x.hovered() { pal().text } else { pal().text3 });
         deleted = x.clicked();
     }
     (resp.on_hover_cursor(CursorIcon::PointingHand), deleted)
@@ -397,7 +397,7 @@ fn chip(ui: &mut Ui, label: &str, selected: bool, deletable: bool) -> (egui::Res
 pub fn slider_row(ui: &mut Ui, label: &str, value: &mut i64, range: (i64, i64), step: i64, stock: Option<i64>, unit: &str, hint: &str) -> bool {
     let before = *value;
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).font(medium(13.5)).color(TEXT));
+        ui.label(RichText::new(label).font(medium(BODY)).color(pal().text));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // the unit inside the box keeps every box's right edge in line
             let suffix = if unit == "%" { unit.to_string() } else { format!(" {unit}") };
@@ -406,7 +406,7 @@ pub fn slider_row(ui: &mut Ui, label: &str, value: &mut i64, range: (i64, i64), 
     });
     slider(ui, value, range, step, stock, label);
     if !hint.is_empty() {
-        ui.label(RichText::new(hint).font(regular(12.0)).color(TEXT3));
+        ui.label(RichText::new(hint).font(regular(SMALL)).color(pal().text3));
     }
     *value != before
 }
@@ -474,7 +474,7 @@ fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared) {
             return; // Windows: AMD's driver picks its own
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Power profile").font(medium(13.5)).color(TEXT));
+            ui.label(RichText::new("Power profile").font(medium(BODY)).color(pal().text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let current = t.profile.and_then(|p| st.profiles.iter().find(|q| q.0 == p)).map_or("Automatic", |q| profile_label(&q.1));
                 egui::ComboBox::from_id_salt("profile").width(210.0).icon(caret).selected_text(current).show_ui(ui, |ui| {
@@ -489,7 +489,7 @@ fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared) {
                 });
             });
         });
-        ui.label(RichText::new("How eagerly the GPU clocks up. Games keeps clocks high; Automatic lets the driver decide.").font(regular(12.0)).color(TEXT3));
+        ui.label(RichText::new("How eagerly the GPU clocks up. Games keeps clocks high; Automatic lets the driver decide.").font(regular(SMALL)).color(pal().text3));
     });
 }
 
@@ -498,7 +498,7 @@ fn fan_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, f: bool, drag:
         let ty = card_title(ui, icon::FAN, "GPU fan", "");
         let p = ui.painter();
         let r = ui.max_rect();
-        p.text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("{} RPM · {}%", num(data.now.v[m::GPU_FAN], 0), num(data.now.v[m::GPU_FAN_PCT], 0)), medium(13.0), TEXT2);
+        p.text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("{} RPM · {}%", num(data.now.v[m::GPU_FAN], 0), num(data.now.v[m::GPU_FAN_PCT], 0)), medium(BODY), pal().text2);
         ui.add_space(10.0);
         if !st.fan_curve.is_empty() {
             // a curve with another point count (old file, preset from another GPU) can't be applied: start from the GPU's
@@ -521,8 +521,8 @@ fn fan_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, f: bool, drag:
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new("Zero RPM").font(medium(13.5)).color(TEXT));
-                    ui.label(RichText::new("Let the fans stop when the GPU is cool").font(regular(12.0)).color(TEXT3));
+                    ui.label(RichText::new("Zero RPM").font(medium(BODY)).color(pal().text));
+                    ui.label(RichText::new("Let the fans stop when the GPU is cool").font(regular(SMALL)).color(pal().text3));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let mut on = t.zero_rpm.or(st.zero_rpm).unwrap_or(true);
@@ -546,11 +546,11 @@ fn fan_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, f: bool, drag:
 pub fn setting_row(ui: &mut Ui, label: &str, hint: &str, control: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.set_min_height(28.0);
-        ui.label(RichText::new(label).font(medium(13.5)).color(TEXT));
+        ui.label(RichText::new(label).font(medium(BODY)).color(pal().text));
         ui.with_layout(Layout::right_to_left(Align::Center), control);
     });
     if !hint.is_empty() {
-        ui.label(RichText::new(hint).font(regular(12.0)).color(TEXT3));
+        ui.label(RichText::new(hint).font(regular(SMALL)).color(pal().text3));
     }
 }
 
@@ -566,7 +566,7 @@ fn cpu_power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, data: &Shared) {
     card(ui, |ui| {
         let ty = card_title(ui, icon::LIGHTNING, "Power limits", "");
         let r = ui.max_rect();
-        ui.painter().text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("Drawing {} W", num(data.now.v[m::CPU_W], 0)), medium(13.0), TEXT2);
+        ui.painter().text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("Drawing {} W", num(data.now.v[m::CPU_W], 0)), medium(BODY), pal().text2);
         ui.add_space(10.0);
         let tdp = cs.tdp_w.unwrap_or(125);
         let mut on = t.cpu_pl1_w.is_some() || t.cpu_pl2_w.is_some();
@@ -600,7 +600,7 @@ fn cpu_clock_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, data: &Shared) {
         let ty = card_title(ui, icon::CPU, "Clocks", "");
         let r = ui.max_rect();
         let (v, u) = clock(data.now.v[m::CPU_MHZ_MAX]);
-        ui.painter().text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("Fastest core {v} {u}"), medium(13.0), TEXT2);
+        ui.painter().text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("Fastest core {v} {u}"), medium(BODY), pal().text2);
         ui.add_space(10.0);
         if let Some(stock) = cs.turbo {
             let mut on = t.cpu_turbo.unwrap_or(stock);
@@ -637,7 +637,7 @@ fn cpu_clock_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, data: &Shared) {
             });
             ui.add_space(10.0);
         }
-        ui.label(RichText::new("Voltage (undervolting) is set in the BIOS.").font(regular(12.0)).color(TEXT3));
+        ui.label(RichText::new("Voltage (undervolting) is set in the BIOS.").font(regular(SMALL)).color(pal().text3));
     });
 }
 
@@ -658,8 +658,8 @@ fn fans_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
             temp(lo_c, f),
             temp(lo_g, f)
         ))
-        .font(regular(12.5))
-        .color(TEXT2),
+        .font(regular(SMALL))
+        .color(pal().text2),
     );
     ui.add_space(12.0);
     let names: Vec<String> = headers.iter().map(|&n| app.settings.fan_name(n)).collect();
@@ -695,7 +695,7 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
             (true, None) => format!("{} RPM", num(rpm, 0)),
             _ => "—".into(),
         };
-        ui.painter().text(pos2(r.right(), ty), Align2::RIGHT_CENTER, speed, medium(13.0), TEXT2);
+        ui.painter().text(pos2(r.right(), ty), Align2::RIGHT_CENTER, speed, medium(BODY), pal().text2);
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let mut mode = match t.fans.get(&n) {
@@ -725,7 +725,7 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
         ui.add_space(12.0);
         match t.fans.get_mut(&n) {
             None => {
-                ui.label(RichText::new("The motherboard's own fan curve (set in the BIOS) controls this fan.").font(regular(12.5)).color(TEXT3));
+                ui.label(RichText::new("The motherboard's own fan curve (set in the BIOS) controls this fan.").font(regular(SMALL)).color(pal().text3));
             }
             Some(FanRule::Fixed(p)) => {
                 slider_row(ui, "Speed", p, (0, 100), 1, None, "%", "Runs at this speed all the time.");
@@ -756,14 +756,13 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
 
 fn rename_dialog(app: &mut App, ui: &mut Ui) {
     let Some((n, mut text)) = app.tuning.renaming.take() else { return };
-    let frame = egui::Frame::new().fill(RAISED).stroke(Stroke::new(1.0, BORDER_HI)).corner_radius(16).inner_margin(24);
-    let resp = egui::Modal::new(Id::unique("fan-name")).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ui.ctx(), |ui| {
+    let resp = modal("fan-name").show(ui.ctx(), |ui| {
         ui.set_width(360.0);
-        ui.label(RichText::new(format!("Rename fan header {n}")).font(semibold(17.0)).color(TEXT));
+        ui.label(RichText::new(format!("Rename fan header {n}")).font(semibold(TITLE)).color(pal().text));
         ui.add_space(4.0);
-        ui.label(RichText::new("For example “AIO radiator” or “Rear exhaust”. Leave it empty for the default name.").font(regular(13.0)).color(TEXT2));
+        ui.label(RichText::new("For example “AIO radiator” or “Rear exhaust”. Leave it empty for the default name.").font(regular(BODY)).color(pal().text2));
         ui.add_space(14.0);
-        let edit = ui.add(egui::TextEdit::singleline(&mut text).char_limit(40).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)).font(regular(13.5)));
+        let edit = ui.add(egui::TextEdit::singleline(&mut text).char_limit(40).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)).font(regular(BODY)));
         edit.request_focus();
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.add_space(18.0);
@@ -818,18 +817,18 @@ fn curve_editor(ui: &mut Ui, pts: &mut [[i64; 2]], cv: &Curve, f: bool, drag: &m
 
     // grid, the disallowed band under the minimum, labels
     if plo > 0 {
-        p.rect_filled(Rect::from_min_max(pos2(plot.left(), y(plo as f32)), plot.max), 0, WELL);
+        p.rect_filled(Rect::from_min_max(pos2(plot.left(), y(plo as f32)), plot.max), 0, pal().well);
     }
     for pct in [0, 25, 50, 75, 100] {
         let yy = y(pct as f32).round() + 0.5;
-        p.hline(plot.x_range(), yy, Stroke::new(1.0, GRID));
-        p.text(pos2(plot.left() - 8.0, yy), Align2::RIGHT_CENTER, format!("{pct}%"), regular(11.0), TEXT3);
+        p.hline(plot.x_range(), yy, Stroke::new(1.0, pal().grid));
+        p.text(pos2(plot.left() - 8.0, yy), Align2::RIGHT_CENTER, format!("{pct}%"), regular(SMALL), pal().text3);
     }
     let mut c = ((tlo + 9) / 10) * 10;
     while c <= thi {
         let xx = x(c as f32).round() + 0.5;
-        p.vline(xx, plot.y_range(), Stroke::new(1.0, GRID.gamma_multiply(0.6)));
-        p.text(pos2(xx, plot.bottom() + 6.0), Align2::CENTER_TOP, format!("{}°", num(temp_val(c as f32, f), 0)), regular(11.0), TEXT3);
+        p.vline(xx, plot.y_range(), Stroke::new(1.0, pal().grid.gamma_multiply(0.6)));
+        p.text(pos2(xx, plot.bottom() + 6.0), Align2::CENTER_TOP, format!("{}°", num(temp_val(c as f32, f), 0)), regular(SMALL), pal().text3);
         c += 10;
     }
 
@@ -839,8 +838,8 @@ fn curve_editor(ui: &mut Ui, pts: &mut [[i64; 2]], cv: &Curve, f: bool, drag: &m
     line.push(pos2(plot.right(), y(pts.last().map_or(100, |q| q[1]) as f32)));
     let mut mesh = Mesh::default();
     for (i, q) in line.iter().enumerate() {
-        mesh.colored_vertex(*q, ACCENT.gamma_multiply(0.28));
-        mesh.colored_vertex(pos2(q.x, plot.bottom()), ACCENT.gamma_multiply(0.02));
+        mesh.colored_vertex(*q, pal().accent.gamma_multiply(0.28));
+        mesh.colored_vertex(pos2(q.x, plot.bottom()), pal().accent.gamma_multiply(0.02));
         if i > 0 {
             let b = 2 * i as u32;
             mesh.add_triangle(b - 2, b - 1, b);
@@ -848,7 +847,7 @@ fn curve_editor(ui: &mut Ui, pts: &mut [[i64; 2]], cv: &Curve, f: bool, drag: &m
         }
     }
     p.add(Shape::mesh(mesh));
-    p.add(Shape::line(line, PathStroke::new(2.0, ACCENT_FG)));
+    p.add(Shape::line(line, PathStroke::new(2.0, pal().accent_fg)));
 
     // live temperatures; labels go wherever the curve isn't. With two, the cooler one's label sits left of its
     // line and the hotter one's right, so they can't overlap.
@@ -857,13 +856,13 @@ fn curve_editor(ui: &mut Ui, pts: &mut [[i64; 2]], cv: &Curve, f: bool, drag: &m
     let pair = marks.len() == 2;
     for (i, (label, t)) in marks.into_iter().enumerate() {
         let hx = x(t.clamp(tlo as f32, thi as f32));
-        p.extend(Shape::dashed_line(&[pos2(hx, plot.top()), pos2(hx, plot.bottom())], Stroke::new(1.5, TEXT2), 6.0, 4.0));
+        p.extend(Shape::dashed_line(&[pos2(hx, plot.top()), pos2(hx, plot.bottom())], Stroke::new(1.5, pal().text2), 6.0, 4.0));
         let right = if pair { i == 0 } else { hx > plot.center().x };
         let dx = if right { -6.0 } else { 6.0 };
         let low = tune::curve_at(pts, *t) > 55.0;
         let (ly, valign) = if low { (y(plo.max(0) as f32) - 6.0, egui::Align::Max) } else { (plot.top() + 4.0, egui::Align::Min) };
         let anchor = Align2([if right { egui::Align::Max } else { egui::Align::Min }, valign]);
-        p.text(pos2(hx + dx, ly), anchor, format!("{label} {}", temp(*t, f)), medium(11.5), TEXT);
+        p.text(pos2(hx + dx, ly), anchor, format!("{label} {}", temp(*t, f)), medium(SMALL), pal().text);
     }
 
     // dragging
@@ -900,22 +899,22 @@ fn curve_editor(ui: &mut Ui, pts: &mut [[i64; 2]], cv: &Curve, f: bool, drag: &m
     for (i, q) in pts.iter().enumerate() {
         let c = screen(*q);
         let active = held == Some(i) || hover_pt == Some(i);
-        p.circle_filled(c, if active { 9.0 } else { 7.5 }, CARD);
-        p.circle(c, if active { 7.5 } else { 6.0 }, if active { ACCENT_FG } else { CARD }, Stroke::new(2.5, ACCENT_FG));
+        p.circle_filled(c, if active { 9.0 } else { 7.5 }, pal().card);
+        p.circle(c, if active { 7.5 } else { 6.0 }, if active { pal().accent_fg } else { pal().card }, Stroke::new(2.5, pal().accent_fg));
         if active {
             let label = format!("{} → {}%", temp(q[0] as f32, f), q[1]);
-            let g = galley(p, label, medium(12.0), TEXT);
+            let g = galley(p, label, medium(SMALL), pal().text);
             let bx = Rect::from_center_size(c - vec2(0.0, 26.0), g.size() + vec2(16.0, 10.0));
             let bx = bx.translate(vec2((plot.left() - bx.left()).max(0.0) + (plot.right() - bx.right()).min(0.0), (plot.top() - bx.top()).max(0.0)));
-            p.rect(bx, 7, RAISED, Stroke::new(1.0, BORDER_HI), egui::StrokeKind::Inside);
-            p.galley(bx.center() - g.size() / 2.0, g, TEXT);
+            p.rect(bx, 7, pal().raised, Stroke::new(1.0, pal().border_hi), egui::StrokeKind::Inside);
+            p.galley(bx.center() - g.size() / 2.0, g, pal().text);
         }
     }
     // the fan's live operating point, over the handles so it never hides under one
     if let Some((t, pct)) = cv.op {
         let op = pos2(x(t.clamp(tlo as f32, thi as f32)), y(pct.clamp(0.0, 100.0)));
-        p.circle_filled(op, 6.0, CARD);
-        p.circle_filled(op, 4.0, GPU);
+        p.circle_filled(op, 6.0, pal().card);
+        p.circle_filled(op, 4.0, pal().gpu);
     }
 
     // exact values: also the keyboard-accessible way to edit the curve
@@ -927,7 +926,7 @@ fn curve_editor(ui: &mut Ui, pts: &mut [[i64; 2]], cv: &Curve, f: bool, drag: &m
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let (lr, _) = ui.allocate_exact_size(vec2(label_w, 30.0), Sense::hover());
-            ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, if row == 0 { "Temperature" } else { "Fan speed" }, regular(12.5), TEXT2);
+            ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, if row == 0 { "Temperature" } else { "Fan speed" }, regular(SMALL), pal().text2);
             for i in 0..n {
                 let (lo, hi) = if row == 0 {
                     (if i == 0 { tlo } else { pts[i - 1][0] + 1 }, if i + 1 == n { thi } else { pts[i + 1][0] - 1 })
@@ -961,7 +960,7 @@ fn guard_card(ui: &mut Ui, t: &mut Tune, data: &Shared, setup_needed: bool) {
             });
         });
         ui.add_space(4.0);
-        ui.label(RichText::new("Checks every 10 seconds that the GPU and CPU still have your settings and puts them back if they were dropped, for example by a GPU reset or a resume from sleep.").font(regular(12.5)).color(TEXT2));
+        ui.label(RichText::new("Checks every 10 seconds that the GPU and CPU still have your settings and puts them back if they were dropped, for example by a GPU reset or a resume from sleep.").font(regular(SMALL)).color(pal().text2));
         ui.add_space(8.0);
         let status = match &data.helper {
             _ if setup_needed => "Starts working after setup.".to_string(),
@@ -973,7 +972,7 @@ fn guard_card(ui: &mut Ui, t: &mut Tune, data: &Shared, setup_needed: bool) {
             },
             Some(_) => "Off.".to_string(),
         };
-        ui.label(RichText::new(status).font(regular(12.5)).color(TEXT3));
+        ui.label(RichText::new(status).font(regular(SMALL)).color(pal().text3));
     });
 }
 
@@ -1019,14 +1018,13 @@ fn preset_dialog(app: &mut App, ui: &mut Ui) {
     if !app.tuning.naming {
         return;
     }
-    let frame = egui::Frame::new().fill(RAISED).stroke(Stroke::new(1.0, BORDER_HI)).corner_radius(16).inner_margin(24);
-    let resp = egui::Modal::new(Id::unique("preset-name")).frame(frame).backdrop_color(Color32::from_black_alpha(150)).show(ui.ctx(), |ui| {
+    let resp = modal("preset-name").show(ui.ctx(), |ui| {
         ui.set_width(360.0);
-        ui.label(RichText::new("Save as preset").font(semibold(17.0)).color(TEXT));
+        ui.label(RichText::new("Save as preset").font(semibold(TITLE)).color(pal().text));
         ui.add_space(4.0);
-        ui.label(RichText::new("Saves the power, clock, voltage and fan settings in the editor.").font(regular(13.0)).color(TEXT2));
+        ui.label(RichText::new("Saves the power, clock, voltage and fan settings in the editor.").font(regular(BODY)).color(pal().text2));
         ui.add_space(14.0);
-        let edit = ui.add(egui::TextEdit::singleline(&mut app.tuning.preset_name).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)).font(regular(13.5)));
+        let edit = ui.add(egui::TextEdit::singleline(&mut app.tuning.preset_name).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)).font(regular(BODY)));
         edit.request_focus();
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.add_space(18.0);

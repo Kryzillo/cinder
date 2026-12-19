@@ -58,7 +58,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
     } else {
         format!("{total} processes · {}% CPU · {}% GPU", num(data.procs.iter().map(|p| p.cpu).sum(), 0), num(gpu.min(100.0), 0))
     };
-    ui.label(egui::RichText::new(summary).font(regular(13.0)).color(TEXT3));
+    ui.label(egui::RichText::new(summary).font(regular(BODY)).color(pal().text3));
     ui.add_space(10.0);
 
     card(ui, |ui| {
@@ -92,18 +92,18 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
                 }
             }
             let active = app.procs.sort == *col;
-            let color = if active || r.hovered() { TEXT } else { TEXT3 };
+            let color = if active || r.hovered() { pal().text } else { pal().text3 };
             let caret = if !active { "" } else if app.procs.desc { icon::CARET_DOWN } else { icon::CARET_UP };
             let p = ui.painter();
             if *col == Col::Name {
-                let lr = p.text(pos2(cell.left() + 4.0, cell.center().y), Align2::LEFT_CENTER, *label, medium(12.0), color);
-                p.text(pos2(lr.right() + 4.0, cell.center().y), Align2::LEFT_CENTER, caret, regular(11.0), color);
+                let lr = p.text(pos2(cell.left() + 4.0, cell.center().y), Align2::LEFT_CENTER, *label, medium(SMALL), color);
+                p.text(pos2(lr.right() + 4.0, cell.center().y), Align2::LEFT_CENTER, caret, regular(SMALL), color);
             } else {
-                let lr = p.text(pos2(cell.right() - 4.0, cell.center().y), Align2::RIGHT_CENTER, *label, medium(12.0), color);
-                p.text(pos2(lr.left() - 4.0, cell.center().y), Align2::RIGHT_CENTER, caret, regular(11.0), color);
+                let lr = p.text(pos2(cell.right() - 4.0, cell.center().y), Align2::RIGHT_CENTER, *label, medium(SMALL), color);
+                p.text(pos2(lr.left() - 4.0, cell.center().y), Align2::RIGHT_CENTER, caret, regular(SMALL), color);
             }
         }
-        ui.painter().hline(hr.x_range(), hr.bottom() - 0.5, Stroke::new(1.0, BORDER));
+        ui.painter().hline(hr.x_range(), hr.bottom() - 0.5, Stroke::new(1.0, pal().border));
 
         for p in list.iter().take(MAX_ROWS) {
             let (rr, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
@@ -111,7 +111,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
             let hot_row = ui.rect_contains_pointer(rr);
             let painter = ui.painter();
             if hot_row {
-                painter.rect_filled(rr, 8, HOVER);
+                painter.rect_filled(rr, 8, pal().hover);
             }
             let cells = [
                 p.name.clone(),
@@ -130,14 +130,14 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
                     3 => p.gpu >= 25.0,
                     _ => false,
                 };
-                let color = if i == 0 || hot { TEXT } else { TEXT2 };
+                let color = if i == 0 || hot { pal().text } else { pal().text2 };
                 if i == 0 {
-                    let mut job = egui::text::LayoutJob::simple_singleline(text.clone(), regular(13.0), color);
+                    let mut job = egui::text::LayoutJob::simple_singleline(text.clone(), regular(BODY), color);
                     job.wrap = egui::text::TextWrapping::truncate_at_width((cell.width() - 8.0).max(0.0));
                     let g = painter.layout_job(job);
                     painter.galley(pos2(cell.left() + 4.0, cell.center().y - g.size().y / 2.0), g, color);
                 } else {
-                    painter.text(pos2(cell.right() - 4.0, cell.center().y), Align2::RIGHT_CENTER, text, regular(13.0), color);
+                    painter.text(pos2(cell.right() - 4.0, cell.center().y), Align2::RIGHT_CENTER, text, regular(BODY), color);
                 }
             }
             if p.mine && hot_row {
@@ -145,9 +145,9 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
                 let b = ui.interact(br, Id::unique("end").with(p.pid), Sense::click()).on_hover_text("End process").on_hover_cursor(CursorIcon::PointingHand);
                 let painter = ui.painter();
                 if b.hovered() {
-                    painter.rect_filled(br, 6, CRIT.gamma_multiply(0.2));
+                    painter.rect_filled(br, 6, pal().crit.gamma_multiply(0.2));
                 }
-                painter.text(br.center(), Align2::CENTER_CENTER, icon::X_CIRCLE, regular(16.0), if b.hovered() { CRIT } else { TEXT2 });
+                painter.text(br.center(), Align2::CENTER_CENTER, icon::X_CIRCLE, regular(16.0), if b.hovered() { pal().crit } else { pal().text2 });
                 if b.clicked() {
                     app.confirm = Some(crate::app::Confirm::EndProcess(p.pid, p.name.clone()));
                 }
@@ -155,14 +155,14 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
         }
         if list.len() > MAX_ROWS {
             ui.add_space(8.0);
-            ui.label(egui::RichText::new(format!("Showing the top {MAX_ROWS} of {}. Search to find others.", list.len())).font(regular(12.5)).color(TEXT3));
+            ui.label(egui::RichText::new(format!("Showing the top {MAX_ROWS} of {}. Search to find others.", list.len())).font(regular(SMALL)).color(pal().text3));
         } else if list.is_empty() && total > 0 {
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("No processes match your search.").font(regular(13.0)).color(TEXT3));
+            ui.label(egui::RichText::new("No processes match your search.").font(regular(BODY)).color(pal().text3));
         }
     });
     if cfg!(target_os = "linux") {
         ui.add_space(8.0);
-        ui.label(egui::RichText::new("GPU use is shown for your own apps; system processes don't share it.").font(regular(12.0)).color(TEXT3));
+        ui.label(egui::RichText::new("GPU use is shown for your own apps; system processes don't share it.").font(regular(SMALL)).color(pal().text3));
     }
 }

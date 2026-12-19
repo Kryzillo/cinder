@@ -18,6 +18,6 @@ $env:CINDER_VERSION = $ver
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
 Copy-Item packaging\windows\README.txt dist\windows\ -Force
 Copy-Item LICENSE dist\windows\LICENSE.txt -Force
-Copy-Item assets\fonts\Inter-LICENSE.txt dist\windows\ -Force
-Compress-Archive -Force -Path dist\windows\cinder.exe, dist\windows\README.txt, dist\windows\LICENSE.txt, dist\windows\Inter-LICENSE.txt -DestinationPath "dist\Cinder-$ver-windows-x64-portable.zip"
+Copy-Item assets\fonts\Geist-LICENSE.txt dist\windows\ -Force
+Compress-Archive -Force -Path dist\windows\cinder.exe, dist\windows\README.txt, dist\windows\LICENSE.txt, dist\windows\Geist-LICENSE.txt -DestinationPath "dist\Cinder-$ver-windows-x64-portable.zip"
 Get-ChildItem dist -File | ForEach-Object { $_.FullName }

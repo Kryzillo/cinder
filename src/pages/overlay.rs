@@ -95,8 +95,8 @@ fn mangohud_installed() -> bool {
 pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
     if !mangohud_installed() {
         card(ui, |ui| {
-            ui.label(RichText::new("MangoHud isn't installed").font(semibold(15.0)).color(TEXT));
-            ui.label(RichText::new("The overlay is drawn by MangoHud. Install the mangohud package from your software store, then restart Cinder.").font(regular(13.0)).color(TEXT2));
+            ui.label(RichText::new("MangoHud isn't installed").font(semibold(TITLE)).color(pal().text));
+            ui.label(RichText::new("The overlay is drawn by MangoHud. Install the mangohud package from your software store, then restart Cinder.").font(regular(BODY)).color(pal().text2));
         });
         return;
     }
@@ -143,20 +143,20 @@ fn where_card(ui: &mut Ui, o: &mut Overlay) -> bool {
 /// A reading toggle under a line, ticked when on.
 fn chip(ui: &mut Ui, label: &str, on: bool) -> bool {
     let text = if on { format!("{} {label}", icon::CHECK) } else { label.to_string() };
-    let g = galley(ui.painter(), text, medium(12.0), TEXT);
+    let g = galley(ui.painter(), text, medium(SMALL), pal().text);
     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 22.0, 26.0), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
     let (fill, stroke, fg) = if on {
-        (mix(CARD, ACCENT, 0.22), ACCENT.gamma_multiply(0.7), TEXT)
+        (mix(pal().card, pal().accent, 0.22), pal().accent.gamma_multiply(0.7), pal().text)
     } else if resp.hovered() {
-        (HOVER, BORDER_HI, TEXT)
+        (pal().hover, pal().border_hi, pal().text)
     } else {
-        (Color32::TRANSPARENT, BORDER_HI, TEXT2)
+        (Color32::TRANSPARENT, pal().border_hi, pal().text2)
     };
     let p = ui.painter();
     p.rect(r, 13, fill, Stroke::new(1.0, stroke), StrokeKind::Inside);
-    if resp.has_focus() {
-        p.rect_stroke(r.expand(2.0), 15, Stroke::new(2.0, ACCENT_FG), StrokeKind::Outside);
+    if crate::widgets::focus_visible(&resp) {
+        p.rect_stroke(r.expand(2.0), 15, Stroke::new(2.0, pal().accent_fg), StrokeKind::Outside);
     }
     p.galley(r.center() - g.size() / 2.0, g, fg);
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
@@ -184,7 +184,7 @@ fn rows_card(ui: &mut Ui, o: &mut Overlay, data: &Shared, names: &Settings) {
         for i in 0..n {
             if i > 0 {
                 let r = ui.available_rect_before_wrap();
-                ui.painter().hline(r.x_range(), r.top().round() + 0.5, Stroke::new(1.0, BORDER));
+                ui.painter().hline(r.x_range(), r.top().round() + 0.5, Stroke::new(1.0, pal().border));
             }
             let name = ROWS.iter().find(|r| r.0 == o.rows[i].id).map_or("", |r| r.1);
             ui.horizontal(|ui| {
@@ -194,11 +194,11 @@ fn rows_card(ui: &mut Ui, o: &mut Overlay, data: &Shared, names: &Settings) {
                 ui.add_space(8.0);
                 match &mut row.sensor {
                     Some(s) => {
-                        ui.add(egui::TextEdit::singleline(&mut s.label).desired_width(170.0).char_limit(32).font(medium(13.5)))
+                        ui.add(egui::TextEdit::singleline(&mut s.label).desired_width(170.0).char_limit(32).font(medium(BODY)))
                             .on_hover_text(format!("{} · {}", s.chip, s.name));
                     }
                     None => {
-                        ui.label(RichText::new(name).font(medium(13.5)).color(if row.on { TEXT } else { TEXT2 }));
+                        ui.label(RichText::new(name).font(medium(BODY)).color(if row.on { pal().text } else { pal().text2 }));
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -216,7 +216,7 @@ fn rows_card(ui: &mut Ui, o: &mut Overlay, data: &Shared, names: &Settings) {
             });
             let indent = egui::Frame::new().inner_margin(egui::Margin { left: 48, right: 0, top: 0, bottom: 10 });
             if let Some(s) = &o.rows[i].sensor {
-                indent.show(ui, |ui| ui.label(RichText::new(format!("{} · {}", s.chip, s.name)).font(regular(12.0)).color(TEXT3)));
+                indent.show(ui, |ui| ui.label(RichText::new(format!("{} · {}", s.chip, s.name)).font(regular(SMALL)).color(pal().text3)));
             }
             let id = o.rows[i].id.clone();
             if o.rows[i].on && PARTS.iter().any(|p| p.0 == id) {
@@ -243,11 +243,11 @@ fn rows_card(ui: &mut Ui, o: &mut Overlay, data: &Shared, names: &Settings) {
         }
         ui.add_space(10.0);
         let hint = if data.sensors.is_empty() { "Reading sensors…" } else { "Add any sensor…" };
-        egui::ComboBox::from_id_salt("ov-add").selected_text(RichText::new(format!("{}  {hint}", icon::PLUS)).color(TEXT2)).width(340.0).height(420.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("ov-add").icon(caret).selected_text(RichText::new(format!("{}  {hint}", icon::PLUS)).color(pal().text2)).width(340.0).height(420.0).show_ui(ui, |ui| {
             let mut last = "";
             for s in &data.sensors {
                 if s.chip != last {
-                    ui.label(RichText::new(&s.chip).font(semibold(12.0)).color(TEXT3));
+                    ui.label(RichText::new(&s.chip).font(semibold(SMALL)).color(pal().text3));
                     last = &s.chip;
                 }
                 let now = if s.value.is_finite() { format!("  {} {}", num(s.value, if s.unit == "V" { 2 } else { 0 }), s.unit) } else { String::new() };
@@ -267,7 +267,7 @@ fn rows_card(ui: &mut Ui, o: &mut Overlay, data: &Shared, names: &Settings) {
 fn position_picker(ui: &mut Ui, pos: &mut String) {
     let cell = vec2(30.0, 18.0);
     let (rect, _) = ui.allocate_exact_size(vec2(cell.x * 3.0 + 12.0, cell.y * 3.0 + 12.0), Sense::hover());
-    ui.painter().rect(rect, 6, WELL, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+    ui.painter().rect(rect, 6, pal().well, Stroke::new(1.0, pal().border), StrokeKind::Inside);
     for (i, name) in POSITIONS.iter().enumerate() {
         if name.is_empty() {
             continue;
@@ -279,10 +279,10 @@ fn position_picker(ui: &mut Ui, pos: &mut String) {
         if resp.clicked() {
             *pos = name.to_string();
         }
-        let fill = if sel { ACCENT } else if resp.hovered() { RAISED_HI } else { RAISED };
+        let fill = if sel { pal().accent } else if resp.hovered() { pal().raised_hi } else { pal().raised };
         ui.painter().rect_filled(r.shrink(1.0), 3, fill);
-        if resp.has_focus() {
-            ui.painter().rect_stroke(r, 3, Stroke::new(2.0, ACCENT_FG), StrokeKind::Outside);
+        if crate::widgets::focus_visible(&resp) {
+            ui.painter().rect_stroke(r, 3, Stroke::new(2.0, pal().accent_fg), StrokeKind::Outside);
         }
         resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name.replace('-', " "));
     }
@@ -327,7 +327,7 @@ fn look_card(ui: &mut Ui, o: &mut Overlay) {
             toggle(ui, &mut o.outline, "Text outline");
         });
         divider(ui);
-        ui.label(RichText::new("Colors").font(medium(13.5)).color(TEXT));
+        ui.label(RichText::new("Colors").font(medium(BODY)).color(pal().text));
         ui.add_space(10.0);
         let c = &mut o.colors;
         let list: [(&str, &mut [u8; 3]); 8] = [
@@ -342,7 +342,7 @@ fn look_card(ui: &mut Ui, o: &mut Overlay) {
         ];
         egui::Grid::new("ov-colors").num_columns(4).spacing([18.0, 10.0]).min_col_width(60.0).show(ui, |ui| {
             for (i, (name, rgb)) in list.into_iter().enumerate() {
-                ui.label(RichText::new(name).font(regular(13.0)).color(TEXT2));
+                ui.label(RichText::new(name).font(regular(BODY)).color(pal().text2));
                 ui.color_edit_button_srgb(rgb);
                 if i % 2 == 1 {
                     ui.end_row();
@@ -712,11 +712,11 @@ fn preview_card(app: &mut App, ui: &mut Ui, data: &Shared) {
         let hud = layout(&p, &lines, &o, s);
         let off = vec2(o.offset[0] as f32, o.offset[1] as f32) * s;
         paint(&p, &hud, place(&o, r, hud.size, 10.0 * s, off), &o, s);
-        ui.painter().rect_stroke(r, 6, Stroke::new(1.0, BORDER_HI), StrokeKind::Inside);
+        ui.painter().rect_stroke(r, 6, Stroke::new(1.0, pal().border_hi), StrokeKind::Inside);
 
         // and at the size it will really be, so the text can be read
         ui.add_space(18.0);
-        ui.label(RichText::new("Actual size").font(medium(13.5)).color(TEXT));
+        ui.label(RichText::new("Actual size").font(medium(BODY)).color(pal().text));
         ui.add_space(8.0);
         let s = 1.0 / ui.ctx().pixels_per_point();
         let hud = layout(ui.painter(), &lines, &o, s);
@@ -734,7 +734,7 @@ fn preview_card(app: &mut App, ui: &mut Ui, data: &Shared) {
             );
             scene(&p, big.translate(-shift));
             paint(&p, &hud, place(&o, r, hud.size, 16.0, Vec2::ZERO), &o, s);
-            p.rect_stroke(r, 6, Stroke::new(1.0, BORDER_HI), StrokeKind::Inside);
+            p.rect_stroke(r, 6, Stroke::new(1.0, pal().border_hi), StrokeKind::Inside);
         };
         if wide {
             egui::ScrollArea::horizontal().id_salt("ov-actual").show(ui, actual);
@@ -743,7 +743,7 @@ fn preview_card(app: &mut App, ui: &mut Ui, data: &Shared) {
         }
         ui.add_space(10.0);
         let note = if wide { "Scroll sideways to see all of it. " } else { "" };
-        ui.label(RichText::new(format!("{note}FPS and frame times are examples; everything else is live from this PC.")).font(regular(12.0)).color(TEXT3));
+        ui.label(RichText::new(format!("{note}FPS and frame times are examples; everything else is live from this PC.")).font(regular(SMALL)).color(pal().text3));
     });
 }
 

@@ -362,6 +362,8 @@ fn battery_w(bat: &Path) -> f32 {
 pub struct Sampler {
     start: Instant,
     pkg_temp: Option<PathBuf>,
+    /// Where the CPU throttles (TjMax), NaN when unknown.
+    cpu_limit: f32,
     core_temps: Vec<Option<PathBuf>>,
     /// AMD reports a temperature per chiplet (CCD) rather than per core.
     ccd_temps: Vec<PathBuf>,
@@ -381,6 +383,7 @@ pub struct Sampler {
     prev_disk: Option<(f64, f64, Instant)>,
     prev_net: Option<(f64, f64, Instant)>,
     cpu_throttle: u64,
+    cpu_throttling: bool,
     disk_temps: Vec<f32>,
     fan_rpm: [f32; 8],
     tick: u64,
@@ -406,6 +409,22 @@ impl Sampler {
             .collect();
         // Tdie before Tctl: early Ryzen X chips add an offset to Tctl
         let pkg_temp = cpu_hw.as_ref().and_then(|hw| labelled(hw, "temp", &["Package id 0", "Tdie", "Tctl"]));
+        // coretemp reports TjMax as temp*_crit; Ryzen's drivers don't. Desktop Ryzens hold at 95 °C under load,
+        // laptop and handheld ones run to 100-105 °C by design.
+        // shortcut: 95 also for the Zen 3 parts that stop at 90, and 100 for laptop parts that stop at 95; read the
+        // SMU's limit if testers see that
+        let ryzen = chips.iter().any(|(_, n)| n == "k10temp" || n == "zenpower");
+        let model = rd(sys("/proc/cpuinfo")).unwrap_or_default().lines().find_map(|l| l.strip_prefix("model name").and_then(|r| r.split_once(':')).map(|(_, v)| v.trim().to_string())).unwrap_or_else(|| "CPU".into());
+        let cpu_limit = pkg_temp.as_ref().map_or(f32::NAN, |t| {
+            let crit = num(t.with_file_name(t.file_name().unwrap_or_default().to_string_lossy().replace("_input", "_crit"))) / 1000.0;
+            if (60.0..=125.0).contains(&crit) {
+                crit
+            } else if ryzen {
+                if mobile_ryzen(&model) { 100.0 } else { 95.0 }
+            } else {
+                f32::NAN
+            }
+        });
         let ccd_temps: Vec<PathBuf> = cpu_hw.as_ref().map_or_else(Vec::new, |hw| (1..=12).filter_map(|i| by_label(hw, "temp", &format!("Tccd{i}"))).collect());
         let svi2: Vec<PathBuf> = cpu_hw.as_ref().map_or_else(Vec::new, |hw| ["SVI2_P_Core", "SVI2_P_SoC"].iter().filter_map(|l| by_label(hw, "power", l)).collect());
         let rapl = fs::read_dir(sys("/sys/class/powercap")).ok().and_then(|d| {
@@ -440,7 +459,6 @@ impl Sampler {
         let osr: HashMap<String, String> = rd(sys("/etc/os-release")).or_else(|| rd(sys("/usr/lib/os-release"))).unwrap_or_default().lines()
             .filter_map(|l| l.split_once('=').map(|(k, v)| (k.to_string(), v.trim_matches('"').to_string())))
             .collect();
-        let model = rd(sys("/proc/cpuinfo")).unwrap_or_default().lines().find_map(|l| l.strip_prefix("model name").and_then(|r| r.split_once(':')).map(|(_, v)| v.trim().to_string())).unwrap_or_else(|| "CPU".into());
         let n_cores = core_ids.iter().flatten().collect::<HashSet<_>>().len();
         let (pc, ec) = (core_ids.iter().zip(&kinds).filter(|(_, k)| **k == 1).map(|(i, _)| i).collect::<HashSet<_>>().len(), core_ids.iter().zip(&kinds).filter(|(_, k)| **k == 2).count());
         let cpu_cores = if ec > 0 { format!("{n_cores} cores ({pc}P + {ec}E) · {threads} threads") } else { format!("{n_cores} cores · {threads} threads") };
@@ -501,7 +519,9 @@ impl Sampler {
             kernel: rd(sys("/proc/sys/kernel/osrelease")).unwrap_or_default(),
             disks: blocks.iter().map(|b| {
                 let dev = sys("/sys/block").join(b);
-                Disk { name: b.clone(), model: rd(dev.join("device/model")).unwrap_or_default(), size_gb: num(dev.join("size")) * 512.0 / 1e9 }
+                // a drive's warning temperature sits beside its reading; some report nonsense like 65535 °C
+                let warn_c = disks.iter().find(|d| &d.0 == b).and_then(|d| d.1.as_ref()).map(|t| num(t.with_file_name("temp1_max")) / 1000.0).filter(|w| (40.0..=110.0).contains(w));
+                Disk { name: b.clone(), model: rd(dev.join("device/model")).unwrap_or_default(), size_gb: num(dev.join("size")) * 512.0 / 1e9, warn_c }
             }).collect(),
             nics: nics.clone(),
             fan_headers: fans.clone(),
@@ -510,6 +530,7 @@ impl Sampler {
         let s = Sampler {
             start: Instant::now(),
             pkg_temp,
+            cpu_limit,
             core_temps,
             ccd_temps,
             kinds,
@@ -527,6 +548,7 @@ impl Sampler {
             prev_disk: None,
             prev_net: None,
             cpu_throttle: 0,
+            cpu_throttling: false,
             disk_temps: Vec::new(),
             fan_rpm: [f32::NAN; 8],
             tick: 0,
@@ -592,10 +614,14 @@ impl Sampler {
             v[m::CPU_W] = self.svi2.iter().map(|p| num(p) / 1e6).sum();
         }
         if self.tick % 10 == 0 {
-            self.cpu_throttle = (0..self.kinds.len()).map(|c| num(sys(&format!("/sys/devices/system/cpu/cpu{c}/thermal_throttle/core_throttle_count")))).filter(|x| x.is_finite()).sum::<f32>() as u64
+            let n = (0..self.kinds.len()).map(|c| num(sys(&format!("/sys/devices/system/cpu/cpu{c}/thermal_throttle/core_throttle_count")))).filter(|x| x.is_finite()).sum::<f32>() as u64
                 + num(sys("/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_count")).max(0.0) as u64;
+            // the counters hold every event since boot, so the first read is only the baseline
+            self.cpu_throttling = self.tick > 0 && n > self.cpu_throttle;
+            self.cpu_throttle = n;
         }
         s.cpu_throttle = self.cpu_throttle;
+        s.cpu_hot = self.cpu_throttling || v[m::CPU_TEMP] >= self.cpu_limit - 0.5;
 
         // memory
         let mi: HashMap<String, f32> = rd(sys("/proc/meminfo")).unwrap_or_default().lines().filter_map(|l| {
@@ -877,6 +903,172 @@ pub fn set_autostart(on: bool) -> std::io::Result<()> {
     }
 }
 
+// ---- network page ----
+
+/// The system's curl, for the speed test.
+pub fn curl() -> std::process::Command {
+    std::process::Command::new("curl")
+}
+
+/// Physical network adapters (the same set the sampler counts), with their addresses and link details.
+pub fn net_adapters() -> Vec<crate::net::Adapter> {
+    let addrs = if_addresses();
+    // default routes: "Iface Destination Gateway ..." with addresses as little-endian hex
+    let route = rd(sys("/proc/net/route")).unwrap_or_default();
+    let gateway = |n: &str| {
+        route.lines().skip(1).map(|l| l.split_whitespace().collect::<Vec<_>>()).find(|f| f.len() > 2 && f[0] == n && f[1] == "00000000")
+            .and_then(|f| u32::from_str_radix(f[2], 16).ok()).map(|g| std::net::Ipv4Addr::from(g.swap_bytes()).to_string())
+    };
+    // "wlan0: 0000   54.  -56.  -256 ..." : the level column is in dBm
+    let wireless = rd(sys("/proc/net/wireless")).unwrap_or_default();
+    let signal = |n: &str| {
+        wireless.lines().find_map(|l| l.trim_start().strip_prefix(n)?.strip_prefix(':').map(str::to_owned))
+            .and_then(|rest| rest.split_whitespace().nth(2)?.trim_end_matches('.').parse::<f32>().ok()).map(|d| d as i32)
+    };
+    let mut out: Vec<crate::net::Adapter> = fs::read_dir(sys("/sys/class/net")).into_iter().flatten().flatten()
+        .filter(|e| e.path().join("device").exists())
+        .map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let dir = e.path();
+            let wifi = dir.join("wireless").exists() || dir.join("phy80211").exists();
+            let ips = addrs.get(&n).cloned().unwrap_or_default();
+            crate::net::Adapter {
+                up: rd(dir.join("operstate")).is_some_and(|s| s == "up"),
+                link_mbps: if wifi { None } else { rd(dir.join("speed")).and_then(|s| s.parse::<i64>().ok()).filter(|s| *s > 0).map(|s| s as u32) },
+                signal_dbm: if wifi { signal(&n) } else { None },
+                ipv4: ips.iter().filter(|a| a.is_ipv4()).map(|a| a.to_string()).collect(),
+                ipv6: ips.iter().filter(|a| a.is_ipv6()).map(|a| a.to_string()).collect(),
+                gateway: gateway(&n),
+                rx: rd(dir.join("statistics/rx_bytes")).and_then(|s| s.parse().ok()).unwrap_or(0),
+                tx: rd(dir.join("statistics/tx_bytes")).and_then(|s| s.parse().ok()).unwrap_or(0),
+                name: n,
+                wifi,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.up.cmp(&a.up).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
+/// Each interface's IPv4 and IPv6 addresses.
+fn if_addresses() -> HashMap<String, Vec<std::net::IpAddr>> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    let mut out: HashMap<String, Vec<IpAddr>> = HashMap::new();
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills a list that freeifaddrs releases below; entries are read only while it lives
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return out;
+    }
+    let mut p = head;
+    while !p.is_null() {
+        // SAFETY: p is a node of the list getifaddrs returned
+        let ifa = unsafe { &*p };
+        if !ifa.ifa_addr.is_null() && !ifa.ifa_name.is_null() {
+            // SAFETY: the kernel hands back a NUL-terminated name and a sockaddr of the family it states
+            let (name, ip) = unsafe {
+                let name = std::ffi::CStr::from_ptr(ifa.ifa_name).to_string_lossy().into_owned();
+                let ip = match i32::from((*ifa.ifa_addr).sa_family) {
+                    libc::AF_INET => Some(IpAddr::V4(Ipv4Addr::from(u32::from_be((*(ifa.ifa_addr as *const libc::sockaddr_in)).sin_addr.s_addr)))),
+                    libc::AF_INET6 => Some(IpAddr::V6(Ipv6Addr::from((*(ifa.ifa_addr as *const libc::sockaddr_in6)).sin6_addr.s6_addr))),
+                    _ => None,
+                };
+                (name, ip)
+            };
+            if let Some(ip) = ip {
+                out.entry(name).or_default().push(ip);
+            }
+        }
+        p = ifa.ifa_next;
+    }
+    // SAFETY: head came from getifaddrs and is freed once
+    unsafe { libc::freeifaddrs(head) };
+    out
+}
+
+/// Laptop and handheld Ryzens: U, H, HS and HX parts, Ryzen AI, the Z series, and the Steam Deck's custom APU.
+fn mobile_ryzen(model: &str) -> bool {
+    ["Ryzen AI", "Ryzen Z", "Custom APU"].iter().any(|k| model.contains(k))
+        || model.split_whitespace().any(|w| w.get(..4).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())) && matches!(w.get(4..), Some("U" | "H" | "HS" | "HX")))
+}
+
+#[test]
+fn laptop_ryzens() {
+    for m in ["AMD Ryzen 7 5800H with Radeon Graphics", "AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics", "AMD Ryzen 9 7945HX", "AMD Ryzen AI 9 HX 370 w/ Radeon 890M", "AMD Custom APU 0405", "AMD Ryzen Z1 Extreme"] {
+        assert!(mobile_ryzen(m), "{m}");
+    }
+    for m in ["AMD Ryzen 9 7950X3D 16-Core Processor", "AMD Ryzen 5 5600G with Radeon Graphics", "AMD Ryzen 7 5800X 8-Core Processor", "AMD Ryzen 5 3600 6-Core Processor"] {
+        assert!(!mobile_ryzen(m), "{m}");
+    }
+}
+
+// ---- appearance ----
+
+static SCHEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); // 0 unknown, 1 dark, 2 light
+static NEXT_ASK: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// The desktop's light/dark preference from the desktop portal, None until known. Asked on a thread: every 10 s
+/// while the portal answers, once a minute while it doesn't. The first ask waits up to 300 ms, so the window
+/// normally opens in the right colours without a slow portal holding it up.
+pub fn desktop_light() -> Option<bool> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let ask = {
+        let mut next = NEXT_ASK.lock().unwrap();
+        let due = next.is_none_or(|t| Instant::now() >= t);
+        let first = next.is_none();
+        if due {
+            *next = Some(Instant::now() + std::time::Duration::from_secs(60));
+        }
+        due.then_some(first)
+    };
+    if let Some(first) = ask {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // a failed ask keeps the last answer, so a portal hiccup doesn't flip the colours
+            if let Some(light) = read_scheme() {
+                SCHEME.store(if light { 2 } else { 1 }, Relaxed);
+                *NEXT_ASK.lock().unwrap() = Some(Instant::now() + std::time::Duration::from_secs(10));
+            }
+            let _ = tx.send(());
+        });
+        if first {
+            let _ = rx.recv_timeout(std::time::Duration::from_millis(300));
+        }
+    }
+    match SCHEME.load(Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+fn read_scheme() -> Option<bool> {
+    use std::process::{Command, Stdio};
+    let run = |c: &mut Command| c.stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let busctl = run(Command::new("busctl").args(["--user", "--timeout=3", "call", "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Settings", "Read", "ss", "org.freedesktop.appearance", "color-scheme"]));
+    // gdbus only where busctl isn't installed: when busctl ran and failed, gdbus would fail the same way
+    let out = match busctl {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => run(Command::new("gdbus").args(["call", "--session", "--timeout", "3", "--dest", "org.freedesktop.portal.Desktop",
+            "--object-path", "/org/freedesktop/portal/desktop", "--method", "org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance", "color-scheme"])).ok()?,
+        other => other.ok()?,
+    };
+    if !out.status.success() {
+        return None;
+    }
+    parse_scheme(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The portal's color-scheme as busctl ("v v u 1") or gdbus ("(<<uint32 1>>,)") prints it: 1 prefers dark,
+/// 2 light, 0 no preference (light, as GTK and Qt apps take it).
+fn parse_scheme(s: &str) -> Option<bool> {
+    let n: u32 = s.trim_end_matches(|c: char| !c.is_ascii_digit()).rsplit(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+    match n {
+        1 => Some(false),
+        0 | 2 => Some(true),
+        _ => None,
+    }
+}
+
 // ---- single instance ----
 
 fn socket_path() -> PathBuf {
@@ -907,6 +1099,16 @@ pub fn listen(ctx: egui::Context, flag: std::sync::Arc<std::sync::atomic::Atomic
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn portal_color_scheme() {
+        assert_eq!(super::parse_scheme("v v u 1\n"), Some(false));
+        assert_eq!(super::parse_scheme("v u 2"), Some(true));
+        assert_eq!(super::parse_scheme("(<<uint32 1>>,)\n"), Some(false));
+        assert_eq!(super::parse_scheme("(<<<uint32 0>>>,)"), Some(true));
+        assert_eq!(super::parse_scheme(""), None);
+        assert_eq!(super::parse_scheme("v u 7"), None);
+    }
+
     #[test]
     fn own_hypot() {
         assert_eq!(super::hypot(3.0, 4.0), 5.0);

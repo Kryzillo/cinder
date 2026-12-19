@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.0.0-beta.9
+
+- New look: a violet accent, the Geist typeface, fewer text sizes, a darker dark mode and brighter chart colours.
+- Light mode, and a System setting that follows the desktop's light or dark choice (Settings → Appearance).
+- Overview: Processor and Graphics come first, then temperatures, cooling and a smaller power card, then memory,
+  disk and network on one line. A temperature turns red only while that part is thermal throttling, with an (i)
+  that explains the likely causes. The GPU's memory temperature moved from its card to Temperatures.
+- New Network page: a speed test with Cloudflare's speed test server (only when you start it; six connections at
+  once, up to about 800 MB on a gigabit line), live traffic, and each adapter's address, router and link speed
+  (Wi-Fi signal on Linux).
+- Settings sits at the bottom of the sidebar. The selected page is no longer drawn in colour, and focus rings only
+  appear when you move around with the keyboard, not after a click.
+- Settings → Report a bug: describe the problem and Cinder saves it with a test report on your Desktop, or fills in
+  a GitHub issue for you to check and submit. About links to GitHub, the releases and the issues.
+- Copy buttons ("Copy system info", the Game overlay launch option) and Ctrl+C / Ctrl+V now work with other
+  programs. Before, the build left out the system clipboard, so copies stayed inside Cinder.
+- Test reports keep clock speeds written like `5800X3D@4.7GHz` (they were taken for e-mail addresses) and default
+  account names like `deck` or `User`, which identify nobody; real names, e-mail and MAC addresses are still removed.
+
 ## 3.0.0-beta.8
 
 - Windows, experimental: tuning for AMD Radeon graphics cards (RX 5000 and newer) through AMD's own driver library.

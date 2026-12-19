@@ -43,6 +43,14 @@ Please check these and note anything strange:
 - [ ] **Settings**: turn on **Open at login**, restart your computer, and check that Cinder opens.
 - [ ] Does Cinder slow anything down or make a game stutter?
 - [ ] Linux only: **Overlay** lets you show stats inside games. Does it appear?
+- [ ] **Network**: does it show your connection (wired or Wi-Fi), your address and your router? Click **Start**
+      to run a speed test. Is the result close to your internet plan or another speed test? (It runs for a few
+      seconds each way and uses a few hundred MB on a fast connection.)
+- [ ] **Settings → Appearance**: try **Light** and **Dark**, and look at a few pages in each. With **System**,
+      does Cinder switch when you change your desktop between light and dark?
+
+A temperature only turns red when that part is slowing itself down because it's too hot (thermal throttling).
+Point at the (i) next to it to see the likely reasons. If you ever see red, please send a report.
 
 If you have another monitoring app (Task Manager's Performance tab, HWiNFO, MSI Afterburner, or Adrenalin),
 compare a few numbers. Different apps disagree a little; a big difference is worth reporting.
@@ -65,10 +73,10 @@ Cinder's at the same time.
 
 Whenever something looks wrong, and once at the end even if everything was fine:
 
-1. Go to **Settings**, then **Troubleshooting**, then click **Create test report**.
-   (The **System** page has the same button.)
-2. A file called `Cinder-test-report-….zip` appears on your Desktop.
-3. Send me that file however you like, with a sentence about what went wrong.
+1. Go to **Settings**, then **Troubleshooting**, then click **Report a bug**.
+2. Describe what happened and click **Save bug report**. A file called `Cinder-bug-report-….zip` appears on
+   your Desktop. (**Create test report**, just below, saves the same thing without a description.)
+3. Send me that file however you like.
 
 **What's in it:** your hardware model names, sensor readings, Cinder's settings and logs, and any crash details.
 
@@ -76,7 +84,7 @@ Whenever something looks wrong, and once at the end even if everything was fine:
 hardware (MAC) addresses are replaced with placeholders before the file is saved. You can open the zip and read
 everything in it before sending.
 
-Cinder never uploads anything. The report only leaves your computer if you send it. (If your Desktop is
+Cinder never sends reports anywhere. A report only leaves your computer if you send it. (If your Desktop is
 backed up to OneDrive or another cloud service, that service will copy the report like any other file.)
 
 ## If Cinder won't open or crashes

@@ -1,11 +1,11 @@
-//! Overview: total power, CPU, GPU, every temperature with its session max, cooling, memory and I/O at a glance.
+//! Overview: CPU and GPU first, then every temperature with its session max, cooling and power, then memory and I/O.
 
 use super::cols;
 use crate::app::{App, TuneStatus, tune_status};
-use crate::sampler::{Level, Shared, m};
+use crate::sampler::{Level, Sample, Shared, m};
 use crate::theme::*;
 use crate::widgets::*;
-use egui::{Align2, Color32, Rect, RichText, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 
 pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
@@ -13,17 +13,74 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     tune_banner(app, ui, data);
     let f = app.settings.fahrenheit;
 
-    let hero = row(ui, 172.0, &[1.0])[0];
-    card_at(ui, hero, |ui| power_hero(ui, data));
-    ui.add_space(GAP);
-    let r = cols(ui, 232.0, 2, 470.0);
+    let r = cols(ui, 226.0, 2, 470.0);
     card_at(ui, r[0], |ui| cpu_card(ui, data, f));
     card_at(ui, r[1], |ui| gpu_card(ui, data, f));
     ui.add_space(GAP);
-    let r = cols(ui, 268.0, 3, 300.0);
+    let r = cols(ui, 262.0, 3, 300.0);
     card_at(ui, r[0], |ui| temps_card(ui, data, f));
     card_at(ui, r[1], |ui| cooling_card(ui, data, &app.settings));
-    card_at(ui, r[2], |ui| memory_card(ui, data));
+    card_at(ui, r[2], |ui| power_card(ui, data));
+    ui.add_space(GAP);
+    let cells = strip_cells(&data.now);
+    let lines = strip_lines(ui.painter(), &cells, ui.available_width() - 2.0 * PAD);
+    // a value too wide for its column goes on two lines, and the strip grows to fit
+    let r = row(ui, if lines.iter().any(|l| l.len() > 1) { 112.0 } else { 92.0 }, &[1.0])[0];
+    card_at(ui, r, |ui| memory_strip(ui, data, &cells, &lines));
+}
+
+// what the (i) beside a red temperature says
+const WHY_CPU: &str = "The processor reached its temperature limit and is lowering its clock speed to cool down. Common causes: a cooler that isn't seated well, a slow pump or fans, dried-out thermal paste, or a high power limit with little airflow. Some processors, like recent Ryzens, sit at their limit under heavy load by design.";
+const WHY_GPU_HOTSPOT: &str = "The hottest spot on the graphics chip reached its limit, so the card is lowering its clocks. Usually that means dust in the heatsink, a fan curve that's too gentle, or worn thermal paste. A steeper fan curve in Tuning can help.";
+const WHY_GPU_CHIP: &str = "The graphics chip reached its temperature limit, so the card is lowering its clocks. Check that its fans spin up, that the case gets fresh air, and that the heatsink isn't clogged with dust.";
+const WHY_GPU_MEMORY: &str = "The graphics memory reached its temperature limit, so the card is slowing it down. More case airflow or a faster fan curve usually helps; on older cards the memory's thermal pads may need replacing.";
+const WHY_GPU_VRM: &str = "The card's power circuitry (VRM) is too hot, so the card is lowering its clocks. That usually comes from poor airflow around the card or a raised power limit.";
+const WHY_GPU_EMERGENCY: &str = "The graphics card hit its emergency temperature and is slowing down hard to protect itself. Close the game and check that the card's fans are spinning.";
+
+/// Which GPU temperature its firmware is throttling on, from the limit the sampler decoded, and why.
+fn gpu_hot_for(limit: &str, has_hotspot: bool) -> Option<(usize, &'static str)> {
+    // NVIDIA and Intel report one temperature (kept as "edge")
+    let main = if has_hotspot { m::GPU_HOT } else { m::GPU_EDGE };
+    Some(match limit {
+        "Thermal emergency" => (main, WHY_GPU_EMERGENCY),
+        "Limited by hotspot temp" => (m::GPU_HOT, WHY_GPU_HOTSPOT),
+        "Limited by edge temp" => (m::GPU_EDGE, WHY_GPU_CHIP),
+        "Limited by temperature" | "Thermal slowdown" => (main, WHY_GPU_CHIP),
+        "Limited by memory temp" => (m::GPU_MEMT, WHY_GPU_MEMORY),
+        "Limited by VRM temp" => (main, WHY_GPU_VRM),
+        _ => return None,
+    })
+}
+
+/// Why this temperature is red: its part is thermal throttling right now. None keeps the normal colour.
+fn hot(data: &Shared, idx: usize) -> Option<&'static str> {
+    // the package reading; "hottest core" stays as it is so one cause doesn't paint two rows
+    if idx == m::CPU_TEMP {
+        return data.now.cpu_hot.then_some(WHY_CPU);
+    }
+    if idx == m::CPU_HOT {
+        return None;
+    }
+    let (_, limit) = data.now.gpu_limit?;
+    gpu_hot_for(limit, data.now.v[m::GPU_HOT].is_finite()).filter(|(i, _)| *i == idx).map(|(_, why)| why)
+}
+
+fn disk_hot(d: &crate::sampler::Disk, t: f32, f: bool) -> Option<String> {
+    d.warn_c.filter(|w| t >= *w).map(|w| {
+        format!("This drive passed its warning temperature ({}) and is slowing down to protect itself. NVMe drives often need a heatsink or some airflow, especially when they sit under the graphics card.", temp(w, f))
+    })
+}
+
+/// The red (i) beside a throttling temperature, centred on `at`; hovering it explains.
+fn why_icon(ui: &Ui, at: Pos2, align: Align2, id: impl std::hash::Hash + std::fmt::Debug, why: &str) {
+    let r = ui.painter().text(at, align, icon::INFO, regular(15.0), pal().crit);
+    let resp = ui.interact(r.expand(4.0), ui.scope_id().with(("why", id)), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, format!("Thermal throttling. {why}")));
+    resp.on_hover_ui(|ui| {
+        ui.set_max_width(300.0);
+        ui.label(RichText::new("Thermal throttling").font(semibold(BODY)).color(pal().crit));
+        ui.label(RichText::new(why).font(regular(BODY)).color(pal().text2));
+    });
 }
 
 /// Warn when the GPU isn't running the saved tune (e.g. the fans fell back to the BIOS curve),
@@ -58,20 +115,20 @@ fn tune_banner(app: &mut App, ui: &mut Ui, data: &Shared) {
     };
     let ctx = ui.ctx().clone();
     egui::Frame::new()
-        .fill(mix(CARD, WARN, 0.10))
-        .stroke(Stroke::new(1.0, WARN.gamma_multiply(0.45)))
+        .fill(mix(pal().card, pal().warn, 0.10))
+        .stroke(Stroke::new(1.0, pal().warn.gamma_multiply(0.45)))
         .corner_radius(RADIUS)
         .inner_margin(egui::Margin::symmetric(20, 14))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(icon::WARNING).font(regular(22.0)).color(WARN));
+                ui.label(RichText::new(icon::WARNING).font(regular(22.0)).color(pal().warn));
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.set_max_width(ui.available_width() - button_w(ui, Some(icon::ARROW_CLOCKWISE), action) - 24.0);
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new(title).font(semibold(14.0)).color(TEXT));
-                    ui.label(RichText::new(body).font(regular(13.0)).color(TEXT2));
+                    ui.label(RichText::new(title).font(semibold(BODY)).color(pal().text));
+                    ui.label(RichText::new(body).font(regular(BODY)).color(pal().text2));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if button(ui, Some(icon::ARROW_CLOCKWISE), action, Kind::Primary).clicked() {
@@ -89,58 +146,60 @@ fn recent(data: &Shared, idx: usize, secs: f64) -> Vec<f32> {
     data.hist.range(start..).map(|f| f.v[idx]).collect()
 }
 
-fn power_hero(ui: &mut Ui, data: &Shared) {
+fn power_card(ui: &mut Ui, data: &Shared) {
     let names: Vec<&str> = data.now.power_parts.iter().map(|(n, _)| n.as_str()).collect();
-    let mut detail = names.join(" + ");
-    if !names.is_empty() && !names.contains(&"CPU") {
-        detail += " · CPU power not available";
-    } else if names.is_empty() && data.hist.len() > 3 {
-        detail = "No power readings on this PC".into();
-    }
-    let head = card_title_beside(ui, icon::LIGHTNING, "Total power", &detail, 150.0);
+    let detail = if names.is_empty() && data.hist.len() > 3 {
+        "No power readings on this PC".to_string()
+    } else if !names.is_empty() && !names.contains(&"CPU") {
+        "CPU power not available".to_string()
+    } else {
+        String::new()
+    };
+    card_title(ui, icon::LIGHTNING, "Power", &detail);
     if names.is_empty() && data.hist.len() > 3 {
         return; // the title says why; an empty bar and chart add nothing
     }
     let rect = ui.max_rect();
     let p = ui.painter();
-    let left_w = (rect.width() * 0.4).clamp(280.0, 420.0);
-    let fr = figure(p, pos2(rect.left() - 2.0, rect.top() + 24.0), &num(data.now.v[m::TOTAL_W], 0), "W", 56.0, TEXT);
+    let fr = figure(p, pos2(rect.left(), rect.top() + 34.0), &num(data.now.v[m::TOTAL_W], 0), "W", HERO, pal().text);
+    let st = &data.stats[m::TOTAL_W];
+    p.text(pos2(rect.right(), fr.bottom() - 6.0), Align2::RIGHT_BOTTOM, bare(&format!("Avg {} W · max {} W", num(st.avg(), 0), num(st.max, 0))), regular(SMALL), pal().text3);
 
-    // what the total is made of: a split bar 12 px under the figure's baseline, its legend right beneath
+    // what the total is made of; anything past CPU and GPU is grey, it's "the rest"
     let color = |n: &str| match n {
-        "CPU" => CPU,
-        "GPU" => GPU,
-        _ => AQUA,
+        "CPU" => pal().cpu,
+        "GPU" => pal().gpu,
+        _ => pal().text3,
     };
     let parts: Vec<(f32, Color32)> = data.now.power_parts.iter().map(|(n, w)| (*w, color(n))).collect();
-    let bar = Rect::from_min_size(pos2(rect.left(), fr.bottom() - 1.0), vec2(left_w - 8.0, 6.0));
+    let bar = Rect::from_min_size(pos2(rect.left(), fr.bottom() + 8.0), vec2(rect.width(), 6.0));
     segbar(p, bar, &parts);
     let (mut x, y) = (rect.left(), bar.bottom() + 16.0);
     for (name, w) in &data.now.power_parts {
         dot(p, pos2(x + 4.0, y), color(name));
-        let nr = p.text(pos2(x + 13.0, y), Align2::LEFT_CENTER, name, regular(12.5), TEXT2);
-        let vr = p.text(pos2(nr.right() + 5.0, y), Align2::LEFT_CENTER, format!("{} W", num(*w, 0)), medium(12.5), TEXT);
-        x = vr.right() + 16.0;
+        let nr = p.text(pos2(x + 13.0, y), Align2::LEFT_CENTER, name, regular(SMALL), pal().text2);
+        let vr = p.text(pos2(nr.right() + 5.0, y), Align2::LEFT_CENTER, format!("{} W", num(*w, 0)), medium(SMALL), pal().text);
+        x = vr.right() + 14.0;
     }
 
     // the last three minutes, scaled to the next 100 W
-    let spark = Rect::from_min_max(pos2(rect.left() + left_w + 28.0, rect.top() + 34.0), rect.right_bottom());
-    let st = &data.stats[m::TOTAL_W];
-    let sr = p.text(pos2(spark.right(), head), Align2::RIGHT_CENTER, bare(&format!("Session average {} W · max {} W", num(st.avg(), 0), num(st.max, 0))), regular(12.5), TEXT3);
-    // a narrow window only has room for the numbers
-    if spark.left() + 110.0 < sr.left() {
-        p.text(pos2(spark.left(), head), Align2::LEFT_CENTER, "Last 3 minutes", regular(12.5), TEXT3);
-    }
+    let spark = Rect::from_min_max(pos2(rect.left(), y + 22.0), pos2(rect.right(), rect.bottom() - 18.0));
     let vals = recent(data, m::TOTAL_W, 180.0);
     let peak = vals.iter().copied().filter(|x| x.is_finite()).fold(0.0, f32::max);
-    p.hline(spark.x_range(), spark.bottom() - 0.5, Stroke::new(1.0, GRID));
-    sparkline(p, spark.shrink2(vec2(0.0, 1.0)), &vals, AQUA, 0.0, ((peak / 100.0).ceil() * 100.0).max(100.0));
+    p.hline(spark.x_range(), spark.bottom() - 0.5, Stroke::new(1.0, pal().grid));
+    sparkline(p, spark.shrink2(vec2(0.0, 1.0)), &vals, pal().accent_fg, 0.0, ((peak / 100.0).ceil() * 100.0).max(100.0));
+    p.text(pos2(rect.left(), rect.bottom()), Align2::LEFT_BOTTOM, "Last 3 minutes", regular(SMALL), pal().text3);
 }
 
-fn grid4(p: &egui::Painter, rect: Rect, y: f32, cells: [(&str, String, &str, String); 4]) {
+/// Four labelled figures in a row; a throttling temperature (its `why` set) turns red with an (i).
+fn grid4(ui: &Ui, rect: Rect, y: f32, cells: [(&str, String, &str, String, Option<&str>); 4]) {
     let w = rect.width() / 4.0;
-    for (i, (label, value, unit, sub)) in cells.into_iter().enumerate() {
-        metric(p, pos2(rect.left() + i as f32 * w, y), label, &value, unit, &sub, 28.0);
+    for (i, (label, value, unit, sub, why)) in cells.into_iter().enumerate() {
+        let color = if why.is_some() { pal().crit } else { pal().text };
+        let fr = metric(ui.painter(), pos2(rect.left() + i as f32 * w, y), label, &value, unit, &sub, FIGURE, color);
+        if let Some(why) = why {
+            why_icon(ui, pos2(fr.right() + 6.0, fr.center().y), Align2::LEFT_CENTER, label, why);
+        }
     }
 }
 
@@ -149,17 +208,17 @@ fn cpu_card(ui: &mut Ui, data: &Shared, f: bool) {
     let v = &s.v;
     card_title(ui, icon::CPU, "Processor", &data.info.cpu_name);
     let rect = ui.max_rect();
-    let p = ui.painter();
     let busiest = s.cores.iter().map(|c| c.usage).fold(f32::NAN, f32::max);
     let (ck, cu) = clock(v[m::CPU_MHZ]);
     let max = |i: usize| data.stats[i].max;
     let power_sub = if s.cpu_locked { "Needs setup".to_string() } else { format!("Max {} W", num(max(m::CPU_W), 0)) };
-    grid4(p, rect, rect.top() + 40.0, [
-        ("Temperature", num(temp_val(v[m::CPU_TEMP], f), 0), temp_unit(f), format!("Max {}", temp(max(m::CPU_TEMP), f))),
-        ("Usage", num(v[m::CPU_USE], 0), "%", format!("Top thread {}%", num(busiest, 0))),
-        ("Power", num(v[m::CPU_W], 0), "W", power_sub),
-        ("Clock", ck, cu, format!("Fastest {}", { let (a, b) = clock(v[m::CPU_MHZ_MAX]); format!("{a} {b}") })),
+    grid4(ui, rect, rect.top() + 40.0, [
+        ("Temperature", num(temp_val(v[m::CPU_TEMP], f), 0), temp_unit(f), format!("Max {}", temp(max(m::CPU_TEMP), f)), hot(data, m::CPU_TEMP)),
+        ("Usage", num(v[m::CPU_USE], 0), "%", format!("Top thread {}%", num(busiest, 0)), None),
+        ("Power", num(v[m::CPU_W], 0), "W", power_sub, None),
+        ("Clock", ck, cu, format!("Fastest {}", { let (a, b) = clock(v[m::CPU_MHZ_MAX]); format!("{a} {b}") }), None),
     ]);
+    let p = ui.painter();
 
     // per-thread load, grouped P-cores then E-cores
     let strip = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 62.0), pos2(rect.right(), rect.bottom() - 20.0));
@@ -179,101 +238,130 @@ fn cpu_card(ui: &mut Ui, data: &Shared, f: bool) {
             e_start = Some(x);
         }
         let bar = Rect::from_min_size(pos2(x, strip.top()), vec2(bw, strip.height()));
-        p.rect_filled(bar, 3, CPU.gamma_multiply(0.16));
+        p.rect_filled(bar, 3, pal().cpu.gamma_multiply(0.16));
         let u = if c.usage.is_finite() { c.usage.clamp(0.0, 100.0) / 100.0 } else { 0.0 };
         if u > 0.005 {
             let h = (bar.height() * u).max(3.0);
-            p.rect_filled(Rect::from_min_max(pos2(bar.left(), bar.bottom() - h), bar.max), 3, CPU);
+            p.rect_filled(Rect::from_min_max(pos2(bar.left(), bar.bottom() - h), bar.max), 3, pal().cpu);
         }
         x += bw + if i + 1 < n { gap } else { 0.0 };
     }
     let ly = rect.bottom() - 6.0;
     if hybrid {
-        p.text(pos2(strip.left(), ly), Align2::LEFT_CENTER, "P-cores", regular(11.5), TEXT3);
+        p.text(pos2(strip.left(), ly), Align2::LEFT_CENTER, "P-cores", regular(SMALL), pal().text3);
         if let Some(ex) = e_start {
-            p.text(pos2(ex, ly), Align2::LEFT_CENTER, "E-cores", regular(11.5), TEXT3);
+            p.text(pos2(ex, ly), Align2::LEFT_CENTER, "E-cores", regular(SMALL), pal().text3);
         }
     } else {
-        p.text(pos2(strip.left(), ly), Align2::LEFT_CENTER, format!("{n} threads"), regular(11.5), TEXT3);
+        p.text(pos2(strip.left(), ly), Align2::LEFT_CENTER, format!("{n} threads"), regular(SMALL), pal().text3);
     }
 }
 
-/// What the GPU's power management is holding it back with right now (gpu_metrics throttle bits),
-/// or None while it's idle or running free.
-/// The colour of a GPU limit chip.
+/// The colour of a GPU limit chip: power and current limits are routine and stay neutral; temperature limits
+/// are thermal throttling, red like the reading that causes them.
 fn level_color(l: Level) -> Color32 {
     match l {
-        Level::Info => ACCENT_FG,
-        Level::Warn => WARN,
-        Level::Crit => CRIT,
+        Level::Info => pal().text3,
+        Level::Warn | Level::Crit => pal().crit,
     }
 }
 
 fn gpu_card(ui: &mut Ui, data: &Shared, f: bool) {
     let s = &data.now;
     let v = &s.v;
-    let ty = card_title_beside(ui, icon::GRAPHICS_CARD, "Graphics", &data.info.gpu_name, 150.0);
+    let chip = s.gpu_limit.map(|(level, text)| (text, level_color(level))).or(s.gpu_asleep.then(|| ("Asleep", pal().text3)));
+    let reserve = chip.map_or(0.0, |(text, _)| chip_width(ui.painter(), text) + 12.0);
+    let ty = card_title_beside(ui, icon::GRAPHICS_CARD, "Graphics", &data.info.gpu_name, reserve);
     let rect = ui.max_rect();
-    let p = ui.painter();
     if data.info.gpu_key.is_empty() {
-        p.text(pos2(rect.left(), rect.top() + 48.0), Align2::LEFT_TOP, "Cinder couldn't find a graphics card it can read on this PC.", regular(13.0), TEXT2);
+        ui.painter().text(pos2(rect.left(), rect.top() + 48.0), Align2::LEFT_TOP, "Cinder couldn't find a graphics card it can read on this PC.", regular(BODY), pal().text2);
         return;
     }
-    if let Some((level, text)) = s.gpu_limit {
-        chip_at(p, pos2(rect.right(), ty), text, level_color(level));
-    } else if s.gpu_asleep {
-        chip_at(p, pos2(rect.right(), ty), "Asleep", TEXT3);
+    if let Some((text, color)) = chip {
+        chip_at(ui.painter(), pos2(rect.right(), ty), text, color);
     }
     let (ck, cu) = clock(v[m::GPU_SCLK]);
     let max = |i: usize| data.stats[i].max;
-    grid4(p, rect, rect.top() + 40.0, [
-        // NVIDIA and Intel report one temperature, no hotspot
-        if v[m::GPU_HOT].is_finite() || !v[m::GPU_EDGE].is_finite() {
-            ("Hotspot", num(temp_val(v[m::GPU_HOT], f), 0), temp_unit(f), format!("Max {}", temp(max(m::GPU_HOT), f)))
-        } else {
-            ("Temperature", num(temp_val(v[m::GPU_EDGE], f), 0), temp_unit(f), format!("Max {}", temp(max(m::GPU_EDGE), f)))
-        },
+    // NVIDIA and Intel report one temperature, no hotspot
+    let ti = if v[m::GPU_HOT].is_finite() || !v[m::GPU_EDGE].is_finite() { m::GPU_HOT } else { m::GPU_EDGE };
+    grid4(ui, rect, rect.top() + 40.0, [
+        (if ti == m::GPU_HOT { "Hotspot" } else { "Temperature" }, num(temp_val(v[ti], f), 0), temp_unit(f), format!("Max {}", temp(max(ti), f)), hot(data, ti)),
         // NVIDIA and Intel don't report the memory bus
-        ("Usage", num(v[m::GPU_USE], 0), "%", if v[m::GPU_MEM_BUSY].is_finite() { format!("Memory bus {}%", num(v[m::GPU_MEM_BUSY], 0)) } else { String::new() }),
-        ("Power", num(v[m::GPU_W], 0), "W", format!("Max {} of {} W", num(max(m::GPU_W), 0), num(s.gpu_cap_w, 0))),
-        ("Core clock", ck, cu, format!("VRAM {} MHz", num(v[m::GPU_MCLK], 0))),
+        ("Usage", num(v[m::GPU_USE], 0), "%", if v[m::GPU_MEM_BUSY].is_finite() { format!("Memory bus {}%", num(v[m::GPU_MEM_BUSY], 0)) } else { String::new() }, None),
+        ("Power", num(v[m::GPU_W], 0), "W", format!("Max {} of {} W", num(max(m::GPU_W), 0), num(s.gpu_cap_w, 0)), None),
+        ("Core clock", ck, cu, format!("VRAM {} MHz", num(v[m::GPU_MCLK], 0)), None),
     ]);
-    // secondary row on the same columns; VRAM spans two for a longer meter (the fan lives under Cooling)
+    // VRAM spans two columns for a longer meter; memory temperature lives under Temperatures, the fan under Cooling
+    let p = ui.painter();
     let y = rect.bottom() - 50.0;
     let w = rect.width() / 4.0;
     let mv = v[m::GPU_MV];
-    let cells: [(f32, f32, &str, String, f32); 3] = [
+    let cells: [(f32, f32, &str, String, f32); 2] = [
         (0.0, 2.0, "VRAM", format!("{} of {} GB", num(v[m::VRAM], 1), num(data.info.vram_total_gb, 0)), v[m::VRAM] / data.info.vram_total_gb),
-        (2.0, 1.0, "Memory temp", temp(v[m::GPU_MEMT], f), f32::NAN),
-        (3.0, 1.0, "Core voltage", if mv.is_finite() { format!("{} V", num(mv / 1000.0, 3)) } else { "—".into() }, f32::NAN),
+        (2.0, 1.0, "Core voltage", if mv.is_finite() { format!("{} V", num(mv / 1000.0, 3)) } else { "—".into() }, f32::NAN),
     ];
-    // NVIDIA and Intel report neither
+    // NVIDIA and Intel report no voltage
     for (col, span, label, value, frac) in cells.into_iter().filter(|c| !c.3.starts_with('—')) {
         let x = rect.left() + col * w;
-        p.text(pos2(x, y), Align2::LEFT_TOP, label, regular(12.0), TEXT3);
-        p.text(pos2(x, y + 18.0), Align2::LEFT_TOP, value, medium(14.0), TEXT);
+        p.text(pos2(x, y), Align2::LEFT_TOP, label, regular(SMALL), pal().text3);
+        p.text(pos2(x, y + 18.0), Align2::LEFT_TOP, value, medium(BODY), pal().text);
         if frac.is_finite() {
-            meter(p, Rect::from_min_size(pos2(x, y + 44.0), vec2(w * span - GAP, 6.0)), frac, GPU);
+            meter(p, Rect::from_min_size(pos2(x, y + 44.0), vec2(w * span - GAP, 6.0)), frac, pal().gpu);
         }
     }
 }
 
-fn memory_card(ui: &mut Ui, data: &Shared) {
+/// Memory, swap, disk and network on one line: they rarely need more than a glance.
+type Cell = (&'static str, &'static str, String);
+const STRIP_WEIGHTS: [f32; 4] = [1.05, 0.8, 1.075, 1.075];
+/// The widest the moving rates get in normal use, so the strip doesn't change height as disk and network traffic
+/// come and go (Memory and Swap barely change width).
+const STRIP_WIDEST: [&str; 4] = ["", "", "Read 8,888 MB/s · Write 8,888 MB/s", "Down 8,888 MB/s · Up 8,888 MB/s"];
+
+fn strip_cells(s: &Sample) -> [Cell; 4] {
+    let used = s.v[m::RAM];
+    let swap = if s.swap_total_gb > 0.01 { format!("{} of {} GB", num(s.swap_used_gb, 1), num(s.swap_total_gb, 0)) } else { "Off".into() };
+    [
+        (icon::MEMORY, "Memory", format!("{} of {} GB · {}%", num(used, 1), num(installed_gb(s.ram_total_gb), 0), num(used / s.ram_total_gb * 100.0, 0))),
+        (icon::SWAP, "Swap", swap),
+        (icon::HARD_DRIVES, "Disk", format!("Read {} · Write {}", rate(s.v[m::DISK_R]), rate(s.v[m::DISK_W]))),
+        (icon::WIFI_HIGH, "Network", format!("Down {} · Up {}", rate(s.v[m::NET_RX]), rate(s.v[m::NET_TX]))),
+    ]
+}
+
+/// Each value as the lines it's drawn on: one where it fits its column, else split at " · ". Disk and Network
+/// wrap together so they read as a pair.
+fn strip_lines(p: &egui::Painter, cells: &[Cell; 4], width: f32) -> Vec<Vec<String>> {
+    let total: f32 = STRIP_WEIGHTS.iter().sum();
+    let w = |s: &str| galley(p, s, medium(BODY), pal().text).size().x;
+    let fits: Vec<bool> = cells.iter().zip(STRIP_WEIGHTS).zip(STRIP_WIDEST).map(|(((_, _, v), wt), widest)| w(v).max(w(widest)) <= width * wt / total - GAP).collect();
+    let rates_fit = fits[2] && fits[3];
+    cells
+        .iter()
+        .enumerate()
+        .map(|(i, (_, _, v))| if if i >= 2 { rates_fit } else { fits[i] } { vec![v.clone()] } else { v.split(" · ").map(str::to_owned).collect() })
+        .collect()
+}
+
+fn memory_strip(ui: &mut Ui, data: &Shared, cells: &[Cell; 4], lines: &[Vec<String>]) {
     let s = &data.now;
-    card_title(ui, icon::MEMORY, "Memory & I/O", &format!("{} GB installed", num(installed_gb(s.ram_total_gb), 0)));
     let rect = ui.max_rect();
     let p = ui.painter();
-    let used = s.v[m::RAM];
-    let fr = figure(p, pos2(rect.left(), rect.top() + 36.0), &num(used, 1), "GB used", 28.0, TEXT);
-    p.text(pos2(rect.right(), fr.bottom() - 4.0), Align2::RIGHT_BOTTOM, format!("{}%", num(used / s.ram_total_gb * 100.0, 0)), medium(14.0), TEXT2);
-    meter(p, Rect::from_min_size(pos2(rect.left(), fr.bottom() + 8.0), vec2(rect.width(), 6.0)), used / s.ram_total_gb, VIOLET);
-    let swap = if s.swap_total_gb > 0.01 { format!("{} of {} GB", num(s.swap_used_gb, 1), num(s.swap_total_gb, 0)) } else { "Off".into() };
-    list_rows(p, rect, rect.bottom() - 128.0, &[
-        ("Available".into(), format!("{} GB", num(s.ram_total_gb - used, 1))),
-        ("Swap".into(), swap),
-        ("Disk".into(), format!("Read {} · Write {}", rate(s.v[m::DISK_R]), rate(s.v[m::DISK_W]))),
-        ("Network".into(), format!("Down {} · Up {}", rate(s.v[m::NET_RX]), rate(s.v[m::NET_TX]))),
-    ]);
+    let total: f32 = STRIP_WEIGHTS.iter().sum();
+    let mut x = rect.left();
+    for (((ic, label, _), wt), value) in cells.iter().zip(STRIP_WEIGHTS).zip(lines) {
+        let w = rect.width() * wt / total;
+        p.text(pos2(x, rect.top() + 8.0), Align2::LEFT_CENTER, *ic, regular(15.0), pal().text2);
+        p.text(pos2(x + 22.0, rect.top() + 8.0), Align2::LEFT_CENTER, *label, medium(SMALL), pal().text2);
+        let clip = p.with_clip_rect(Rect::from_min_max(pos2(x, rect.top()), pos2(x + w - GAP, rect.bottom())));
+        for (k, line) in value.iter().enumerate() {
+            clip.text(pos2(x, rect.top() + 32.0 + k as f32 * 20.0), Align2::LEFT_CENTER, line, medium(BODY), pal().text);
+        }
+        if *label == "Memory" {
+            meter(p, Rect::from_min_size(pos2(x, rect.bottom() - 6.0), vec2(w - GAP * 1.5, 6.0)), s.v[m::RAM] / s.ram_total_gb, pal().aqua);
+        }
+        x += w;
+    }
 }
 
 /// Every temperature that matters, now and its hottest this session ("Reset peaks" starts over).
@@ -283,7 +371,7 @@ fn temps_card(ui: &mut Ui, data: &Shared, f: bool) {
     let p = ui.painter();
     let (now_x, max_x) = (rect.right() - 68.0, rect.right());
     let (v, st) = (&data.now.v, &data.stats);
-    let mut rows: Vec<(String, f32, f32)> = [
+    let mut rows: Vec<(String, f32, f32, Option<String>)> = [
         ("CPU", m::CPU_TEMP),
         ("CPU hottest core", m::CPU_HOT),
         ("GPU hotspot", m::GPU_HOT),
@@ -292,29 +380,34 @@ fn temps_card(ui: &mut Ui, data: &Shared, f: bool) {
         ("GPU memory", m::GPU_MEMT),
     ]
     .into_iter()
-    .map(|(n, i)| (n.to_string(), v[i], st[i].max))
+    .map(|(n, i)| (n.to_string(), v[i], st[i].max, hot(data, i).map(str::to_owned)))
     .collect();
     for (i, (d, t)) in data.info.disks.iter().zip(&data.now.disk_temps).enumerate() {
         let name = if d.model.is_empty() { d.name.clone() } else { d.model.clone() };
-        rows.push((name, *t, data.disk_max.get(i).copied().unwrap_or(f32::NAN)));
+        rows.push((name, *t, data.disk_max.get(i).copied().unwrap_or(f32::NAN), disk_hot(d, *t, f)));
     }
     rows.retain(|r| r.1.is_finite());
+    // as many rows as stay readable; the Sensors page lists every drive
+    rows.truncate((((rect.height() - 34.0) / 20.0) as usize).max(1));
     if rows.is_empty() {
-        p.text(pos2(rect.left(), rect.top() + 48.0), Align2::LEFT_TOP, "No temperature sensors found", regular(13.0), TEXT3);
+        p.text(pos2(rect.left(), rect.top() + 48.0), Align2::LEFT_TOP, "No temperature sensors found", regular(BODY), pal().text3);
         return;
     }
-    p.text(pos2(now_x, ty), Align2::RIGHT_CENTER, "Now", regular(12.0), TEXT3);
-    p.text(pos2(max_x, ty), Align2::RIGHT_CENTER, "Max", regular(12.0), TEXT3);
+    p.text(pos2(now_x, ty), Align2::RIGHT_CENTER, "Now", regular(SMALL), pal().text3);
+    p.text(pos2(max_x, ty), Align2::RIGHT_CENTER, "Max", regular(SMALL), pal().text3);
     let row_h = ((rect.height() - 34.0) / rows.len().max(1) as f32).min(30.0);
-    for (i, (name, now, max)) in rows.iter().enumerate() {
+    for (i, (name, now, max, why)) in rows.iter().enumerate() {
         let y = rect.top() + 34.0 + row_h * (i as f32 + 0.5);
         if i > 0 {
-            p.hline(rect.x_range(), y - row_h / 2.0, Stroke::new(1.0, GRID));
+            p.hline(rect.x_range(), y - row_h / 2.0, Stroke::new(1.0, pal().grid));
         }
-        let clip = Rect::from_min_max(pos2(rect.left(), y - row_h / 2.0), pos2(now_x - 56.0, y + row_h / 2.0));
-        p.with_clip_rect(clip).text(pos2(rect.left(), y), Align2::LEFT_CENTER, name, regular(13.0), TEXT2);
-        p.text(pos2(now_x, y), Align2::RIGHT_CENTER, temp(*now, f), medium(13.0), TEXT);
-        p.text(pos2(max_x, y), Align2::RIGHT_CENTER, temp(*max, f), medium(13.0), TEXT2);
+        let clip = Rect::from_min_max(pos2(rect.left(), y - row_h / 2.0), pos2(now_x - 76.0, y + row_h / 2.0));
+        p.with_clip_rect(clip).text(pos2(rect.left(), y), Align2::LEFT_CENTER, name, regular(BODY), pal().text2);
+        let vr = p.text(pos2(now_x, y), Align2::RIGHT_CENTER, temp(*now, f), medium(BODY), if why.is_some() { pal().crit } else { pal().text });
+        p.text(pos2(max_x, y), Align2::RIGHT_CENTER, temp(*max, f), medium(BODY), pal().text2);
+        if let Some(why) = why {
+            why_icon(ui, pos2(vr.left() - 6.0, y), Align2::RIGHT_CENTER, i, why);
+        }
     }
 }
 
@@ -325,7 +418,7 @@ fn cooling_card(ui: &mut Ui, data: &Shared, names: &crate::settings::Settings) {
     let p = ui.painter();
     let custom = data.helper.as_ref().and_then(|h| h["fans"].as_object());
     if data.helper.as_ref().is_some_and(|h| h["fan_panic"].as_bool() == Some(true)) && custom.is_some_and(|c| !c.is_empty()) {
-        chip_at(p, pos2(rect.right(), ty), "Fans at 100%", WARN);
+        chip_at(p, pos2(rect.right(), ty), "Fans at 100%", pal().warn);
     }
     let mut rows = Vec::new();
     if v[m::GPU_FAN].is_finite() || v[m::GPU_FAN_PCT].is_finite() {
@@ -340,14 +433,14 @@ fn cooling_card(ui: &mut Ui, data: &Shared, names: &crate::settings::Settings) {
         }
     }
     if rows.is_empty() {
-        p.text(pos2(rect.left(), rect.top() + 48.0), Align2::LEFT_TOP, "No fan speeds reported", regular(13.0), TEXT3);
+        p.text(pos2(rect.left(), rect.top() + 48.0), Align2::LEFT_TOP, "No fan speeds reported", regular(BODY), pal().text3);
     }
     // five rows fit; past that, four and a pointer to the rest
     let shown = if rows.len() > 5 { 4 } else { rows.len() };
     let top = rect.top() + 30.0;
     list_rows(p, rect, top, &rows[..shown]);
     if rows.len() > shown {
-        p.text(pos2(rect.left(), top + 32.0 * shown as f32 + 16.0), Align2::LEFT_CENTER, format!("{} more on the Sensors page", rows.len() - shown), regular(12.5), TEXT3);
+        p.text(pos2(rect.left(), top + 32.0 * shown as f32 + 16.0), Align2::LEFT_CENTER, format!("{} more on the Sensors page", rows.len() - shown), regular(SMALL), pal().text3);
     }
 }
 
@@ -360,4 +453,22 @@ pub fn installed_gb(total: f32) -> f32 {
 #[test]
 fn installed_sizes() {
     assert_eq!([62.6, 31.2, 15.5, 7.6, 23.4, 11.6].map(installed_gb), [64.0, 32.0, 16.0, 8.0, 24.0, 12.0]);
+}
+
+#[test]
+fn throttle_reasons_pick_their_reading() {
+    use crate::sampler::{amd_limit, nvidia_limit};
+    let mut v = [f32::NAN; m::N];
+    (v[m::GPU_USE], v[m::GPU_HOT], v[m::GPU_EDGE], v[m::GPU_MEMT]) = (99.0, 108.0, 99.0, 106.0);
+    // every thermal string the sampler can produce lands on a reading; power limits don't
+    let amd = |bits: u64| amd_limit(bits, &v).map(|l| l.1).unwrap();
+    assert_eq!(gpu_hot_for(amd(1 << 36), true).unwrap().0, m::GPU_HOT);
+    assert_eq!(gpu_hot_for(amd(1 << 35), true).unwrap().0, m::GPU_EDGE);
+    assert_eq!(gpu_hot_for(amd(1 << 34), true).unwrap().0, m::GPU_MEMT);
+    assert_eq!(gpu_hot_for(amd(1 << 38), true).unwrap().0, m::GPU_HOT); // VRM: shown on the main reading
+    assert_eq!(gpu_hot_for(amd(1 << 47), false).unwrap().0, m::GPU_EDGE);
+    assert_eq!(gpu_hot_for(amd(1), true), None);
+    assert_eq!(gpu_hot_for(nvidia_limit(0x40, 99.0).unwrap().1, false).unwrap().0, m::GPU_EDGE);
+    assert_eq!(gpu_hot_for(nvidia_limit(0x20, 99.0).unwrap().1, false).unwrap().0, m::GPU_EDGE);
+    assert_eq!(gpu_hot_for(nvidia_limit(0x4, 99.0).unwrap().1, false), None);
 }

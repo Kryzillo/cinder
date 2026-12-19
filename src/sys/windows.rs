@@ -40,6 +40,12 @@ fn reg_dword(root: HKEY, key: &str, value: &str) -> Option<u32> {
     (r == 0).then_some(out)
 }
 
+/// Settings → Personalization → Colors → "Choose your app mode", read where Settings writes it. winit's own
+/// answer lags one change behind (it asks uxtheme's cached value without refreshing it first).
+pub fn desktop_light() -> Option<bool> {
+    reg_dword(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme").map(|v| v != 0)
+}
+
 // ---- performance counters ----
 
 const PDH_FMT_NOCAP100: u32 = 0x8000;
@@ -523,6 +529,7 @@ impl Sampler {
                     sysinfo::DiskKind::HDD => format!("{} hard drive", d.mount_point().display()),
                     _ => String::new(),
                 },
+                warn_c: None,
                 size_gb: d.total_space() as f32 / 1e9,
             }).collect(),
             nics: nets.iter().filter(|(_, n)| n.mac_address().0 != [0; 6]).map(|(name, _)| name.clone()).collect(),
@@ -768,6 +775,37 @@ fn quiet(exe: &str) -> std::process::Command {
     let mut c = std::process::Command::new(windir.join(exe));
     c.creation_flags(NO_WINDOW);
     c
+}
+
+/// Windows' own curl (in System32 since Windows 10 1803), for the speed test.
+pub fn curl() -> std::process::Command {
+    quiet(r"System32\curl.exe")
+}
+
+/// Network adapters with an address. shortcut: Windows shows no link speed, Wi-Fi signal or gateway; read them
+/// from GetAdaptersAddresses and WlanQueryInterface if testers miss them.
+pub fn net_adapters() -> Vec<crate::net::Adapter> {
+    let nets = sysinfo::Networks::new_with_refreshed_list();
+    let mut out: Vec<crate::net::Adapter> = nets
+        .iter()
+        .filter(|(name, n)| !name.starts_with("Loopback") && n.mac_address() != sysinfo::MacAddr::UNSPECIFIED)
+        .map(|(name, n)| {
+            let ips: Vec<std::net::IpAddr> = n.ip_networks().iter().map(|ip| ip.addr).collect();
+            let lower = name.to_lowercase();
+            crate::net::Adapter {
+                name: name.clone(),
+                wifi: ["wi-fi", "wifi", "wireless", "wlan"].iter().any(|w| lower.contains(w)),
+                up: ips.iter().any(|a| a.is_ipv4() && !a.is_unspecified() && !a.to_string().starts_with("169.254.")),
+                ipv4: ips.iter().filter(|a| a.is_ipv4()).map(|a| a.to_string()).collect(),
+                ipv6: ips.iter().filter(|a| a.is_ipv6()).map(|a| a.to_string()).collect(),
+                rx: n.total_received(),
+                tx: n.total_transmitted(),
+                ..Default::default()
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.up.cmp(&a.up).then_with(|| a.name.cmp(&b.name)));
+    out
 }
 
 /// A toast notification. Windows shows it under Cinder's name once the installer has made its Start menu

@@ -14,7 +14,7 @@ needs nothing more from this list.
    SignPath's free plan for open-source projects. Sign `cinder.exe` and the setup program in the `windows` CI job.
 3. **Third-party licenses.** The binaries include many Rust crates (MIT, Apache-2.0 and similar licenses that
    ask for their notices to ship with binaries). Generate a `THIRD-PARTY-LICENSES.html` with `cargo about` in
-   CI and add it to both packages. The Inter font license is already included.
+   CI and add it to both packages. The Geist font license is already included.
 4. **Test on real hardware the project hasn't run on** (see SUPPORT_MATRIX.md): at least one NVIDIA card,
    one Ryzen CPU and one Intel GPU on both Linux and Windows, and a Windows PC with a real graphics card.
 
