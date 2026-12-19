@@ -1,9 +1,12 @@
-# Cinder
+# [Cinder]
 
-A hardware monitor and tuner for Linux and Windows: temperatures, power, clocks, fans, memory, drives,
-network and per-program CPU and GPU use, with history graphs, alerts and recordings. On Linux it can also tune
-the graphics card and processor, control case fans by temperature, and show an in-game overlay. On Windows it
-can tune AMD Radeon graphics cards (experimental, off by default).
+A fast, lightweight hardware monitor and tuner for Linux and Windows 11. It's built in Rust and compiles to a native binary with no garbage collector, so it stays responsive and uses less than 200 MB of RAM.
+
+It tracks temperatures, power, clocks, fans, memory, drives, network, and per-program CPU and GPU use, with history graphs, alerts and recordings.
+
+**On Linux**, it can also tune your graphics card and processor, control case fans by temperature, and show an in-game overlay.
+
+**On Windows**, it can tune AMD Radeon graphics cards. This is experimental and off by default.
 
 **Status: beta.** See [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md) for what has actually been tested.
 Friends testing it: see [TESTING.md](TESTING.md).
