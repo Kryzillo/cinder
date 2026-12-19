@@ -141,23 +141,51 @@ pub fn pal() -> &'static Palette {
 /// window reports, then to dark, Cinder's original look.
 pub fn follow(ctx: &egui::Context, appearance: u8) {
     use egui::ThemePreference as P;
+    let desktop = crate::sys::desktop_light();
     let want = match appearance {
         1 => P::Light,
         2 => P::Dark,
-        _ => match crate::sys::desktop_light() {
+        _ => match desktop {
             Some(true) => P::Light,
             Some(false) => P::Dark,
             None => P::System,
         },
     };
-    // shortcut: on Windows a settings broadcast (a new wallpaper, say) puts a forced Light or Dark window's title bar
-    // back to the system colours until the next change here; resend ViewportCommand::SetTheme if testers notice
     if ctx.options(|o| o.theme_preference) != want {
         ctx.set_theme(want);
         // this pass was laid out in the old colours: run it again rather than show a mix
         ctx.request_discard("appearance changed");
     }
     LIGHT_ON.store(ctx.theme() == egui::Theme::Light, Relaxed);
+    #[cfg(windows)]
+    hold_title_bar(ctx, (desktop, appearance));
+}
+
+/// On every settings broadcast Windows' title bar is redrawn from winit's idea of the theme, which lags a change
+/// behind, and that can land after Cinder set it. So for 5 s after the desktop's theme or the appearance setting
+/// changes (and at start), the title bar is set again once a second.
+/// shortcut: other broadcasts (a new wallpaper) can still reset a forced Light or Dark window's title bar; watch
+/// WM_SETTINGCHANGE through a window subclass if testers notice
+#[cfg(windows)]
+fn hold_title_bar(ctx: &egui::Context, state: (Option<bool>, u8)) {
+    use std::time::{Duration, Instant};
+    static LAST: std::sync::Mutex<Option<((Option<bool>, u8), Instant, Option<Instant>)>> = std::sync::Mutex::new(None);
+    let now = Instant::now();
+    let mut last = LAST.lock().unwrap();
+    let (seen, changed, sent) = last.get_or_insert((state, now, None));
+    if *seen != state {
+        (*seen, *changed) = (state, now);
+    }
+    // with System (the registry unreadable) winit's own handling is all there is
+    if now - *changed > Duration::from_secs(5) || ctx.options(|o| o.theme_preference) == egui::ThemePreference::System {
+        return;
+    }
+    if sent.is_none_or(|t| now - t >= Duration::from_secs(1)) {
+        *sent = Some(now);
+        let theme = if ctx.theme() == egui::Theme::Light { egui::SystemTheme::Light } else { egui::SystemTheme::Dark };
+        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(theme));
+    }
+    ctx.request_repaint_after(Duration::from_secs(1));
 }
 
 // the type scale: four text sizes and two figure sizes
