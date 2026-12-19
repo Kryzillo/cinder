@@ -208,12 +208,10 @@ pub fn follow(ctx: &egui::Context, appearance: u8) {
         ctx.request_discard("appearance changed");
     }
     LIGHT_ON.store(ctx.theme() == egui::Theme::Light, Relaxed);
-    // KDE's title bar is drawn in the desktop's colours unless Cinder asks otherwise
+    // KDE draws the title bar in the desktop's colours; Light and Dark ask for Breeze's, so it matches the window at
+    // once when the desktop's theme changes, and on desktops with dark title bars over light windows
     #[cfg(target_os = "linux")]
-    crate::sys::title_bar_light(match appearance {
-        1 | 2 if desktop != Some(appearance == 1) => Some(appearance == 1),
-        _ => None,
-    });
+    crate::sys::title_bar_light(matches!(appearance, 1 | 2).then_some(appearance == 1));
     #[cfg(windows)]
     hold_title_bar(ctx, (desktop, appearance));
 }
@@ -318,7 +316,7 @@ fn style(s: &mut egui::Style, p: &Palette, dark: bool) {
     v.menu_corner_radius = CornerRadius::same(10);
     v.window_shadow = Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(p.shadow) };
     v.popup_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(p.shadow.saturating_sub(10)) };
-    // a grey highlight with the text still readable on it (≥ 7:1 in both modes)
+    // a grey highlight with the text still readable on it (≥ 5.8:1 in dark mode, ≥ 8:1 in light)
     v.selection.bg_fill = p.accent.gamma_multiply(0.3);
     v.selection.stroke = Stroke::new(1.0, p.accent_fg);
     v.hyperlink_color = p.accent_fg;

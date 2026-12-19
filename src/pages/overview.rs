@@ -339,7 +339,9 @@ fn memory_card(ui: &mut Ui, data: &Shared) {
 /// Cooling, disk and network side by side: they rarely need more than a glance.
 /// (icon, label, its parts, the widest each part gets in normal use: parts sit in columns sized to those, so nothing
 /// shifts or rewraps as fans speed up and traffic comes and goes)
-type Cell = (&'static str, &'static str, Vec<String>, Vec<String>);
+type Cell = (&'static str, &'static str, Vec<Part>, Vec<String>);
+/// A name and the reading drawn after it ("Fan 1" + ": 858 RPM"); only the name is cut short when space runs out.
+type Part = (String, String);
 const STRIP_WEIGHTS: [f32; 3] = [1.85, 1.075, 1.075];
 const COL_GAP: f32 = 16.0;
 
@@ -357,16 +359,19 @@ fn strip_cells(data: &Shared, names: &crate::settings::Settings) -> [Cell; 3] {
             fans.push((names.fan_name(n), rpm, custom.and_then(|c| c.get(&n.to_string())).and_then(|p| p.as_i64())));
         }
     }
-    let fan = |name: &str, rpm: String, pct: Option<String>| format!("{name}: {rpm} RPM{}", pct.map_or(String::new(), |p| format!(" ({p}%)")));
+    let fan = |name: &str, rpm: String, pct: Option<String>| (name.to_string(), format!(": {rpm} RPM{}", pct.map_or(String::new(), |p| format!(" ({p}%)"))));
     // six fit; past that, five and a pointer to the rest
-    let more = (fans.len() > 6).then(|| format!("{} more on the Sensors page", fans.len() - 5));
+    let more = (fans.len() > 6).then(|| (format!("{} more on the Sensors page", fans.len() - 5), String::new()));
     fans.truncate(if more.is_some() { 5 } else { 6 });
-    let mut now: Vec<String> = fans.iter().map(|(n, r, p)| fan(n, num(*r, 0), p.map(|p| p.to_string()))).chain(more.clone()).collect();
-    let widest: Vec<String> = fans.iter().map(|(n, _, p)| fan(n, "8,888".into(), p.map(|_| "88".into()))).chain(more).collect();
+    let mut now: Vec<Part> = fans.iter().map(|(n, r, p)| fan(n, num(*r, 0), p.map(|p| p.to_string()))).chain(more.clone()).collect();
+    // '0' is Geist's widest digit, and a duty can reach 100
+    let widest: Vec<String> = fans.iter().map(|(n, _, p)| fan(n, "0,000".into(), p.map(|_| "100".into()))).chain(more).map(|(a, b)| a + &b).collect();
     if now.is_empty() {
-        now.push("No fan speeds reported".into());
+        now.push(("No fan speeds reported".into(), String::new()));
     }
-    let pair = |a: &str, b: &str, x: f32, y: f32| (vec![format!("{a} {}", rate(x)), format!("{b} {}", rate(y))], vec![format!("{a} 8,888 MB/s"), format!("{b} 8,888 MB/s")]);
+    let pair = |a: &str, b: &str, x: f32, y: f32| {
+        (vec![(a.to_string(), format!(" {}", rate(x))), (b.to_string(), format!(" {}", rate(y)))], vec![format!("{a} 0,000 MB/s"), format!("{b} 0,000 MB/s")])
+    };
     let (disk, disk_w) = pair("Read", "Write", v[m::DISK_R], v[m::DISK_W]);
     let (net, net_w) = pair("Down", "Up", v[m::NET_RX], v[m::NET_TX]);
     [(icon::FAN, "Cooling", now, widest), (icon::HARD_DRIVES, "Disk", disk, disk_w), (icon::WIFI_HIGH, "Network", net, net_w)]
@@ -376,12 +381,12 @@ fn strip_cells(data: &Shared, names: &crate::settings::Settings) -> [Cell; 3] {
 /// read as a pair.
 fn strip_grid(p: &egui::Painter, cells: &[Cell; 3], width: f32) -> Vec<(f32, usize)> {
     let total: f32 = STRIP_WEIGHTS.iter().sum();
-    let w = |s: &String| galley(p, s.as_str(), medium(BODY), pal().text).size().x;
+    let w = |s: String| galley(p, s, medium(BODY), pal().text).size().x;
     let mut grid: Vec<(f32, usize)> = cells
         .iter()
         .zip(STRIP_WEIGHTS)
         .map(|((_, _, parts, widest), wt)| {
-            let col = parts.iter().chain(widest).map(w).fold(0.0, f32::max) + COL_GAP;
+            let col = parts.iter().map(|(a, b)| format!("{a}{b}")).chain(widest.iter().cloned()).map(w).fold(0.0, f32::max) + COL_GAP;
             // the last column needs no gap after it
             (col, (((width * wt / total - GAP + COL_GAP) / col) as usize).clamp(1, parts.len().max(1)))
         })
@@ -408,10 +413,20 @@ fn strip(ui: &mut Ui, data: &Shared, cells: &[Cell; 3], grid: &[(f32, usize)]) {
         let clip = p.with_clip_rect(Rect::from_min_max(pos2(x, rect.top()), pos2(x + w - GAP, rect.bottom())));
         for (k, part) in parts.iter().enumerate() {
             let at = pos2(x + (k % cols) as f32 * col, rect.top() + 32.0 + (k / cols) as f32 * 20.0);
-            clip.text(at, Align2::LEFT_CENTER, part, medium(BODY), pal().text);
+            let (name, reading) = part_galleys(p, part, x + w - GAP - at.x);
+            clip.galley(pos2(at.x, at.y - name.size().y / 2.0), name.clone(), pal().text);
+            clip.galley(pos2(at.x + name.size().x, at.y - reading.size().y / 2.0), reading, pal().text);
         }
         x += w;
     }
+}
+
+/// A part's name, cut short with "…" when it and the reading after it would overflow `room`, and the reading.
+fn part_galleys(p: &egui::Painter, (name, reading): &Part, room: f32) -> (std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>) {
+    let rg = galley(p, reading.as_str(), medium(BODY), pal().text);
+    let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), medium(BODY), pal().text);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((room - rg.size().x).max(0.0));
+    (p.layout_job(job), rg)
 }
 
 /// Every temperature that matters, now and its hottest this session ("Reset peaks" starts over).
@@ -472,16 +487,35 @@ fn strip_parts_fit_their_columns() {
     let ctx = egui::Context::default();
     let _ = ctx.run_pass(Default::default(), |ctx| {
         let p = ctx.layer_painter(egui::LayerId::background());
-        let fans: Vec<String> = (1..=5).map(|i| format!("Fan {i}: 1,234 RPM")).collect();
-        let net = |down: &str| vec![format!("Down {down}"), "Up 1 MB/s".to_string()];
+        let fans: Vec<Part> = (1..=5).map(|i| (format!("Fan {i}"), ": 1,234 RPM".to_string())).collect();
+        let widest: Vec<String> = fans.iter().map(|(a, b)| format!("{a}{b}")).collect();
+        let part = |a: &str, b: &str| (a.to_string(), b.to_string());
         let cells = |down: &str| -> [Cell; 3] {
-            [("", "Cooling", fans.clone(), fans.clone()), ("", "Disk", vec!["Read 1 MB/s".into(), "Write 1 MB/s".into()], vec![]), ("", "Network", net(down), vec![])]
+            [
+                ("", "Cooling", fans.clone(), widest.clone()),
+                ("", "Disk", vec![part("Read", " 1 MB/s"), part("Write", " 1 MB/s")], vec![]),
+                ("", "Network", vec![part("Down", &format!(" {down}")), part("Up", " 1 MB/s")], vec![]),
+            ]
         };
         let cols = |c: &[Cell; 3], w: f32| strip_grid(&p, c, w).iter().map(|g| g.1).collect::<Vec<_>>();
         assert_eq!(cols(&cells("1 MB/s"), 2400.0), [5, 2, 2]);
         assert_eq!(cols(&cells("1 MB/s"), 300.0), [1, 1, 1]);
         // a Network part too wide to sit beside the other takes Disk down to one column with it
         assert_eq!(cols(&cells(&"8".repeat(60)), 2400.0), [5, 1, 1]);
+    });
+}
+
+#[test]
+fn long_fan_names_are_cut_to_fit() {
+    let ctx = egui::Context::default();
+    let _ = ctx.run_pass(Default::default(), |ctx| {
+        let p = ctx.layer_painter(egui::LayerId::background());
+        let long: Part = ("Front intake bottom (Noctua NF-A14 PWM)".into(), ": 1,234 RPM (45%)".into());
+        let (name, reading) = part_galleys(&p, &long, 200.0);
+        assert!(name.elided && name.size().x + reading.size().x <= 200.5, "{} + {}", name.size().x, reading.size().x);
+        assert_eq!(reading.text(), ": 1,234 RPM (45%)");
+        let (name, _) = part_galleys(&p, &("Fan 1".into(), ": 858 RPM".into()), 200.0);
+        assert!(!name.elided);
     });
 }
 

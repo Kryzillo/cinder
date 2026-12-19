@@ -163,6 +163,12 @@ fn shots() {
     shoot(&mut h, "light-bug-dialog");
     h.state_mut().settings.appearance = 2;
     shoot(&mut h, "bug-dialog");
+    // with nothing typed, Save is disabled: its label must stay readable in both modes
+    h.state_mut().bug = Some(String::new());
+    shoot(&mut h, "bug-dialog-empty");
+    h.state_mut().settings.appearance = 1;
+    shoot(&mut h, "light-bug-dialog-empty");
+    h.state_mut().settings.appearance = 2;
     h.state_mut().bug = None;
     // thermal throttling: red readings with an (i), and its bubble
     let calm = {

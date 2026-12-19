@@ -1069,11 +1069,12 @@ fn parse_scheme(s: &str) -> Option<bool> {
     }
 }
 
-/// KDE Plasma on Wayland draws title bars itself, in the desktop's colours. When Settings → Appearance overrides the
-/// desktop's light or dark, Cinder asks KWin to draw its title bar in Breeze Light or Breeze Dark instead, as KDE
-/// apps with their own colour scheme do. Elsewhere nothing changes: GNOME has no server-drawn title bars, and the
-/// frame the window draws itself already follows the theme.
+/// KDE Plasma on Wayland draws title bars itself, in the desktop's colours. When Settings → Appearance is Light or
+/// Dark, Cinder asks KWin to draw its title bar in Breeze Light or Breeze Dark instead, as KDE apps with their own
+/// colour scheme do. Elsewhere nothing changes. GNOME draws no title bars for apps, and winit's fallback bar there
+/// keeps fixed dark colours (eframe is built without winit's wayland-csd-adwaita frame).
 /// shortcut: KDE on X11 keeps the desktop's title bar; set _KDE_NET_WM_COLOR_SCHEME there if a tester runs one
+/// shortcut: GNOME's fallback title bar ignores Light/Dark; turn on wayland-csd-adwaita if GNOME testers mind
 mod title_bar {
     use wayland_client::globals::{GlobalListContents, registry_queue_init};
     use wayland_client::protocol::{wl_registry, wl_surface::WlSurface};
@@ -1111,7 +1112,7 @@ mod title_bar {
     }
 }
 
-// a static is never dropped, so the connection never outlives the window's display at exit
+// a static is never dropped, so nothing tears this connection down after winit has closed the display at exit
 static TITLE_BAR: std::sync::Mutex<Option<title_bar::TitleBar>> = std::sync::Mutex::new(None);
 
 /// Gets ready to recolour the title bar on KDE Plasma; call once with the window's Wayland handles.
