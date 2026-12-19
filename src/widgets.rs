@@ -107,17 +107,22 @@ pub fn row(ui: &mut Ui, h: f32, weights: &[f32]) -> Vec<Rect> {
         .collect()
 }
 
-/// Icon + title at the top of a card, with optional muted detail and a right-aligned slot.
+/// Icon + title at the top of a card, with optional muted detail.
 /// Returns the title's centre line, for lining up anything painted at the card's top right.
 pub fn card_title(ui: &mut Ui, icon: &str, title: &str, detail: &str) -> f32 {
+    card_title_beside(ui, icon, title, detail, 0.0)
+}
+
+/// `card_title`, keeping `reserve` px at the right of the title line free for a chip.
+pub fn card_title_beside(ui: &mut Ui, icon: &str, title: &str, detail: &str, reserve: f32) -> f32 {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.label(egui::RichText::new(icon).font(regular(16.0)).color(TEXT2));
         let y = ui.label(egui::RichText::new(title).font(semibold(14.5)).color(TEXT)).rect.center().y;
         if !detail.is_empty() {
-            // room for a status chip at the right; the full text shows on hover
+            // the full text shows on hover
             ui.scope(|ui| {
-                ui.set_max_width((ui.available_width() - 150.0).max(60.0));
+                ui.set_max_width((ui.available_width() - reserve).max(60.0));
                 ui.add(egui::Label::new(egui::RichText::new(detail).font(regular(12.5)).color(TEXT3)).truncate());
             });
         }
@@ -154,12 +159,21 @@ pub fn metric(p: &Painter, pos: Pos2, label: &str, value: &str, unit: &str, sub:
     let fr = figure(p, pos2(pos.x, lr.bottom() + 4.0), value, unit, size, TEXT);
     let mut r = lr.union(fr);
     if !sub.is_empty() {
-        r = r.union(p.text(pos2(pos.x, fr.bottom() + 3.0), Align2::LEFT_TOP, sub, regular(12.0), TEXT3));
+        r = r.union(p.text(pos2(pos.x, fr.bottom() + 3.0), Align2::LEFT_TOP, bare(sub), regular(12.0), TEXT3));
     }
     r
 }
 
 // ---------------------------------------------------------------- data marks
+
+/// "Max — W" → "Max —": a unit after a missing value is only noise.
+pub fn bare(s: &str) -> String {
+    let mut out = s.to_string();
+    for u in [" MB/s", " GB/s", "%", " W", " MHz", " GHz", " GB", " MB", " RPM"] {
+        out = out.replace(&format!("—{u}"), "—");
+    }
+    out
+}
 
 /// Thin rounded bar; the track is a faint step of the same hue.
 pub fn meter(p: &Painter, rect: Rect, frac: f32, color: Color32) {
@@ -302,7 +316,8 @@ pub fn chart(ui: &mut Ui, c: &Chart, hist: &VecDeque<Frame>, now: f64, range: f6
         }
     }
     if !lo.is_finite() {
-        p.text(rect.center(), Align2::CENTER_CENTER, "Waiting for data…", regular(12.5), TEXT3);
+        let waiting = hist.front().is_none_or(|f| now - f.t < 5.0);
+        p.text(rect.center(), Align2::CENTER_CENTER, if waiting { "Waiting for data…" } else { "Not reported on this PC" }, regular(12.5), TEXT3);
         return;
     }
     // a flat line still gets a readable scale: at least 5 units, or 10% of the value, around it
@@ -311,8 +326,10 @@ pub fn chart(ui: &mut Ui, c: &Chart, hist: &VecDeque<Frame>, now: f64, range: f6
         let mid = (lo + hi) / 2.0;
         (lo, hi) = (mid - min_span / 2.0, mid + min_span / 2.0);
     }
+    // the axis starts at the floor; a widened window that dipped below it moves up instead (no "-25%" when idle)
     if let Some(f) = c.floor {
-        lo = lo.min(f);
+        hi += (f - lo).max(0.0);
+        lo = f;
     }
     // headroom above the data, unless a fixed top (100%) already covers it
     let hi = match c.ceil {
@@ -613,8 +630,11 @@ pub fn chip_at(p: &Painter, right_center: Pos2, text: &str, color: Color32) -> R
 /// Muted label on the left, value on the right, on one line of a compact list.
 pub fn line(p: &Painter, left: f32, right: f32, y: f32, label: &str, value: &str) {
     let vr = p.text(pos2(right, y), Align2::RIGHT_CENTER, value, medium(13.0), TEXT);
-    let clip = Rect::from_min_max(pos2(left, y - 16.0), pos2(vr.left() - 12.0, y + 16.0)).intersect(p.clip_rect());
-    p.with_clip_rect(clip).text(pos2(left, y), Align2::LEFT_CENTER, label, regular(13.0), TEXT2);
+    // a long label ends in "…" before the value
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), regular(13.0), TEXT2);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((vr.left() - 12.0 - left).max(0.0));
+    let g = p.layout_job(job);
+    p.galley(pos2(left, y - g.size().y / 2.0), g, TEXT2);
 }
 
 /// Label/value rows on a 32 px pitch with hairlines between them, the first starting at `top`.

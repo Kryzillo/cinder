@@ -723,8 +723,20 @@ pub fn system_dlls_only() {
 
 /// Lets `--self-test` and `--help` print to the terminal that started Cinder (it's a windowed program).
 pub fn attach_console() {
-    // SAFETY: fails harmlessly when there's no parent console
-    unsafe { windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS) };
+    use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, System::Console::*};
+    // SAFETY: plain calls; AttachConsole fails harmlessly when there's no parent console
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        // `cinder --self-test > out.txt` or a pipe already gave us somewhere to write: keep it
+        if out.is_null() || out == INVALID_HANDLE_VALUE {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+/// Tuning is Linux-only for now.
+pub fn amd_graphics_card() -> bool {
+    false
 }
 
 /// Local time as [year, month, day, hour, minute, second].

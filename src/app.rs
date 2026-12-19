@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Page {
     Overview,
     Performance,
@@ -108,6 +108,8 @@ pub struct App {
     pub renderer: String,
     /// Why this launch is in safe mode, if it is.
     pub safe: Option<&'static str>,
+    /// The window has been fitted to the screen (first frame with a known monitor).
+    fitted: bool,
     /// Running from somewhere other than the install folder (Linux: a download), so offer to install.
     pub offer_install: bool,
     /// The start-up marker is still down until the window has drawn for a few seconds.
@@ -139,7 +141,7 @@ fn renderer(cc: &eframe::CreationContext) -> String {
     #[cfg(windows)]
     if let Some(rs) = &cc.wgpu_render_state {
         let a = rs.adapter.get_info();
-        return format!("{} ({:?}, {:?}, driver {} {})", a.name, a.backend, a.device_type, a.driver, a.driver_info);
+        return format!("{} ({:?}, {:?}, driver {})", a.name, a.backend, a.device_type, format!("{} {}", a.driver, a.driver_info).trim());
     }
     let _ = cc;
     "unknown".into()
@@ -186,6 +188,7 @@ impl App {
             confirm: None,
             renderer: String::new(),
             safe,
+            fitted: false,
             offer_install: live && setup::offer_install(),
             starting: live,
             sidebar_w: 232.0,
@@ -311,6 +314,24 @@ impl App {
         }
     }
 
+    /// The default and saved sizes can be bigger than a small or scaled screen: shrink to fit and centre, once.
+    fn fit_to_screen(&mut self, ctx: &egui::Context) {
+        let vp = ctx.input(|i| i.viewport().clone());
+        let (Some(inner), Some(outer), Some(mon)) = (vp.inner_rect, vp.outer_rect, vp.monitor_size) else { return };
+        self.fitted = true;
+        if vp.maximized == Some(true) || vp.fullscreen == Some(true) {
+            return;
+        }
+        // room for the taskbar and title bar
+        let fit = egui::vec2(inner.width().min(mon.x * 0.92), inner.height().min(mon.y * 0.86));
+        if fit != inner.size() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(fit));
+            // shortcut: centres in the primary monitor's coordinates; a window on another screen may jump. Fine until reported
+            let chrome = outer.size() - inner.size();
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(((mon - fit - chrome) * 0.5).max(egui::Vec2::ZERO).to_pos2()));
+        }
+    }
+
     /// Safe mode on or off from the next start, which happens right away.
     pub fn restart_with_safe_mode(&mut self, ctx: &egui::Context, on: bool) {
         diag::set_safe(on);
@@ -336,6 +357,7 @@ impl App {
         for (k, page) in keys.iter().zip(PAGES.iter().filter(|p| page_shown(p.0))) {
             if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, *k)) {
                 self.page = page.0;
+                self.query.clear();
             }
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::R)) {
@@ -367,11 +389,15 @@ impl App {
         for (i, (page, ic, name)) in PAGES.iter().filter(|p| page_shown(p.0)).enumerate() {
             if nav_item(ui, ic, name, self.page == *page, &format!("Ctrl+{}", i + 1), compact).clicked() {
                 self.page = *page;
+                self.query.clear(); // Processes and Sensors each search their own list
             }
         }
 
         // status block, pinned to the bottom
         let lines = self.status_lines(data);
+        if lines.is_empty() {
+            return;
+        }
         let h = 18.0 + lines.len() as f32 * 24.0;
         let avail = ui.available_rect_before_wrap();
         let block = egui::Rect::from_min_max(pos2(avail.left(), avail.bottom() - h), avail.max);
@@ -657,10 +683,23 @@ fn notice(ui: &mut egui::Ui, ic: &str, title: &str, body: &str, action: &str, en
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.show_request.swap(false, Relaxed) {
+            // the Start menu's safe-mode entry was used while this copy runs in normal mode
+            if self.safe.is_none() && diag::safe_on() {
+                self.restart_with_safe_mode(ctx, true);
+                return;
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+        if !self.fitted {
+            self.fit_to_screen(ctx);
+        }
+    }
+
+    /// Scroll offsets aren't worth keeping between runs (a restart would open halfway down a page).
+    fn persist_egui_memory(&self) -> bool {
+        false
     }
 
     /// Also runs when the window closes, so closing in the first few seconds doesn't count as a failed start.
@@ -707,7 +746,7 @@ impl eframe::App for App {
                 pages::overlay::footer(self, ui, &data);
                 pages::overlay::preview(self, ui, &data);
             }
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(self.page).auto_shrink([false, false]).show(ui, |ui| {
                 egui::Frame::new().inner_margin(egui::Margin { left: 32, right: 32, top: 6, bottom: 32 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 0.0;

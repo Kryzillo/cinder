@@ -60,10 +60,8 @@ fn marker() -> PathBuf {
 
 /// Whether this launch uses safe mode, and why. A start that never reached a few seconds of drawing (a crash or hang
 /// in the graphics driver) leaves its marker behind, which turns safe mode on until the user tries normal mode again.
-pub fn safe_mode(forced: bool) -> Option<&'static str> {
-    let why = if forced {
-        Some("Started with --safe-mode.")
-    } else if sticky().exists() {
+pub fn safe_mode() -> Option<&'static str> {
+    let why = if sticky().exists() {
         Some("Safe mode is on.")
     } else if marker().exists() {
         let _ = settings::save_atomic(&sticky(), b"");
@@ -79,6 +77,10 @@ pub fn safe_mode(forced: bool) -> Option<&'static str> {
 /// The window has drawn for a few seconds (or closed normally): the start worked.
 pub fn started_ok() {
     let _ = fs::remove_file(marker());
+}
+
+pub fn safe_on() -> bool {
+    sticky().exists()
 }
 
 /// Safe mode on or off for the next start.

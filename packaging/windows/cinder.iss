@@ -29,7 +29,6 @@ SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
-LicenseFile=..\..\LICENSE
 
 [Tasks]
 Name: "autostart"; Description: "Open Cinder when I sign in"
@@ -39,6 +38,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 Source: "..\..\dist\windows\cinder.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 Source: "..\..\assets\fonts\Inter-LICENSE.txt"; DestDir: "{app}"
+
+[UninstallDelete]
+; logs and crash reports; settings in %APPDATA%\Cinder stay for a reinstall
+Type: filesandordirs; Name: "{localappdata}\Cinder"
 
 [Icons]
 ; the id matches the app's, so Windows shows notifications under Cinder's name and groups its taskbar button

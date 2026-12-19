@@ -138,7 +138,7 @@ elif [ "$4" = 1 ] && [ -d /sys/module/amdgpu ] && [ ! -f /var/lib/cinder/boot-op
         elif command -v kernelstub >/dev/null; then
             kernelstub -a "$arg" >/dev/null 2>&1 && how=kernelstub
         fi
-        # shortcut: Arch's GRUB doesn't read /etc/default/grub.d and may not be the boot loader, so it's manual there
+        # shortcut: Arch has no update-grub, and a grub.cfg there may be left over from before systemd-boot, so it's manual
         echo "$how $arg" > /var/lib/cinder/boot-option
     fi
 fi
@@ -219,7 +219,8 @@ exit 0"#;
         }
         let status = fs::read(crate::sampler::STATUS_FILE).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
         status.and_then(|s| s["src"].as_u64()) != Some(crate::tune::HELPER_SRC)
-            || (crate::tune::overdrive_off() && !Path::new(BOOT_OPTION).exists())
+            // integrated graphics have nothing to tune, so Setup adds no boot option for them
+            || (crate::tune::overdrive_off() && crate::sys::amd_graphics_card() && !Path::new(BOOT_OPTION).exists())
             || fs::read_to_string(UNIT_PATH).map_or(true, |u| u.trim() != unit_text().trim())
             // SteamOS keeps the rules folder root-only; polkit before 0.106 has no rules folder at all (Setup skips the rule)
             || (fs::metadata("/etc/polkit-1/rules.d").is_ok()

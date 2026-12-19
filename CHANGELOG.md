@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.0.0-beta.3
+
+Fixes from the second round of testing (Windows 11, seven Linux distributions, simulated Ryzen, Intel and NVIDIA
+hardware).
+
+- Windows: the End process button works; the window fits small and scaled screens (it could open with its close
+  button off-screen); the "Cinder (safe mode)" shortcut also works while Cinder is running; `--self-test > file`
+  writes to the file; uninstalling removes logs and window state (settings stay for a reinstall); no license page
+  in the installer; options that can't work on Windows (CPU temperature alert, tune alerts) are hidden.
+- Linux: Setup works on Ubuntu 22.04-based systems (Mint, Pop!_OS, Zorin) and with Ubuntu's default file
+  permissions; it refuses cleanly without systemd; a failed boot-loader update no longer stops it; the boot option
+  is only added for AMD graphics cards, and the setup banner no longer comes back on Ryzen laptops. Ryzen AI 300
+  graphics are counted as integrated. Starting without a desktop no longer turns safe mode on. Runs on glibc 2.34
+  (RHEL, Alma and Rocky 9). Clearer NVIDIA and virtual machine messages, tidier processor names.
+- Everywhere: charts never go below zero, cards that never get data say so, units no longer follow a "—", long fan
+  names end in "…" instead of overlapping, each page keeps its own scroll position and search, overlay labels you
+  typed are left out of test reports.
+
 ## 3.0.0-beta.2
 
 Fixes from the first round of beta testing.

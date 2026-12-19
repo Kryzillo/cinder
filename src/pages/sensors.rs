@@ -16,6 +16,7 @@ fn show_value(s: &Sensor, v: f32, f: bool) -> String {
         "V" => format!("{} V", num(v, 3)),
         "A" => format!("{} A", num(v, 2)),
         "W" => format!("{} W", num(v, 1)),
+        "GB" => format!("{} GB", num(v, 1)),
         u => format!("{} {u}", num(v, 0)),
     }
 }

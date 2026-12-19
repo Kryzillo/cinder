@@ -21,12 +21,20 @@ mod widgets;
 #[cfg(test)]
 mod shots;
 
+#[cfg(not(windows))]
 const USAGE: &str = "Usage: cinder [option]
   --safe-mode   start with software drawing and without vendor GPU libraries
   --self-test   check that Cinder can read this PC, print the result and exit (0 = passed)
-  --install     (Linux) add Cinder to the app menu and start it at login
-  --uninstall   (Linux) remove Cinder and its background service
+  --install     add Cinder to the app menu and start it at login
+  --uninstall   remove Cinder and its background service
   --version     print the version";
+#[cfg(windows)]
+const USAGE: &str = "Usage: cinder [option]
+  --safe-mode   start with software drawing and without vendor GPU libraries
+  --self-test   check that Cinder can read this PC and exit (0 = passed); the result is also saved to
+                %LOCALAPPDATA%\\Cinder\\logs\\self-test.txt
+  --version     print the version
+Command Prompt doesn't wait for windowed programs: use  start /wait cinder --self-test  to get the exit code.";
 
 fn main() -> eframe::Result {
     #[cfg(windows)]
@@ -79,6 +87,10 @@ fn main() -> eframe::Result {
         eprintln!("Cinder needs a desktop session to open its window. --self-test works from here.");
         std::process::exit(1);
     }
+    // the safe-mode shortcut: on until "Try normal mode", and a copy that's already running restarts into it
+    if has("--safe-mode") {
+        diag::set_safe(true);
+    }
     // a restart waits for the old window to close; any other launch hands over to a running one
     let tries = if has("--restart") { 50 } else { 1 };
     let running = (0..tries).all(|i| {
@@ -91,11 +103,17 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
-    let safe = diag::safe_mode(has("--safe-mode"));
+    let safe = diag::safe_mode();
     diag::log(&format!("Cinder {} starting{}", env!("CARGO_PKG_VERSION"), if safe.is_some() { " in safe mode" } else { "" }));
     let result = run(safe);
     if let Err(e) = &result {
         diag::log(&format!("couldn't open the window: {e}"));
+        // no display server to talk to (a stale DISPLAY over SSH, or too early at login): not a graphics problem
+        if matches!(e, eframe::Error::WinitEventLoop(_)) {
+            diag::started_ok();
+            eprintln!("Cinder couldn't reach the desktop session: {e}");
+            std::process::exit(1);
+        }
         if safe.is_none() {
             // the graphics driver refused: try once more drawing in software
             diag::set_safe(true);
@@ -127,8 +145,10 @@ fn run(safe: Option<&'static str>) -> eframe::Result {
             .with_app_id(settings::APP_ID)
             .with_icon(icon)
             .with_inner_size([1320.0, 860.0])
-            .with_min_inner_size([980.0, 640.0]),
+            .with_min_inner_size([760.0, 520.0]),
         persist_window: true,
+        // window state next to the settings, so there's one folder to back up or remove
+        persistence_path: Some(settings::config_dir()),
         #[cfg(windows)]
         wgpu_options: wgpu_options(safe.is_some()),
         ..Default::default()

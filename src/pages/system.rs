@@ -63,7 +63,7 @@ fn sections(data: &Shared) -> Vec<(&'static str, &'static str, Vec<(&'static str
             ("Model", i.cpu_name.clone()),
             ("Cores", i.cpu_cores.clone()),
             ("Max boost", format!("{} GHz", num(i.cpu_max_mhz / 1000.0, 1))),
-            ("Thermal throttle events", data.now.cpu_throttle.to_string()),
+            ("Thermal throttle events", if cfg!(windows) { "—".into() } else { data.now.cpu_throttle.to_string() }), // Windows doesn't count them
         ]
         .into_iter()
         .filter(|r| !r.1.starts_with('—')) // not reported on this PC
@@ -90,10 +90,11 @@ fn sections(data: &Shared) -> Vec<(&'static str, &'static str, Vec<(&'static str
             if !i.nics.is_empty() {
                 v.push(("Network adapters", i.nics.join(", ")));
             }
+            v.retain(|r| !r.1.starts_with('—')); // not reported on this PC
             v
         }),
         ("Software", icon::DESKTOP_TOWER, {
-            let mut v = vec![("Operating system", i.os.clone()), ("Kernel", i.kernel.clone())];
+            let mut v = vec![("Operating system", i.os.clone()), (if cfg!(windows) { "Version" } else { "Kernel" }, i.kernel.clone())];
             if let Some(d) = desktop {
                 v.push(("Desktop", d));
             }

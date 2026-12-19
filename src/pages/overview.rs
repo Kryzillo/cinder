@@ -88,8 +88,10 @@ fn power_hero(ui: &mut Ui, data: &Shared) {
     let mut detail = names.join(" + ");
     if !names.is_empty() && !names.contains(&"CPU") {
         detail += " · CPU power not available";
+    } else if names.is_empty() && data.hist.len() > 3 {
+        detail = "No power readings on this PC".into();
     }
-    let head = card_title(ui, icon::LIGHTNING, "Total power", &detail);
+    let head = card_title_beside(ui, icon::LIGHTNING, "Total power", &detail, 150.0);
     let rect = ui.max_rect();
     let p = ui.painter();
     let left_w = (rect.width() * 0.4).clamp(280.0, 420.0);
@@ -116,7 +118,7 @@ fn power_hero(ui: &mut Ui, data: &Shared) {
     let spark = Rect::from_min_max(pos2(rect.left() + left_w + 28.0, rect.top() + 34.0), rect.right_bottom());
     let st = &data.stats[m::TOTAL_W];
     p.text(pos2(spark.left(), head), Align2::LEFT_CENTER, "Last 3 minutes", regular(12.5), TEXT3);
-    p.text(pos2(spark.right(), head), Align2::RIGHT_CENTER, format!("Session average {} W · max {} W", num(st.avg(), 0), num(st.max, 0)), regular(12.5), TEXT3);
+    p.text(pos2(spark.right(), head), Align2::RIGHT_CENTER, bare(&format!("Session average {} W · max {} W", num(st.avg(), 0), num(st.max, 0))), regular(12.5), TEXT3);
     let vals = recent(data, m::TOTAL_W, 180.0);
     let peak = vals.iter().copied().filter(|x| x.is_finite()).fold(0.0, f32::max);
     p.hline(spark.x_range(), spark.bottom() - 0.5, Stroke::new(1.0, GRID));
@@ -198,7 +200,7 @@ fn level_color(l: Level) -> Color32 {
 fn gpu_card(ui: &mut Ui, data: &Shared, f: bool) {
     let s = &data.now;
     let v = &s.v;
-    let ty = card_title(ui, icon::GRAPHICS_CARD, "Graphics", &data.info.gpu_name);
+    let ty = card_title_beside(ui, icon::GRAPHICS_CARD, "Graphics", &data.info.gpu_name, 150.0);
     let rect = ui.max_rect();
     let p = ui.painter();
     if data.info.gpu_key.is_empty() {
@@ -219,7 +221,8 @@ fn gpu_card(ui: &mut Ui, data: &Shared, f: bool) {
         } else {
             ("Temperature", num(temp_val(v[m::GPU_EDGE], f), 0), temp_unit(f), format!("Max {}", temp(max(m::GPU_EDGE), f)))
         },
-        ("Usage", num(v[m::GPU_USE], 0), "%", format!("Memory bus {}%", num(v[m::GPU_MEM_BUSY], 0))),
+        // NVIDIA and Intel don't report the memory bus
+        ("Usage", num(v[m::GPU_USE], 0), "%", if v[m::GPU_MEM_BUSY].is_finite() { format!("Memory bus {}%", num(v[m::GPU_MEM_BUSY], 0)) } else { String::new() }),
         ("Power", num(v[m::GPU_W], 0), "W", format!("Max {} of {} W", num(max(m::GPU_W), 0), num(s.gpu_cap_w, 0))),
         ("Core clock", ck, cu, format!("VRAM {} MHz", num(v[m::GPU_MCLK], 0))),
     ]);

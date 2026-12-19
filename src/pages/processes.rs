@@ -106,17 +106,20 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
         ui.painter().hline(hr.x_range(), hr.bottom() - 0.5, Stroke::new(1.0, BORDER));
 
         for p in list.iter().take(MAX_ROWS) {
-            let (rr, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
+            let (rr, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
+            // not resp.hovered(): the End button on top would take the hover away and vanish before it's clicked
+            let hot_row = ui.rect_contains_pointer(rr);
             let painter = ui.painter();
-            if resp.hovered() {
+            if hot_row {
                 painter.rect_filled(rr, 8, HOVER);
             }
             let cells = [
                 p.name.clone(),
                 format!("{}%", num(p.cpu, 1)),
-                if p.mem_mb >= 1024.0 { format!("{} GB", num(p.mem_mb / 1024.0, 1)) } else { format!("{} MB", num(p.mem_mb, 0)) },
-                if p.mine && p.gpu >= 0.5 { format!("{}%", num(p.gpu, 0)) } else { String::new() },
-                if p.mine && p.vram_mb > 0.0 { format!("{} MB", num(p.vram_mb, 0)) } else { String::new() },
+                // 0: a process Cinder isn't allowed to look into
+                if p.mem_mb <= 0.0 { "—".into() } else if p.mem_mb >= 1024.0 { format!("{} GB", num(p.mem_mb / 1024.0, 1)) } else { format!("{} MB", num(p.mem_mb, 0)) },
+                if (p.mine || cfg!(windows)) && p.gpu >= 0.5 { format!("{}%", num(p.gpu, 0)) } else { String::new() },
+                if (p.mine || cfg!(windows)) && p.vram_mb > 0.0 { format!("{} MB", num(p.vram_mb, 0)) } else { String::new() },
                 p.pid.to_string(),
             ];
             for (i, text) in cells.iter().enumerate() {
@@ -136,7 +139,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
                     painter.text(pos2(cell.right() - 4.0, cell.center().y), Align2::RIGHT_CENTER, text, regular(13.0), color);
                 }
             }
-            if p.mine && resp.hovered() {
+            if p.mine && hot_row {
                 let br = Rect::from_center_size(pos2(rr.right() - 18.0, rr.center().y), vec2(28.0, 26.0));
                 let b = ui.interact(br, Id::unique("end").with(p.pid), Sense::click()).on_hover_text("End process").on_hover_cursor(CursorIcon::PointingHand);
                 let painter = ui.painter();
@@ -157,6 +160,8 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
             ui.label(egui::RichText::new("No processes match your search.").font(regular(13.0)).color(TEXT3));
         }
     });
-    ui.add_space(8.0);
-    ui.label(egui::RichText::new("GPU use is shown for your own apps; system processes don't share it.").font(regular(12.0)).color(TEXT3));
+    if cfg!(target_os = "linux") {
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("GPU use is shown for your own apps; system processes don't share it.").font(regular(12.0)).color(TEXT3));
+    }
 }

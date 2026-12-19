@@ -91,10 +91,14 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             let fahrenheit = s.fahrenheit;
             let gpu_desc = format!("Most graphics cards slow themselves down at {}–{} (hotspot, or core where there's no hotspot sensor)", temp_val(90.0, fahrenheit) as i32, temp(110.0, fahrenheit));
             let cpu_desc = format!("Desktop CPUs slow themselves down at {}–{}", temp_val(95.0, fahrenheit) as i32, temp(100.0, fahrenheit));
+            // shortcut: Windows has no CPU temperature without a kernel driver, so no CPU alert there yet
             for (label, desc, value, range) in [
                 ("GPU", gpu_desc.as_str(), &mut s.alert_gpu_c, (70, 110)),
                 ("CPU", cpu_desc.as_str(), &mut s.alert_cpu_c, (60, 100)),
-            ] {
+            ]
+            .into_iter()
+            .filter(|r| r.0 == "GPU" || !cfg!(windows))
+            {
                 divider(ui);
                 let mut v = *value as i64;
                 row(ui, label, desc, |ui| {
@@ -109,10 +113,12 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
                 });
             }
         }
-        divider(ui);
-        row(ui, "Tune restored", "Notify me when the tune guard puts my GPU tune back", |ui| {
-            changed |= toggle(ui, &mut s.alert_tune, "Tune restored").changed();
-        });
+        if crate::app::page_shown(crate::app::Page::Tuning) {
+            divider(ui);
+            row(ui, "Tune restored", "Notify me when the tune guard puts my GPU tune back", |ui| {
+                changed |= toggle(ui, &mut s.alert_tune, "Tune restored").changed();
+            });
+        }
         ui.add_space(12.0);
         if button(ui, Some(icon::BELL_RINGING), "Send a test notification", Kind::Secondary).clicked() {
             notify("Cinder", "Test notification", false);
@@ -181,7 +187,11 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         });
         divider(ui);
         let safe = app.safe.is_some();
-        let desc = "Draws in software and leaves out graphics driver add-ons. Try it if Cinder crashes, flickers or shows a blank window.";
+        let desc = if safe {
+            "Cinder draws in software and leaves out graphics driver add-ons. Try normal mode after a graphics driver update."
+        } else {
+            "Draws in software and leaves out graphics driver add-ons. Try it if Cinder crashes, flickers or shows a blank window."
+        };
         row(ui, if safe { "Safe mode is on" } else { "Safe mode" }, desc, |ui| {
             let label = if safe { "Try normal mode" } else { "Restart in safe mode" };
             if button(ui, Some(icon::ARROW_CLOCKWISE), label, Kind::Secondary).clicked() {
@@ -203,7 +213,8 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         ui.add_space(10.0);
         ui.label(RichText::new(format!("Cinder {}", env!("CARGO_PKG_VERSION"))).font(medium(13.5)).color(TEXT));
         ui.label(RichText::new("Built with Rust and egui. Inter typeface (SIL Open Font License) and Phosphor icons (MIT).").font(regular(12.5)).color(TEXT3));
-        ui.label(RichText::new("Shortcuts: Ctrl+1–8 switch pages · Ctrl+R record · Ctrl+Q quit").font(regular(12.5)).color(TEXT3));
+        let pages = crate::app::PAGES.iter().filter(|p| crate::app::page_shown(p.0)).count();
+        ui.label(RichText::new(format!("Shortcuts: Ctrl+1–{pages} switch pages · Ctrl+R record · Ctrl+Q quit")).font(regular(12.5)).color(TEXT3));
         ui.label(RichText::new(format!("Drawing with {}", app.renderer)).font(regular(12.5)).color(TEXT3));
     });
     if let Some((t, ok)) = toast {

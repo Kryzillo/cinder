@@ -284,7 +284,7 @@ fn empty(ui: &mut Ui, title: &str, body: &str) {
 
 fn gpu_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
     let Some(st) = data.tune.clone() else {
-        if crate::tune::overdrive_off() {
+        if crate::tune::overdrive_off() && crate::sys::amd_graphics_card() {
             let how = std::fs::read_to_string(crate::setup::BOOT_OPTION).unwrap_or_default();
             let arg = how.split_whitespace().nth(1).unwrap_or("amdgpu.ppfeaturemask=0xfff7ffff");
             let body = match how.split_whitespace().next() {
@@ -294,7 +294,11 @@ fn gpu_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
             };
             return empty(ui, "GPU tuning is off", &body);
         }
-        let body = format!("GPU tuning works with AMD Radeon graphics cards. Your {} can still be monitored on the other pages.", data.info.gpu_name);
+        let body = if data.info.gpu_vendor.contains("AMD") || data.info.gpu_name.contains("AMD") {
+            format!("Your {} doesn't offer clock or power controls to Linux. It can still be monitored on the other pages.", data.info.gpu_name)
+        } else {
+            format!("GPU tuning works with AMD Radeon graphics cards. Your {} can still be monitored on the other pages.", data.info.gpu_name)
+        };
         return empty(ui, "Nothing to tune on this graphics card", &body);
     };
     presets(app, ui, t);
@@ -635,7 +639,7 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
     let rpm = v.get(m::FAN1 + n as usize - 1).copied().unwrap_or(f32::NAN);
     let live = data.helper.as_ref().and_then(|h| h["fans"][n.to_string()].as_i64());
     card(ui, |ui| {
-        let ty = card_title(ui, icon::FAN, name, &format!("Header {n}"));
+        let ty = card_title_beside(ui, icon::FAN, name, &format!("Header {n}"), 150.0);
         let r = ui.max_rect();
         let speed = match (rpm.is_finite(), live) {
             (true, Some(p)) => format!("{} RPM · {p}%", num(rpm, 0)),

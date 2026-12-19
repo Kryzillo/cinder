@@ -80,6 +80,9 @@ fn apply(app: &mut App, data: &Shared, o: Overlay) {
 
 /// Checked once per run: installing it means restarting Cinder.
 fn mangohud_installed() -> bool {
+    if cfg!(test) {
+        return true; // the screenshot tests show the editor
+    }
     static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FOUND.get_or_init(|| {
         let path = std::env::var_os("PATH").unwrap_or_default();

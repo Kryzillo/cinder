@@ -136,8 +136,10 @@ fn is_apu(dev: &Path) -> bool {
 
 /// Every PCI graphics card, cards before integrated graphics.
 /// An AMD graphics card (not integrated graphics) that GPU tuning can work with.
+/// shortcut: found once per run; a card plugged in while Cinder runs (eGPU) shows after a restart
 pub fn amd_graphics_card() -> bool {
-    find_gpus().iter().any(|f| f.driver == "amdgpu" && !f.integrated)
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| find_gpus().iter().any(|f| f.driver == "amdgpu" && !f.integrated))
 }
 
 fn find_gpus() -> Vec<Found> {
@@ -459,7 +461,7 @@ impl Sampler {
             } else if crate::nvml::open_system_lib("libnvidia-ml.so.1").is_some() {
                 "NVIDIA's driver library didn't start. If the driver was just updated, restart the PC".to_string()
             } else {
-                "NVIDIA readings need NVIDIA's own driver (its libnvidia-ml.so.1 library), not nouveau".to_string()
+                "NVIDIA readings need libnvidia-ml.so.1: install your distribution's NVIDIA utilities package".to_string()
             });
         }
         if cpu_hw.is_none() {

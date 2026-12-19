@@ -5,7 +5,7 @@ use crate::app::App;
 use crate::sampler::{Shared, m};
 use crate::theme::*;
 use crate::widgets::*;
-use egui::{Align2, Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 
 pub const RANGES: [(u32, &str); 4] = [(60, "1 min"), (300, "5 min"), (900, "15 min"), (3600, "1 hour")];
@@ -109,7 +109,7 @@ fn chart_card(ui: &mut Ui, spec: &Spec, data: &Shared, f: bool, range: f64) {
     // sensors this PC doesn't have get no legend entry or line; a lone GPU temperature is just "GPU"
     let has = |i: usize| data.now.v[i].is_finite() || data.stats[i].max.is_finite();
     let series: Vec<(&str, Color32, usize)> =
-        spec.series.iter().filter(|s| has(s.2)).map(|&(n, c, i)| (if i == m::GPU_EDGE && !has(m::GPU_HOT) { "GPU" } else { n }, c, i)).collect();
+        spec.series.iter().filter(|s| has(s.2)).map(|&(n, c, i)| if i == m::GPU_EDGE && !has(m::GPU_HOT) { ("GPU", GPU, i) } else { (n, c, i) }).collect();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 16.0;
         for (name, color, idx) in &series {
@@ -159,8 +159,7 @@ fn fans_card(ui: &mut Ui, data: &Shared, range: f64, names: &crate::settings::Se
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
         let p = ui.painter();
         let now = data.now.v[*k];
-        p.text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, name, regular(12.5), TEXT2);
-        p.text(pos2(rect.left() + 150.0, rect.center().y), Align2::RIGHT_CENTER, format!("{} RPM", num(now, 0)), medium(13.0), TEXT);
+        line(p, rect.left(), rect.left() + 150.0, rect.center().y, name, &bare(&format!("{} RPM", num(now, 0))));
         let spark = Rect::from_min_max(pos2(rect.left() + 170.0, rect.top() + 7.0), pos2(rect.right() - 4.0, rect.bottom() - 7.0));
         let vals: Vec<f32> = frames.clone().map(|fr| fr.v[*k]).collect();
         let peak = vals.iter().copied().fold(0.0f32, f32::max);
