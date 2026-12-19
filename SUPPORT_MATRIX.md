@@ -1,7 +1,7 @@
 # Support matrix
 
 Only combinations Cinder has actually been run on are listed as tested. Everything else is untested, even when
-the code is written for it. Last updated for **3.0.0-beta.3**.
+the code is written for it. Last updated for **3.0.0-beta.5**.
 
 Builds: x86-64 only. Linux binaries need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35, RHEL/Alma/Rocky
 9, SteamOS 3.5 and later); Debian 11 and Ubuntu 20.04 are too old. Windows needs Windows 10 version 1809 or newer.
@@ -11,7 +11,7 @@ Nothing is compiled for a specific CPU model.
 
 | Where | Hardware | What was run | Result |
 |---|---|---|---|
-| SteamOS 3.9.8 (KDE Plasma 6, Wayland), real PC | Intel Core i7-12700KF, AMD Radeon RX 7900 XTX (amdgpu), ASUS board with nct6798 | `--self-test`, unit tests, screenshots of every page drawn from this PC's live sensors | Pass. The older HW Stats 2.3.0 (same monitoring and tuning code) is in daily use here. **Not yet run here:** the 3.0 window on the real desktop, and Setup of the new `cinder.service`. |
+| SteamOS 3.9.8 (KDE Plasma 6, Wayland), real PC | Intel Core i7-12700KF, AMD Radeon RX 7900 XTX (amdgpu), ASUS board with nct6798 | `--self-test`, unit tests, screenshots of every page drawn from this PC's live sensors, install from the tarball over HW Stats 2.3.0, the app window on the real desktop, Setup of `cinder.service` | Pass: settings and tune carried over from HW Stats, the old service replaced, the tune (power limit, GPU fan curve) and a custom case-fan curve applied at start, watchdog running. Found and fixed one bug here (settings not copied when Cinder's folder already existed). Not yet run here: a reboot with the new service, a SteamOS update. |
 
 ## Tested in virtual machines and containers
 
