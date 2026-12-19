@@ -3,7 +3,8 @@
 ## 3.0.0-beta.11
 
 - Disabled buttons are readable again. In beta.10 their label faded almost to nothing: Save bug report before you
-  type, "Waiting for your password…", "Applying…" and "Testing…". They're now grey with dimmed text.
+  type, "Waiting for your password…", Apply while a tune is being applied, and "Testing…". They now show a dimmed
+  label with no coloured fill.
 - Overview: a long fan name is cut short with "…" so its speed always shows, and the cooling columns no longer move
   when a fan reaches 100%.
 - KDE Plasma (Wayland): with Cinder set to Light or Dark, the title bar always uses Breeze Light or Breeze Dark, so it
