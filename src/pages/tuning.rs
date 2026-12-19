@@ -914,7 +914,7 @@ fn curve_editor(ui: &mut Ui, pts: &mut [[i64; 2]], cv: &Curve, f: bool, drag: &m
     if let Some((t, pct)) = cv.op {
         let op = pos2(x(t.clamp(tlo as f32, thi as f32)), y(pct.clamp(0.0, 100.0)));
         p.circle_filled(op, 6.0, pal().card);
-        p.circle_filled(op, 4.0, pal().gpu);
+        p.circle_filled(op, 4.0, gpu_color());
     }
 
     // exact values: also the keyboard-accessible way to edit the curve

@@ -47,23 +47,23 @@ fn cards(f: bool) -> Vec<Card> {
     let watts = || -> Box<dyn Fn(f32) -> String> { Box::new(|x| format!("{} W", num(x, 0))) };
     let pct = || -> Box<dyn Fn(f32) -> String> { Box::new(|x| format!("{}%", num(x, 0))) };
     vec![
-        Card::Chart(Spec { icon: icon::LIGHTNING, title: "Power", series: vec![("CPU", pal().cpu, m::CPU_W), ("GPU", pal().gpu, m::GPU_W), ("Total", pal().aqua, m::TOTAL_W)], floor: Some(0.0), ceil: None, temp: false, axis: watts(), value: watts() }),
+        Card::Chart(Spec { icon: icon::LIGHTNING, title: "Power", series: vec![("CPU", pal().cpu, m::CPU_W), ("GPU", gpu_color(), m::GPU_W), ("Total", gpu_partner(), m::TOTAL_W)], floor: Some(0.0), ceil: None, temp: false, axis: watts(), value: watts() }),
         // VRAM temperature lives on Overview and Sensors: orange and yellow lines are too alike to share a chart
         Card::Chart(Spec {
             icon: icon::THERMOMETER,
             title: "Temperature",
-            series: vec![("CPU", pal().cpu, m::CPU_TEMP), ("GPU hotspot", pal().gpu, m::GPU_HOT), ("GPU edge", pal().aqua, m::GPU_EDGE)],
+            series: vec![("CPU", pal().cpu, m::CPU_TEMP), ("GPU hotspot", gpu_color(), m::GPU_HOT), ("GPU edge", gpu_partner(), m::GPU_EDGE)],
             floor: None,
             ceil: None,
             temp: true,
             axis: Box::new(|x| format!("{}°", num(x, 0))),
             value: Box::new(move |x| format!("{} {unit}", num(x, 0))),
         }),
-        Card::Chart(Spec { icon: icon::GAUGE, title: "Usage", series: vec![("CPU", pal().cpu, m::CPU_USE), ("GPU", pal().gpu, m::GPU_USE)], floor: Some(0.0), ceil: Some(100.0), temp: false, axis: pct(), value: pct() }),
+        Card::Chart(Spec { icon: icon::GAUGE, title: "Usage", series: vec![("CPU", pal().cpu, m::CPU_USE), ("GPU", gpu_color(), m::GPU_USE)], floor: Some(0.0), ceil: Some(100.0), temp: false, axis: pct(), value: pct() }),
         Card::Chart(Spec {
             icon: icon::WAVE_SINE,
             title: "Clocks",
-            series: vec![("CPU", pal().cpu, m::CPU_MHZ), ("GPU core", pal().gpu, m::GPU_SCLK), ("GPU memory", pal().aqua, m::GPU_MCLK)],
+            series: vec![("CPU", pal().cpu, m::CPU_MHZ), ("GPU core", gpu_color(), m::GPU_SCLK), ("GPU memory", gpu_partner(), m::GPU_MCLK)],
             floor: Some(0.0),
             ceil: None,
             temp: false,
@@ -73,7 +73,7 @@ fn cards(f: bool) -> Vec<Card> {
         Card::Chart(Spec {
             icon: icon::MEMORY,
             title: "Memory",
-            series: vec![("System RAM", pal().aqua, m::RAM), ("VRAM", pal().gpu, m::VRAM)],
+            series: vec![("System RAM", gpu_partner(), m::RAM), ("VRAM", gpu_color(), m::VRAM)],
             floor: Some(0.0),
             ceil: None,
             temp: false,
@@ -109,7 +109,7 @@ fn chart_card(ui: &mut Ui, spec: &Spec, data: &Shared, f: bool, range: f64) {
     // sensors this PC doesn't have get no legend entry or line; a lone GPU temperature is just "GPU"
     let has = |i: usize| data.now.v[i].is_finite() || data.stats[i].max.is_finite();
     let series: Vec<(&str, Color32, usize)> =
-        spec.series.iter().filter(|s| has(s.2)).map(|&(n, c, i)| if i == m::GPU_EDGE && !has(m::GPU_HOT) { ("GPU", pal().gpu, i) } else { (n, c, i) }).collect();
+        spec.series.iter().filter(|s| has(s.2)).map(|&(n, c, i)| if i == m::GPU_EDGE && !has(m::GPU_HOT) { ("GPU", gpu_color(), i) } else { (n, c, i) }).collect();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 16.0;
         for (name, color, idx) in &series {
@@ -138,7 +138,7 @@ fn fans_card(ui: &mut Ui, data: &Shared, range: f64, names: &crate::settings::Se
     ui.add_space(6.0);
     let mut rows: Vec<(String, usize, Color32)> = Vec::new();
     if data.now.v[m::GPU_FAN].is_finite() {
-        rows.push(("GPU".into(), m::GPU_FAN, pal().gpu));
+        rows.push(("GPU".into(), m::GPU_FAN, gpu_color()));
     }
     for &n in &data.info.fan_headers {
         let k = m::FAN1 + n as usize - 1;

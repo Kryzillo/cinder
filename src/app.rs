@@ -162,6 +162,15 @@ impl App {
     pub fn new(cc: &eframe::CreationContext, safe: Option<&'static str>) -> Self {
         let mut app = Self::build(&cc.egui_ctx, true, safe);
         app.renderer = renderer(cc);
+        #[cfg(target_os = "linux")]
+        {
+            use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+            if let (Ok(d), Ok(w)) = (cc.display_handle(), cc.window_handle())
+                && let (RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(w)) = (d.as_raw(), w.as_raw())
+            {
+                sys::attach_title_bar(d.display.as_ptr(), w.surface.as_ptr());
+            }
+        }
         diag::log(&format!("drawing with {}", app.renderer));
         app
     }
@@ -401,7 +410,7 @@ impl App {
             egui::Rect::from_min_size(pos2(r.left() + 6.0, r.center().y - 15.0), vec2(30.0, 30.0))
         };
         let p = ui.painter();
-        p.rect_filled(logo, 8, pal().accent);
+        p.rect_filled(logo, 8, pal().text3);
         p.text(logo.center(), Align2::CENTER_CENTER, icon::PULSE, regular(19.0), Color32::WHITE);
         if !compact {
             p.text(pos2(logo.right() + 11.0, r.center().y - 8.0), Align2::LEFT_CENTER, "Cinder", semibold(TITLE), pal().text);
@@ -754,6 +763,7 @@ impl eframe::App for App {
         }
         let shared = self.shared.clone();
         let mut data = shared.lock().unwrap();
+        crate::theme::set_gpu_maker(&data.info.gpu_ids);
         let s = &self.settings;
         data.alerts = Alerts { enabled: s.alerts, gpu_c: s.alert_gpu_c, cpu_c: s.alert_cpu_c, tune: s.alert_tune, fahrenheit: s.fahrenheit };
         self.shortcuts(&ctx, &mut data);

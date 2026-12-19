@@ -1,7 +1,7 @@
 # Support matrix
 
 Only combinations Cinder has actually been run on are listed as tested. Everything else is untested, even when
-the code is written for it. Last updated for **3.0.0-beta.9**.
+the code is written for it. Last updated for **3.0.0-beta.10**.
 
 Builds: x86-64 only. Linux binaries need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35, RHEL/Alma/Rocky
 9, SteamOS 3.5 and later); Debian 11 and Ubuntu 20.04 are too old. Windows needs Windows 10 version 1809 or newer.
@@ -13,6 +13,7 @@ Nothing is compiled for a specific CPU model.
 |---|---|---|---|
 | SteamOS 3.9.8 (KDE Plasma 6, Wayland), real PC | Intel Core i7-12700KF, AMD Radeon RX 7900 XTX (amdgpu), ASUS board with nct6798 | `--self-test`, unit tests, screenshots of every page drawn from this PC's live sensors, install from the tarball over HW Stats 2.3.0, the app window on the real desktop, Setup of `cinder.service` | Pass: settings and tune carried over from HW Stats, the old service replaced, the tune (power limit, GPU fan curve) and a custom case-fan curve applied at start, watchdog running. Found and fixed one bug here (settings not copied when Cinder's folder already existed). Not yet run here: a reboot with the new service, a SteamOS update. |
 | Same PC, beta.9 | Same | Network page reading the real adapters (2.5 GbE wired, Wi-Fi switched off), the speed test against Cloudflare from this PC, Appearance set to System reading the desktop's dark setting, screenshots of every page in light and dark, the throttling look with simulated readings | Pass. The speed test first used one connection, which read about a third of this line's speed, so it now uses six; the final version read 1,049 Mbps down and 318 Mbps up with 12 ms ping, in 7 s. Found while testing: Cloudflare refuses single downloads of 100 MB or more, and turns tests away for a while after several in a row; Cinder says so. Not run here: real thermal throttling. |
+| Same PC, beta.10 | Same | Screenshots of every page in light and dark from this PC's live sensors; the title bar in a separate, hidden KWin 6.7.3 session on this PC (virtual screen, Breeze Dark and Breeze Light desktops) with Cinder set to Light, Dark and System | Pass: on the dark desktop the title bar turned light with Cinder on Light; on the light desktop it turned dark with Cinder on Dark; on System it kept the desktop's colours. Found while testing: Apply and the other main buttons lost their label once the accent became white; fixed. Not yet seen on the real desktop. |
 
 ## Tested in virtual machines and containers
 
@@ -41,6 +42,8 @@ These have code paths but have never been run on the real thing:
   tables were checked against AMD's ADLX 2.0 headers (`tools/check_adlx_vtables.py`), and on the VM, which has no
   AMD driver, Cinder said so and changed nothing. RX 500 and Vega cards stay monitoring-only.
 - **Intel graphics** on real Linux (i915 and xe) and Windows (Direct3D kernel counters).
+- **beta.10's NVIDIA green and Intel teal** were only checked with a colour-blindness palette checker beside the
+  processor's blue, not seen with a real card of either kind.
 - **Any real graphics card on Windows**, including whether the graphics driver loads normally now that Cinder
   only loads system libraries from System32. If it doesn't, Cinder falls back to safe mode.
 - **Real AMD Ryzen processors** (k10temp, zenpower, amd-pstate tuning) and real laptops (battery, hybrid graphics).
@@ -79,6 +82,9 @@ These have code paths but have never been run on the real thing:
 - On Windows the title bar is drawn from Windows' own, sometimes stale, idea of the theme. Cinder sets it again for
   a few seconds after a theme change, but a later settings change (a new wallpaper, say) can leave it in the other
   colour until the next theme change. The window's content is unaffected.
+- On KDE Plasma, Cinder set to Light or Dark gives the title bar Breeze Light or Breeze Dark colours, whatever
+  colour scheme the desktop uses; System keeps the desktop's own. On KDE with X11 the title bar always keeps the
+  desktop's colours.
 
 ## Not supported
 

@@ -1,11 +1,12 @@
 //! Design tokens: two palettes (dark and light), the type scale, and the egui styles built from them.
 //!
 //! Series colours are max-chroma steps validated for colour-blind separation on each mode's CARD surface
-//! (adjacent-pair ΔE ≥ 8, contrast ≥ 3:1). CPU is always blue, GPU always orange.
+//! (adjacent-pair ΔE ≥ 8, contrast ≥ 3:1). CPU is always blue; the GPU wears its maker's colour (`gpu_color`).
+//! The accent is neutral: primary buttons, switches and sliders are drawn in the text colour, not a hue.
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke, vec2};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 
 const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
@@ -34,10 +35,12 @@ pub struct Palette {
     pub text: Color32,
     pub text2: Color32,
     pub text3: Color32,
-    /// Fills that carry white text at ≥ 4.5:1.
+    /// Primary fills (buttons, a switch that's on, a slider's filled part): the text colour, no hue.
     pub accent: Color32,
-    /// The accent for icons and text on a card.
+    /// The accent for icons, lines and focus rings on a card.
     pub accent_fg: Color32,
+    /// Text and knobs drawn on `accent`.
+    pub on_accent: Color32,
     // series
     pub aqua: Color32,
     pub yellow: Color32,
@@ -45,7 +48,7 @@ pub struct Palette {
     pub green: Color32,
     /// CPU series: blue.
     pub cpu: Color32,
-    /// GPU series: orange.
+    /// GPU series when its maker is unknown: orange. `gpu_color` picks the colour shown.
     pub gpu: Color32,
     // status: always shown with an icon and a label, never colour alone
     pub good: Color32,
@@ -78,8 +81,9 @@ pub static DARK: Palette = Palette {
     text: rgb(0xF2F2F3),
     text2: rgb(0xA0A2A7),
     text3: rgb(0x85878C),
-    accent: rgb(0x7457E0),
-    accent_fg: rgb(0xA78BFA),
+    accent: rgb(0xF2F2F3),
+    accent_fg: rgb(0xF2F2F3),
+    on_accent: rgb(0x0B0B0D),
     aqua: rgb(0x00B6A0),
     yellow: rgb(0xCD8F00),
     magenta: rgb(0xFF50A1),
@@ -112,8 +116,9 @@ pub static LIGHT: Palette = Palette {
     text: rgb(0x16181C),
     text2: rgb(0x55585E),
     text3: rgb(0x6A6D74),
-    accent: rgb(0x6D4FE0),
-    accent_fg: rgb(0x6D4FE0),
+    accent: rgb(0x16181C),
+    accent_fg: rgb(0x16181C),
+    on_accent: rgb(0xFFFFFF),
     aqua: rgb(0x008E7D),
     yellow: rgb(0xA46E00),
     magenta: rgb(0xDA007F),
@@ -133,6 +138,52 @@ static LIGHT_ON: AtomicBool = AtomicBool::new(false);
 /// The palette for the current appearance.
 pub fn pal() -> &'static Palette {
     if LIGHT_ON.load(Relaxed) { &LIGHT } else { &DARK }
+}
+
+/// Who made the GPU shown: 0 unknown, 1 AMD, 2 NVIDIA, 3 Intel.
+static GPU_MAKER: AtomicU8 = AtomicU8::new(0);
+
+/// Takes the maker from the GPU's PCI IDs ("1002:744c rev c8 · …"); call before drawing.
+pub fn set_gpu_maker(pci_ids: &str) {
+    let maker = match pci_ids.get(..4).map(str::to_ascii_lowercase).as_deref() {
+        Some("1002") => 1,
+        Some("10de") => 2,
+        Some("8086") => 3,
+        _ => 0,
+    };
+    GPU_MAKER.store(maker, Relaxed);
+}
+
+/// The GPU's series colour, its maker's: AMD red, NVIDIA green, and Intel's cyan, as Intel's blue is the CPU's.
+/// Each passed the palette checks (colour-blind ΔE ≥ 11, plain-vision ΔE ≥ 15, contrast ≥ 3:1) beside the CPU blue
+/// and `gpu_partner` on both cards; NVIDIA's and Intel's are a step off the brand colour to stay distinct.
+pub fn gpu_color() -> Color32 {
+    let light = LIGHT_ON.load(Relaxed);
+    match GPU_MAKER.load(Relaxed) {
+        1 => rgb(0xED1C24),
+        2 => if light { rgb(0x5E9400) } else { rgb(0x6CAC00) },
+        3 => if light { rgb(0x00A0C4) } else { rgb(0x00B2C0) },
+        _ => pal().gpu,
+    }
+}
+
+/// The third line in a chart with the GPU's (its edge temperature, memory clock, total power, system RAM): teal,
+/// or a colour that stays apart from NVIDIA's green and Intel's cyan, which teal doesn't.
+pub fn gpu_partner() -> Color32 {
+    match GPU_MAKER.load(Relaxed) {
+        2 => pal().magenta,
+        3 => pal().yellow,
+        _ => pal().aqua,
+    }
+}
+
+#[test]
+fn gpu_makers_from_pci_ids() {
+    for (ids, maker) in [("1002:744c rev c8 · board 1849:5301", 1), ("10DE:2684", 2), ("8086:56a0 rev 08", 3), ("1af4:1050", 0), ("", 0)] {
+        set_gpu_maker(ids);
+        assert_eq!(GPU_MAKER.load(Relaxed), maker, "{ids}");
+    }
+    set_gpu_maker("");
 }
 
 /// Follows Settings → Appearance (0 the desktop, 1 light, 2 dark) with egui's widgets and Cinder's palette
@@ -157,6 +208,12 @@ pub fn follow(ctx: &egui::Context, appearance: u8) {
         ctx.request_discard("appearance changed");
     }
     LIGHT_ON.store(ctx.theme() == egui::Theme::Light, Relaxed);
+    // KDE's title bar is drawn in the desktop's colours unless Cinder asks otherwise
+    #[cfg(target_os = "linux")]
+    crate::sys::title_bar_light(match appearance {
+        1 | 2 if desktop != Some(appearance == 1) => Some(appearance == 1),
+        _ => None,
+    });
     #[cfg(windows)]
     hold_title_bar(ctx, (desktop, appearance));
 }
@@ -261,7 +318,8 @@ fn style(s: &mut egui::Style, p: &Palette, dark: bool) {
     v.menu_corner_radius = CornerRadius::same(10);
     v.window_shadow = Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(p.shadow) };
     v.popup_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(p.shadow.saturating_sub(10)) };
-    v.selection.bg_fill = p.accent.gamma_multiply(if dark { 0.55 } else { 0.3 });
+    // a grey highlight with the text still readable on it (≥ 7:1 in both modes)
+    v.selection.bg_fill = p.accent.gamma_multiply(0.3);
     v.selection.stroke = Stroke::new(1.0, p.accent_fg);
     v.hyperlink_color = p.accent_fg;
     v.text_cursor.stroke = Stroke::new(2.0, p.accent_fg);

@@ -497,7 +497,8 @@ pub fn button(ui: &mut Ui, icon: Option<&str>, label: &str, kind: Kind) -> Respo
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     let (hov, down) = (resp.hovered() && enabled, resp.is_pointer_button_down_on());
     let (fill, stroke, fg) = match kind {
-        Kind::Primary => (if down { mix(pal().accent, Color32::BLACK, 0.15) } else if hov { mix(pal().accent, Color32::WHITE, 0.1) } else { pal().accent }, Color32::TRANSPARENT, Color32::WHITE),
+        // the accent is the text colour, so hovering eases it toward the card rather than toward white or black
+        Kind::Primary => (if down { mix(pal().accent, pal().card, 0.25) } else if hov { mix(pal().accent, pal().card, 0.12) } else { pal().accent }, Color32::TRANSPARENT, pal().on_accent),
         Kind::Secondary => (if down { pal().raised } else if hov { pal().raised_hi } else { pal().raised }, if hov { pal().border_hi } else { pal().border }, pal().text),
         Kind::Ghost => (if hov { pal().hover } else { Color32::TRANSPARENT }, Color32::TRANSPARENT, if hov { pal().text } else { pal().text2 }),
         Kind::Danger => (if hov { mix(pal().danger, Color32::BLACK, 0.1) } else { pal().danger }, Color32::TRANSPARENT, Color32::WHITE),
@@ -510,10 +511,11 @@ pub fn button(ui: &mut Ui, icon: Option<&str>, label: &str, kind: Kind) -> Respo
     }
     let mut x = rect.left() + pad;
     if let Some(g) = ig {
-        p.galley(pos2(x, rect.center().y - g.size().y / 2.0), g.clone(), fg.gamma_multiply(alpha));
+        p.galley_with_override_text_color(pos2(x, rect.center().y - g.size().y / 2.0), g.clone(), fg.gamma_multiply(alpha));
         x += iw;
     }
-    p.galley(pos2(x, rect.center().y - tg.size().y / 2.0), tg, fg.gamma_multiply(alpha));
+    // the label was laid out in the text colour for measuring; each kind paints it in its own
+    p.galley_with_override_text_color(pos2(x, rect.center().y - tg.size().y / 2.0), tg, fg.gamma_multiply(alpha));
     if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
 }
 
@@ -531,8 +533,8 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let track = mix(if resp.hovered() { pal().track_hover } else { pal().border_hi }, pal().accent, t);
     p.rect_filled(rect, 11.0, track.gamma_multiply(if enabled { 1.0 } else { 0.4 }));
     let cx = egui::lerp(rect.left() + 11.0..=rect.right() - 11.0, t);
-    // a dim knob when off and a white one when on, so the state doesn't rest on the track colour alone
-    let knob = mix(pal().text3, Color32::from_gray(245), t);
+    // a dim knob when off and one in the track's opposite when on, so the state doesn't rest on the track alone
+    let knob = mix(pal().text3, pal().on_accent, t);
     p.circle_filled(pos2(cx, rect.center().y + 1.0), 8.5, Color32::from_black_alpha(60));
     p.circle_filled(pos2(cx, rect.center().y), 8.0, if enabled { knob } else { knob.gamma_multiply(0.6) });
     if focus_visible(&resp) {
@@ -568,7 +570,7 @@ pub fn segmented(ui: &mut Ui, id: &str, selected: &mut usize, options: &[&str]) 
             p.rect_stroke(seg, 7, Stroke::new(2.0, pal().accent_fg), StrokeKind::Inside);
         }
         let color = if sel || r.hovered() { pal().text } else { pal().text2 };
-        p.galley(seg.center() - g.size() / 2.0, g, color);
+        p.galley_with_override_text_color(seg.center() - g.size() / 2.0, g, color);
         r.on_hover_cursor(CursorIcon::PointingHand);
         x += w;
     }
@@ -652,16 +654,6 @@ pub fn line(p: &Painter, left: f32, right: f32, y: f32, label: &str, value: &str
     p.galley(pos2(left, y - g.size().y / 2.0), g, pal().text2);
 }
 
-/// Label/value rows on a 32 px pitch with hairlines between them, the first starting at `top`.
-pub fn list_rows(p: &Painter, rect: Rect, top: f32, items: &[(String, String)]) {
-    for (i, (label, value)) in items.iter().enumerate() {
-        line(p, rect.left(), rect.right(), top + 16.0 + 32.0 * i as f32, label, value);
-        if i + 1 < items.len() {
-            p.hline(rect.x_range(), (top + 32.0 * (i + 1) as f32).round() - 0.5, Stroke::new(1.0, pal().border));
-        }
-    }
-}
-
 /// Combo box caret in the icon set (egui's default is a filled triangle).
 pub fn caret(ui: &Ui, rect: Rect, v: &egui::style::WidgetVisuals, _open: bool) {
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, egui_phosphor::regular::CARET_DOWN, regular(BODY), v.fg_stroke.color);
@@ -673,10 +665,10 @@ pub fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool, hint: &str
     resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, label));
     let p = ui.painter();
     let hov = resp.hovered();
-    if selected {
-        p.rect_filled(rect, 9, pal().selected);
-    } else if hov {
-        p.rect_filled(rect, 9, pal().hover);
+    // the bubble grows a little as the pointer arrives and stays grown on the page you're on, so both stand out
+    let grow = ui.ctx().animate_bool_with_time(resp.id.with("grow"), selected || hov, 0.12);
+    if selected || hov {
+        p.rect_filled(rect.expand2(vec2(3.0, 1.5) * grow), 9.0 + 1.5 * grow, if selected { pal().selected } else { pal().hover });
     }
     if focus_visible(&resp) {
         p.rect_stroke(rect, 9, Stroke::new(2.0, pal().text2), StrokeKind::Inside);
