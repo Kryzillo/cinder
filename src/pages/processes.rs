@@ -132,9 +132,10 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
                 };
                 let color = if i == 0 || hot { TEXT } else { TEXT2 };
                 if i == 0 {
-                    let g = painter.layout(text.clone(), regular(13.0), color, f32::INFINITY);
-                    let clip = painter.with_clip_rect(cell.shrink2(vec2(0.0, 2.0)).intersect(painter.clip_rect()));
-                    clip.galley(pos2(cell.left() + 4.0, cell.center().y - g.size().y / 2.0), g, color);
+                    let mut job = egui::text::LayoutJob::simple_singleline(text.clone(), regular(13.0), color);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width((cell.width() - 8.0).max(0.0));
+                    let g = painter.layout_job(job);
+                    painter.galley(pos2(cell.left() + 4.0, cell.center().y - g.size().y / 2.0), g, color);
                 } else {
                     painter.text(pos2(cell.right() - 4.0, cell.center().y), Align2::RIGHT_CENTER, text, regular(13.0), color);
                 }

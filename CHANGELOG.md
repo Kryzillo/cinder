@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.0-beta.4
+
+- Small windows (down to 760×520, or smaller on a small scaled screen): the Game overlay preview moves above its
+  settings instead of overlapping them, the Total power card no longer overprints its labels, and the sidebar
+  status hides rather than covering the page list.
+- NVIDIA and Intel cards no longer show empty "Memory temp" and "Core voltage" rows; long process names end in "…".
+
 ## 3.0.0-beta.3
 
 Fixes from the second round of testing (Windows 11, seven Linux distributions, simulated Ryzen, Intel and NVIDIA

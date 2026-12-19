@@ -195,7 +195,7 @@ fn shots() {
         }
     }
     shoot(&mut h, "overlay-custom");
-    h.set_size(vec2(980.0, 640.0));
+    h.set_size(vec2(760.0, 520.0)); // the minimum window
     shoot(&mut h, "overlay-small");
     h.state_mut().overlay.draft = None;
 
@@ -210,7 +210,7 @@ fn shots() {
     shared.lock().unwrap().helper.as_mut().unwrap()["safe_start"] = json!(true);
     shoot(&mut h, "overview-safe-start");
     shared.lock().unwrap().helper.as_mut().unwrap()["safe_start"] = json!(false);
-    h.set_size(vec2(980.0, 640.0));
+    h.set_size(vec2(760.0, 520.0)); // the minimum window
     for (page, name) in [(Page::Overview, "overview-small"), (Page::Tuning, "tuning-small"), (Page::Performance, "performance-small")] {
         h.state_mut().page = page;
         shoot(&mut h, name);

@@ -117,8 +117,11 @@ fn power_hero(ui: &mut Ui, data: &Shared) {
     // the last three minutes, scaled to the next 100 W
     let spark = Rect::from_min_max(pos2(rect.left() + left_w + 28.0, rect.top() + 34.0), rect.right_bottom());
     let st = &data.stats[m::TOTAL_W];
-    p.text(pos2(spark.left(), head), Align2::LEFT_CENTER, "Last 3 minutes", regular(12.5), TEXT3);
-    p.text(pos2(spark.right(), head), Align2::RIGHT_CENTER, bare(&format!("Session average {} W · max {} W", num(st.avg(), 0), num(st.max, 0))), regular(12.5), TEXT3);
+    let sr = p.text(pos2(spark.right(), head), Align2::RIGHT_CENTER, bare(&format!("Session average {} W · max {} W", num(st.avg(), 0), num(st.max, 0))), regular(12.5), TEXT3);
+    // a narrow window only has room for the numbers
+    if spark.left() + 110.0 < sr.left() {
+        p.text(pos2(spark.left(), head), Align2::LEFT_CENTER, "Last 3 minutes", regular(12.5), TEXT3);
+    }
     let vals = recent(data, m::TOTAL_W, 180.0);
     let peak = vals.iter().copied().filter(|x| x.is_finite()).fold(0.0, f32::max);
     p.hline(spark.x_range(), spark.bottom() - 0.5, Stroke::new(1.0, GRID));
@@ -235,7 +238,8 @@ fn gpu_card(ui: &mut Ui, data: &Shared, f: bool) {
         (2.0, 1.0, "Memory temp", temp(v[m::GPU_MEMT], f), f32::NAN),
         (3.0, 1.0, "Core voltage", if mv.is_finite() { format!("{} V", num(mv / 1000.0, 3)) } else { "—".into() }, f32::NAN),
     ];
-    for (col, span, label, value, frac) in cells {
+    // NVIDIA and Intel report neither
+    for (col, span, label, value, frac) in cells.into_iter().filter(|c| !c.3.starts_with('—')) {
         let x = rect.left() + col * w;
         p.text(pos2(x, y), Align2::LEFT_TOP, label, regular(12.0), TEXT3);
         p.text(pos2(x, y + 18.0), Align2::LEFT_TOP, value, medium(14.0), TEXT);

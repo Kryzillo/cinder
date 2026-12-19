@@ -325,6 +325,8 @@ impl App {
         // room for the taskbar and title bar
         let fit = egui::vec2(inner.width().min(mon.x * 0.92), inner.height().min(mon.y * 0.86));
         if fit != inner.size() {
+            // a screen smaller than the usual minimum (1280×720 at 150%) still gets the whole window on it
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(fit.min(egui::vec2(760.0, 520.0))));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(fit));
             // shortcut: centres in the primary monitor's coordinates; a window on another screen may jump. Fine until reported
             let chrome = outer.size() - inner.size();
@@ -395,11 +397,12 @@ impl App {
 
         // status block, pinned to the bottom
         let lines = self.status_lines(data);
-        if lines.is_empty() {
-            return;
-        }
         let h = 18.0 + lines.len() as f32 * 24.0;
         let avail = ui.available_rect_before_wrap();
+        // a short window keeps the pages reachable instead
+        if lines.is_empty() || avail.height() < h + 8.0 {
+            return;
+        }
         let block = egui::Rect::from_min_max(pos2(avail.left(), avail.bottom() - h), avail.max);
         let p = ui.painter();
         p.rect(block, 10, CARD, Stroke::new(1.0, BORDER), StrokeKind::Inside);

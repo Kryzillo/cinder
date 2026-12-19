@@ -20,6 +20,8 @@ pub struct OverlayUi {
     /// Whether Cinder's overlay files are in place; None = look again.
     written: Option<bool>,
     screen: Option<Vec2>,
+    /// The window is too narrow for the side-by-side preview: show() puts it above the editor.
+    stacked: bool,
 }
 
 fn draft(app: &mut App) -> &mut Overlay {
@@ -97,6 +99,9 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
             ui.label(RichText::new("The overlay is drawn by MangoHud. Install the mangohud package from your software store, then restart Cinder.").font(regular(13.0)).color(TEXT2));
         });
         return;
+    }
+    if app.overlay.stacked {
+        preview_card(app, ui, data);
     }
     let mut o = draft(app).clone();
     if where_card(ui, &mut o) {
@@ -674,9 +679,10 @@ pub fn preview(app: &mut App, ui: &mut Ui, data: &Shared) {
     if !mangohud_installed() {
         return;
     }
-    let o = draft(app).clone();
-    let screen = *app.overlay.screen.get_or_insert_with(screen_px);
-    let f = app.settings.fahrenheit;
+    app.overlay.stacked = ui.available_width() < 980.0;
+    if app.overlay.stacked {
+        return;
+    }
     let w = (ui.available_width() * 0.45).clamp(340.0, 620.0);
     egui::Panel::right("overlay-preview")
         .exact_size(w)
@@ -684,56 +690,61 @@ pub fn preview(app: &mut App, ui: &mut Ui, data: &Shared) {
         .show_separator_line(false)
         .frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 32, top: 6, bottom: 20 }))
         .show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("ov-preview").auto_shrink([false, false]).show(ui, |ui| {
-                card(ui, |ui| {
-                    card_title(ui, icon::EYE, "Preview", &format!("{}×{} screen", screen.x, screen.y));
-                    ui.add_space(14.0);
-                    let lines = lines(&o, data, f, screen);
-                    let full = ui.available_width();
-
-                    // the whole screen, to judge position and size
-                    let (r, _) = ui.allocate_exact_size(vec2(full, full * screen.y / screen.x), Sense::hover());
-                    let s = r.width() / screen.x;
-                    let p = ui.painter().with_clip_rect(r);
-                    scene(&p, r);
-                    let hud = layout(&p, &lines, &o, s);
-                    let off = vec2(o.offset[0] as f32, o.offset[1] as f32) * s;
-                    paint(&p, &hud, place(&o, r, hud.size, 10.0 * s, off), &o, s);
-                    ui.painter().rect_stroke(r, 6, Stroke::new(1.0, BORDER_HI), StrokeKind::Inside);
-
-                    // and at the size it will really be, so the text can be read
-                    ui.add_space(18.0);
-                    ui.label(RichText::new("Actual size").font(medium(13.5)).color(TEXT));
-                    ui.add_space(8.0);
-                    let s = 1.0 / ui.ctx().pixels_per_point();
-                    let hud = layout(ui.painter(), &lines, &o, s);
-                    let wide = hud.size.x + 32.0 > full;
-                    let actual = |ui: &mut Ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(full.max(hud.size.x + 32.0), hud.size.y + 32.0), Sense::hover());
-                        let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-                        // the matching corner of the same landscape, at a screen's width
-                        let i = POSITIONS.iter().position(|q| *q == o.position).unwrap_or(0);
-                        let bw = r.width().max(full * 2.2);
-                        let big = Rect::from_min_size(r.min, vec2(bw, bw * screen.y / screen.x));
-                        let shift = vec2(
-                            [0.0, (big.width() - r.width()) / 2.0, big.width() - r.width()][i % 3],
-                            [0.0, (big.height() - r.height()) / 2.0, big.height() - r.height()][i / 3],
-                        );
-                        scene(&p, big.translate(-shift));
-                        paint(&p, &hud, place(&o, r, hud.size, 16.0, Vec2::ZERO), &o, s);
-                        p.rect_stroke(r, 6, Stroke::new(1.0, BORDER_HI), StrokeKind::Inside);
-                    };
-                    if wide {
-                        egui::ScrollArea::horizontal().id_salt("ov-actual").show(ui, actual);
-                    } else {
-                        actual(ui);
-                    }
-                    ui.add_space(10.0);
-                    let note = if wide { "Scroll sideways to see all of it. " } else { "" };
-                    ui.label(RichText::new(format!("{note}FPS and frame times are examples; everything else is live from this PC.")).font(regular(12.0)).color(TEXT3));
-                });
-            });
+            egui::ScrollArea::vertical().id_salt("ov-preview").auto_shrink([false, false]).show(ui, |ui| preview_card(app, ui, data));
         });
+}
+
+fn preview_card(app: &mut App, ui: &mut Ui, data: &Shared) {
+    let o = draft(app).clone();
+    let screen = *app.overlay.screen.get_or_insert_with(screen_px);
+    let f = app.settings.fahrenheit;
+    card(ui, |ui| {
+        card_title(ui, icon::EYE, "Preview", &format!("{}×{} screen", screen.x, screen.y));
+        ui.add_space(14.0);
+        let lines = lines(&o, data, f, screen);
+        let full = ui.available_width();
+
+        // the whole screen, to judge position and size
+        let (r, _) = ui.allocate_exact_size(vec2(full, full * screen.y / screen.x), Sense::hover());
+        let s = r.width() / screen.x;
+        let p = ui.painter().with_clip_rect(r);
+        scene(&p, r);
+        let hud = layout(&p, &lines, &o, s);
+        let off = vec2(o.offset[0] as f32, o.offset[1] as f32) * s;
+        paint(&p, &hud, place(&o, r, hud.size, 10.0 * s, off), &o, s);
+        ui.painter().rect_stroke(r, 6, Stroke::new(1.0, BORDER_HI), StrokeKind::Inside);
+
+        // and at the size it will really be, so the text can be read
+        ui.add_space(18.0);
+        ui.label(RichText::new("Actual size").font(medium(13.5)).color(TEXT));
+        ui.add_space(8.0);
+        let s = 1.0 / ui.ctx().pixels_per_point();
+        let hud = layout(ui.painter(), &lines, &o, s);
+        let wide = hud.size.x + 32.0 > full;
+        let actual = |ui: &mut Ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(full.max(hud.size.x + 32.0), hud.size.y + 32.0), Sense::hover());
+            let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+            // the matching corner of the same landscape, at a screen's width
+            let i = POSITIONS.iter().position(|q| *q == o.position).unwrap_or(0);
+            let bw = r.width().max(full * 2.2);
+            let big = Rect::from_min_size(r.min, vec2(bw, bw * screen.y / screen.x));
+            let shift = vec2(
+                [0.0, (big.width() - r.width()) / 2.0, big.width() - r.width()][i % 3],
+                [0.0, (big.height() - r.height()) / 2.0, big.height() - r.height()][i / 3],
+            );
+            scene(&p, big.translate(-shift));
+            paint(&p, &hud, place(&o, r, hud.size, 16.0, Vec2::ZERO), &o, s);
+            p.rect_stroke(r, 6, Stroke::new(1.0, BORDER_HI), StrokeKind::Inside);
+        };
+        if wide {
+            egui::ScrollArea::horizontal().id_salt("ov-actual").show(ui, actual);
+        } else {
+            actual(ui);
+        }
+        ui.add_space(10.0);
+        let note = if wide { "Scroll sideways to see all of it. " } else { "" };
+        ui.label(RichText::new(format!("{note}FPS and frame times are examples; everything else is live from this PC.")).font(regular(12.0)).color(TEXT3));
+    });
 }
 
 #[cfg(test)]
