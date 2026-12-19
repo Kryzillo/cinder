@@ -56,6 +56,12 @@ jobs:
         run: cargo test --release --locked
       - name: Build
         run: cargo build --release --locked
+      - name: No Visual C++ runtime needed
+        shell: pwsh
+        # GitHub's machines have it installed, so the self-test alone wouldn't notice; a friend's PC may not
+        run: |
+          $bin = [IO.File]::ReadAllText("$PWD\target\release\cinder.exe", [Text.Encoding]::Latin1)
+          if ($bin -match '(?i)vcruntime\d+\.dll|msvcp\d+\.dll') { throw "cinder.exe imports $($Matches[0]); check .cargo/config.toml" }
       - name: Self-test
         shell: pwsh
         # cinder.exe is a windowed program, so wait for it explicitly and read its report file

@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.0-beta.7
+
+- Windows: the official build starts on PCs without Microsoft's Visual C++ runtime. Beta.6's GitHub build needed
+  it and closed straight away on a fresh Windows install; the runtime is now built into cinder.exe.
+
 ## 3.0.0-beta.6
 
 - Windows: installing an update while Cinder is open closes it first (it used to fail with "Access is denied");
