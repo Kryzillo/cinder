@@ -42,10 +42,10 @@ Please check these and note anything strange:
 - [ ] **System**: are your motherboard, memory and drives listed correctly?
 - [ ] **Settings**: turn on **Open at login**, restart your computer, and check that Cinder opens.
 - [ ] Does Cinder slow anything down or make a game stutter?
-- [ ] Linux only: **Overlay** lets you show stats inside games. Does it appear?
+- [ ] Linux only: **Game overlay** lets you show stats inside games. Does it appear?
 - [ ] **Network**: does it show your connection (wired or Wi-Fi), your address and your router? Click **Start**
       to run a speed test. Is the result close to your internet plan or another speed test? (It runs for a few
-      seconds each way and uses a few hundred MB on a fast connection.)
+      seconds each way and uses up to about 800 MB on a gigabit connection.)
 - [ ] **Settings → Appearance**: try **Light** and **Dark**, and look at a few pages in each. With **System**,
       does Cinder switch when you change your desktop between light and dark?
 
