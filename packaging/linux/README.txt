@@ -1,9 +1,13 @@
 Cinder - hardware monitor and tuner
 
 Install
-  Double-click install.sh (or run ./install.sh in a terminal), or open "cinder" and click Install.
+  Open "cinder" (double-click it; choose Run if asked) and click Install at the top of the window.
+  Or, in a terminal in this folder: ./install.sh
   Cinder is then in your app menu and opens when you log in. Nothing needs a password.
   You can delete this folder afterwards.
+
+  Needs a 64-bit PC with glibc 2.34 or newer: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9,
+  SteamOS 3.5 or newer, or any current rolling distribution.
 
 Background service (optional)
   GPU and CPU tuning, case fan control and CPU power readings need a small background service.

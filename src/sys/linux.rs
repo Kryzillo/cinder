@@ -126,15 +126,20 @@ fn is_pci(k: &str) -> bool {
     b.len() == 12 && b[4] == b':' && b[7] == b':' && b[10] == b'.'
 }
 
-/// An AMD APU's graphics: their gpu_metrics tables are format 2, a graphics card's are format 1.
+/// An AMD APU's graphics: their gpu_metrics tables are format 2 (3 on Ryzen AI 300), a graphics card's format 1.
 fn is_apu(dev: &Path) -> bool {
     match fs::read(dev.join("gpu_metrics")) {
-        Ok(b) if b.len() >= 4 => b[2] == 2,
+        Ok(b) if b.len() >= 4 => b[2] >= 2,
         _ => hwmon_of(dev).is_some_and(|hw| by_label(&hw, "in", "vddnb").is_some()),
     }
 }
 
 /// Every PCI graphics card, cards before integrated graphics.
+/// An AMD graphics card (not integrated graphics) that GPU tuning can work with.
+pub fn amd_graphics_card() -> bool {
+    find_gpus().iter().any(|f| f.driver == "amdgpu" && !f.integrated)
+}
+
 fn find_gpus() -> Vec<Found> {
     let mut out: Vec<Found> = Vec::new();
     for e in fs::read_dir(sys("/sys/class/drm")).into_iter().flatten().flatten() {
@@ -416,7 +421,7 @@ impl Sampler {
         });
         let mut blocks: Vec<String> = fs::read_dir(sys("/sys/block")).into_iter().flatten().flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("nvme") || n.starts_with("sd") || n.starts_with("mmcblk"))
+            .filter(|n| ["nvme", "sd", "mmcblk", "vd", "xvd"].iter().any(|p| n.starts_with(p)))
             .collect();
         blocks.sort();
         let disk_temp = |b: &str| -> Option<PathBuf> {
@@ -449,10 +454,20 @@ impl Sampler {
         }
         let mut missing = Vec::new();
         if g.is_some_and(|g| g.f.driver == "nvidia" && matches!(g.kind, Kind::Nvidia(None))) {
-            missing.push(if safe { "NVIDIA readings are off in safe mode".into() } else { "NVIDIA readings need the driver's NVML library (libnvidia-ml.so.1)".to_string() });
+            missing.push(if safe {
+                "NVIDIA readings are off in safe mode".into()
+            } else if crate::nvml::open_system_lib("libnvidia-ml.so.1").is_some() {
+                "NVIDIA's driver library didn't start. If the driver was just updated, restart the PC".to_string()
+            } else {
+                "NVIDIA readings need NVIDIA's own driver (its libnvidia-ml.so.1 library), not nouveau".to_string()
+            });
         }
         if cpu_hw.is_none() {
-            missing.push("No CPU temperature driver (coretemp, k10temp or zenpower) is loaded".into());
+            missing.push(if rd(sys("/proc/cpuinfo")).is_some_and(|c| c.contains(" hypervisor")) {
+                "CPU temperature: virtual machines don't pass it through".into()
+            } else {
+                "No CPU temperature driver (coretemp, k10temp or zenpower) is loaded".into()
+            });
         }
         // The link the GPU negotiated with the CPU is on the first device below the root port
         // (RDNA3 cards sit behind their own PCIe switch, which always reports full speed).
@@ -460,7 +475,7 @@ impl Sampler {
             g.f.dev.ancestors().find(|a| a.parent().and_then(Path::parent).and_then(Path::file_name).is_some_and(|n| n.to_string_lossy().starts_with("pci"))).map(Path::to_path_buf)
         });
         let info = Info {
-            cpu_name: model.replace("(R)", "").replace("(TM)", "").replace("12th Gen ", "").replace(" CPU", "").replace(" with Radeon Graphics", "").split_whitespace().collect::<Vec<_>>().join(" "),
+            cpu_name: crate::sampler::cpu_name(&model),
             cpu_cores,
             cpu_max_mhz: (0..threads).map(|c| num(sys(&format!("/sys/devices/system/cpu/cpu{c}/cpufreq/cpuinfo_max_freq"))) / 1000.0).fold(f32::NAN, f32::max),
             gpu_name,
@@ -775,6 +790,29 @@ fn generic(kind: &str, n: &str) -> String {
     format!("{name} {n}")
 }
 
+// ---- glibc ----
+
+// glibc 2.35 gave hypot and hypotf new symbol versions. Cinder's own copies keep the release binaries running on
+// glibc 2.34 (RHEL, Alma and Rocky 9); libraries loaded into Cinder (graphics drivers) use them too, within an ulp.
+// shortcut: delete these once releases are built against an older glibc.
+#[unsafe(no_mangle)]
+pub extern "C" fn hypotf(x: f32, y: f32) -> f32 {
+    hypot(x as f64, y as f64) as f32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hypot(x: f64, y: f64) -> f64 {
+    if x.is_infinite() || y.is_infinite() {
+        return f64::INFINITY;
+    }
+    let (a, b) = (x.abs().max(y.abs()), x.abs().min(y.abs()));
+    if x.is_nan() || y.is_nan() || a == 0.0 {
+        return if a == 0.0 && !x.is_nan() && !y.is_nan() { 0.0 } else { f64::NAN };
+    }
+    let r = b / a; // scaled, so huge inputs don't overflow
+    a * (1.0 + r * r).sqrt()
+}
+
 // ---- desktop integration ----
 
 /// Windows needs this for console output; a Linux program always has its terminal.
@@ -862,5 +900,18 @@ pub fn listen(ctx: egui::Context, flag: std::sync::Arc<std::sync::atomic::Atomic
                 ctx.request_repaint();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn own_hypot() {
+        assert_eq!(super::hypot(3.0, 4.0), 5.0);
+        assert_eq!(super::hypotf(-3.0, 4.0), 5.0);
+        assert!(super::hypot(1e300, 1e300).is_finite());
+        assert_eq!(super::hypot(0.0, -0.0), 0.0);
+        assert!(super::hypot(f64::NAN, 1.0).is_nan());
+        assert_eq!(super::hypot(f64::INFINITY, f64::NAN), f64::INFINITY);
     }
 }

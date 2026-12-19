@@ -261,8 +261,13 @@ impl App {
                     self.setup_needed = false;
                     settings::forget_old(); // the old service that read it is gone
                     self.ctl.rediscover.store(true, Relaxed); // setup may have loaded the fan controller driver
-                    if crate::tune::overdrive_off() {
-                        self.toast("Setup complete. Restart the PC to turn GPU tuning back on.", true);
+                    let how = std::fs::read_to_string(setup::BOOT_OPTION).unwrap_or_default();
+                    if crate::tune::overdrive_off() && how.starts_with("manual") {
+                        self.toast("Setup complete. GPU tuning needs one boot option Cinder couldn't add: the Tuning page shows how.", true);
+                    } else if crate::tune::overdrive_off() && !how.is_empty() {
+                        self.toast("Setup complete. Restart the PC to turn GPU tuning on.", true);
+                    } else if crate::tune::overdrive_off() {
+                        self.toast("Setup complete. Your fans and CPU settings are handled at boot.", true);
                     } else {
                         self.toast("Setup complete. Your tune now applies at boot and is guarded.", true);
                     }

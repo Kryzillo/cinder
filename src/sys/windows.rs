@@ -497,7 +497,7 @@ impl Sampler {
         };
         let all: Vec<&Adapter> = g.map(|g| &g.a).into_iter().chain(&found).collect();
         let info = Info {
-            cpu_name: cpus.first().map(|c| c.brand().replace("(R)", "").replace("(TM)", "").replace(" CPU", "").split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_else(|| "CPU".into()),
+            cpu_name: cpus.first().map(|c| crate::sampler::cpu_name(c.brand())).unwrap_or_else(|| "CPU".into()),
             cpu_cores: format!("{cores} cores · {threads} threads"),
             cpu_max_mhz: f32::NAN,
             gpu_name,

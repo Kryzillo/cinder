@@ -124,7 +124,7 @@ pub fn self_test(safe: bool) -> (bool, String) {
     c.check(took < Duration::from_secs(10), format!("hardware found in {} ms", took.as_millis()));
     c.info(format!("system: {} · {}", info.os, info.kernel));
     c.check(!info.cpu_name.is_empty(), format!("processor: {} · {}", info.cpu_name, info.cpu_cores));
-    c.info(format!("graphics: {} · {} · {}", info.gpu_name, info.gpu_driver, info.gpu_ids));
+    c.info(format!("graphics: {}", [&info.gpu_name, &info.gpu_driver, &info.gpu_ids].iter().filter(|s| !s.is_empty()).map(|s| s.as_str()).collect::<Vec<_>>().join(" · ")));
     for (key, name) in &info.gpus {
         c.info(format!("graphics card {key}: {name}"));
     }

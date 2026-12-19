@@ -274,6 +274,22 @@ pub struct Alerts {
 }
 
 /// Local date and time: `compact` for file names (20261218-143005), else 2026-12-18 14:30:05.
+/// A CPU's marketing name without the clutter: "13th Gen Intel(R) Core(TM) i5-13600K" → "Intel Core i5-13600K",
+/// "AMD Ryzen 7 7840U w/ Radeon 780M Graphics" → "AMD Ryzen 7 7840U".
+pub fn cpu_name(raw: &str) -> String {
+    let s = raw.replace("(R)", "").replace("(TM)", "").replace(" CPU", "").replace(" with Radeon Graphics", "");
+    let s = s.split(" w/ ").next().unwrap_or_default().split(" @ ").next().unwrap_or_default();
+    let mut words: Vec<&str> = s.split_whitespace().collect();
+    if words.len() > 2 && words[1] == "Gen" && words[0].ends_with("th") {
+        words.drain(..2);
+    }
+    // "AMD Ryzen 9 5900X 12-Core Processor"
+    while words.last().is_some_and(|w| *w == "Processor" || w.ends_with("-Core")) {
+        words.pop();
+    }
+    words.join(" ")
+}
+
 pub fn stamp(compact: bool) -> String {
     let [y, mo, d, h, mi, s] = sys::local_time();
     if compact { format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}") } else { format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}") }
@@ -573,6 +589,22 @@ pub fn spawn(ctx: egui::Context, shared: Arc<Mutex<Shared>>, ctl: Arc<Control>) 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn cpu_names() {
+        for (raw, want) in [
+            ("12th Gen Intel(R) Core(TM) i7-12700KF", "Intel Core i7-12700KF"),
+            ("13th Gen Intel(R) Core(TM) i5-13600K", "Intel Core i5-13600K"),
+            ("Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz", "Intel Core i7-8700K"),
+            ("AMD Ryzen 7 7840U w/ Radeon 780M Graphics", "AMD Ryzen 7 7840U"),
+            ("AMD Ryzen 9 5900X 12-Core Processor", "AMD Ryzen 9 5900X"),
+            ("AMD Ryzen 5 5600G with Radeon Graphics", "AMD Ryzen 5 5600G"),
+            ("Intel(R) Core(TM) Ultra 7 155H", "Intel Core Ultra 7 155H"),
+        ] {
+            assert_eq!(cpu_name(raw), want);
+        }
+    }
+
     use super::*;
 
     #[test]

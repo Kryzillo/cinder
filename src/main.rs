@@ -73,6 +73,12 @@ fn main() -> eframe::Result {
         // SAFETY: nothing else is running yet
         unsafe { std::env::set_var("WAYLAND_DISPLAY", "wayland-0") };
     }
+    // from SSH or a text console: not a graphics problem, so don't let it switch safe mode on
+    #[cfg(target_os = "linux")]
+    if ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"].iter().all(|v| std::env::var_os(v).is_none()) {
+        eprintln!("Cinder needs a desktop session to open its window. --self-test works from here.");
+        std::process::exit(1);
+    }
     // a restart waits for the old window to close; any other launch hands over to a running one
     let tries = if has("--restart") { 50 } else { 1 };
     let running = (0..tries).all(|i| {

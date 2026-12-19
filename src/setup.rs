@@ -63,10 +63,14 @@ mod linux {
     const RULE_PATH: &str = "/etc/polkit-1/rules.d/49-cinder.rules";
 
     /// Runs as root via pkexec. The helper binary arrives on stdin, so root never opens a path the user can change;
-    /// $1 = its size in bytes, $2 = polkit rule, $3 = unit. Also replaces HW Stats (Cinder's old name): its service,
+    /// $1 = its size in bytes, $2 = polkit rule, $3 = unit, $4 = 1 if there's an AMD graphics card to tune. Also replaces HW Stats (Cinder's old name): its service,
     /// files and boot option, keeping the CPU's stock values it recorded.
     const SETUP: &str = r#"set -e
 umask 022
+if [ ! -d /run/systemd/system ]; then
+    echo "Cinder's background service needs systemd, which this system doesn't use, so nothing was changed" >&2
+    exit 3
+fi
 install -d -m 755 /etc/cinder /var/lib/cinder
 rm -f /etc/cinder/cinder-helper.new
 cat > /etc/cinder/cinder-helper.new
@@ -81,12 +85,17 @@ mv -f /etc/cinder/cinder-helper.new /etc/cinder/cinder-helper
 # SELinux (Fedora, Bazzite) won't let a service run a file labelled as config
 # shortcut: chcon is undone by a full relabel; use semanage fcontext if that bites
 if [ -e /sys/fs/selinux/enforce ] && command -v chcon >/dev/null; then chcon -t bin_t /etc/cinder/cinder-helper || true; fi
-printf '%s\n' "$2" > /etc/polkit-1/rules.d/49-cinder.rules
+# polkit before 0.106 (Ubuntu 22.04 and its relatives) has no JavaScript rules: Apply then asks for a password
+if [ -d /etc/polkit-1/rules.d ]; then
+    printf '%s\n' "$2" > /etc/polkit-1/rules.d/49-cinder.rules
+    chmod 644 /etc/polkit-1/rules.d/49-cinder.rules
+fi
 printf '%s\n' "$3" > /etc/systemd/system/cinder.service
-chmod 644 /etc/polkit-1/rules.d/49-cinder.rules /etc/systemd/system/cinder.service
+chmod 644 /etc/systemd/system/cinder.service
 # the motherboard fan controller's driver: load it now, and at every boot if it found a chip
 modprobe nct6775 2>/dev/null || true
 if grep -qs '^nct67' /sys/class/hwmon/hwmon*/name; then
+    install -d -m 755 /etc/modules-load.d
     printf 'nct6775\n' > /etc/modules-load.d/cinder-nct6775.conf
     chmod 644 /etc/modules-load.d/cinder-nct6775.conf
 fi
@@ -110,32 +119,32 @@ if [ -f /etc/default/grub.d/hwstats-overdrive.cfg ]; then
     rm -f /etc/default/grub.d/hwstats-overdrive.cfg
     update-grub >/dev/null 2>&1 || true
     echo grub > /var/lib/cinder/boot-option
-elif [ -d /sys/module/amdgpu ] && [ ! -f /var/lib/cinder/boot-option ]; then
+elif [ "$4" = 1 ] && [ -d /sys/module/amdgpu ] && [ ! -f /var/lib/cinder/boot-option ]; then
     cur=$(cat /sys/module/amdgpu/parameters/ppfeaturemask 2>/dev/null || echo 0)
     if [ $(( cur & 0x4000 )) -eq 0 ]; then
         arg="amdgpu.ppfeaturemask=$(printf '0x%x' $(( cur | 0x4000 )))"
+        cfg=/etc/default/grub.d/cinder-overdrive.cfg
+        # optional: if no method works, the Tuning page explains how to add it by hand
+        how=manual
         if command -v update-grub >/dev/null; then
             install -d -m 755 /etc/default/grub.d
-            printf 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT %s"\n' "$arg" > /etc/default/grub.d/cinder-overdrive.cfg
-            chmod 644 /etc/default/grub.d/cinder-overdrive.cfg
-            if ! update-grub >/dev/null 2>&1; then
-                rm -f /etc/default/grub.d/cinder-overdrive.cfg
-                echo "Couldn't update the boot options that GPU tuning needs" >&2
-                exit 1
-            fi
-            echo "grub $arg" > /var/lib/cinder/boot-option
+            printf 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT %s"\n' "$arg" > $cfg
+            chmod 644 $cfg
+            if update-grub >/dev/null 2>&1; then how=grub; else rm -f $cfg; fi
         elif command -v rpm-ostree >/dev/null; then
-            rpm-ostree kargs --append-if-missing="$arg" >/dev/null
-            echo "rpm-ostree $arg" > /var/lib/cinder/boot-option
+            rpm-ostree kargs --append-if-missing="$arg" >/dev/null 2>&1 && how=rpm-ostree
         elif command -v grubby >/dev/null; then
-            grubby --update-kernel=ALL --args="$arg"
-            echo "grubby $arg" > /var/lib/cinder/boot-option
+            grubby --update-kernel=ALL --args="$arg" >/dev/null 2>&1 && how=grubby
         elif command -v kernelstub >/dev/null; then
-            kernelstub -a "$arg"
-            echo "kernelstub $arg" > /var/lib/cinder/boot-option
-        else
-            echo "manual $arg" > /var/lib/cinder/boot-option
+            kernelstub -a "$arg" >/dev/null 2>&1 && how=kernelstub
+        elif command -v grub-mkconfig >/dev/null && [ -f /boot/grub/grub.cfg ]; then
+            # Arch and its relatives: grub-mkconfig reads /etc/default/grub.d too
+            install -d -m 755 /etc/default/grub.d
+            printf 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT %s"\n' "$arg" > $cfg
+            chmod 644 $cfg
+            if grub-mkconfig -o /boot/grub/grub.cfg >/dev/null 2>&1; then how=grub-mkconfig; else rm -f $cfg; fi
         fi
+        echo "$how $arg" > /var/lib/cinder/boot-option
     fi
 fi
 # SteamOS updates wipe /etc edits not on a keep list (the service file is kept by default)
@@ -154,6 +163,7 @@ rmdir /etc/cinder 2>/dev/null
 set -- $(cat /var/lib/cinder/boot-option 2>/dev/null)
 case "$1" in
     grub) rm -f /etc/default/grub.d/cinder-overdrive.cfg; update-grub >/dev/null 2>&1 ;;
+    grub-mkconfig) rm -f /etc/default/grub.d/cinder-overdrive.cfg; grub-mkconfig -o /boot/grub/grub.cfg >/dev/null 2>&1 ;;
     rpm-ostree) rpm-ostree kargs --delete-if-present="$2" >/dev/null ;;
     grubby) grubby --update-kernel=ALL --remove-args="$2" ;;
     kernelstub) kernelstub -d "$2" ;;
@@ -217,8 +227,9 @@ exit 0"#;
         status.and_then(|s| s["src"].as_u64()) != Some(crate::tune::HELPER_SRC)
             || (crate::tune::overdrive_off() && !Path::new(BOOT_OPTION).exists())
             || fs::read_to_string(UNIT_PATH).map_or(true, |u| u.trim() != unit_text().trim())
-            // SteamOS keeps the rules folder root-only; if the rule is missing, the fan restart button asks for setup
-            || fs::read_to_string(RULE_PATH).map_or_else(|e| e.kind() != std::io::ErrorKind::PermissionDenied, |r| r.trim() != rule_text().trim())
+            // SteamOS keeps the rules folder root-only; polkit before 0.106 has no rules folder at all (Setup skips the rule)
+            || (fs::metadata("/etc/polkit-1/rules.d").is_ok()
+                && fs::read_to_string(RULE_PATH).map_or_else(|e| e.kind() != std::io::ErrorKind::PermissionDenied, |r| r.trim() != rule_text().trim()))
     }
 
     /// The helper's bytes, read only if it's a regular file (not a link) that nobody but this user can change, in a
@@ -248,7 +259,8 @@ exit 0"#;
         if !unit_safe(&settings::tune_path()) {
             return Err("Your home folder's path has characters the service file can't hold".into());
         }
-        let args = [bytes.len().to_string(), rule_text(), unit_text()];
+        let amd = if crate::sys::amd_graphics_card() { "1" } else { "0" };
+        let args = [bytes.len().to_string(), rule_text(), unit_text(), amd.to_string()];
         let mut out = pkexec(SETUP, &args, &bytes)?;
         for _ in 0..3 {
             if !String::from_utf8_lossy(&out.stderr).contains("No authentication agent") {
@@ -384,7 +396,8 @@ exit 0"#;
     /// `cinder --uninstall` and the Settings button: removes the background service (one password prompt) and
     /// everything `install` added. Settings and logs stay.
     pub fn uninstall() -> Result<(), String> {
-        if Path::new(UNIT_PATH).exists() {
+        // also after a Setup that stopped halfway: the helper may be there without the unit
+        if Path::new(UNIT_PATH).exists() || Path::new("/etc/cinder").exists() || Path::new(BOOT_OPTION).exists() {
             result(&pkexec(UNINSTALL, &[], &[])?, "Uninstall")?;
         }
         let dir = install_dir();
@@ -394,6 +407,7 @@ exit 0"#;
                 _ => {}
             }
         }
+        let _ = fs::remove_dir(&dir);
         refresh_menus();
         crate::diag::log("uninstalled");
         Ok(())

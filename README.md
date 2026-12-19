@@ -12,8 +12,8 @@ Friends testing it: see [TESTING.md](TESTING.md).
 Builds are on the GitHub Releases page:
 
 - Windows 10/11 (x64): `Cinder-<version>-Setup-x64.exe`, or the portable zip.
-- Linux (x86-64, glibc 2.35 or newer): `Cinder-<version>-linux-x86_64.tar.gz`. Extract it and run
-  `./install.sh`, or open `cinder` and click Install.
+- Linux (x86-64, glibc 2.34 or newer: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9, SteamOS 3.5 and later):
+  `Cinder-<version>-linux-x86_64.tar.gz`. Extract it, open `cinder` and click Install (or run `./install.sh`).
 
 ## Command line
 
