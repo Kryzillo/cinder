@@ -1,38 +1,62 @@
 # Support matrix
 
 Only combinations Cinder has actually been run on are listed as tested. Everything else is untested, even when
-the code is written for it. Last updated for **3.0.0-beta.1**.
+the code is written for it. Last updated for **3.0.0-beta.3**.
 
 Builds: x86-64 only. Linux binaries need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35, RHEL/Alma/Rocky
-9, SteamOS 3.5 and later); Debian 11 and Ubuntu 20.04 are too old. Windows needs Windows 10 version 1809 or newer. Nothing is compiled for a specific CPU model.
+9, SteamOS 3.5 and later); Debian 11 and Ubuntu 20.04 are too old. Windows needs Windows 10 version 1809 or newer.
+Nothing is compiled for a specific CPU model.
 
-## Tested
+## Tested on real hardware
 
 | Where | Hardware | What was run | Result |
 |---|---|---|---|
-| SteamOS 3.9.8 (KDE Plasma 6, Wayland), real PC | Intel Core i7-12700KF, AMD Radeon RX 7900 XTX (amdgpu), ASUS board with nct6798 | `--self-test`, unit tests | Pass. Older HW Stats 2.3.0 (same monitoring and tuning code) is in daily use on this PC; the 3.0 app window and the new `cinder.service` setup have not been run on it yet. |
-| Windows 11 Enterprise 26H2 (build 26300), Proxmox virtual machine | 4 virtual cores of an Intel Core i7-12650H, no graphics card (draws with Microsoft's software renderer) | `--self-test`, unit tests, app window, installer install and uninstall | Pass. Processor, memory, drives, network and processes read; no GPU, CPU temperature or CPU power, as expected in a VM. |
+| SteamOS 3.9.8 (KDE Plasma 6, Wayland), real PC | Intel Core i7-12700KF, AMD Radeon RX 7900 XTX (amdgpu), ASUS board with nct6798 | `--self-test`, unit tests, screenshots of every page drawn from this PC's live sensors | Pass. The older HW Stats 2.3.0 (same monitoring and tuning code) is in daily use here. **Not yet run here:** the 3.0 window on the real desktop, and Setup of the new `cinder.service`. |
+
+## Tested in virtual machines and containers
+
+These ran the real program, but on virtual or simulated hardware: they show that Cinder starts, installs and
+reads what's there, not that its readings are right on a real machine of that kind.
+
+| Where | What was run | Result |
+|---|---|---|
+| Windows 11 Enterprise 26H2 (build 26300), Proxmox VM, 4 virtual cores, no graphics card (Microsoft's software renderer) | Installer (normal and silent), Start menu entries, open at sign-in after a reboot, every page, safe mode, single instance, test report, uninstall, portable zip, 100% and 125% scaling | Pass after fixes (End process button, window size, safe-mode shortcut, uninstall leftovers fixed in beta.3). Processor, memory, drives, network and processes read; no GPU, CPU temperature or CPU power, as expected in a VM. |
+| Debian 12, Ubuntu 24.04, Fedora 45, Arch, openSUSE Tumbleweed, AlmaLinux 9.9 (containers, Xvfb, Mesa llvmpipe) | `--self-test`, install from the tarball, window open for 15 s in normal and safe mode, uninstall | Pass. |
+| Debian 11 (container) | `install.sh` | Refuses with "Cinder needs a newer Linux: glibc 2.34 or later", as intended. |
+| Background-service Setup script, with system commands stubbed (containers) | Ubuntu 22.04 with polkit 0.105, no systemd, Debian with `update-grub` working and failing, no AMD card | Pass: installs, refuses cleanly without systemd, never aborts on a boot-loader failure, and uninstalls everything. No real boot loader was changed. |
+| Simulated sensor files (fake `/sys`) | Ryzen desktop (k10temp), Ryzen laptop with integrated graphics and battery, Ryzen AI 300, Intel graphics (i915 and xe), NVIDIA with a stand-in NVML library, a virtual machine, a laptop with two graphics cards | Pass: names, temperatures, power and the integrated/discrete split come out right. Real drivers may still differ. |
 
 ## Written but untested
 
 These have code paths but have never been run on the real thing:
 
 - **NVIDIA graphics cards** on Linux and Windows (NVML: temperature, power, clocks, fan, usage, VRAM, limit
-  reasons). Never run against a real NVIDIA driver.
+  reasons). Only a stand-in library was used.
 - **AMD graphics cards on Windows** (ADL sensor log: temperatures, hotspot, clocks, power, fan).
-- **Intel graphics** on Linux (i915 and xe: clock, temperature, power, usage from fdinfo) and Windows (Direct3D
-  kernel counters).
-- **Any real graphics card on Windows.** Usage and VRAM from Windows' GPU performance counters are only tested
-  to the point of returning nothing on a VM.
-- **AMD Ryzen processors** (k10temp Tctl/Tccd, zenpower, amd-pstate tuning).
-- **Laptops**: integrated graphics, battery power, hybrid graphics.
-- **Computers with two or more graphics cards** (the picker in Settings → Troubleshooting).
-- **Windows 10.** Only Windows 11 was tested.
+- **Intel graphics** on real Linux (i915 and xe) and Windows (Direct3D kernel counters).
+- **Any real graphics card on Windows**, including whether the graphics driver loads normally now that Cinder
+  only loads system libraries from System32. If it doesn't, Cinder falls back to safe mode.
+- **Real AMD Ryzen processors** (k10temp, zenpower, amd-pstate tuning) and real laptops (battery, hybrid graphics).
+- **Computers with two or more real graphics cards** (the picker in Settings → Troubleshooting).
+- **Windows 10.** Only Windows 11 was run.
 - **Hybrid Intel CPUs on Windows** show all cores as one kind.
-- **Linux distributions other than SteamOS**, X11 sessions, GNOME, and other desktops.
-- **The background service and tuning on anything but the PC above**, including the boot-option methods for
-  rpm-ostree (Fedora Atomic, Bazzite), grubby (Fedora, RHEL) and kernelstub (Pop!_OS).
-- **High-DPI displays** at scales other than 100%.
+- **Real desktop sessions other than SteamOS's**: GNOME, KDE on other distributions, X11. Containers only drew
+  into a virtual X server.
+- **The background service and tuning on any real machine running 3.0**, including the boot-option methods for
+  update-grub (Debian, Ubuntu), rpm-ostree (Fedora Atomic, Bazzite), grubby (Fedora, RHEL) and kernelstub
+  (Pop!_OS).
+- **150% and higher display scaling.**
+
+## Known limits
+
+- polkit older than 0.106 (Ubuntu 22.04 and its relatives) has no rules folder, so applying a tune asks for the
+  password each time instead of once at Setup.
+- On Arch and other systems without `update-grub`, rpm-ostree, grubby or kernelstub, the GPU tuning boot option
+  has to be added by hand; the Tuning page shows the exact text.
+- Case fans set to follow the GPU only follow the CPU with an NVIDIA card (NVIDIA's driver doesn't report its
+  temperature where the background service reads it).
+- Case fans are only read and controlled on Nuvoton (nct67xx) motherboard chips, not ITE or nct6687.
+- On Windows, Command Prompt doesn't wait for Cinder's command-line options; use `start /wait cinder --self-test`.
 
 ## Not supported
 
