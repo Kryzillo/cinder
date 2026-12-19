@@ -1,7 +1,7 @@
 # Support matrix
 
 Only combinations Cinder has actually been run on are listed as tested. Everything else is untested, even when
-the code is written for it. Last updated for **3.0.0-beta.11**.
+the code is written for it. Last updated for **3.0.0-beta.12**.
 
 Builds: x86-64 only. Linux binaries need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35, RHEL/Alma/Rocky
 9, SteamOS 3.5 and later); Debian 11 and Ubuntu 20.04 are too old. Windows needs Windows 10 version 1809 or newer.
@@ -15,6 +15,7 @@ Nothing is compiled for a specific CPU model.
 | Same PC, beta.9 | Same | Network page reading the real adapters (2.5 GbE wired, Wi-Fi switched off), the speed test against Cloudflare from this PC, Appearance set to System reading the desktop's dark setting, screenshots of every page in light and dark, the throttling look with simulated readings | Pass. The speed test first used one connection, which read about a third of this line's speed, so it now uses six; the final version read 1,049 Mbps down and 318 Mbps up with 12 ms ping, in 7 s. Found while testing: Cloudflare refuses single downloads of 100 MB or more, and turns tests away for a while after several in a row; Cinder says so. Not run here: real thermal throttling. |
 | Same PC, beta.10 | Same | Screenshots of every page in light and dark from this PC's live sensors; the title bar in a separate, hidden KWin 6.7.3 session on this PC (virtual screen, Breeze Dark and Breeze Light desktops) with Cinder set to Light, Dark and System | Pass: on the dark desktop the title bar turned light with Cinder on Light; on the light desktop it turned dark with Cinder on Dark; on System it kept the desktop's colours. Found while testing: Apply and the other main buttons lost their label once the accent became white; fixed. Not yet seen on the real desktop. |
 | Same PC, beta.11 | Same | Unit tests, including new checks that every button's label stays readable (enabled and disabled, light and dark) and that a long fan name is cut short; screenshots from this PC's live sensors of the bug-report dialog with nothing typed (light and dark) and of Overview at full and narrow width; install from the tarball over beta.10; the title bar in a separate, hidden KWin 6.7.3 session (Breeze Dark and Breeze Light desktops, Cinder on Light, Dark and System) and on the real desktop | Pass: settings carried over and the background service kept working without a new Set up. In the hidden session KWin got Breeze Light for Light and Breeze Dark for Dark on both desktops, and nothing for System. There, System on the light desktop drew a dark window because that session had no desktop portal to ask (see Known limits). On the real desktop (Breeze Dark, Cinder on Light) the title bar is light. |
+| A tester's PC, Windows | AMD Radeon RX 7800 XT | AMD graphics tuning: a tune applied from Cinder, reported by the tester | Pass: the tune applied without problems and is running. Not reported yet: the Cinder, Windows and driver versions, which settings were changed, re-applying at sign-in, and whether AMD Software shows the same values. |
 
 ## Tested in virtual machines and containers
 
@@ -37,9 +38,11 @@ These have code paths but have never been run on the real thing:
 - **NVIDIA graphics cards** on Linux and Windows (NVML: temperature, power, clocks, fan, usage, VRAM, limit
   reasons). Only a stand-in library was used.
 - **AMD graphics cards on Windows** (ADL sensor log: temperatures, hotspot, clocks, power, fan).
-- **AMD graphics tuning on Windows** (beta.8, experimental, off by default): reading and applying power limit,
-  clocks, voltage, memory clock, fan curve and Zero RPM through AMD's ADLX library; re-applying at sign-in; the
-  crash check that leaves out the risky settings; whether it works without administrator rights. The function
+- **AMD graphics tuning on Windows** (beta.8, experimental, off by default): one tester has applied a tune on a
+  Radeon RX 7800 XT (see above), but which settings it covered isn't known yet. Not yet confirmed one by one:
+  reading and applying power limit, clocks, voltage, memory clock, fan curve and Zero RPM through AMD's ADLX
+  library; re-applying at sign-in; the crash check that leaves out the risky settings; whether it works without
+  administrator rights. The function
   tables were checked against AMD's ADLX 2.0 headers (`tools/check_adlx_vtables.py`), and on the VM, which has no
   AMD driver, Cinder said so and changed nothing. RX 500 and Vega cards stay monitoring-only.
 - **Intel graphics** on real Linux (i915 and xe) and Windows (Direct3D kernel counters).

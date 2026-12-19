@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.0-beta.12
+
+- Windows: Settings → Graphics tuning no longer says it's untested on real cards. A tester's tune applied and is
+  running on a Radeon RX 7800 XT.
+
 ## 3.0.0-beta.11
 
 - Disabled buttons are readable again. In beta.10 their label faded almost to nothing: Save bug report before you

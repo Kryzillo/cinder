@@ -165,7 +165,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         card(ui, |ui| {
             card_title(ui, icon::SLIDERS_HORIZONTAL, "Graphics tuning", "Experimental");
             ui.add_space(12.0);
-            let desc = "Power limit, clocks, voltage and fan curve for AMD Radeon cards, through AMD's driver. Not yet tested on real cards. \
+            let desc = "Power limit, clocks, voltage and fan curve for AMD Radeon cards, through AMD's driver. Tried on one card so far. \
                         Turning it off leaves the card as it is: click Stock settings, then Apply, to undo a tune first.";
             row(ui, "AMD graphics tuning", desc, |ui| {
                 if toggle(ui, &mut app.settings.amd_tuning, "AMD graphics tuning").changed() {
