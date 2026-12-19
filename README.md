@@ -19,7 +19,7 @@ Builds are on the GitHub Releases page:
 
 ```
 cinder                 open the app
-cinder --safe-mode     draw in software and leave out graphics driver libraries
+cinder --safe-mode     draw in software and leave out graphics driver libraries, until "Try normal mode"
 cinder --self-test     read every sensor once, print PASS or FAIL (exit code 0 or 1)
 cinder --install       (Linux) add to the app menu and start at login
 cinder --uninstall     (Linux) undo --install and remove the background service

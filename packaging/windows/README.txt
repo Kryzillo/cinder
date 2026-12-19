@@ -10,3 +10,4 @@ Problems: Settings > Troubleshooting > Create test report saves a zip to your De
 gave you Cinder. Nothing is ever uploaded automatically.
 If Cinder won't open, use "Cinder (safe mode)" in the Start menu (installed version)
 or run: cinder.exe --safe-mode
+It stays in safe mode until you choose "Try normal mode" in the banner or in Settings.

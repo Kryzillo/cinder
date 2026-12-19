@@ -19,4 +19,5 @@ Uninstall
 Problems
   Settings > Troubleshooting > Create test report saves a zip to your Desktop. Send it to whoever
   gave you Cinder. Nothing is ever uploaded automatically.
-  If Cinder won't open, run it once with: ./cinder --safe-mode
+  If Cinder won't open, run: ./cinder --safe-mode
+  It stays in safe mode until you choose "Try normal mode" in the banner or in Settings.
