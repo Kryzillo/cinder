@@ -97,7 +97,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
                 ("CPU", cpu_desc.as_str(), &mut s.alert_cpu_c, (60, 100)),
             ]
             .into_iter()
-            .filter(|r| r.0 == "GPU" || !cfg!(windows))
+            .filter(|r| if r.0 == "GPU" { !data.info.gpu_key.is_empty() } else { !cfg!(windows) })
             {
                 divider(ui);
                 let mut v = *value as i64;

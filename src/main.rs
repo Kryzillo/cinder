@@ -34,7 +34,14 @@ const USAGE: &str = "Usage: cinder [option]
   --self-test   check that Cinder can read this PC and exit (0 = passed); the result is also saved to
                 %LOCALAPPDATA%\\Cinder\\logs\\self-test.txt
   --version     print the version
-Command Prompt doesn't wait for windowed programs: use  start /wait cinder --self-test  to get the exit code.";
+Command Prompt doesn't wait for windowed programs: use  start /b /wait cinder --self-test  to get the output
+and the exit code.";
+
+/// Prints a line; a reader that went away (a closed pipe) isn't worth a panic message.
+fn out(s: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout(), "{s}");
+}
 
 fn main() -> eframe::Result {
     #[cfg(windows)]
@@ -49,20 +56,20 @@ fn main() -> eframe::Result {
     }
     if has("--help") || has("-h") || has("--version") {
         sys::attach_console();
-        println!("{}", if has("--version") { concat!("Cinder ", env!("CARGO_PKG_VERSION")) } else { USAGE });
+        out(if has("--version") { concat!("Cinder ", env!("CARGO_PKG_VERSION")) } else { USAGE });
         return Ok(());
     }
     if has("--self-test") {
         sys::attach_console();
         let (ok, text) = diag::self_test(has("--safe-mode"));
-        print!("{text}");
+        out(text.trim_end());
         std::process::exit(if ok { 0 } else { 1 });
     }
     if has("--install") || has("--uninstall") {
         sys::attach_console();
         let done = if has("--install") { setup::install().map(|p| format!("Installed Cinder to {}", p.display())) } else { setup::uninstall().map(|()| "Removed Cinder".into()) };
         match done {
-            Ok(msg) => println!("{msg}"),
+            Ok(msg) => out(&msg),
             Err(e) => {
                 eprintln!("{e}");
                 std::process::exit(1);
@@ -148,7 +155,7 @@ fn run(safe: Option<&'static str>) -> eframe::Result {
             .with_min_inner_size([760.0, 520.0]),
         persist_window: true,
         // window state next to the settings, so there's one folder to back up or remove
-        persistence_path: Some(settings::config_dir()),
+        persistence_path: Some(settings::config_dir().join("window.ron")), // a file, though eframe's doc says folder
         #[cfg(windows)]
         wgpu_options: wgpu_options(safe.is_some()),
         ..Default::default()

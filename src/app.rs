@@ -322,15 +322,17 @@ impl App {
         if vp.maximized == Some(true) || vp.fullscreen == Some(true) {
             return;
         }
-        // room for the taskbar and title bar
-        let fit = egui::vec2(inner.width().min(mon.x * 0.92), inner.height().min(mon.y * 0.86));
+        // room for the title bar, and for a taskbar or panel at the bottom
+        let chrome = outer.size() - inner.size();
+        let fit = egui::vec2(inner.width().min(mon.x * 0.92), inner.height().min(mon.y * 0.86 - chrome.y));
         if fit != inner.size() {
             // a screen smaller than the usual minimum (1280×720 at 150%) still gets the whole window on it
             ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(fit.min(egui::vec2(760.0, 520.0))));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(fit));
             // shortcut: centres in the primary monitor's coordinates; a window on another screen may jump. Fine until reported
-            let chrome = outer.size() - inner.size();
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(((mon - fit - chrome) * 0.5).max(egui::Vec2::ZERO).to_pos2()));
+            // centred above the bottom 6%, where the taskbar usually is
+            let pos = (egui::vec2(mon.x, mon.y * 0.94) - fit - chrome) * 0.5;
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos.max(egui::Vec2::ZERO).to_pos2()));
         }
     }
 

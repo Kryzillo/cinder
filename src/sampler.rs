@@ -508,7 +508,8 @@ impl Feeder {
     pub fn new(shared: &Mutex<Shared>, ctl: &Control) -> Self {
         let pref = ctl.gpu_pref.lock().unwrap().clone();
         let (sampler, info) = sys::Sampler::new(pref.as_deref(), ctl.safe);
-        crate::diag::log(&format!("hardware: {} · {} ({}) · {}", info.cpu_name, info.gpu_name, info.gpu_driver, info.os));
+        let driver = if info.gpu_driver.is_empty() { String::new() } else { format!(" ({})", info.gpu_driver) };
+        crate::diag::log(&format!("hardware: {} · {}{driver} · {}", info.cpu_name, info.gpu_name, info.os));
         let sensors = sampler.sensors();
         shared.lock().unwrap().info = info;
         Feeder { sampler, procs: procs::ProcSampler::new(), sensors, cfg_path: crate::settings::tune_path(), tick: 0 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.0-beta.6
+
+- Windows: installing an update while Cinder is open closes it first (it used to fail with "Access is denied");
+  the window size, position and maximized state are remembered again (on Linux too); a shrunk window stays above
+  the taskbar; no error text when another program stops reading Cinder's output.
+- PCs without sensors: no "Now / Max" headers over an empty temperature list, no empty power bar, no GPU alert
+  without a graphics card, no blank Motherboard row.
+
 ## 3.0.0-beta.5
 
 - Moving from HW Stats: your settings and GPU tune are copied over even if a Cinder settings folder already exists

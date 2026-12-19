@@ -90,7 +90,7 @@ fn sections(data: &Shared) -> Vec<(&'static str, &'static str, Vec<(&'static str
             if !i.nics.is_empty() {
                 v.push(("Network adapters", i.nics.join(", ")));
             }
-            v.retain(|r| !r.1.starts_with('—')); // not reported on this PC
+            v.retain(|r| !r.1.is_empty() && !r.1.starts_with('—')); // not reported on this PC
             v
         }),
         ("Software", icon::DESKTOP_TOWER, {

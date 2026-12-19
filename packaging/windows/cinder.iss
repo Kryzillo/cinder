@@ -57,20 +57,33 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\cinder.exe"; Description: "{cm:LaunchProgram,Cinder}"; Flags: nowait postinstall skipifsilent
 
 [Code]
-// Stops only this installation's Cinder (not other programs or portable copies named cinder.exe) and removes
-// "Open at login", which may also have been turned on from inside the app.
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+// Stops only this installation's Cinder (not other programs or portable copies named cinder.exe). Windows' own
+// app closing can't: Cinder's window library ignores the shutdown message it sends.
+procedure StopCinder;
 var
   Exe: String;
   Code: Integer;
 begin
+  Exe := ExpandConstant('{app}\cinder.exe');
+  StringChangeEx(Exe, '''', '''''', True); { ' doubled for PowerShell's single quotes }
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -Command "Get-Process cinder -ErrorAction SilentlyContinue | Where-Object Path -eq ''' + Exe + ''' | Stop-Process -Force"',
+    '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+// an update over a running Cinder (it opens at sign-in)
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopCinder;
+  Result := '';
+end;
+
+// also removes "Open at login", which may have been turned on from inside the app
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
   if CurUninstallStep = usUninstall then
   begin
-    Exe := ExpandConstant('{app}\cinder.exe');
-    StringChangeEx(Exe, '''', '''''', True); { ' doubled for PowerShell's single quotes }
-    Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-      '-NoProfile -NonInteractive -Command "Get-Process cinder -ErrorAction SilentlyContinue | Where-Object Path -eq ''' + Exe + ''' | Stop-Process -Force"',
-      '', SW_HIDE, ewWaitUntilTerminated, Code);
+    StopCinder;
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Cinder');
   end;
 end;

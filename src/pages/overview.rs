@@ -92,6 +92,9 @@ fn power_hero(ui: &mut Ui, data: &Shared) {
         detail = "No power readings on this PC".into();
     }
     let head = card_title_beside(ui, icon::LIGHTNING, "Total power", &detail, 150.0);
+    if names.is_empty() && data.hist.len() > 3 {
+        return; // the title says why; an empty bar and chart add nothing
+    }
     let rect = ui.max_rect();
     let p = ui.painter();
     let left_w = (rect.width() * 0.4).clamp(280.0, 420.0);
@@ -273,8 +276,6 @@ fn temps_card(ui: &mut Ui, data: &Shared, f: bool) {
     let rect = ui.max_rect();
     let p = ui.painter();
     let (now_x, max_x) = (rect.right() - 68.0, rect.right());
-    p.text(pos2(now_x, ty), Align2::RIGHT_CENTER, "Now", regular(12.0), TEXT3);
-    p.text(pos2(max_x, ty), Align2::RIGHT_CENTER, "Max", regular(12.0), TEXT3);
     let (v, st) = (&data.now.v, &data.stats);
     let mut rows: Vec<(String, f32, f32)> = [
         ("CPU", m::CPU_TEMP),
@@ -294,7 +295,10 @@ fn temps_card(ui: &mut Ui, data: &Shared, f: bool) {
     rows.retain(|r| r.1.is_finite());
     if rows.is_empty() {
         p.text(pos2(rect.left(), rect.top() + 48.0), Align2::LEFT_TOP, "No temperature sensors found", regular(13.0), TEXT3);
+        return;
     }
+    p.text(pos2(now_x, ty), Align2::RIGHT_CENTER, "Now", regular(12.0), TEXT3);
+    p.text(pos2(max_x, ty), Align2::RIGHT_CENTER, "Max", regular(12.0), TEXT3);
     let row_h = ((rect.height() - 34.0) / rows.len().max(1) as f32).min(30.0);
     for (i, (name, now, max)) in rows.iter().enumerate() {
         let y = rect.top() + 34.0 + row_h * (i as f32 + 0.5);
