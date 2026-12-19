@@ -5,7 +5,7 @@
 - New look: a violet accent, the Geist typeface, fewer text sizes, a darker dark mode and brighter chart colours.
 - Light mode, and a System setting that follows the desktop's light or dark choice (Settings → Appearance).
 - Overview: Processor and Graphics come first, then temperatures, cooling and a smaller power card, then memory,
-  disk and network on one line. A temperature turns red only while that part is thermal throttling, with an (i)
+  disk and network together at the bottom. A temperature turns red only while that part is thermal throttling, with an (i)
   that explains the likely causes. The GPU's memory temperature moved from its card to Temperatures.
 - New Network page: a speed test with Cloudflare's speed test server (only when you start it; six connections at
   once, up to about 800 MB on a gigabit line), live traffic, and each adapter's address, router and link speed
