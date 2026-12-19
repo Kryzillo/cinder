@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.0.0-beta.13
+
+- Windows: Cinder never found AMD Radeon cards in AMD's sensor library, most likely because the library writes
+  AMD's ID as 1002 rather than hex 0x1002. Since beta.1 these cards showed only Windows' basic readings, and
+  Cinder said AMD Software was missing. They should now read the card's own sensors: temperatures (hotspot and
+  memory too, on cards that have them), clocks, fan, power, voltage and memory-controller load, with Windows'
+  basic readings kept for anything the library doesn't give. Not yet confirmed on a real card. Found from a
+  tester's report.
+- Windows: if AMD's sensor library still gives nothing, `cinder.log` says which step failed (numbers only), and
+  the System page says a test report shows why instead of only asking for AMD Software. Every tune applied, from
+  Apply or at sign-in, is now logged too.
+- Windows: the System page and test reports no longer say tuning is Linux-only (Windows has experimental AMD
+  graphics tuning); case fans and processor tuning still are. The Tuning page's note no longer says it's untested
+  on real cards.
+
 ## 3.0.0-beta.12
 
 - Windows: Settings → Graphics tuning no longer says it's untested on real cards. A tester's tune applied and is

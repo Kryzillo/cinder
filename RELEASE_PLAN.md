@@ -43,9 +43,9 @@ needs nothing more from this list.
 - **CPU temperature and power.** Windows only shares these through a kernel driver. PawnIO (signed, used by
   LibreHardwareMonitor) is the current safe option. It needs an administrator install, so it would be an
   optional extra like the Linux background service.
-- **Fan control and tuning.** AMD graphics tuning through ADLX is in beta.8 (experimental, needs a real card to
-  confirm). NVIDIA would go through NVAPI/NVML and Intel through its IGCL library. Motherboard fans need the same
-  kernel driver as CPU temperatures.
+- **Fan control and tuning.** AMD graphics tuning through ADLX is in beta.8 (experimental; one tester's
+  RX 7800 XT took a tune, see SUPPORT_MATRIX.md). NVIDIA would go through NVAPI/NVML and Intel through its IGCL
+  library. Motherboard fans need the same kernel driver as CPU temperatures.
 - **In-game overlay.** Needs a Direct3D/Vulkan hook (like RTSS) or a desktop overlay window. Large job.
 - **Hybrid CPU cores** (P-cores and E-cores) aren't told apart on Windows yet.
 

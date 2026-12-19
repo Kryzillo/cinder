@@ -1,6 +1,6 @@
 //! Cinder: hardware monitor and tuner for Linux and Windows.
 #![cfg_attr(windows, windows_subsystem = "windows")] // no console window; --self-test attaches to the caller's
-// Tuning, the overlay and the root helper are Linux-only but compiled everywhere; Windows doesn't call them
+// The overlay, the root helper and most of the tuning code are Linux-only but compiled everywhere (Windows tunes through sys/adlx.rs)
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 mod app;

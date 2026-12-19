@@ -444,7 +444,7 @@ fn restored_body(what: &str) -> String {
     }
 }
 
-/// Why an AMD GPU is holding back, from its firmware's throttle bits (gpu_metrics on Linux, ADL on Windows).
+/// Why an AMD GPU is holding back, from its firmware's throttle bits (gpu_metrics on Linux).
 pub fn amd_limit(bits: u64, v: &[f32]) -> Option<(Level, &'static str)> {
     // the 7900 XTX keeps its hotspot flag set even when cool, so a temperature only counts within 10 °C of its
     // limit (110 hotspot, 100 edge, 108 memory). shortcut: RDNA3 limits hardcoded; read temp*_crit for other cards
