@@ -1,7 +1,7 @@
 # Support matrix
 
 Only combinations Cinder has actually been run on are listed as tested. Everything else is untested, even when
-the code is written for it. Last updated for **3.0.0-beta.6**.
+the code is written for it. Last updated for **3.0.0-beta.7**.
 
 Builds: x86-64 only. Linux binaries need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35, RHEL/Alma/Rocky
 9, SteamOS 3.5 and later); Debian 11 and Ubuntu 20.04 are too old. Windows needs Windows 10 version 1809 or newer.
@@ -20,7 +20,7 @@ reads what's there, not that its readings are right on a real machine of that ki
 
 | Where | What was run | Result |
 |---|---|---|
-| Windows 11 Enterprise 26H2 (build 26300), Proxmox VM, 4 virtual cores, no graphics card (Microsoft's software renderer) | Installer (normal and silent), installing over a running copy, Start menu entries, open at sign-in after a reboot, every page, safe mode, single instance, window size remembered, test report, command-line options, uninstall, portable zip, 100%, 125% and 150% scaling | Pass after fixes in beta.3 and beta.6 (End process button, window size, safe-mode shortcut, updating while Cinder runs, uninstall leftovers). Processor, memory, drives, network and processes read; no GPU, CPU temperature or CPU power, as expected in a VM. |
+| Windows 11 Enterprise 26H2 (build 26300), Proxmox VM, 4 virtual cores, no graphics card (Microsoft's software renderer) | The installer GitHub builds (beta.7, on a Windows install without the Visual C++ runtime), installer (normal and silent), updating from beta.6 to beta.7 while open with window state kept, Start menu entries, open at sign-in after a reboot, every page, safe mode, single instance, window size remembered, test report, command-line options, uninstall, portable zip, 100%, 125% and 150% scaling | Pass after fixes in beta.3, beta.6 and beta.7 (End process button, window size, safe-mode shortcut, updating while Cinder runs, uninstall leftovers, GitHub's build needing the Visual C++ runtime). Processor, memory, drives, network and processes read; no GPU, CPU temperature or CPU power, as expected in a VM. |
 | Debian 12, Ubuntu 24.04, Fedora 45, Arch, openSUSE Tumbleweed, AlmaLinux 9.9 (containers, Xvfb, Mesa llvmpipe) | `--self-test`, install from the tarball, window open for 15 s in normal and safe mode, uninstall | Pass. |
 | Debian 11 (container) | `install.sh` | Refuses with "Cinder needs a newer Linux: glibc 2.34 or later", as intended. |
 | Background-service Setup script, with system commands stubbed (containers) | Ubuntu 22.04 with polkit 0.105, no systemd, Debian with `update-grub` working and failing, no AMD card | Pass: installs, refuses cleanly without systemd, never aborts on a boot-loader failure, and uninstalls everything. No real boot loader was changed. |
@@ -46,8 +46,8 @@ These have code paths but have never been run on the real thing:
   update-grub (Debian, Ubuntu), rpm-ostree (Fedora Atomic, Bazzite), grubby (Fedora, RHEL) and kernelstub
   (Pop!_OS).
 - **Display scaling above 150%**, and 150% chosen in Windows Settings (the VM only offers it through the registry).
-- **Updating from one beta to the next with real settings**: only reinstalling the same version was tried on
-  Windows; on Linux, beta.4 to beta.6 over HW Stats on the PC above.
+- **Updating with a full set of real settings on Windows**: beta.6 to beta.7 was tried with saved window state
+  only. On Linux, beta.4 to beta.6 over HW Stats with real settings, on the PC above.
 
 ## Known limits
 
