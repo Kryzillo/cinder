@@ -8,9 +8,9 @@
   memory too, on cards that have them), clocks, fan, power, voltage and memory-controller load, with Windows'
   basic readings kept for anything the library doesn't give. Not yet confirmed on a real card. Found from a
   tester's report.
-- Windows: if AMD's sensor library still gives nothing, `cinder.log` says which step failed (numbers only), and
-  the System page says a test report shows why instead of only asking for AMD Software. Every tune applied, from
-  Apply or at sign-in, is now logged too.
+- Windows: if AMD's sensor library still gives nothing, `cinder.log` should say which step failed (numbers only),
+  and the System page says a test report shows why instead of only asking for AMD Software. Every tune applied,
+  from Apply or at sign-in, should now be logged too. Neither log has run on a real card yet.
 - Windows: the System page and test reports no longer say tuning is Linux-only (Windows has experimental AMD
   graphics tuning); case fans and processor tuning still are. The Tuning page's note no longer says it's untested
   on real cards.
