@@ -3,6 +3,7 @@
 //! `mangohud %command%` read MangoHud.conf. Both get the layout designed on the Game overlay page.
 
 use crate::settings::{home, save_atomic};
+use crate::tune::STATUS_FILE;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
@@ -10,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 const MARK: &str = "# Written by Cinder";
 const OLD_MARK: &str = "# Written by HW Stats"; // files written before the rename
-const STATUS: &str = "/run/cinder/status.json";
 
 /// MangoHud's anchors on a 3×3 grid; it has no centre position.
 pub const POSITIONS: [&str; 9] = ["top-left", "top-center", "top-right", "middle-left", "", "middle-right", "bottom-left", "bottom-center", "bottom-right"];
@@ -223,7 +223,7 @@ impl Overlay {
                 o.push(format!("{id}=0"));
             }
         }
-        let status = format!("awk -F'\"cpu_w\":' 'FNR==NR{{c=$2+0;next}}{{g=$1/1e6}}END{{printf \"%.0f W\",c+g}}' {STATUS}");
+        let status = format!("awk -F'\"cpu_w\":' 'FNR==NR{{c=$2+0;next}}{{g=$1/1e6}}END{{printf \"%.0f W\",c+g}}' {STATUS_FILE}");
         for r in self.rows.iter().filter(|r| r.on) {
             match (r.id.as_str(), &r.sensor) {
                 ("cpu_power", _) => {

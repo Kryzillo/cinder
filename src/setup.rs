@@ -224,7 +224,7 @@ exit 0"#;
         if bundled_helper().is_none() {
             return false;
         }
-        let status = fs::read(crate::sampler::STATUS_FILE).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        let status = fs::read(crate::tune::STATUS_FILE).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
         status.and_then(|s| s["src"].as_u64()) != Some(crate::tune::HELPER_SRC)
             // integrated graphics have nothing to tune, so Setup adds no boot option for them
             || (crate::tune::overdrive_off() && crate::sys::amd_graphics_card() && !Path::new(BOOT_OPTION).exists())

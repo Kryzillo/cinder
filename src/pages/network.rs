@@ -103,11 +103,7 @@ fn connection_card(ui: &mut Ui, a: Option<&Adapter>) {
     let detail = if a.model.is_empty() { a.name.clone() } else { format!("{} · {}", a.model, a.name) };
     card_title(ui, if a.wifi { icon::WIFI_HIGH } else { icon::PLUGS_CONNECTED }, "Connection", &detail);
     ui.add_space(8.0);
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let rows = adapter_rows(a);
-    for (n, (k, v)) in rows.iter().enumerate() {
-        kv(ui, k, v, n + 1 == rows.len());
-    }
+    super::kv_rows(ui, &adapter_rows(a));
 }
 
 fn adapter_rows(a: &Adapter) -> Vec<(&'static str, String)> {

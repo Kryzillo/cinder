@@ -1,6 +1,7 @@
 //! What the UI shows and the background thread that fills it. The UI only reads [`Shared`]; the readings come from
 //! the platform layer in `sys`.
 
+use crate::tune::{STATUS_FILE, unix_now};
 use crate::{procs, sys, tune};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -11,8 +12,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The root helper's status (Linux): tune state, guard, case fans and CPU power.
-pub const STATUS_FILE: &str = "/run/cinder/status.json";
 const HISTORY_S: f64 = 3600.0;
 
 /// Indexes into [`Sample::v`]; every metric the charts, stats and recordings know about.
@@ -592,10 +591,6 @@ pub fn helper_cpu_w(helper: Option<&Value>) -> Option<f32> {
 /// The root service's status file, on Linux.
 pub fn helper_status() -> Option<Value> {
     if cfg!(target_os = "linux") { fs::read(STATUS_FILE).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) } else { None }
-}
-
-fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 pub fn spawn(ctx: egui::Context, shared: Arc<Mutex<Shared>>, ctl: Arc<Control>) {

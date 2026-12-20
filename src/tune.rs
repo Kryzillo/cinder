@@ -32,6 +32,13 @@ pub fn rd(p: impl AsRef<Path>) -> String {
     fs::read_to_string(p).unwrap_or_default()
 }
 
+/// The root helper's status (Linux): tune state, guard, case fans and CPU power.
+pub const STATUS_FILE: &str = "/run/cinder/status.json";
+
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
 /// Every integer in `s`, like the regex `-?\d+`.
 pub fn ints(s: &str) -> Vec<i64> {
     let b = s.as_bytes();

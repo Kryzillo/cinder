@@ -71,7 +71,7 @@ fn sections(data: &Shared, displays: &[Monitor]) -> Vec<(&'static str, &'static 
         .collect()),
         ("Graphics", icon::GRAPHICS_CARD, vec![
             ("Model", if i.gpu_vendor.is_empty() { i.gpu_name.clone() } else { format!("{} · {}", i.gpu_name, i.gpu_vendor) }),
-            ("VRAM", if i.vram_vendor.is_empty() { format!("{} GB", num(i.vram_total_gb, 0)) } else { format!("{} GB · {}", num(i.vram_total_gb, 0), capitalize(&i.vram_vendor)) }),
+            ("VRAM", if i.vram_vendor.is_empty() { format!("{} GB", num(i.vram_total_gb, 0)) } else { format!("{} GB · {}", num(i.vram_total_gb, 0), i.vram_vendor) }),
             ("Link", pcie(data)),
             ("Driver", i.gpu_driver.clone()),
             ("VBIOS", i.vbios.clone()),
@@ -139,9 +139,4 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
         }
         ui.add_space(GAP);
     }
-}
-
-fn capitalize(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
 }
