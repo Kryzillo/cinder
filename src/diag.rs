@@ -161,7 +161,8 @@ pub fn self_test(safe: bool) -> (bool, String) {
     // the Overview's Disk and Network cards: models and rates only (no serials, names or addresses)
     for (i, d) in info.disks.iter().enumerate() {
         let io = s.disk_io.get(i).map_or("no rates".into(), |[r, w]| format!("{r:.1} / {w:.1} MB/s"));
-        c.info(format!("drive {}: {} · {:.0} GB · {io} · {:.0} °C", d.name, d.model, d.size_gb, s.disk_temps.get(i).copied().unwrap_or(f32::NAN)));
+        let t = s.disk_temps.get(i).copied().filter(|t| t.is_finite()).map_or("no temperature".into(), |t| format!("{t:.0} °C"));
+        c.info(format!("drive {}: {} · {:.0} GB · {io} · {t}", d.name, d.model, d.size_gb));
     }
     for a in crate::sys::net_adapters() {
         let link = if a.up { a.link_mbps.map_or("connected".into(), crate::net::link_speed) } else { "not connected".into() };

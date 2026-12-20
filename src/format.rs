@@ -37,7 +37,8 @@ pub struct Target {
     fs: &'static str,
     label: String,
     typed: String,
-    /// The sysfs path, size, serial and WWID when the dialog opened: never shown, only compared before erasing
+    /// When the dialog opened: Linux, the sysfs path, size, serial and WWID; Windows, the drive's number, model and
+    /// size and the volume's GUID path. Never shown, only compared before erasing
     id: String,
 }
 
@@ -171,8 +172,8 @@ pub fn words(t: &Target) -> (String, String) {
     }
 }
 
-/// Big, red and in words (not colour alone): the warning the dialog starts with.
-fn warning(ui: &mut Ui) {
+/// Big, red and in words (not colour alone): the warning the dialog starts with, above the part that scrolls.
+pub fn warning(ui: &mut Ui) {
     egui::Frame::new()
         // a light tint keeps the red text at 4.5:1 or better in both modes
         .fill(mix(pal().popup, pal().crit, 0.08))
@@ -193,11 +194,9 @@ fn warning(ui: &mut Ui) {
         });
 }
 
-/// The dialog under its title: the warning, what's on the drive and, on Linux, the new filesystem and the typed
-/// confirmation. True when the red button may be pressed.
+/// The dialog under its warning: what's on the drive and, on Linux, the new filesystem and the typed confirmation.
+/// True when the red button may be pressed.
 pub fn body(ui: &mut Ui, t: &mut Target, filesystems: &[&'static str]) -> bool {
-    warning(ui);
-    ui.add_space(12.0);
     let mut rows = vec![("Drive".to_string(), format!("{} · {} GB", t.model, num(t.size_gb, 0)))];
     if t.parts.is_empty() {
         rows.push(("Partitions".into(), "None".into()));
@@ -296,8 +295,11 @@ mod linux {
         /// The disk's and its partitions' kernel names ("nvme0n1", "nvme0n1p1") and device numbers ("259:1")
         names: Vec<String>,
         devs: Vec<String>,
-        /// Held by LVM, LUKS or RAID, or part of a ZFS pool, a RAID set or a multi-disk Btrfs volume
+        /// Held by LVM, LUKS or RAID, or part of a ZFS pool or a RAID set
         pooled: bool,
+        /// Why it's in use though no mount line may show it: Linux starts from it or mounts it at startup, or it holds
+        /// part of a mounted Btrfs or bcachefs filesystem (their mount lines can name another member or /dev/root)
+        busy: Option<&'static str>,
         read_only: bool,
         sectors: u64,
     }
@@ -305,7 +307,18 @@ mod linux {
     struct Mount {
         dev: String,
         point: String,
-        source: String,
+        /// The kernel names its source refers to
+        names: Vec<String>,
+    }
+
+    /// The kernel names a source names: "/dev/sda1", a link to one (/dev/disk/by-uuid/…, /dev/root where it exists),
+    /// or bcachefs's members joined by ':'.
+    fn kernel_names(source: &str) -> Vec<String> {
+        source
+            .split(':')
+            .filter(|s| s.starts_with("/dev/"))
+            .filter_map(|s| fs::canonicalize(s).unwrap_or_else(|_| s.into()).strip_prefix("/dev").ok()?.to_str().map(String::from))
+            .collect()
     }
 
     /// The kernel writes a space, tab, newline or backslash in a path as \040, \011, \012 or \134.
@@ -333,7 +346,7 @@ mod linux {
             .filter_map(|l| {
                 let (a, b) = l.split_once(" - ")?;
                 let a: Vec<&str> = a.split(' ').collect();
-                Some(Mount { dev: a.get(2)?.to_string(), point: unescape(a.get(4)?), source: unescape(b.split(' ').nth(1)?) })
+                Some(Mount { dev: a.get(2)?.to_string(), point: unescape(a.get(4)?), names: kernel_names(&unescape(b.split(' ').nth(1)?)) })
             })
             .collect()
     }
@@ -343,10 +356,39 @@ mod linux {
         ms.iter().filter(|m| p.starts_with(&m.point)).max_by_key(|m| m.point.len())
     }
 
+    /// The partitions /etc/fstab has Linux mount at startup (swap too), as /dev paths to resolve: "UUID=…" becomes
+    /// /dev/disk/by-uuid/…. The desktop's own mount points and non-device sources (tmpfs, proc, a share) are skipped.
+    fn fstab(text: &str) -> Vec<String> {
+        // as udev names the links: characters other than these written as \xNN (a space in a label is \x20)
+        let enc = |v: &str| v.trim_matches('"').chars().map(|c| if c.is_ascii_alphanumeric() || "#+-.:=@_".contains(c) || !c.is_ascii() { c.to_string() } else { format!("\\x{:02x}", c as u32) }).collect::<String>();
+        text.lines()
+            .filter_map(|l| {
+                let mut f = l.split_whitespace();
+                let (what, point) = (unescape(f.next().filter(|w| !w.starts_with('#'))?), unescape(f.next()?));
+                if ["/run/media/", "/media/"].iter().any(|p| point.starts_with(p)) {
+                    return None;
+                }
+                if what.starts_with("/dev/") {
+                    return Some(what);
+                }
+                let (tag, v) = what.split_once('=')?;
+                ["UUID", "PARTUUID", "LABEL", "PARTLABEL"].contains(&tag).then(|| format!("/dev/disk/by-{}/{}", tag.to_lowercase(), enc(v)))
+            })
+            .collect()
+    }
+
+    /// The partition the boot loader started Linux from (systemd-boot's LoaderDevicePartUUID EFI variable: 4 bytes of
+    /// attributes, then the PARTUUID in UTF-16), as a /dev path to resolve.
+    fn boot_partition(var: &[u8]) -> Option<String> {
+        let text: Vec<u16> = var.get(4..)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+        let uuid = String::from_utf16(&text).ok()?.trim().to_lowercase();
+        (!uuid.is_empty()).then(|| format!("/dev/disk/by-partuuid/{uuid}"))
+    }
+
     /// Why a whole disk can't be formatted, if it can't. Whole disks only, so SteamOS's unmounted A/B slots go with
     /// the running ones.
-    /// shortcut: an fstab automount nobody has opened yet (source "systemd-1") isn't traced to its disk; read
-    /// /etc/fstab if a boot partition on another disk ever shows a Format button
+    /// shortcut: a boot partition that is in no mount line, not in /etc/fstab and not systemd-boot's (GRUB's ESP left
+    /// out of fstab) isn't found; ask the boot loader's own variables if one ever shows a Format button
     fn check(t: &Tree, mountinfo: &str, swaps: &str, exe: &Path) -> Result<(), &'static str> {
         // the drive list's kinds, no loop, zram or RAM disks; UDisks2's object path takes the name as it is
         let listed = ["nvme", "sd", "mmcblk", "vd", "xvd"].iter().any(|p| t.name.starts_with(p)) && t.name.bytes().all(|c| c.is_ascii_alphanumeric());
@@ -363,8 +405,8 @@ mod linux {
             return Err("Part of an LVM, RAID, ZFS or encrypted volume");
         }
         let ms = mounts(mountinfo);
-        // by source: btrfs gives its mounts made-up device numbers (0:28)
-        let ours = |m: &Mount| t.devs.contains(&m.dev) || m.source.strip_prefix("/dev/").is_some_and(|n| t.names.iter().any(|x| x == n));
+        // by source: btrfs gives its mounts made-up device numbers (0:28), bcachefs the first member's
+        let ours = |m: &Mount| t.devs.contains(&m.dev) || m.names.iter().any(|n| t.names.contains(n));
         // UDisks2 unmounts what the desktop mounted (/run/media, or /media on Debian and Ubuntu); the rest is the system's
         if ms.iter().any(|m| ours(m) && !["/run/media/", "/media/"].iter().any(|p| m.point.starts_with(p))) {
             return Err("It holds part of the running system");
@@ -381,7 +423,7 @@ mod linux {
         if holder(&ms, exe).is_some_and(ours) {
             return Err("Cinder is running from it");
         }
-        Ok(())
+        t.busy.map_or(Ok(()), Err)
     }
 
     /// A property udev recorded for a block device ("ID_FS_TYPE"…), from its database, which anyone can read.
@@ -403,11 +445,26 @@ mod linux {
         let held = names.iter().any(|n| fs::read_dir(path(n).join("holders")).is_ok_and(|mut d| d.next().is_some()));
         // ZFS doesn't register holders
         let member = devs.iter().any(|d| udev(d, "ID_FS_TYPE").ends_with("_member"));
-        let btrfs = fs::read_dir(sys("/sys/fs/btrfs")).into_iter().flatten().flatten().any(|v| {
-            let devices: Vec<String> = fs::read_dir(v.path().join("devices")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-            devices.len() > 1 && devices.iter().any(|d| names.contains(d))
-        });
-        Tree { name: name.into(), devs, pooled: held || member || btrfs, read_only: rd(dir.join("ro")) == "1", sectors: rd(dir.join("size")).parse().unwrap_or(0), names }
+        let ls = |p: &Path| fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path());
+        let has = |p: &Path| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| names.iter().any(|x| x == n));
+        // what Linux starts from and mounts at startup, resolved through /dev/disk/by-*
+        let efi = fs::read(sys("/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f")).ok().and_then(|v| boot_partition(&v));
+        let resolve = |p: String| fs::canonicalize(p).ok();
+        let boot = efi.and_then(resolve).is_some_and(|p| has(&p));
+        let startup = fstab(&rd(sys("/etc/fstab"))).into_iter().filter_map(resolve).any(|p| has(&p));
+        // a mounted Btrfs lists its members in /sys/fs/btrfs/<id>/devices, a bcachefs links each from dev-N/block
+        let btrfs = ls(&sys("/sys/fs/btrfs")).flat_map(|v| ls(&v.join("devices"))).any(|p| has(&p));
+        let bcachefs = ls(&sys("/sys/fs/bcachefs")).flat_map(|v| ls(&v)).filter_map(|d| fs::read_link(d.join("block")).ok()).any(|p| has(&p));
+        let busy = [(boot, "Linux starts from it"), (startup, "Linux mounts it at startup"), (btrfs || bcachefs, "A Btrfs or bcachefs filesystem on it is in use: unmount it first")];
+        Tree {
+            name: name.into(),
+            devs,
+            pooled: held || member,
+            busy: busy.into_iter().find(|b| b.0).map(|b| b.1),
+            read_only: rd(dir.join("ro")) == "1",
+            sectors: rd(dir.join("size")).parse().unwrap_or(0),
+            names,
+        }
     }
 
     pub fn check_drive(name: &str) -> Result<(), &'static str> {
@@ -439,7 +496,7 @@ mod linux {
             if n == name && fs_type.is_empty() {
                 continue;
             }
-            let at = ms.iter().find(|m| m.dev == *dev || m.source.strip_prefix("/dev/") == Some(n.as_str()));
+            let at = ms.iter().find(|m| m.dev == *dev || m.names.contains(n));
             let size = match at.and_then(|m| usage(&m.point)) {
                 Some((used, total)) => format!("{} of {} GB used", num(used, 0), num(total, 0)),
                 None => format!("{} GB", num(rd(if n == name { dir.join("size") } else { dir.join(n).join("size") }).parse::<f32>().unwrap_or(f32::NAN) * 512.0 / 1e9, 0)),
@@ -568,7 +625,7 @@ mod linux {
             let p = if name.starts_with("nvme") { "p" } else { "" };
             let names: Vec<String> = std::iter::once(name.to_string()).chain((1..=parts).map(|i| format!("{name}{p}{i}"))).collect();
             let devs = (0..names.len()).map(|i| format!("259:{}", minor + i)).collect();
-            Tree { name: name.into(), names, devs, pooled: false, read_only: false, sectors: 3_907_029_168 }
+            Tree { name: name.into(), names, devs, pooled: false, busy: None, read_only: false, sectors: 3_907_029_168 }
         }
 
         fn pc() -> [Tree; 3] {
@@ -591,6 +648,42 @@ mod linux {
             // / alone, with btrfs's made-up device number
             let root = MOUNTINFO.lines().next().unwrap();
             assert_eq!(check(&pc()[0], root, "", Path::new("/usr/bin/cinder")), SYSTEM);
+        }
+
+        #[test]
+        fn members_named_another_way_keep_a_drive() {
+            let [mut system, _, empty] = pc();
+            let exe = Path::new("/usr/bin/cinder");
+            // a two-drive bcachefs /home: the first member's device number, both members in the source
+            let home = "33 24 259:10 / /home rw,relatime shared:5 - bcachefs /dev/nvme0n1p1:/dev/nvme1n1 rw";
+            assert_eq!(check(&empty, home, "", exe), SYSTEM);
+            // btrfs root booted without an initramfs: "/dev/root" and a made-up device number, so only
+            // /sys/fs/btrfs (what tree() reads into `busy`) tells
+            let root = "24 1 0:30 / / rw,relatime shared:1 - btrfs /dev/root rw";
+            let btrfs = Some("A Btrfs or bcachefs filesystem on it is in use: unmount it first");
+            system.busy = btrfs;
+            assert_eq!(check(&system, root, "", exe), Err(btrfs.unwrap()));
+        }
+
+        #[test]
+        fn startup_partitions() {
+            let tab = "# /etc/fstab
+UUID=0A1B-2C3D /efi vfat noauto,x-systemd.automount 0 2
+PARTUUID=\"6f1d2a3b-0000-4000-8000-00000000000a\" none swap sw 0 0
+LABEL=My\\040Games /mnt/games ext4 defaults 0 0
+
+/dev/sdb1 /run/media/alex/Stick exfat defaults 0 0
+tmpfs /tmp tmpfs defaults 0 0
+alexpc:/export /mnt/share nfs defaults 0 0
+/dev/nvme0n1p2 /home ext4 defaults 0 2
+PARTLABEL=data /data xfs defaults";
+            let found = ["/dev/disk/by-uuid/0A1B-2C3D", "/dev/disk/by-partuuid/6f1d2a3b-0000-4000-8000-00000000000a", "/dev/disk/by-label/My\\x20Games", "/dev/nvme0n1p2", "/dev/disk/by-partlabel/data"];
+            assert_eq!(fstab(tab), found);
+            // systemd-boot's variable: attributes, then the PARTUUID in UTF-16 with a NUL
+            let mut var = vec![6, 0, 0, 0];
+            var.extend("6F1D2A3B-0000-4000-8000-00000000000A\0".encode_utf16().flat_map(u16::to_le_bytes));
+            assert_eq!(boot_partition(&var).as_deref(), Some("/dev/disk/by-partuuid/6f1d2a3b-0000-4000-8000-00000000000a"));
+            assert_eq!((boot_partition(&[6, 0, 0]), boot_partition(&[6, 0, 0, 0, 0, 0])), (None, None));
         }
 
         #[test]
@@ -689,8 +782,22 @@ mod win {
         }
     }
 
+    /// What must still hold when Windows' Format window opens, as one string, and the drive as it is now: its number,
+    /// model and size, and the GUID path of its one volume. Windows gives an unplugged drive's number to the next one
+    /// plugged in, and a letter can move to another volume.
+    fn identity(drive: &str, letter: &str) -> Option<(String, Disk)> {
+        let (d, _) = crate::sys::physical_drive(drive.strip_prefix("Drive ")?.parse().ok()?)?;
+        let guid = crate::sys::volume_guid(letter)?;
+        (volume(drive).as_deref() == Some(letter)).then(|| (format!("{drive}|{}|{}|{guid}", d.model, d.size_gb.to_bits()), d))
+    }
+
     pub fn read(d: &Disk) -> Result<Target, String> {
         let name = volume(&d.name).ok_or_else(|| format!("Can't format {}", d.name))?;
+        let (id, now) = identity(&d.name, &name).ok_or_else(|| format!("Can't format {}", d.name))?;
+        // the row names the drive Cinder found at startup
+        if now.model != d.model || now.size_gb.to_bits() != d.size_gb.to_bits() {
+            return Err(format!("{} changed since Cinder started. Restart Cinder to check it.", d.name));
+        }
         let disks = sysinfo::Disks::new_with_refreshed_list();
         let v = disks.list().iter().find(|v| v.mount_point() == Path::new(&name)).ok_or_else(|| format!("{name} isn't there any more"))?;
         let (total, free) = (v.total_space() as f32 / 1e9, v.available_space() as f32 / 1e9);
@@ -702,6 +809,7 @@ mod win {
             parts: vec![(name.clone(), part)],
             steam_games: steam_games(Path::new(&name)),
             name,
+            id,
             ..Default::default()
         })
     }
@@ -713,9 +821,14 @@ mod win {
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetDesktopWindow, GetForegroundWindow};
         // SAFETY: plain query; the handle crosses threads as a number and only goes back to Windows
         let owner = unsafe { GetForegroundWindow() } as usize;
-        let name = t.name.clone();
+        let (name, id, model) = (t.name.clone(), t.id.clone(), t.model.clone());
         move || {
             let drive = drive_of(Path::new(&name)).filter(|_| offered(&name)).ok_or_else(|| format!("Can't format {name}"))?;
+            // the same drive and volume as in the dialog, and still the drive's only letter
+            let number = id.split_once('|').map_or("", |x| x.0);
+            if identity(number, &name).map(|x| x.0) != Some(id) {
+                return Err(format!("{model} changed since the dialog opened, so nothing was formatted. Open it again to check."));
+            }
             // SAFETY: COM for the shell's window on this thread; the Format window needs an owner, so the desktop
             // stands in when nothing was in front. Modal: returns when the Format window closes.
             let r = unsafe {

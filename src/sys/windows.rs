@@ -511,8 +511,8 @@ pub struct Sampler {
     /// Every physical drive's read and write rate (PDH instances "0 C:", "1 D: E:"… and "_Total").
     disk_r: Option<Counter>,
     disk_w: Option<Counter>,
-    /// The drive number behind each `Info::disks` entry (\\.\PhysicalDriveN).
-    drives: Vec<u32>,
+    /// The drive number behind each `Info::disks` entry (\\.\PhysicalDriveN), and whether it's a spinning hard drive.
+    drives: Vec<(u32, bool)>,
     disk_temps: Vec<f32>,
     tick: u64,
     gpu_busy: Option<Counter>,
@@ -606,7 +606,7 @@ impl Sampler {
             core_perf,
             disk_r,
             disk_w,
-            drives: drives.iter().map(|d| d.0).collect(),
+            drives: drives.iter().map(|d| (d.0, d.2)).collect(),
             disk_temps: Vec::new(),
             tick: 0,
             gpu_busy,
@@ -660,10 +660,10 @@ impl Sampler {
         let mbs = |rows: &[(String, f64)], pick: &dyn Fn(&str) -> bool| rows.iter().find(|r| pick(&r.0)).map_or(f32::NAN, |r| r.1 as f32 / 1e6);
         v[m::DISK_R] = mbs(&dr, &|n| n == "_Total");
         v[m::DISK_W] = mbs(&dw, &|n| n == "_Total");
-        s.disk_io = self.drives.iter().map(|&d| [&dr, &dw].map(|rows| mbs(rows, &|n| drive_number(n) == Some(d)))).collect();
-        // a temperature is a SMART query: every 10 s is plenty, as on Linux
+        s.disk_io = self.drives.iter().map(|&(d, _)| [&dr, &dw].map(|rows| mbs(rows, &|n| drive_number(n) == Some(d)))).collect();
+        // a temperature is a SMART query: every 10 s is plenty, as on Linux, and never a hard drive's (see spins)
         if self.tick % 10 == 0 {
-            self.disk_temps = self.drives.iter().map(|&d| with_drive(d, |h| drive_temp(h).0).unwrap_or(f32::NAN)).collect();
+            self.disk_temps = self.drives.iter().map(|&(d, spins)| if spins { f32::NAN } else { with_drive(d, |h| drive_temp(h).0).unwrap_or(f32::NAN) }).collect();
         }
         self.tick += 1;
         s.disk_temps = self.disk_temps.clone();
@@ -777,23 +777,43 @@ fn storage_query(h: HANDLE, property: i32, out: &mut [u8]) -> bool {
     ioctl(h, windows_sys::Win32::System::Ioctl::IOCTL_STORAGE_QUERY_PROPERTY, &q, out)
 }
 
-/// Every physical drive: its number and what the System page and Overview show. An empty card reader reports no
-/// size and is left out. shortcut: drive numbers 0-31; look further if a tester has more drives than that.
-fn physical_drives() -> Vec<(u32, Disk)> {
+/// Every physical drive: its number, what the System page and Overview show, and whether it spins.
+/// shortcut: drive numbers 0-31; look further if a tester has more drives than that.
+fn physical_drives() -> Vec<(u32, Disk, bool)> {
+    (0..32).filter_map(|n| physical_drive(n).map(|(d, spins)| (n, d, spins))).collect()
+}
+
+/// \\.\PhysicalDriveN as it is now, and whether it's a spinning hard drive. An empty card reader reports no size: None.
+pub fn physical_drive(n: u32) -> Option<(Disk, bool)> {
     use windows_sys::Win32::System::Ioctl::{IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, StorageDeviceProperty};
-    (0..32)
-        .filter_map(|n| {
-            with_drive(n, |h| {
-                // DISK_GEOMETRY_EX: the size follows the 24-byte DISK_GEOMETRY
-                let mut geo = [0u8; 256];
-                let size = if ioctl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], &mut geo) { i64::from_le_bytes(geo[24..32].try_into().unwrap_or_default()) } else { 0 };
-                let mut desc = [0u8; 1024];
-                let model = if storage_query(h, StorageDeviceProperty, &mut desc) { drive_model(&desc) } else { String::new() };
-                (size > 0).then(|| (n, Disk { name: format!("Drive {n}"), model, size_gb: size as f32 / 1e9, warn_c: drive_temp(h).1 }))
-            })
-            .flatten()
-        })
-        .collect()
+    with_drive(n, |h| {
+        // DISK_GEOMETRY_EX: the size follows the 24-byte DISK_GEOMETRY
+        let mut geo = [0u8; 256];
+        let size = if ioctl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], &mut geo) { i64::from_le_bytes(geo[24..32].try_into().unwrap_or_default()) } else { 0 };
+        let mut desc = [0u8; 1024];
+        let model = if storage_query(h, StorageDeviceProperty, &mut desc) { drive_model(&desc) } else { String::new() };
+        let spins = spins(h);
+        let warn_c = if spins { None } else { drive_temp(h).1 };
+        (size > 0).then(|| (Disk { name: format!("Drive {n}"), model, size_gb: size as f32 / 1e9, warn_c }, spins))
+    })
+    .flatten()
+}
+
+/// A spinning hard drive: it says moving its heads costs time (DEVICE_SEEK_PENALTY_DESCRIPTOR's IncursSeekPenalty).
+/// Cinder never asks one for its temperature: some restart their spin-down timer on each query, so they'd never
+/// spin down while Cinder runs.
+fn spins(h: HANDLE) -> bool {
+    use windows_sys::Win32::System::Ioctl::StorageDeviceSeekPenaltyProperty;
+    let mut b = [0u8; 12];
+    storage_query(h, StorageDeviceSeekPenaltyProperty, &mut b) && b[8] != 0
+}
+
+/// A volume's GUID path ("\\?\Volume{…}\") from its root ("D:\"): unlike a letter, it stays with its volume.
+pub fn volume_guid(root: &str) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
+    let mut b = [0u16; 64]; // 50 characters is the most it writes
+    // SAFETY: a NUL-terminated path, and the buffer's own length
+    (unsafe { GetVolumeNameForVolumeMountPointW(wide(root).as_ptr(), b.as_mut_ptr(), b.len() as u32) } != 0).then(|| from_wide(&b))
 }
 
 /// The lettered local volumes ("D:\") on "Drive N" (Info.disks' name), from each volume's disk extents.
@@ -1181,6 +1201,7 @@ mod tests {
         assert_eq!(offset_of!(STORAGE_TEMPERATURE_DATA_DESCRIPTOR, TemperatureInfo) + offset_of!(STORAGE_TEMPERATURE_INFO, Temperature), 26);
         assert_eq!(offset_of!(DISK_GEOMETRY_EX, DiskSize), 24);
         assert_eq!([offset_of!(VOLUME_DISK_EXTENTS, Extents), size_of::<DISK_EXTENT>()], [8, 24]);
+        assert_eq!(offset_of!(DEVICE_SEEK_PENALTY_DESCRIPTOR, IncursSeekPenalty), 8);
     }
 
     #[test]

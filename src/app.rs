@@ -39,8 +39,8 @@ pub const PAGES: [(Page, &str, &str); 10] = [
     (Page::Settings, icon::GEAR_SIX, "Settings"),
 ];
 
-/// The shown pages' shortcuts, in order: Ctrl+1 to Ctrl+9, then Ctrl+0 for a tenth.
-pub const PAGE_KEYS: [(egui::Key, &str); 10] = [
+/// The shown pages' shortcuts but Settings', in order. Not Ctrl+0, which resets egui's zoom (Ctrl+Plus and Minus zoom).
+pub const PAGE_KEYS: [(egui::Key, &str); 9] = [
     (egui::Key::Num1, "Ctrl+1"),
     (egui::Key::Num2, "Ctrl+2"),
     (egui::Key::Num3, "Ctrl+3"),
@@ -50,12 +50,14 @@ pub const PAGE_KEYS: [(egui::Key, &str); 10] = [
     (egui::Key::Num7, "Ctrl+7"),
     (egui::Key::Num8, "Ctrl+8"),
     (egui::Key::Num9, "Ctrl+9"),
-    (egui::Key::Num0, "Ctrl+0"),
 ];
 
-/// How Settings → About sums up the page shortcuts for `n` pages.
+/// Settings' shortcut, Ctrl+, as in many apps (spelled out: "Ctrl+, Settings" reads like punctuation).
+pub const SETTINGS_KEY: (egui::Key, &str) = (egui::Key::Comma, "Ctrl+Comma");
+
+/// How Settings → About sums up the page shortcuts for `n` pages besides Settings.
 pub fn page_keys_text(n: usize) -> String {
-    if n >= 10 { "Ctrl+1–9 and Ctrl+0".into() } else { format!("Ctrl+1–{n}") }
+    format!("Ctrl+1–{n} switch pages · {} Settings", SETTINGS_KEY.1)
 }
 
 const WAITING_PASSWORD: &str = "Waiting for your password…";
@@ -408,9 +410,10 @@ impl App {
 
     fn shortcuts(&mut self, ctx: &egui::Context, data: &mut Shared) {
         use egui::{Key, Modifiers};
-        for ((k, _), page) in PAGE_KEYS.iter().zip(PAGES.iter().filter(|p| page_shown(p.0))) {
-            if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, *k)) {
-                self.page = page.0;
+        let pages = PAGES.iter().filter(|p| page_shown(p.0) && p.0 != Page::Settings).map(|p| p.0);
+        for (k, page) in PAGE_KEYS.iter().map(|k| k.0).zip(pages).chain([(SETTINGS_KEY.0, Page::Settings)]) {
+            if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, k)) {
+                self.page = page;
                 self.query.clear();
             }
         }
@@ -452,8 +455,7 @@ impl App {
         // Settings pinned to the bottom, with the status block above it
         let avail = ui.available_rect_before_wrap();
         let settings_r = egui::Rect::from_min_max(pos2(avail.left(), (avail.bottom() - 36.0).max(avail.top())), avail.max);
-        let hint = PAGE_KEYS.get(shown.len() - 1).map_or("", |k| k.1);
-        if ui.scope_builder(egui::UiBuilder::new().max_rect(settings_r), |ui| nav_item(ui, icon::GEAR_SIX, "Settings", self.page == Page::Settings, hint, compact)).inner.clicked() {
+        if ui.scope_builder(egui::UiBuilder::new().max_rect(settings_r), |ui| nav_item(ui, icon::GEAR_SIX, "Settings", self.page == Page::Settings, SETTINGS_KEY.1, compact)).inner.clicked() {
             go = Some(Page::Settings);
         }
         if let Some(page) = go {
@@ -696,9 +698,12 @@ impl App {
             ui.add_space(6.0);
             // edited in place, so what's picked and typed outlives this frame's copy
             let ready = match &mut self.confirm {
-                // taller than the smallest window: the middle scrolls so the title and buttons stay on screen
+                // taller than the smallest window: the middle scrolls so the title, warning and buttons stay on
+                // screen (egui keeps a scroll offset, so a warning inside could open scrolled out of view)
                 Some(Confirm::Format(t)) => {
-                    let h = ctx.content_rect().height() - 190.0;
+                    crate::format::warning(ui);
+                    ui.add_space(12.0);
+                    let h = ctx.content_rect().height() - 300.0;
                     egui::ScrollArea::vertical().id_salt("format-body").max_height(h).show(ui, |ui| crate::format::body(ui, t, &filesystems)).inner && self.busy.is_none()
                 }
                 _ => true,
@@ -882,11 +887,11 @@ mod tests {
 
     #[test]
     fn every_page_has_a_shortcut() {
-        assert!(PAGES.len() <= PAGE_KEYS.len(), "add a shortcut key for the new page");
-        assert_eq!(PAGE_KEYS[9], (egui::Key::Num0, "Ctrl+0"));
-        // Settings is last, so its hint is the last shown page's key
-        assert_eq!(PAGE_KEYS[PAGES.len() - 1].1, "Ctrl+0");
+        // Settings has its own key and sits last; the others take Ctrl+1 onwards
+        assert!(PAGES.len() - 1 <= PAGE_KEYS.len(), "add a shortcut key for the new page");
         assert_eq!(PAGES.last().map(|p| p.0), Some(Page::Settings));
-        assert_eq!((page_keys_text(10), page_keys_text(8)), ("Ctrl+1–9 and Ctrl+0".to_string(), "Ctrl+1–8".to_string()));
+        // Ctrl+0 stays egui's zoom reset
+        assert!(PAGE_KEYS.iter().chain([&SETTINGS_KEY]).all(|k| k.0 != egui::Key::Num0));
+        assert_eq!(page_keys_text(9), "Ctrl+1–9 switch pages · Ctrl+Comma Settings");
     }
 }
