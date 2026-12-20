@@ -50,8 +50,6 @@ pub struct Target {
 pub struct Details {
     /// "NVMe SSD", "Hard drive"…; empty when it isn't clear
     pub kind: &'static str,
-    /// A spinning hard drive, whose temperature Cinder never reads
-    pub spins: bool,
     /// One line per partition (Windows: per drive letter), as in the dialog
     pub parts: Vec<(String, String)>,
     pub steam_games: usize,
@@ -78,7 +76,9 @@ struct Found {
 impl Drives {
     pub fn refresh(&mut self, disks: &[Disk]) {
         // not in the tests, which draw the Drives page: they leave UDisks2 and the real drives alone
-        if !cfg!(test) && self.asked.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+        // one worker at a time: it holds the other clone of found until it's done, so a lookup stuck on a dead mount
+        // can't pile up threads
+        if !cfg!(test) && Arc::strong_count(&self.found) == 1 && self.asked.is_none_or(|t| t.elapsed().as_secs() >= 5) {
             self.asked = Some(Instant::now());
             let found = self.found.clone();
             let names: Vec<String> = disks.iter().map(|d| d.name.clone()).collect();
@@ -116,12 +116,13 @@ impl Drives {
 }
 
 /// "NVMe SSD", "Hard drive"…, from the bus the drive is on (udev's ID_BUS names: "nvme", "ata", "usb", plus "sd" and
-/// "mmc" for memory cards and eMMC) and whether it spins. Empty when it isn't clear, as for a virtual machine's disk.
+/// "mmc" for memory cards and eMMC) and whether it spins. Empty when it isn't clear.
 fn kind(bus: &str, spins: bool) -> &'static str {
     match bus {
         "usb" => "USB drive",
         "sd" => "SD card",
         "mmc" => "eMMC",
+        // shortcut: VM disks without SSD emulation report rotational (Linux) or a seek penalty (Windows) and read as "Hard drive"; check QEMU's vendor if testers mind
         _ if spins => "Hard drive",
         "nvme" => "NVMe SSD",
         "ata" => "SATA SSD",
@@ -162,8 +163,9 @@ fn confirmed(typed: &str) -> bool {
     typed.trim() == WORD
 }
 
-/// Games in Steam libraries at the top of `root` or one folder down (SteamLibrary/steamapps).
-fn steam_games(root: &Path) -> usize {
+/// Games in Steam libraries at the top of `root` or one folder down (SteamLibrary/steamapps), not looking inside the
+/// mount points in `skip` (an automounted ESP would be mounted again, a dead network share never answers).
+fn steam_games(root: &Path, skip: &[&Path]) -> usize {
     let count = |dir: &Path| {
         fs::read_dir(dir.join("steamapps")).map_or(0, |d| {
             d.flatten()
@@ -174,13 +176,18 @@ fn steam_games(root: &Path) -> usize {
                 .count()
         })
     };
-    count(root) + fs::read_dir(root).map_or(0, |d| d.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| count(&e.path())).sum::<usize>())
+    let walk = |e: &fs::DirEntry| e.file_type().is_ok_and(|t| t.is_dir()) && !skip.iter().any(|m| *m == e.path().as_path());
+    count(root) + fs::read_dir(root).map_or(0, |d| d.flatten().filter(walk).map(|e| count(&e.path())).sum::<usize>())
 }
 
 /// The dialog's details, read when it opens (Linux also checks the drive may be formatted).
 pub fn read(d: &Disk) -> Result<Target, String> {
+    // the card names the drive found at startup; the kernel gives a new drive an unplugged one's name
     #[cfg(target_os = "linux")]
-    return linux::read(&d.name);
+    return linux::read(&d.name).and_then(|t| {
+        let was = if d.model.is_empty() { &d.name } else { &d.model };
+        if t.model != *was || (t.size_gb - d.size_gb).abs() > 0.01 { Err(format!("{} changed since Cinder started. Restart Cinder to check it.", d.name)) } else { Ok(t) }
+    });
     #[cfg(windows)]
     return win::read(d);
 }
@@ -285,14 +292,14 @@ pub fn job(t: &Target) -> impl FnOnce() -> Result<String, String> + Send + 'stat
 pub fn sample(drives: &Drives, data: &mut crate::sampler::Shared) -> Target {
     let disk = |name: &str, model: &str, size_gb, warn_c| Disk { name: name.into(), model: model.into(), size_gb, warn_c };
     let part = |label: &str, line: &str| (label.to_string(), line.to_string());
-    let details = |kind, spins, parts, steam_games, format| Details { kind, spins, parts, steam_games, format };
+    let details = |kind, parts, steam_games, format| Details { kind, parts, steam_games, format };
     let games = vec![part("Games", "ext4 · /run/media/alex/Games · 960 of 1,968 GB used")];
     let system = vec![part("esp", "vfat · /esp · 3 of 268 MB used"), part("rootfs", "btrfs · / · 4 of 5 GB used"), part("home", "ext4 · /home · 412 of 1,968 GB used")];
     let seeded = [
-        (disk("nvme0n1", "WD_BLACK SN850X 2000GB", 2000.4, Some(84.0)), 41.0, details("NVMe SSD", false, games.clone(), 16, Ok(()))),
-        (disk("nvme1n1", "Samsung SSD 980 PRO 2TB", 2000.4, Some(82.0)), 47.0, details("NVMe SSD", false, system, 23, Err("The running system uses it"))),
-        (disk("nvme2n1", "CT2000P5PSSD8", 2000.4, Some(70.0)), 38.0, details("NVMe SSD", false, Vec::new(), 0, Ok(()))),
-        (disk("sda", "WDC WD40EFRX-68N32N0", 4000.8, None), f32::NAN, details("Hard drive", true, vec![part("Media", "ntfs · not mounted · 4,001 GB")], 0, Ok(()))),
+        (disk("nvme0n1", "WD_BLACK SN850X 2000GB", 2000.4, Some(84.0)), 41.0, details("NVMe SSD", games.clone(), 16, Ok(()))),
+        (disk("nvme1n1", "Samsung SSD 980 PRO 2TB", 2000.4, Some(82.0)), 47.0, details("NVMe SSD", system, 23, Err("The running system uses it"))),
+        (disk("nvme2n1", "CT2000P5PSSD8", 2000.4, Some(70.0)), 38.0, details("NVMe SSD", Vec::new(), 0, Ok(()))),
+        (disk("sda", "WDC WD40EFRX-68N32N0", 4000.8, None), f32::NAN, details("Hard drive", vec![part("Media", "ntfs · not mounted · 4,001 GB")], 0, Ok(()))),
     ];
     data.info.disks = seeded.iter().map(|s| s.0.clone()).collect();
     data.now.disk_temps = seeded.iter().map(|s| s.1).collect();
@@ -340,6 +347,8 @@ mod linux {
         point: String,
         /// The kernel names its source refers to
         names: Vec<String>,
+        /// systemd's trigger for an fstab automount ("autofs systemd-1"), mounted for real on first use
+        auto: bool,
     }
 
     /// The kernel names a source names: "/dev/sda1", a link to one (/dev/disk/by-uuid/…, /dev/root where it exists),
@@ -377,7 +386,9 @@ mod linux {
             .filter_map(|l| {
                 let (a, b) = l.split_once(" - ")?;
                 let a: Vec<&str> = a.split(' ').collect();
-                Some(Mount { dev: a.get(2)?.to_string(), point: unescape(a.get(4)?), names: kernel_names(&unescape(b.split(' ').nth(1)?)) })
+                let mut b = b.split(' ');
+                let (kind, source) = (b.next()?, b.next()?);
+                Some(Mount { dev: a.get(2)?.to_string(), point: unescape(a.get(4)?), names: kernel_names(&unescape(source)), auto: kind == "autofs" })
             })
             .collect()
     }
@@ -518,7 +529,7 @@ mod linux {
             n if n.starts_with("mmcblk") => String::from(if rd(dir.join("device/type")) == "MMC" { "mmc" } else { "sd" }),
             _ => udev(&t.devs[0], "ID_BUS"),
         };
-        Details { kind: super::kind(&bus, spins), spins, parts, steam_games, format }
+        Details { kind: super::kind(&bus, spins), parts, steam_games, format }
     }
 
     /// Used and total GB of the filesystem mounted at `point`.
@@ -538,6 +549,7 @@ mod linux {
     fn parts(t: &Tree, ms: &[Mount]) -> (Vec<(String, String)>, usize) {
         let dir = sys("/sys/block").join(&t.name);
         let (mut parts, mut steam) = (Vec::new(), 0);
+        let points: Vec<&Path> = ms.iter().map(|m| Path::new(m.point.as_str())).collect();
         for (n, dev) in t.names.iter().zip(&t.devs) {
             let fs_type = udev(dev, "ID_FS_TYPE");
             // the disk itself only when it was formatted without partitions
@@ -545,11 +557,14 @@ mod linux {
                 continue;
             }
             let at = ms.iter().find(|m| m.dev == *dev || m.names.contains(n));
-            let size = match at.and_then(|m| usage(&m.point)) {
+            // an automounted partition (SteamOS's /efi and /esp) is left alone: reading it every 5 s would keep it mounted
+            // past its idle timeout
+            let open = at.filter(|m| !ms.iter().any(|a| a.auto && a.point == m.point));
+            let size = match open.and_then(|m| usage(&m.point)) {
                 Some((used, total)) => space(Some(used), total),
                 None => space(None, rd(if *n == t.name { dir.join("size") } else { dir.join(n).join("size") }).parse::<f32>().unwrap_or(f32::NAN) * 512.0 / 1e9),
             };
-            steam += at.map_or(0, |m| steam_games(Path::new(&m.point)));
+            steam += open.map_or(0, |m| steam_games(Path::new(&m.point), &points));
             let place = at.map_or("not mounted".into(), |m| crate::diag::scrub(&m.point));
             let label = udev(dev, "ID_FS_LABEL");
             let fs_type = if fs_type.is_empty() { "no filesystem".into() } else { fs_type };
@@ -662,6 +677,12 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn automounts_are_marked() {
+            let ms = mounts("40 1 0:44 / /efi rw,relatime shared:9 - autofs systemd-1 rw,fd=37\n41 40 259:5 / /efi rw,relatime shared:10 - vfat /dev/nvme9n1p3 rw\n");
+            assert_eq!(ms.iter().map(|m| (m.point.as_str(), m.auto)).collect::<Vec<_>>(), [("/efi", true), ("/efi", false)]);
+        }
 
         // The owner's PC, with a made-up user: SteamOS on nvme2n1 (A/B slots, btrfs root), a Steam library drive the
         // desktop mounted, and an empty drive.
@@ -879,7 +900,7 @@ mod win {
         let letters = crate::sys::drive_letters(drive);
         let used = |l: &String| crate::sys::space(l).map_or("—".into(), |(used, total)| super::space(Some(used), total));
         let parts = letters.iter().map(|l| (l.clone(), used(l))).collect();
-        let steam_games = letters.iter().map(|l| steam_games(Path::new(l))).sum();
+        let steam_games = letters.iter().map(|l| steam_games(Path::new(l), &[])).sum();
         let (bus, spins) = crate::sys::drive_bus(drive).unwrap_or((0, false));
         // STORAGE_BUS_TYPE
         let bus = match bus {
@@ -890,7 +911,7 @@ mod win {
             13 => "mmc",
             _ => "",
         };
-        Details { kind: super::kind(bus, spins), spins, parts, steam_games, format: only(letters).map(drop) }
+        Details { kind: super::kind(bus, spins), parts, steam_games, format: only(letters).map(drop) }
     }
 
     /// What must still hold when Windows' Format window opens, as one string, and the drive as it is now: its number,
@@ -918,7 +939,7 @@ mod win {
             model: if d.model.is_empty() { d.name.clone() } else { d.model.clone() },
             size_gb: d.size_gb,
             parts: vec![(name.clone(), part)],
-            steam_games: steam_games(Path::new(&name)),
+            steam_games: steam_games(Path::new(&name), &[]),
             name,
             id,
             ..Default::default()
@@ -1012,7 +1033,7 @@ mod tests {
         assert_eq!(kind("scsi", true), "Hard drive");
         // a USB hard drive is a USB drive first
         assert_eq!((kind("usb", true), kind("sd", false), kind("mmc", false)), ("USB drive", "SD card", "eMMC"));
-        // a virtual machine's disk says nothing it can't know
+        // a bus Cinder doesn't name, on a drive that doesn't spin
         assert_eq!(kind("", false), "");
     }
 
@@ -1044,8 +1065,10 @@ mod tests {
             fs::write(lib.join(f), "").unwrap();
         }
         fs::write(root.join("steamapps").join("appmanifest_40.acf"), "").unwrap();
-        assert_eq!(steam_games(&root), 3);
-        assert_eq!(steam_games(&root.join("missing")), 0);
+        assert_eq!(steam_games(&root, &[]), 3);
+        assert_eq!(steam_games(&root.join("missing"), &[]), 0);
+        // another mount point under the root isn't walked into
+        assert_eq!(steam_games(&root, &[root.join("SteamLibrary").as_path()]), 1);
         let _ = fs::remove_dir_all(&root);
     }
 }

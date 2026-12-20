@@ -16,6 +16,7 @@ const HDD_TEMP: &str = "Not read: asking a spinning hard drive for its temperatu
 const NO_TEMP: &str = "This drive doesn't report a temperature.";
 
 pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
+    // shortcut: only the drives found at startup (Info::disks) are listed; set ctl.rediscover when /sys/block or Windows' drive count changes if testers plug sticks in later
     let disks = &data.info.disks;
     app.format.refresh(disks);
     if disks.is_empty() {
@@ -78,7 +79,7 @@ fn drive_lines(data: &Shared, i: usize, d: &Disk, x: Option<&crate::format::Deta
     }
     let t = data.now.disk_temps.get(i).copied().unwrap_or(f32::NAN);
     let why = disk_hot(d, t, f);
-    let hover = if x.is_some_and(|x| x.spins) { Some(HDD_TEMP) } else if t.is_nan() { Some(NO_TEMP) } else { None };
+    let hover = if x.is_some_and(|x| x.kind == "Hard drive") { Some(HDD_TEMP) } else if t.is_nan() { Some(NO_TEMP) } else { None };
     out.push(("Temperature".into(), temp(t, f), if why.is_some() { pal().crit } else { pal().text }, hover, why));
     let [r, w] = data.now.disk_io.get(i).copied().unwrap_or([f32::NAN; 2]);
     out.extend([line("Read", rate(r)), line("Write", rate(w))]);
