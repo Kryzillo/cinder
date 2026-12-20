@@ -971,11 +971,6 @@ pub fn attach_console() {
     }
 }
 
-/// Only Linux asks (its boot option and Tuning page); Windows tunes AMD cards through adlx.rs instead.
-pub fn amd_graphics_card() -> bool {
-    false
-}
-
 /// Local time as [year, month, day, hour, minute, second].
 pub fn local_time() -> [u32; 6] {
     // SAFETY: fills the struct
