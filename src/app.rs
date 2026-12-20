@@ -466,7 +466,9 @@ impl App {
         // section names when the window is tall enough to keep Settings clear of the list, else hairlines, else nothing
         let items = shown.iter().filter(|p| p.0 != Page::Settings);
         let sections = items.clone().map(|p| section(p.0)).collect::<std::collections::BTreeSet<_>>().len() as f32;
-        let room = ui.available_height() - 46.0 - items.count() as f32 * 40.0;
+        // the status block above Settings goes first
+        let status = self.status_lines(data).len() as f32;
+        let room = ui.available_height() - 46.0 - items.count() as f32 * 40.0 - if status > 0.0 { 26.0 + 24.0 * status } else { 0.0 };
         let (named, lines) = (!compact && room >= sections * 30.0, room >= (sections - 1.0) * 13.0);
         let mut last = "";
         for (i, (page, ic, name)) in shown.iter().enumerate().filter(|(_, p)| p.0 != Page::Settings) {
@@ -476,11 +478,17 @@ impl App {
                     if !last.is_empty() {
                         ui.add_space(6.0);
                     }
-                    let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), egui::Sense::hover());
-                    ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, section(*page), medium(SMALL), pal().text3);
+                    // add_space, not allocate: headings come and go with the window's height, and allocating would shift
+                    // the nav items' automatic ids (losing keyboard focus); a stable id gives screen readers the name
+                    let r = egui::Rect::from_min_size(ui.cursor().min, vec2(w, 20.0));
+                    ui.add_space(24.0); // with the 4 px gap an allocation would leave
+                    let name = section(*page);
+                    ui.interact(r, Id::unique("section").with(name), egui::Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
+                    ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, name, medium(SMALL), pal().text3);
                 } else if lines && !last.is_empty() {
-                    let (r, _) = ui.allocate_exact_size(vec2(w, 9.0), egui::Sense::hover());
-                    ui.painter().hline(r.x_range().shrink(10.0), r.center().y, Stroke::new(1.0, pal().border));
+                    let y = ui.cursor().top() + 4.5;
+                    ui.add_space(13.0);
+                    ui.painter().hline(ui.max_rect().x_range().shrink(10.0), y, Stroke::new(1.0, pal().border));
                 }
                 last = section(*page);
             }
@@ -957,7 +965,7 @@ mod tests {
 
     #[test]
     fn every_page_has_a_shortcut() {
-        // Settings has its own key and sits last; the others take Ctrl+1 onwards, all but Linux's tenth (Drives)
+        // Settings has its own key and sits last; the others take Ctrl+1 onwards, all but Linux's tenth (Game overlay)
         let content = |os_shows: fn(Page) -> bool| PAGES.iter().filter(|p| p.0 != Page::Settings && os_shows(p.0)).count();
         assert!(content(|_| true) <= PAGE_KEYS.len() + 1, "add a shortcut key for the new page");
         assert!(content(|p| p != Page::Overlay) <= PAGE_KEYS.len(), "every page Windows shows has a key");
