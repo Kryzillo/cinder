@@ -66,13 +66,20 @@ fn merge(list: &mut Vec<Monitor>, outputs: Vec<Monitor>) {
     for o in outputs {
         if let Some(m) = list.iter_mut().find(|m| same_port(&m.connector, &o.connector)) {
             (m.mode, m.scale, m.hdr_on, m.vrr) = (o.mode, o.scale, o.hdr_on, o.vrr);
-            if m.os_name.is_empty() {
+            // with an EDID of Cinder's own, its name is the one to show: KWin's model is the serial when it has none
+            if m.os_name.is_empty() && m.edid.is_none() {
                 m.os_name = o.os_name;
             }
         } else if !o.connector.is_empty() {
             list.push(o);
         }
     }
+}
+
+/// The compositor's model for a monitor, unless it is (or holds) the serial number: KWin sends the EDID's serial
+/// as the model when the EDID has no name.
+fn model_name(model: String, serial: &str) -> String {
+    if !serial.is_empty() && model.contains(serial) { String::new() } else { model }
 }
 
 /// The compositor's outputs, over a connection of Cinder's own for each read: KDE's output devices (mode, scale, HDR,
@@ -94,6 +101,8 @@ mod wayland {
     struct Out {
         name: String,
         model: String,
+        /// KDE's serial number, only to drop a model that is the serial; it never reaches a Monitor
+        serial: String,
         /// wl_output's current mode, or KDE's current mode object
         mode: Option<(i32, i32, i32)>,
         current: Option<ObjectId>,
@@ -129,10 +138,11 @@ mod wayland {
     impl Dispatch<kdev::KdeOutputDeviceV2, usize> for State {
         fn event(s: &mut Self, _: &kdev::KdeOutputDeviceV2, ev: kdev::Event, i: &usize, _: &Connection, _: &QueueHandle<Self>) {
             let o = &mut s.outs[*i];
-            // serial_number, eisa_id and uuid land in `_` and are dropped: nothing keeps a serial
+            // eisa_id and uuid land in `_`; the serial lives only until read() has compared the model with it
             match ev {
                 kdev::Event::Name { name } => o.name = name,
                 kdev::Event::Geometry { model, .. } => o.model = model,
+                kdev::Event::SerialNumber { serialNumber } => o.serial = serialNumber,
                 kdev::Event::CurrentMode { mode } => o.current = Some(mode.id()),
                 kdev::Event::Scale { factor } => o.scale = Some(factor),
                 kdev::Event::HighDynamicRange { hdr_enabled } => o.hdr = Some(hdr_enabled != 0),
@@ -202,7 +212,7 @@ mod wayland {
                     _ => None,
                 },
                 connector: o.name,
-                os_name: o.model,
+                os_name: super::model_name(o.model, &o.serial),
                 ..Default::default()
             }
         });
@@ -234,6 +244,18 @@ mod tests {
         merge(&mut list, outs);
         let found: Vec<_> = list.iter().map(|m| (m.connector.as_str(), m.os_name.as_str(), m.mode.map(|x| x.0), m.hdr_on)).collect();
         assert_eq!(found, [("HDMI-A-1", "Example TV", Some(3840), Some(true)), ("DP-1", "", None, None), ("WL-1", "", Some(1280), None)]);
+    }
+
+    /// KWin's model for an EDID without a name is its serial number, which must never be shown.
+    #[test]
+    fn serials_are_never_names() {
+        assert_eq!(model_name("123456789".into(), "123456789"), "");
+        assert_eq!(model_name("DP-1-ARIVERA42".into(), "ARIVERA42"), "");
+        assert_eq!((model_name("Example TV".into(), ""), model_name("Example TV".into(), "987")), ("Example TV".into(), "Example TV".into()));
+        // with an EDID of its own (no name in it), Cinder never takes the compositor's model
+        let mut list = vec![Monitor { connector: "eDP-1".into(), edid: Some(crate::edid::Edid::default()), ..Default::default() }];
+        merge(&mut list, vec![Monitor { connector: "eDP-1".into(), os_name: "123456789".into(), ..Default::default() }]);
+        assert_eq!(list[0].name(), "Monitor");
     }
 
     /// A fake /sys/class/drm: one monitor plugged in, an empty port, a writeback connector and the card itself.
