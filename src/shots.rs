@@ -30,6 +30,7 @@ fn seed_session(app: &mut App) {
     let mut data = app.shared.lock().unwrap();
     let real = data.now.clone();
     let headers = data.info.fan_headers.clone();
+    let drives = data.info.disks.len();
     data.hist.clear();
     data.reset_stats();
     let (mut edge, mut hot, mut memt, mut cpu_t) = (41.0f32, 47.0f32, 52.0f32, 38.0f32);
@@ -68,6 +69,8 @@ fn seed_session(app: &mut App) {
         let loading = (GAME_AT..GAME_AT + 7).contains(&i);
         v[m::DISK_R] = if loading { 1450.0 + wave(i, 22, 200.0) } else if noise(i, 23) > 0.93 { 60.0 + 140.0 * noise(i, 24).abs() } else { 0.2 * noise(i, 25).abs() };
         v[m::DISK_W] = if noise(i, 26) > 0.96 { 35.0 } else { 0.8 * noise(i, 27).abs() };
+        // the first drive loads the game; any others sit idle
+        s.disk_io = (0..drives).map(|k| if k == 0 { [v[m::DISK_R], v[m::DISK_W]] } else { [0.0, 0.1 * noise(i + k, 33).abs()] }).collect();
         v[m::NET_RX] = 0.05 + 0.25 * noise(i, 28).abs() + g * 0.4;
         v[m::NET_TX] = 0.02 + 0.06 * noise(i, 29).abs() + g * 0.1;
         for &h in &headers {
@@ -126,10 +129,10 @@ fn shots() {
     };
     // a finished speed test and two adapters (the build container has no physical network adapter)
     let wired = crate::net::Adapter {
-        name: "enp5s0".into(), up: true, link_mbps: Some(1000), ipv4: vec!["192.168.1.20".into()], ipv6: vec!["fe80::1".into()],
-        gateway: Some("192.168.1.1".into()), rx: 48_300_000_000, tx: 6_100_000_000, ..Default::default()
+        name: "enp5s0".into(), up: true, link_mbps: Some(2500), model: "Realtek RTL8125 2.5GbE".into(), ipv4: vec!["192.168.1.20".into()],
+        ipv6: vec!["fe80::1".into()], gateway: Some("192.168.1.1".into()), rx: 48_300_000_000, tx: 6_100_000_000, ..Default::default()
     };
-    let wifi = crate::net::Adapter { name: "wlan0".into(), wifi: true, signal_dbm: Some(-61), ..Default::default() };
+    let wifi = crate::net::Adapter { name: "wlan0".into(), wifi: true, model: "Intel Wi-Fi 6E AX210".into(), signal_dbm: Some(-61), ..Default::default() };
     *h.state().net.adapters.lock().unwrap() = vec![wired, wifi];
     h.state_mut().net.asked = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
     *h.state().net.test.lock().unwrap() = crate::net::SpeedTest {
