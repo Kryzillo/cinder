@@ -19,7 +19,7 @@ fn root() -> &'static Path {
 }
 
 /// An absolute system path, inside the fake tree when there is one.
-fn sys(p: &str) -> PathBuf {
+pub(crate) fn sys(p: &str) -> PathBuf {
     root().join(p.trim_start_matches('/'))
 }
 
