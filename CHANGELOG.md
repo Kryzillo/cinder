@@ -1,5 +1,47 @@
 # Changelog
 
+## 3.0.0-beta.14
+
+- Linux: Cinder draws its own title bar, in its own light or dark colours, as part of the page header, with no app
+  icon in it. Minimize, Maximize and Close sit at the right end of the header; drag the top of the window to move
+  it, double-click there to maximize, and drag an edge or corner to resize. KDE's own title bar is gone, and with
+  it the window's shadow and the right-click window menu (Alt+F3 still opens that menu on KDE). Windows keeps its
+  own title bar. So far only seen in screenshots, not yet on a real desktop.
+- New logo: a pulse in ember colours on a dark purple tile, in the sidebar and as the app's icon.
+- Overview: Cooling, Disk and Network are separate cards. Disk lists every drive with its read and write speed and
+  its temperature (drive temperatures moved here from Temperatures). Network shows the busiest connection: Wi-Fi or
+  Ethernet, its link speed, the adapter's name and download and upload speed. The Power card's graph is drawn in
+  Total power's colour from the Performance page.
+- Spinning hard drives show no temperature, so Cinder never keeps them from spinning down (asking for it can restart
+  their spin-down timer). On Linux, NVMe drives report theirs; SATA drives only when the `drivetemp` module is
+  loaded. Windows now reads drive temperatures too, so a drive past its own warning temperature turns red there as
+  well; not yet seen on a real Windows PC.
+- Windows: drives are listed by model and size ("Samsung SSD 980 PRO 2TB · 2,000 GB"), one per physical drive,
+  instead of by drive letter.
+- Network: the adapter's name (like "Realtek RTL8125 2.5GbE") shows beside the connection, and link speeds read like
+  on the box ("2.5 Gb/s"). On Linux, Wi-Fi shows its current rate. On Windows, the Network page now shows link speed
+  and the router's address, and tells Wi-Fi from wired by what Windows says rather than by the adapter's name.
+- New Display page, and a Displays box on the System page: each connected monitor's name, maker, size, native
+  resolution, refresh range, variable refresh (FreeSync, HDMI VRR), HDR and colour support, read from the
+  description the monitor sends (its EDID); and how it's running now: port, current mode, HDR on or off, plus scale
+  and variable refresh on KDE Plasma, and bits per colour and colour format on Windows. Linux reads the kernel's
+  files and, on KDE Plasma, what the desktop says; Cinder never opens the graphics card itself. Monitor serial
+  numbers are never shown, copied or put in reports. Copy system info and test reports list the monitors too. Not
+  yet looked at with real monitors in the running app; please tell me if yours looks wrong.
+- Format a drive from the System page: a Format… button sits beside each drive that holds nothing your system uses.
+  The dialog starts with a big red warning that formatting deletes everything on the drive, and lists what's on it,
+  Steam libraries included. On Linux you pick exFAT or ext4 and a name, type ERASE, and the system's disk service
+  (UDisks2) erases the drive and makes one new partition; it may ask for your password. Cinder never offers the
+  drive Linux runs from, drives with mounted system partitions, swap, LVM, LUKS encryption, RAID or ZFS, drives Linux
+  mounts at startup (/etc/fstab) or boots from, a Btrfs or bcachefs in use, or the drive Cinder runs from, and checks
+  the drive is still the same one right before. On Windows the warning is followed by Windows' own Format window,
+  where you choose the file system and press Start; only for a drive with one drive letter, and never C: or the drive
+  Cinder runs from. Not yet tried on a real drive on either system: only try it on an empty USB stick you don't need.
+- Keyboard: Ctrl+1 to Ctrl+9 switch pages (the new Display page included) and Ctrl+Comma opens Settings, on both
+  systems.
+- Test reports list each drive (model, size, speeds, temperature), network adapter (type, model, link speed) and
+  monitor, with no serial numbers, names or addresses.
+
 ## 3.0.0-beta.13
 
 - Windows: Cinder never found AMD Radeon cards in AMD's sensor library, most likely because the library writes

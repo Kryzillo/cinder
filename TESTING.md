@@ -41,6 +41,13 @@ Please check these and note anything strange:
 - [ ] **Processes**: is your game near the top while it's running?
 - [ ] **Sensors**: are there readings, and do any show impossible numbers (like -40 °C or 9000 W)?
 - [ ] **System**: are your motherboard, memory and drives listed correctly?
+- [ ] **Display**: does it name your monitor (or TV) correctly, and how it's plugged in (HDMI, DisplayPort or
+      built-in screen)? Is the resolution and refresh rate (Hz) the one you use? With more than one screen, is
+      each one there?
+- [ ] **Overview → Disk**: are all your drives there, with believable temperatures? (Spinning hard drives show
+      none on purpose.)
+- [ ] Linux only: Cinder now draws its own window bar. Can you move the window by dragging the top, resize it from
+      the edges, and use the minimize, maximize and close buttons at the top right?
 - [ ] **Settings**: turn on **Open at login**, restart your computer, and check that Cinder opens.
 - [ ] Does Cinder slow anything down or make a game stutter?
 - [ ] Linux only: **Game overlay** lets you show stats inside games. Does it appear?
@@ -69,6 +76,12 @@ RX 7800 XT. It's off until you turn on **Settings → Graphics tuning**. If you 
 first make a test report (it lists what your card offers, without changing anything). Then try the fan curve or a
 small power-limit change, and check that AMD Software's own Tuning page shows the same values. Don't use AMD
 Software's tuning and Cinder's at the same time.
+
+**Formatting a drive** (the **Format…** button next to a drive on the **System** page) erases everything on that
+drive, for good. You don't need to test it. If you want to, only use an empty USB stick you don't need: read the
+big red warning, and check that the name and size in the box are that stick's. Never try it on a drive with
+anything you want to keep. On Linux you type ERASE and may be asked for your password; on Windows, Windows' own
+Format window opens next.
 
 ## 3. Send me a test report
 
