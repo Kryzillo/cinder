@@ -4,6 +4,7 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 mod app;
+mod chrome;
 mod diag;
 mod net;
 mod nvml;
@@ -152,6 +153,8 @@ fn run(safe: Option<&'static str>) -> eframe::Result {
             .with_title("Cinder")
             .with_app_id(settings::APP_ID)
             .with_icon(icon)
+            // Linux: Cinder draws its own title bar (src/chrome.rs), as KWin's can't match its colours or drop the icon
+            .with_decorations(!chrome::OWN)
             .with_inner_size([1320.0, 860.0])
             .with_min_inner_size([760.0, 520.0]),
         persist_window: true,

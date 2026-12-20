@@ -528,6 +528,39 @@ pub fn button(ui: &mut Ui, icon: Option<&str>, label: &str, kind: Kind) -> Respo
     if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
 }
 
+/// Minimize, Maximize or Restore, and Close, for the title bar Cinder draws on Linux (src/chrome.rs). Compact, so the
+/// minimum window still fits the longest page title and two page buttons beside them.
+pub fn window_controls(ui: &mut Ui) {
+    use egui::ViewportCommand as Cmd;
+    use egui_phosphor::regular as icon;
+    let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+    let buttons = [
+        (icon::MINUS, "Minimize", Cmd::Minimized(true)),
+        if max { (icon::COPY, "Restore", Cmd::Maximized(false)) } else { (icon::SQUARE, "Maximize", Cmd::Maximized(true)) },
+        (icon::X, "Close", Cmd::Close),
+    ];
+    let (rect, _) = ui.allocate_exact_size(vec2(28.0 * 3.0, 28.0), Sense::hover());
+    for (i, (ic, name, cmd)) in buttons.into_iter().enumerate() {
+        let cell = Rect::from_min_size(pos2(rect.left() + 28.0 * i as f32, rect.top()), vec2(28.0, 28.0));
+        let r = ui.interact(cell, Id::new("window_controls").with(i), Sense::click());
+        r.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+        let (fill, fg) = match (r.hovered(), name == "Close") {
+            (true, true) => (pal().crit, Color32::WHITE),
+            (true, false) => (pal().hover, pal().text),
+            _ => (Color32::TRANSPARENT, pal().text2),
+        };
+        let p = ui.painter();
+        p.rect_filled(cell, 7, fill);
+        if focus_visible(&r) {
+            p.rect_stroke(cell, 7, Stroke::new(2.0, pal().accent_fg), StrokeKind::Inside);
+        }
+        p.text(cell.center(), Align2::CENTER_CENTER, ic, regular(15.0), fg);
+        if r.on_hover_text(name).clicked() {
+            ui.ctx().send_viewport_cmd(cmd);
+        }
+    }
+}
+
 /// iOS/Windows-style switch.
 pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let (rect, mut resp) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::click());

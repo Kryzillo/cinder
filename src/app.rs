@@ -162,15 +162,6 @@ impl App {
     pub fn new(cc: &eframe::CreationContext, safe: Option<&'static str>) -> Self {
         let mut app = Self::build(&cc.egui_ctx, true, safe);
         app.renderer = renderer(cc);
-        #[cfg(target_os = "linux")]
-        {
-            use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
-            if let (Ok(d), Ok(w)) = (cc.display_handle(), cc.window_handle())
-                && let (RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(w)) = (d.as_raw(), w.as_raw())
-            {
-                sys::attach_title_bar(d.display.as_ptr(), w.surface.as_ptr());
-            }
-        }
         diag::log(&format!("drawing with {}", app.renderer));
         app
     }
@@ -410,8 +401,9 @@ impl App {
             egui::Rect::from_min_size(pos2(r.left() + 6.0, r.center().y - 15.0), vec2(30.0, 30.0))
         };
         let p = ui.painter();
-        p.rect_filled(logo, 8, pal().text3);
-        p.text(logo.center(), Align2::CENTER_CENTER, icon::PULSE, regular(19.0), Color32::WHITE);
+        // the icon's tile fills 108 of its 128 px, so the image overhangs the 30 px tile by 3 px each side
+        let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        p.image(crate::chrome::logo(ui.ctx()).id(), logo.expand(3.0), uv, Color32::WHITE);
         if !compact {
             p.text(pos2(logo.right() + 11.0, r.center().y - 8.0), Align2::LEFT_CENTER, "Cinder", semibold(TITLE), pal().text);
             p.text(pos2(logo.right() + 11.0, r.center().y + 9.0), Align2::LEFT_CENTER, "Hardware monitor", regular(SMALL), pal().text3);
@@ -504,6 +496,10 @@ impl App {
             ui.set_min_height(34.0);
             ui.label(RichText::new(title).font(semibold(PAGE)).color(pal().text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if crate::chrome::OWN {
+                    widgets::window_controls(ui);
+                    ui.add_space(4.0); // with the item spacing, a gap before the page's own buttons
+                }
                 ui.spacing_mut().item_spacing.x = 8.0;
                 match self.page {
                     Page::Overview | Page::Performance => {
@@ -777,6 +773,7 @@ impl eframe::App for App {
 
         let compact = ui.max_rect().width() < 1120.0;
         self.sidebar_w = if compact { 72.0 } else { 232.0 };
+        crate::chrome::drag_area(ui);
         egui::Panel::left("nav")
             .exact_size(self.sidebar_w)
             .resizable(false)
@@ -810,6 +807,7 @@ impl eframe::App for App {
                 });
             });
         });
+        crate::chrome::edges(ui);
         drop(data);
         self.draw_toasts(&ctx);
         self.confirm_dialog(&ctx);
