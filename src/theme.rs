@@ -208,10 +208,6 @@ pub fn follow(ctx: &egui::Context, appearance: u8) {
         ctx.request_discard("appearance changed");
     }
     LIGHT_ON.store(ctx.theme() == egui::Theme::Light, Relaxed);
-    // KDE draws the title bar in the desktop's colours; Light and Dark ask for Breeze's, so it matches the window at
-    // once when the desktop's theme changes, and on desktops with dark title bars over light windows
-    #[cfg(target_os = "linux")]
-    crate::sys::title_bar_light(matches!(appearance, 1 | 2).then_some(appearance == 1));
     #[cfg(windows)]
     hold_title_bar(ctx, (desktop, appearance));
 }
