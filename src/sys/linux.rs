@@ -450,6 +450,10 @@ impl Sampler {
             .collect();
         blocks.sort();
         let disk_temp = |b: &str| -> Option<PathBuf> {
+            // not a spinning hard drive's: reading it (drivetemp) can restart some drives' spin-down timer, every 10 s
+            if rd(sys("/sys/block").join(b).join("queue/rotational")).as_deref() == Some("1") {
+                return None;
+            }
             let dev = sys("/sys/block").join(b).join("device");
             // SATA drives (drivetemp) keep theirs a level down, in device/hwmon/hwmonN; NVMe in device/hwmonN
             hwmon_of(&dev)
@@ -1012,9 +1016,22 @@ fn wifi_rate(name: &str) -> Option<u32> {
         }
         let ok = libc::ioctl(fd, libc::SIOCGIWRATE as _, &mut req) == 0;
         libc::close(fd);
-        let bps = req.u.bitrate.value;
-        (ok && bps > 0).then(|| (bps / 1_000_000) as u32)
+        if ok { mbps(req.u.bitrate.value) } else { None }
     }
+}
+
+/// Mb/s from wireless extensions' rate, which the kernel works out in b/s as a u32 and stores in an s32: read as an
+/// i32, rates over 2147 Mb/s would be negative.
+/// shortcut: right up to 4294 Mb/s, where the u32 wraps; read NL80211_STA_INFO_TX_BITRATE over nl80211 for faster links
+fn mbps(value: i32) -> Option<u32> {
+    Some(value as u32 / 1_000_000).filter(|m| *m > 0)
+}
+
+#[test]
+fn wifi_rates_past_2_gbps() {
+    // 2402 Mb/s: Wi-Fi 6 at 160 MHz, the usual AX200/AX210 rate
+    assert_eq!(mbps(2_402_000_000u32 as i32), Some(2402));
+    assert_eq!((mbps(866_700_000), mbps(0)), (Some(866), None));
 }
 
 /// Each interface's IPv4 and IPv6 addresses.
