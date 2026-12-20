@@ -501,13 +501,14 @@ fn fan_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, f: bool, drag:
         p.text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("{} RPM · {}%", num(data.now.v[m::GPU_FAN], 0), num(data.now.v[m::GPU_FAN_PCT], 0)), medium(BODY), pal().text2);
         ui.add_space(10.0);
         if !st.fan_curve.is_empty() {
+            let (temps, pcts) = (st.fan_temp_range.unwrap_or((25, 100)), st.fan_pct_range.unwrap_or((15, 100)));
             // a curve with another point count (old file, preset from another GPU) can't be applied: start from the GPU's
-            let mut pts = t.fan_curve.clone().filter(|p| p.len() == st.fan_curve.len()).unwrap_or_else(|| st.fan_curve.clone());
+            let mut pts = t.fan_curve.clone().filter(|p| p.len() == st.fan_curve.len()).unwrap_or_else(|| curve_seed(&st.fan_curve, temps, pcts));
             let (hot, pct) = (data.now.v[m::GPU_HOT], data.now.v[m::GPU_FAN_PCT]);
             let c = Curve {
                 key: 0,
-                temps: st.fan_temp_range.unwrap_or((25, 100)),
-                pcts: st.fan_pct_range.unwrap_or((15, 100)),
+                temps,
+                pcts,
                 markers: vec![("Hotspot", hot)],
                 op: (hot.is_finite() && pct.is_finite()).then_some((hot, pct)),
                 height: 250.0,
@@ -540,6 +541,16 @@ fn fan_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, f: bool, drag:
             }
         }
     });
+}
+
+/// The GPU's own fan curve, or the default clamped into its ranges when the GPU's isn't a usable curve: some RDNA3
+/// cards report every point as 0 °C 0 % until a custom curve is set.
+fn curve_seed(gpu: &[[i64; 2]], (tlo, thi): (i64, i64), (plo, phi): (i64, i64)) -> Vec<[i64; 2]> {
+    let usable = gpu.iter().all(|&[t, p]| (tlo..=thi).contains(&t) && (plo..=phi).contains(&p)) && gpu.windows(2).all(|w| w[0][0] < w[1][0] && w[0][1] <= w[1][1]);
+    if usable || gpu.len() != FAN_CURVE_DEFAULT.len() {
+        return gpu.to_vec();
+    }
+    FAN_CURVE_DEFAULT.iter().map(|&[t, p]| [t.clamp(tlo, thi.max(tlo)), p.clamp(plo, phi.max(plo))]).collect()
 }
 
 /// A label, then a control on the right, then an optional hint underneath.
@@ -933,13 +944,16 @@ fn curve_editor(ui: &mut Ui, pts: &mut [[i64; 2]], cv: &Curve, f: bool, drag: &m
                 } else {
                     (if i == 0 { plo } else { pts[i - 1][1].max(plo) }, if i + 1 == n { phi } else { pts[i + 1][1].min(phi) })
                 };
-                let mut dv = egui::DragValue::new(&mut pts[i][row]).range(lo..=hi.max(lo)).speed(0.25);
+                // clamping on draw would turn an all-zero GPU curve into a flat 15% one, so only edits are clamped (below)
+                let mut dv = egui::DragValue::new(&mut pts[i][row]).range(lo..=hi.max(lo)).clamp_existing_to_range(false).speed(0.25);
                 dv = match (row, f) {
                     (0, true) => dv.custom_formatter(|c, _| format!("{:.0}°", c * 1.8 + 32.0)).custom_parser(|s| s.trim().trim_end_matches(['°', 'F']).parse::<f64>().ok().map(|x| ((x - 32.0) / 1.8).round())),
                     (0, false) => dv.suffix("°"),
                     _ => dv.suffix("%"),
                 };
-                ui.add_sized([cell - 6.0, 26.0], dv).on_hover_text(format!("Point {}", i + 1));
+                if ui.add_sized([cell - 6.0, 26.0], dv).on_hover_text(format!("Point {}", i + 1)).changed() {
+                    pts[i][row] = pts[i][row].clamp(lo, hi.max(lo)); // egui clamps typing and dragging, not arrow keys or screen readers
+                }
                 ui.add_space(6.0);
             }
         });
@@ -1054,3 +1068,33 @@ fn preset_dialog(app: &mut App, ui: &mut Ui) {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Some RDNA3 cards report every OD_FAN_CURVE point as 0 °C 0 % until a custom curve is set. Just drawing the
+    /// GPU fan card must not turn that into a curve the next Apply saves.
+    #[test]
+    fn zeroed_gpu_fan_curve_stays_unsaved() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let st = State { fan_curve: vec![[0, 0]; 5], fan_temp_range: Some((25, 100)), fan_pct_range: Some((15, 100)), ..Default::default() };
+        let (mut t, data) = (Tune::default(), Shared::default());
+        for _ in 0..3 {
+            // dropping the output with its font upload unapplied asserts in debug builds
+            ctx.run_ui(Default::default(), |ui| fan_card(ui, &mut t, &st, &data, false, &mut None)).textures_delta.clear();
+        }
+        assert_eq!(t.fan_curve, None);
+        // nor is a saved curve that doesn't fit this GPU's ranges rewritten behind the user's back
+        let mut t = Tune { fan_curve: Some(vec![[0, 0]; 5]), ..Default::default() };
+        ctx.run_ui(Default::default(), |ui| fan_card(ui, &mut t, &st, &data, false, &mut None)).textures_delta.clear();
+        assert_eq!(t.fan_curve, Some(vec![[0, 0]; 5]));
+        // the editor starts from the default curve instead, inside the GPU's ranges
+        assert_eq!(curve_seed(&st.fan_curve, (25, 100), (15, 100)), FAN_CURVE_DEFAULT.to_vec());
+        assert_eq!(curve_seed(&st.fan_curve, (35, 100), (15, 90)), vec![[35, 30], [45, 40], [60, 60], [70, 85], [80, 90]]);
+        let gpus = vec![[40, 20], [60, 35], [75, 55], [85, 100], [95, 100]];
+        assert_eq!(curve_seed(&gpus, (25, 100), (15, 100)), gpus);
+        assert_eq!(curve_seed(&st.fan_curve, (100, 25), (15, 100)).len(), 5); // a reversed range from a driver can't panic
+    }
+}
