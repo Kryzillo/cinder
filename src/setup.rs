@@ -260,18 +260,25 @@ exit 0"#;
         }
         let amd = if crate::sys::amd_graphics_card() { "1" } else { "0" };
         let args = [bytes.len().to_string(), rule_text(), unit_text(), amd.to_string()];
-        let mut out = pkexec(SETUP, &args, &bytes)?;
+        let out = with_agent("No authentication agent", || pkexec(SETUP, &args, &bytes))?;
+        result(&out, "Setup")
+    }
+
+    /// Runs `run`, and up to three times more while its error output contains `no_agent` (nothing could show the
+    /// password prompt).
+    pub fn with_agent(no_agent: &str, mut run: impl FnMut() -> Result<std::process::Output, String>) -> Result<std::process::Output, String> {
+        let mut out = run()?;
         for _ in 0..3 {
-            if !String::from_utf8_lossy(&out.stderr).contains("No authentication agent") {
+            if !String::from_utf8_lossy(&out.stderr).contains(no_agent) {
                 break;
             }
             // KDE's password prompt stays tied to the previous desktop session after a trip through Game Mode;
             // restarting it re-registers it for this one
             let _ = Command::new("systemctl").args(["--user", "restart", "plasma-polkit-agent.service"]).status();
             std::thread::sleep(std::time::Duration::from_millis(700));
-            out = pkexec(SETUP, &args, &bytes)?;
+            out = run()?;
         }
-        result(&out, "Setup")
+        Ok(out)
     }
 
     fn result(out: &std::process::Output, what: &str) -> Result<(), String> {
