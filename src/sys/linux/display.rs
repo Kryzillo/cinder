@@ -77,6 +77,8 @@ fn merge(list: &mut Vec<Monitor>, outputs: Vec<Monitor>) {
 
 /// The compositor's outputs, over a connection of Cinder's own for each read: KDE's output devices (mode, scale, HDR,
 /// variable refresh) where KWin offers them, else plain wl_output (mode). Empty outside Wayland.
+/// shortcut: no bits per colour on Linux: KDE's protocol (version 11 in this crate) doesn't send it and DRM's
+/// property needs /dev/dri; read it when a newer wayland-protocols-plasma has it
 mod wayland {
     use crate::display::Monitor;
     use std::collections::HashMap;
