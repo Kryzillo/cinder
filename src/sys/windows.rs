@@ -505,8 +505,13 @@ pub struct Sampler {
     perf: Option<Counter>,
     freq: Option<Counter>,
     core_perf: Option<Counter>,
+    /// Every physical drive's read and write rate (PDH instances "0 C:", "1 D: E:"… and "_Total").
     disk_r: Option<Counter>,
     disk_w: Option<Counter>,
+    /// The drive number behind each `Info::disks` entry (\\.\PhysicalDriveN).
+    drives: Vec<u32>,
+    disk_temps: Vec<f32>,
+    tick: u64,
     gpu_busy: Option<Counter>,
     gpu_mem: Option<Counter>,
     gpu: Option<Gpu>,
@@ -524,7 +529,7 @@ impl Sampler {
         let pdh = Pdh::new();
         let add = |p: &str| pdh.as_ref().and_then(|q| q.add(p));
         let (perf, freq, core_perf) = (add(r"\Processor Information(_Total)\% Processor Performance"), add(r"\Processor Information(_Total)\Processor Frequency"), add(r"\Processor Information(*)\% Processor Performance"));
-        let (disk_r, disk_w) = (add(r"\PhysicalDisk(_Total)\Disk Read Bytes/sec"), add(r"\PhysicalDisk(_Total)\Disk Write Bytes/sec"));
+        let (disk_r, disk_w) = (add(r"\PhysicalDisk(*)\Disk Read Bytes/sec"), add(r"\PhysicalDisk(*)\Disk Write Bytes/sec"));
         let (gpu_busy, gpu_mem) = (add(r"\GPU Engine(*)\Utilization Percentage"), add(r"\GPU Adapter Memory(*)\Dedicated Usage"));
         if let Some(q) = &pdh {
             q.collect();
@@ -555,7 +560,7 @@ impl Sampler {
         let product = if build >= 22000 { product.replace("Windows 10", "Windows 11") } else { product };
         let bios = r"HARDWARE\DESCRIPTION\System\BIOS";
         let breg = |v: &str| reg_str(hklm, bios, v).unwrap_or_default();
-        let disks = sysinfo::Disks::new_with_refreshed_list();
+        let drives = physical_drives();
         let nets = sysinfo::Networks::new_with_refreshed_list();
         let g = gpu.as_ref();
         let (gpu_name, gpu_driver) = match g {
@@ -583,17 +588,7 @@ impl Sampler {
             bios: format!("{} ({})", breg("BIOSVersion"), breg("BIOSReleaseDate")),
             os: format!("{product} {}", reg_str(hklm, nt, "DisplayVersion").unwrap_or_default()).trim().to_string(),
             kernel: format!("build {build}.{}", reg_dword(hklm, nt, "UBR").unwrap_or(0)),
-            // the drive letter and kind, not the volume label, which is often the owner's name
-            disks: disks.list().iter().map(|d| Disk {
-                name: d.mount_point().display().to_string(),
-                model: match d.kind() {
-                    sysinfo::DiskKind::SSD => format!("{} SSD", d.mount_point().display()),
-                    sysinfo::DiskKind::HDD => format!("{} hard drive", d.mount_point().display()),
-                    _ => String::new(),
-                },
-                warn_c: None,
-                size_gb: d.total_space() as f32 / 1e9,
-            }).collect(),
+            disks: drives.iter().map(|d| d.1.clone()).collect(),
             nics: nets.iter().filter(|(_, n)| n.mac_address().0 != [0; 6]).map(|(name, _)| name.clone()).collect(),
             fan_headers: Vec::new(),
             missing,
@@ -608,6 +603,9 @@ impl Sampler {
             core_perf,
             disk_r,
             disk_w,
+            drives: drives.iter().map(|d| d.0).collect(),
+            disk_temps: Vec::new(),
+            tick: 0,
             gpu_busy,
             gpu_mem,
             gpu,
@@ -654,8 +652,18 @@ impl Sampler {
         v[m::RAM] = (self.sys.total_memory() - self.sys.available_memory()) as f32 / gib;
         s.swap_total_gb = self.sys.total_swap() as f32 / gib;
         s.swap_used_gb = self.sys.used_swap() as f32 / gib;
-        v[m::DISK_R] = val(self.disk_r) / 1e6;
-        v[m::DISK_W] = val(self.disk_w) / 1e6;
+        let rows = |c: Option<Counter>| pdh.map_or_else(Vec::new, |q| q.array(c));
+        let (dr, dw) = (rows(self.disk_r), rows(self.disk_w));
+        let mbs = |rows: &[(String, f64)], pick: &dyn Fn(&str) -> bool| rows.iter().find(|r| pick(&r.0)).map_or(f32::NAN, |r| r.1 as f32 / 1e6);
+        v[m::DISK_R] = mbs(&dr, &|n| n == "_Total");
+        v[m::DISK_W] = mbs(&dw, &|n| n == "_Total");
+        s.disk_io = self.drives.iter().map(|&d| [&dr, &dw].map(|rows| mbs(rows, &|n| drive_number(n) == Some(d)))).collect();
+        // a temperature is a SMART query: every 10 s is plenty, as on Linux
+        if self.tick % 10 == 0 {
+            self.disk_temps = self.drives.iter().map(|&d| with_drive(d, |h| drive_temp(h).0).unwrap_or(f32::NAN)).collect();
+        }
+        self.tick += 1;
+        s.disk_temps = self.disk_temps.clone();
         self.nets.refresh(true);
         if let Some(t) = self.prev_net {
             let dt = now.duration_since(t).as_secs_f32().max(0.05);
@@ -728,6 +736,90 @@ const SENSORS: [(&str, &str, usize); 15] = [
     ("Fan", "%", m::GPU_FAN_PCT),
     ("VRAM used", "GB", m::VRAM),
 ];
+
+// ---- drives ----
+
+/// Runs `f` on \\.\PhysicalDriveN opened for queries only: no read or write access, so no administrator rights.
+fn with_drive<T>(n: u32, f: impl FnOnce(HANDLE) -> T) -> Option<T> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    let path = wide(&format!(r"\\.\PhysicalDrive{n}"));
+    // SAFETY: a NUL-terminated path; the handle is closed below
+    let h = unsafe { CreateFileW(path.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut()) };
+    if h == INVALID_HANDLE_VALUE || h.is_null() {
+        return None;
+    }
+    let out = f(h);
+    // SAFETY: our own handle, closed once
+    unsafe { CloseHandle(h) };
+    Some(out)
+}
+
+/// DeviceIoControl with `input` in and the answer in `out`; false on any failure.
+fn ioctl(h: HANDLE, code: u32, input: &[u8], out: &mut [u8]) -> bool {
+    let mut got = 0u32;
+    // SAFETY: both buffers outlive the call and their lengths match
+    unsafe { windows_sys::Win32::System::IO::DeviceIoControl(h, code, input.as_ptr().cast(), input.len() as u32, out.as_mut_ptr().cast(), out.len() as u32, &mut got, null_mut()) != 0 }
+}
+
+/// IOCTL_STORAGE_QUERY_PROPERTY for one standard property: STORAGE_PROPERTY_QUERY's 12 bytes.
+fn storage_query(h: HANDLE, property: i32, out: &mut [u8]) -> bool {
+    let mut q = [0u8; 12]; // QueryType 0 = PropertyStandardQuery
+    q[..4].copy_from_slice(&property.to_le_bytes());
+    ioctl(h, windows_sys::Win32::System::Ioctl::IOCTL_STORAGE_QUERY_PROPERTY, &q, out)
+}
+
+/// Every physical drive: its number and what the System page and Overview show. An empty card reader reports no
+/// size and is left out. shortcut: drive numbers 0-31; look further if a tester has more drives than that.
+fn physical_drives() -> Vec<(u32, Disk)> {
+    use windows_sys::Win32::System::Ioctl::{IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, StorageDeviceProperty};
+    (0..32)
+        .filter_map(|n| {
+            with_drive(n, |h| {
+                // DISK_GEOMETRY_EX: the size follows the 24-byte DISK_GEOMETRY
+                let mut geo = [0u8; 256];
+                let size = if ioctl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], &mut geo) { i64::from_le_bytes(geo[24..32].try_into().unwrap_or_default()) } else { 0 };
+                let mut desc = [0u8; 1024];
+                let model = if storage_query(h, StorageDeviceProperty, &mut desc) { drive_model(&desc) } else { String::new() };
+                (size > 0).then(|| (n, Disk { name: format!("Drive {n}"), model, size_gb: size as f32 / 1e9, warn_c: drive_temp(h).1 }))
+            })
+            .flatten()
+        })
+        .collect()
+}
+
+/// "Samsung SSD 980 PRO 2TB" from a STORAGE_DEVICE_DESCRIPTOR. NVMe and SATA drives put the whole name in the
+/// product; USB enclosures split it. The serial number beside them is never read.
+fn drive_model(b: &[u8]) -> String {
+    let at = |o: usize| b.get(o..o + 4).map_or(0, |x| u32::from_le_bytes(x.try_into().unwrap_or_default())) as usize;
+    let text = |off: usize| {
+        let r = if off == 0 { &[][..] } else { b.get(off..).unwrap_or_default() };
+        String::from_utf8_lossy(&r[..r.iter().position(|c| *c == 0).unwrap_or(r.len())]).trim().to_string()
+    };
+    // VendorIdOffset and ProductIdOffset
+    let (vendor, product) = (text(at(12)), text(at(16)));
+    if vendor.is_empty() || ["ATA", "NVMe"].contains(&vendor.as_str()) || product.starts_with(&vendor) { product } else { format!("{vendor} {product}") }
+}
+
+/// A drive's temperature and its own warning temperature (°C), from StorageDeviceTemperatureProperty: NaN and None
+/// when the drive or its driver (RAID, some USB bridges) doesn't say.
+fn drive_temp(h: HANDLE) -> (f32, Option<f32>) {
+    use windows_sys::Win32::System::Ioctl::StorageDeviceTemperatureProperty;
+    let mut b = [0u8; 512];
+    if !storage_query(h, StorageDeviceTemperatureProperty, &mut b) {
+        return (f32::NAN, None);
+    }
+    // STORAGE_TEMPERATURE_DATA_DESCRIPTOR's WarningTemperature, InfoCount and first reading's Temperature, read as
+    // bytes: its BOOLEAN fields could hold values a Rust bool can't
+    let at = |o: usize| i16::from_le_bytes([b[o], b[o + 1]]) as f32;
+    let (warn, t) = (at(10), at(26));
+    (if at(12) > 0.0 && (1.0..=150.0).contains(&t) { t } else { f32::NAN }, (40.0..=110.0).contains(&warn).then_some(warn))
+}
+
+/// The drive number a PhysicalDisk counter instance starts with ("1 D: E:" → 1); "_Total" has none.
+fn drive_number(instance: &str) -> Option<u32> {
+    instance.split_whitespace().next()?.parse().ok()
+}
 
 // ---- processes ----
 
@@ -844,19 +936,25 @@ pub fn curl() -> std::process::Command {
     quiet(r"System32\curl.exe")
 }
 
-/// Network adapters with an address. shortcut: Windows shows no link speed, Wi-Fi signal or gateway; read them
-/// from GetAdaptersAddresses and WlanQueryInterface if testers miss them.
+/// Network adapters with an address. shortcut: no Wi-Fi signal on Windows; read it from WlanQueryInterface if
+/// testers miss it.
 pub fn net_adapters() -> Vec<crate::net::Adapter> {
     let nets = sysinfo::Networks::new_with_refreshed_list();
+    let details = adapter_details();
     let mut out: Vec<crate::net::Adapter> = nets
         .iter()
         .filter(|(name, n)| !name.starts_with("Loopback") && n.mac_address() != sysinfo::MacAddr::UNSPECIFIED)
         .map(|(name, n)| {
             let ips: Vec<std::net::IpAddr> = n.ip_networks().iter().map(|ip| ip.addr).collect();
             let lower = name.to_lowercase();
+            let d = details.get(name).cloned().unwrap_or_default();
             crate::net::Adapter {
                 name: name.clone(),
-                wifi: ["wi-fi", "wifi", "wireless", "wlan"].iter().any(|w| lower.contains(w)),
+                // by its name only if Windows didn't say
+                wifi: if details.contains_key(name) { d.wifi } else { ["wi-fi", "wifi", "wireless", "wlan"].iter().any(|w| lower.contains(w)) },
+                link_mbps: d.link_mbps,
+                model: d.model,
+                gateway: d.gateway,
                 up: ips.iter().any(|a| a.is_ipv4() && !a.is_unspecified() && !a.to_string().starts_with("169.254.")),
                 ipv4: ips.iter().filter(|a| a.is_ipv4()).map(|a| a.to_string()).collect(),
                 ipv6: ips.iter().filter(|a| a.is_ipv6()).map(|a| a.to_string()).collect(),
@@ -867,6 +965,61 @@ pub fn net_adapters() -> Vec<crate::net::Adapter> {
         })
         .collect();
     out.sort_by(|a, b| b.up.cmp(&a.up).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
+/// What GetAdaptersAddresses knows about each adapter (Wi-Fi or not, link speed, the hardware's name, the IPv4
+/// router), by its friendly name: the name sysinfo lists it under.
+fn adapter_details() -> HashMap<String, crate::net::Adapter> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::*;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_UNSPEC, SOCKADDR_IN};
+    let mut out = HashMap::new();
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut size = 16 * 1024u32;
+    let mut buf: Vec<u64> = Vec::new();
+    // the list can grow between the sizing call and the next: try a few times
+    for _ in 0..3 {
+        buf = vec![0u64; size as usize / 8 + 1];
+        // SAFETY: the buffer holds `size` bytes, 8-byte aligned
+        match unsafe { GetAdaptersAddresses(AF_UNSPEC as u32, flags, null(), buf.as_mut_ptr().cast(), &mut size) } {
+            0 => break,
+            111 => buf.clear(), // ERROR_BUFFER_OVERFLOW: `size` now says how much it needs
+            _ => return out,
+        }
+    }
+    let text = |w: *mut u16| {
+        if w.is_null() {
+            return String::new();
+        }
+        // SAFETY: a NUL-terminated string inside `buf`
+        unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(w, (0..).take_while(|&k| *w.add(k) != 0).count())) }
+    };
+    let mut p = if buf.is_empty() { null() } else { buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>() };
+    while !p.is_null() {
+        // SAFETY: nodes of the list GetAdaptersAddresses wrote into `buf`, which outlives this loop; a gateway's
+        // address is a SOCKADDR_IN when its family says AF_INET
+        let (a, gateway) = unsafe {
+            let a = &*p;
+            let (mut g, mut gateway) = (a.FirstGatewayAddress, None);
+            while !g.is_null() && gateway.is_none() {
+                let sa = (*g).Address.lpSockaddr;
+                if !sa.is_null() && (*sa).sa_family == AF_INET {
+                    gateway = Some(std::net::Ipv4Addr::from((*sa.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr.to_ne_bytes()).to_string());
+                }
+                g = (*g).Next;
+            }
+            (a, gateway)
+        };
+        let speed = a.TransmitLinkSpeed;
+        out.insert(text(a.FriendlyName), crate::net::Adapter {
+            wifi: a.IfType == IF_TYPE_IEEE80211,
+            link_mbps: (speed > 0 && speed != u64::MAX).then(|| (speed / 1_000_000) as u32),
+            model: text(a.Description).replace("(R)", "").replace("(TM)", ""),
+            gateway,
+            ..Default::default()
+        });
+        p = a.Next;
+    }
     out
 }
 
@@ -968,6 +1121,30 @@ pub fn listen(ctx: egui::Context, flag: std::sync::Arc<std::sync::atomic::Atomic
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drive_names_and_numbers() {
+        let mut b = [0u8; 128];
+        b[12..16].copy_from_slice(&64u32.to_le_bytes());
+        b[16..20].copy_from_slice(&80u32.to_le_bytes());
+        b[64..71].copy_from_slice(b"Samsung");
+        b[80..93].copy_from_slice(b"Portable SSD ");
+        assert_eq!(drive_model(&b), "Samsung Portable SSD");
+        b[64..68].copy_from_slice(b"NVMe");
+        b[68..71].fill(0);
+        assert_eq!(drive_model(&b), "Portable SSD");
+        b[12..16].fill(0);
+        assert_eq!(drive_model(&b), "Portable SSD");
+        assert_eq!(drive_model(&[0u8; 8]), "");
+        assert_eq!([drive_number("0 C:"), drive_number("1 D: E:"), drive_number("_Total")], [Some(0), Some(1), None]);
+        // the byte offsets the drive code reads at
+        use std::mem::offset_of;
+        use windows_sys::Win32::System::Ioctl::*;
+        assert_eq!([offset_of!(STORAGE_DEVICE_DESCRIPTOR, VendorIdOffset), offset_of!(STORAGE_DEVICE_DESCRIPTOR, ProductIdOffset)], [12, 16]);
+        assert_eq!([offset_of!(STORAGE_TEMPERATURE_DATA_DESCRIPTOR, WarningTemperature), offset_of!(STORAGE_TEMPERATURE_DATA_DESCRIPTOR, InfoCount)], [10, 12]);
+        assert_eq!(offset_of!(STORAGE_TEMPERATURE_DATA_DESCRIPTOR, TemperatureInfo) + offset_of!(STORAGE_TEMPERATURE_INFO, Temperature), 26);
+        assert_eq!(offset_of!(DISK_GEOMETRY_EX, DiskSize), 24);
+    }
 
     #[test]
     fn gpu_counter_names() {

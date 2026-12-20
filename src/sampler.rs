@@ -87,6 +87,8 @@ pub struct Sample {
     pub swap_used_gb: f32,
     pub swap_total_gb: f32,
     pub disk_temps: Vec<f32>,
+    /// Each drive's MB/s read and written, in `Info::disks` order like `disk_temps`.
+    pub disk_io: Vec<[f32; 2]>,
     pub power_parts: Vec<(String, f32)>,
     pub cpu_locked: bool,
     pub cpu_throttle: u64,
@@ -108,6 +110,7 @@ impl Default for Sample {
             swap_used_gb: f32::NAN,
             swap_total_gb: f32::NAN,
             disk_temps: Vec::new(),
+            disk_io: Vec::new(),
             power_parts: Vec::new(),
             cpu_locked: false,
             cpu_throttle: 0,

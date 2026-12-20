@@ -1,7 +1,9 @@
-//! Overview: CPU and GPU first, then every temperature with its session max, memory and power, then cooling and I/O.
+//! Overview: CPU and GPU first, then every temperature with its session max, memory and power, then cooling, the
+//! drives and the network.
 
 use super::cols;
 use crate::app::{App, TuneStatus, tune_status};
+use crate::net::{self, Adapter};
 use crate::sampler::{Level, Shared, m};
 use crate::theme::*;
 use crate::widgets::*;
@@ -17,18 +19,18 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     card_at(ui, r[0], |ui| cpu_card(ui, data, f));
     card_at(ui, r[1], |ui| gpu_card(ui, data, f));
     ui.add_space(GAP);
-    let r = cols(ui, 262.0, 3, 300.0);
+    let r = cols(ui, 262.0, 3, THIRD);
     card_at(ui, r[0], |ui| temps_card(ui, data, f));
     card_at(ui, r[1], |ui| memory_card(ui, data));
     card_at(ui, r[2], |ui| power_card(ui, data));
     ui.add_space(GAP);
-    let cells = strip_cells(data, &app.settings);
-    let grid = strip_grid(ui.painter(), &cells, ui.available_width() - 2.0 * PAD);
-    // parts that don't fit side by side go on more rows, and the strip grows to fit
-    let rows = cells.iter().zip(&grid).map(|(c, (_, cols))| c.2.len().div_ceil(*cols)).max().unwrap_or(1);
-    let r = row(ui, 72.0 + 20.0 * rows as f32, &[1.0])[0];
-    card_at(ui, r, |ui| strip(ui, data, &cells, &grid));
+    app.net.refresh();
+    let adapters = app.net.adapters.lock().unwrap().clone();
+    io_row(ui, data, &app.settings, net::main_adapter(&adapters), f);
 }
+
+/// The narrowest a card in a row of three gets before the row stacks.
+const THIRD: f32 = 300.0;
 
 // what the (i) beside a red temperature says
 const WHY_CPU: &str = "The processor reached its temperature limit and is lowering its clock speed to cool down. Common causes: a cooler that isn't seated well, a slow pump or fans, dried-out thermal paste, or a high power limit with little airflow. Some processors, like recent Ryzens, sit at their limit under heavy load by design.";
@@ -188,7 +190,8 @@ fn power_card(ui: &mut Ui, data: &Shared) {
     let vals = recent(data, m::TOTAL_W, 180.0);
     let peak = vals.iter().copied().filter(|x| x.is_finite()).fold(0.0, f32::max);
     p.hline(spark.x_range(), spark.bottom() - 0.5, Stroke::new(1.0, pal().grid));
-    sparkline(p, spark.shrink2(vec2(0.0, 1.0)), &vals, pal().text2, 0.0, ((peak / 100.0).ceil() * 100.0).max(100.0));
+    // Total power's colour on the Performance page
+    sparkline(p, spark.shrink2(vec2(0.0, 1.0)), &vals, gpu_partner(), 0.0, ((peak / 100.0).ceil() * 100.0).max(100.0));
     p.text(pos2(rect.left(), rect.bottom()), Align2::LEFT_BOTTOM, "Last 3 minutes", regular(SMALL), pal().text3);
 }
 
@@ -336,16 +339,33 @@ fn memory_card(ui: &mut Ui, data: &Shared) {
     p.text(pos2(rect.left(), rect.bottom()), Align2::LEFT_BOTTOM, "Last 3 minutes", regular(SMALL), pal().text3);
 }
 
-/// Cooling, disk and network side by side: they rarely need more than a glance.
-/// (icon, label, its parts, the widest each part gets in normal use: parts sit in columns sized to those, so nothing
-/// shifts or rewraps as fans speed up and traffic comes and goes)
-type Cell = (&'static str, &'static str, Vec<Part>, Vec<String>);
 /// A name and the reading drawn after it ("Fan 1" + ": 858 RPM"); only the name is cut short when space runs out.
 type Part = (String, String);
-const STRIP_WEIGHTS: [f32; 3] = [1.85, 1.075, 1.075];
 const COL_GAP: f32 = 16.0;
+/// Where a card's rows start below its title, and their pitch.
+const TOP: f32 = 34.0;
+const ROW: f32 = 22.0;
+/// A drive takes two lines: its name and temperature, then its read and write rates.
+const DRIVE_ROW: f32 = 46.0;
 
-fn strip_cells(data: &Shared, names: &crate::settings::Settings) -> [Cell; 3] {
+/// Cooling, Disk and Network: three cards on the grid of the row above, all as tall as the tallest needs.
+fn io_row(ui: &mut Ui, data: &Shared, names: &crate::settings::Settings, adapter: Option<&Adapter>, f: bool) -> Vec<Rect> {
+    let (fans, widest) = fan_parts(data, names);
+    // the width cols() gives each card
+    let avail = ui.available_width();
+    let inner = (if avail >= 3.0 * THIRD { (avail - 2.0 * GAP) / 3.0 } else { avail }) - 2.0 * PAD;
+    let (col, n) = fan_grid(ui.painter(), &fans, &widest, inner);
+    let need = (fans.len().div_ceil(n) as f32 * ROW).max(data.info.disks.len() as f32 * DRIVE_ROW).max(3.0 * ROW);
+    let r = cols(ui, 2.0 * PAD + TOP + need, 3, THIRD);
+    card_at(ui, r[0], |ui| cooling_card(ui, data, &fans, col, n));
+    card_at(ui, r[1], |ui| disk_card(ui, data, f));
+    card_at(ui, r[2], |ui| network_card(ui, data, adapter));
+    r
+}
+
+/// The fans' parts, and the widest each gets in normal use: parts sit in columns sized to those, so nothing shifts
+/// or rewraps as fans speed up.
+fn fan_parts(data: &Shared, names: &crate::settings::Settings) -> (Vec<Part>, Vec<String>) {
     let v = &data.now.v;
     // (name, RPM, the custom curve's duty when Cinder drives that fan)
     let custom = data.helper.as_ref().and_then(|h| h["fans"].as_object());
@@ -369,56 +389,102 @@ fn strip_cells(data: &Shared, names: &crate::settings::Settings) -> [Cell; 3] {
     if now.is_empty() {
         now.push(("No fan speeds reported".into(), String::new()));
     }
-    let pair = |a: &str, b: &str, x: f32, y: f32| {
-        (vec![(a.to_string(), format!(" {}", rate(x))), (b.to_string(), format!(" {}", rate(y)))], vec![format!("{a} 0,000 MB/s"), format!("{b} 0,000 MB/s")])
-    };
-    let (disk, disk_w) = pair("Read", "Write", v[m::DISK_R], v[m::DISK_W]);
-    let (net, net_w) = pair("Down", "Up", v[m::NET_RX], v[m::NET_TX]);
-    [(icon::FAN, "Cooling", now, widest), (icon::HARD_DRIVES, "Disk", disk, disk_w), (icon::WIFI_HIGH, "Network", net, net_w)]
+    (now, widest)
 }
 
-/// Each cell's column width and how many columns fit in it. Disk and Network drop to one column together so they
-/// read as a pair.
-fn strip_grid(p: &egui::Painter, cells: &[Cell; 3], width: f32) -> Vec<(f32, usize)> {
-    let total: f32 = STRIP_WEIGHTS.iter().sum();
+/// The fans' column width, and how many columns fit in `width`.
+fn fan_grid(p: &egui::Painter, parts: &[Part], widest: &[String], width: f32) -> (f32, usize) {
     let w = |s: String| galley(p, s, medium(BODY), pal().text).size().x;
-    let mut grid: Vec<(f32, usize)> = cells
-        .iter()
-        .zip(STRIP_WEIGHTS)
-        .map(|((_, _, parts, widest), wt)| {
-            let col = parts.iter().map(|(a, b)| format!("{a}{b}")).chain(widest.iter().cloned()).map(w).fold(0.0, f32::max) + COL_GAP;
-            // the last column needs no gap after it
-            (col, (((width * wt / total - GAP + COL_GAP) / col) as usize).clamp(1, parts.len().max(1)))
-        })
-        .collect();
-    if grid[1].1 < cells[1].2.len() || grid[2].1 < cells[2].2.len() {
-        (grid[1].1, grid[2].1) = (1, 1);
-    }
-    grid
+    let col = parts.iter().map(|(a, b)| format!("{a}{b}")).chain(widest.iter().cloned()).map(w).fold(0.0, f32::max) + COL_GAP;
+    // the last column needs no gap after it
+    (col, (((width + COL_GAP) / col) as usize).clamp(1, parts.len().max(1)))
 }
 
-fn strip(ui: &mut Ui, data: &Shared, cells: &[Cell; 3], grid: &[(f32, usize)]) {
+fn cooling_card(ui: &mut Ui, data: &Shared, fans: &[Part], col: f32, n: usize) {
+    let panic = data.helper.as_ref().is_some_and(|h| h["fan_panic"].as_bool() == Some(true) && h["fans"].as_object().is_some_and(|c| !c.is_empty()));
+    let chip = "Fans at 100%";
+    let reserve = if panic { chip_width(ui.painter(), chip) + 12.0 } else { 0.0 };
+    let ty = card_title_beside(ui, icon::FAN, "Cooling", "", reserve);
     let rect = ui.max_rect();
     let p = ui.painter();
-    let total: f32 = STRIP_WEIGHTS.iter().sum();
-    let panic = data.helper.as_ref().is_some_and(|h| h["fan_panic"].as_bool() == Some(true) && h["fans"].as_object().is_some_and(|c| !c.is_empty()));
-    let mut x = rect.left();
-    for (((ic, label, parts, _), wt), (col, cols)) in cells.iter().zip(STRIP_WEIGHTS).zip(grid) {
-        let w = rect.width() * wt / total;
-        p.text(pos2(x, rect.top() + 8.0), Align2::LEFT_CENTER, *ic, regular(15.0), pal().text2);
-        let lr = p.text(pos2(x + 22.0, rect.top() + 8.0), Align2::LEFT_CENTER, *label, medium(SMALL), pal().text2);
-        if *label == "Cooling" && panic {
-            chip_at(p, pos2(lr.right() + 10.0 + chip_width(p, "Fans at 100%"), rect.top() + 8.0), "Fans at 100%", pal().warn);
-        }
-        let clip = p.with_clip_rect(Rect::from_min_max(pos2(x, rect.top()), pos2(x + w - GAP, rect.bottom())));
-        for (k, part) in parts.iter().enumerate() {
-            let at = pos2(x + (k % cols) as f32 * col, rect.top() + 32.0 + (k / cols) as f32 * 20.0);
-            let (name, reading) = part_galleys(p, part, x + w - GAP - at.x);
-            clip.galley(pos2(at.x, at.y - name.size().y / 2.0), name.clone(), pal().text);
-            clip.galley(pos2(at.x + name.size().x, at.y - reading.size().y / 2.0), reading, pal().text);
-        }
-        x += w;
+    if panic {
+        chip_at(p, pos2(rect.right(), ty), chip, pal().warn);
     }
+    for (k, part) in fans.iter().enumerate() {
+        let at = pos2(rect.left() + (k % n) as f32 * col, rect.top() + TOP + ((k / n) as f32 + 0.5) * ROW);
+        let (name, reading) = part_galleys(p, part, rect.right() - at.x);
+        p.galley(pos2(at.x, at.y - name.size().y / 2.0), name.clone(), pal().text);
+        p.galley(pos2(at.x + name.size().x, at.y - reading.size().y / 2.0), reading, pal().text);
+    }
+}
+
+/// "Read" and its value at (x, y); returns where the value ends.
+fn pair(p: &egui::Painter, x: f32, y: f32, label: &str, value: &str) -> f32 {
+    let lr = p.text(pos2(x, y), Align2::LEFT_CENTER, label, regular(BODY), pal().text2);
+    p.text(pos2(lr.right() + 5.0, y), Align2::LEFT_CENTER, value, medium(BODY), pal().text).right()
+}
+
+/// `text` on one line from `x`, ending in "…" if it would pass `right`.
+fn clipped(p: &egui::Painter, x: f32, y: f32, right: f32, text: &str, font: egui::FontId, color: Color32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - x).max(0.0));
+    let g = p.layout_job(job);
+    p.galley(pos2(x, y - g.size().y / 2.0), g, color);
+}
+
+/// Every drive: its temperature (red past the drive's own warning point) and what it's reading and writing now.
+fn disk_card(ui: &mut Ui, data: &Shared, f: bool) {
+    let (disks, v) = (&data.info.disks, &data.now.v);
+    let total = if disks.len() > 1 { format!("Total {} read · {} write", rate(v[m::DISK_R]), rate(v[m::DISK_W])) } else { String::new() };
+    card_title(ui, icon::HARD_DRIVES, "Disk", &total);
+    let rect = ui.max_rect();
+    let p = ui.painter();
+    if disks.is_empty() {
+        p.text(pos2(rect.left(), rect.top() + TOP + ROW / 2.0), Align2::LEFT_CENTER, "No drives found", regular(BODY), pal().text3);
+        return;
+    }
+    for (i, d) in disks.iter().enumerate() {
+        let top = rect.top() + TOP + i as f32 * DRIVE_ROW;
+        if i > 0 {
+            p.hline(rect.x_range(), top - 0.5, Stroke::new(1.0, pal().grid));
+        }
+        let (y, t) = (top + 11.0, data.now.disk_temps.get(i).copied().unwrap_or(f32::NAN));
+        let why = disk_hot(d, t, f);
+        let tr = p.text(pos2(rect.right(), y), Align2::RIGHT_CENTER, temp(t, f), medium(BODY), if why.is_some() { pal().crit } else { pal().text });
+        let mut right = tr.left() - 12.0;
+        if let Some(why) = &why {
+            why_icon(ui, pos2(tr.left() - 6.0, y), Align2::RIGHT_CENTER, ("drive", i), why);
+            right -= 21.0;
+        }
+        clipped(p, rect.left(), y, right, if d.model.is_empty() { &d.name } else { &d.model }, regular(BODY), pal().text);
+        let [r, w] = data.now.disk_io.get(i).copied().unwrap_or([f32::NAN; 2]);
+        let x = pair(p, rect.left(), top + 32.0, "Read", &rate(r));
+        pair(p, x + 16.0, top + 32.0, "Write", &rate(w));
+    }
+}
+
+/// The main adapter (Wi-Fi or Ethernet, its link speed and hardware) and the traffic of all of them.
+fn network_card(ui: &mut Ui, data: &Shared, a: Option<&Adapter>) {
+    card_title(ui, icon::GLOBE, "Network", "");
+    let rect = ui.max_rect();
+    let p = ui.painter();
+    let y = rect.top() + TOP + ROW / 2.0;
+    match a {
+        Some(a) => {
+            let (ic, kind) = if a.wifi { (icon::WIFI_HIGH, "Wi-Fi") } else { (icon::PLUGS_CONNECTED, "Ethernet") };
+            let link = match a.link_mbps {
+                _ if !a.up => " · Not connected".to_string(),
+                Some(s) => format!(" · {}", net::link_speed(s)),
+                None => String::new(),
+            };
+            let ir = p.text(pos2(rect.left(), y), Align2::LEFT_CENTER, ic, regular(16.0), pal().text2);
+            clipped(p, ir.right() + 8.0, y, rect.right(), &format!("{kind}{link}"), medium(BODY), pal().text);
+            clipped(p, rect.left(), y + ROW, rect.right(), &a.model, regular(BODY), pal().text2);
+        }
+        None => _ = p.text(pos2(rect.left(), y), Align2::LEFT_CENTER, "No network adapter found", regular(BODY), pal().text3),
+    }
+    let x = pair(p, rect.left(), y + 2.0 * ROW, "Down", &rate(data.now.v[m::NET_RX]));
+    pair(p, x + 16.0, y + 2.0 * ROW, "Up", &rate(data.now.v[m::NET_TX]));
 }
 
 /// A part's name, cut short with "…" when it and the reading after it would overflow `room`, and the reading.
@@ -429,7 +495,8 @@ fn part_galleys(p: &egui::Painter, (name, reading): &Part, room: f32) -> (std::s
     (p.layout_job(job), rg)
 }
 
-/// Every temperature that matters, now and its hottest this session ("Reset peaks" starts over).
+/// The processor's and graphics card's temperatures, now and their hottest this session ("Reset peaks" starts
+/// over). The drives' are on the Disk card.
 fn temps_card(ui: &mut Ui, data: &Shared, f: bool) {
     let ty = card_title(ui, icon::THERMOMETER, "Temperatures", "");
     let rect = ui.max_rect();
@@ -447,12 +514,8 @@ fn temps_card(ui: &mut Ui, data: &Shared, f: bool) {
     .into_iter()
     .map(|(n, i)| (n.to_string(), v[i], st[i].max, hot(data, i).map(str::to_owned)))
     .collect();
-    for (i, (d, t)) in data.info.disks.iter().zip(&data.now.disk_temps).enumerate() {
-        let name = if d.model.is_empty() { d.name.clone() } else { d.model.clone() };
-        rows.push((name, *t, data.disk_max.get(i).copied().unwrap_or(f32::NAN), disk_hot(d, *t, f)));
-    }
     rows.retain(|r| r.1.is_finite());
-    // as many rows as stay readable; the Sensors page lists every drive
+    // as many rows as stay readable
     rows.truncate((((rect.height() - 34.0) / 20.0) as usize).max(1));
     if rows.is_empty() {
         p.text(pos2(rect.left(), rect.top() + 48.0), Align2::LEFT_TOP, "No temperature sensors found", regular(BODY), pal().text3);
@@ -483,26 +546,62 @@ pub fn installed_gb(total: f32) -> f32 {
 }
 
 #[test]
-fn strip_parts_fit_their_columns() {
+fn fan_columns_fit_the_card() {
     let ctx = egui::Context::default();
+    crate::theme::install(&ctx);
     let _ = ctx.run_pass(Default::default(), |ctx| {
         let p = ctx.layer_painter(egui::LayerId::background());
         let fans: Vec<Part> = (1..=5).map(|i| (format!("Fan {i}"), ": 1,234 RPM".to_string())).collect();
         let widest: Vec<String> = fans.iter().map(|(a, b)| format!("{a}{b}")).collect();
-        let part = |a: &str, b: &str| (a.to_string(), b.to_string());
-        let cells = |down: &str| -> [Cell; 3] {
-            [
-                ("", "Cooling", fans.clone(), widest.clone()),
-                ("", "Disk", vec![part("Read", " 1 MB/s"), part("Write", " 1 MB/s")], vec![]),
-                ("", "Network", vec![part("Down", &format!(" {down}")), part("Up", " 1 MB/s")], vec![]),
-            ]
-        };
-        let cols = |c: &[Cell; 3], w: f32| strip_grid(&p, c, w).iter().map(|g| g.1).collect::<Vec<_>>();
-        assert_eq!(cols(&cells("1 MB/s"), 2400.0), [5, 2, 2]);
-        assert_eq!(cols(&cells("1 MB/s"), 300.0), [1, 1, 1]);
-        // a Network part too wide to sit beside the other takes Disk down to one column with it
-        assert_eq!(cols(&cells(&"8".repeat(60)), 2400.0), [5, 1, 1]);
+        assert_eq!(fan_grid(&p, &fans, &widest, 2400.0).1, 5);
+        assert_eq!(fan_grid(&p, &fans, &widest, 50.0).1, 1);
+        // as many columns as fit, and no more
+        for w in [290.0, 584.0] {
+            let (col, n) = fan_grid(&p, &fans, &widest, w);
+            assert!(n as f32 * col - COL_GAP <= w && (n == fans.len() || (n + 1) as f32 * col - COL_GAP > w), "{n} columns of {col} in {w}");
+        }
     });
+}
+
+#[test]
+fn io_cards_fit_their_content() {
+    let ctx = egui::Context::default();
+    crate::theme::install(&ctx);
+    let mut data = Shared::default();
+    let disk = |model: &str| crate::sampler::Disk { name: "nvme0n1".into(), model: model.into(), size_gb: 2000.0, warn_c: Some(80.0) };
+    data.info.disks = vec![disk("Samsung SSD 980 PRO 2TB"), disk("CT2000P5PSSD8"), disk("WDC WD40EFRX-68N32N0 4 TB with a long model name")];
+    // the third drive has no rates yet, the second is past its warning temperature
+    (data.now.disk_io, data.now.disk_temps) = (vec![[1450.0, 35.0], [0.1, 1234.5]], vec![54.9, 85.0, f32::NAN]);
+    data.info.fan_headers = (1..=7).collect();
+    for k in 0..7 {
+        data.now.v[m::FAN1 + k] = 1234.0;
+    }
+    (data.now.v[m::GPU_FAN], data.now.v[m::GPU_FAN_PCT]) = (1500.0, 45.0);
+    data.helper = Some(serde_json::json!({"fans": {"2": 100}, "fan_panic": true}));
+    let mut names = crate::settings::Settings::default();
+    names.fan_names.insert("3".into(), "Front intake bottom (Noctua NF-A14 PWM)".into());
+    let wifi = Adapter { model: "Intel 600 Series Chipset Family CNVi Wi-Fi, a long name".into(), wifi: true, up: true, link_mbps: Some(2402), ..Default::default() };
+    // the page's width in the default window, just before the row stacks, and in the smallest window
+    for width in [1024.0, 910.0, 624.0] {
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 1400.0))), ..Default::default() };
+        let mut cards = Vec::new();
+        let _ = ctx.run_ui(input(), |ui| {
+            io_row(ui, &data, &names, Some(&wifi), false);
+        });
+        let out = ctx.run_ui(input(), |ui| cards = io_row(ui, &data, &names, Some(&wifi), false));
+        // side by side on the row above's grid, stacked when narrow
+        assert_eq!(cards.len(), 3);
+        assert_eq!(cards[0].top() == cards[2].top(), width >= 3.0 * THIRD);
+        // every word lies within its card's padding (give or take a glyph's rounding): none runs into the edge or
+        // past the bottom
+        // (an empty reading, like the one after "3 more on the Sensors page", draws nothing)
+        let texts: Vec<_> = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t) } else { None }).filter(|t| !t.galley.text().trim().is_empty()).collect();
+        assert!(texts.len() > 20, "{} texts", texts.len());
+        for t in texts {
+            let r = t.visual_bounding_rect();
+            assert!(cards.iter().any(|c| c.shrink(PAD - 2.0).contains_rect(r)), "at {width}: {:?} at {r:?}", t.galley.text());
+        }
+    }
 }
 
 #[test]
