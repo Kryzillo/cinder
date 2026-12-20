@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.0.0-beta.17
+
+- Tuning (Linux): opening the Tuning page no longer changes the GPU fan curve by itself. Some RDNA3 cards without a
+  custom curve report every point as 0 °C 0 %; Cinder turned that into a flat curve at about 15% that the next Apply
+  saved, so the fan stayed slow under load. The editor now starts from Cinder's default curve and nothing is saved
+  until you change it. If you applied a GPU tune with an earlier beta, check the GPU fan curve on the Tuning page: if
+  it's a flat line near the bottom, drag its points back up and Apply.
+- Tune guard (Linux): after a GPU reset, which an unstable clock or voltage setting usually causes, the guard no
+  longer puts those settings straight back. Clocks and voltage stay at stock until you apply the tune again; fans,
+  power limit and the rest are still restored.
+- After a crash or power cut with a GPU tune, clocks and voltage now stay at stock until you apply the tune again
+  (Apply full tune on the banner, or Apply on the Tuning page), on Linux and Windows. Before, they came back by
+  themselves after the next normal shutdown, so a tune that crashed the PC could keep crashing it.
+- Linux: the background service changed, so Cinder asks you to click Set up… (your password) once more.
+
 ## 3.0.0-beta.16
 
 - The sidebar is grouped: **Monitor** (Overview, Performance, Processes, Sensors, Network), **Hardware** (System,
