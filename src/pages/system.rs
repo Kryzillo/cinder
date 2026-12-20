@@ -1,6 +1,6 @@
 //! System: hardware and software details, copyable as plain text.
 
-use super::{cols, kv_rows};
+use super::cols;
 use crate::app::App;
 use crate::display::Monitor;
 use crate::sampler::Shared;
@@ -127,6 +127,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
     app.displays.refresh(ui.ctx());
     let displays = app.displays.list.lock().unwrap().clone();
     let secs = sections(data, &displays);
+    app.format.refresh(&data.info.disks);
     for pair in secs.chunks(2) {
         let h = pair.iter().map(|s| s.2.len()).max().unwrap_or(1) as f32 * 34.0 + 2.0 * PAD + 40.0;
         let rects = cols(ui, h, pair.len(), 420.0);
@@ -134,7 +135,16 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
             card_at(ui, rect, |ui| {
                 card_title(ui, ic, title, "");
                 ui.add_space(8.0);
-                kv_rows(ui, rows);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // the Drive rows follow data.info.disks
+                let mut disks = data.info.disks.iter();
+                for (n, (k, v)) in rows.iter().enumerate() {
+                    let disk = if *k == "Drive" { disks.next() } else { None };
+                    match disk {
+                        Some(d) => crate::format::drive_row(app, ui, d, k, v, n + 1 == rows.len()),
+                        None => kv(ui, k, v, n + 1 == rows.len()),
+                    }
+                }
             });
         }
         ui.add_space(GAP);

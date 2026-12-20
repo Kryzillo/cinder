@@ -8,6 +8,7 @@ mod chrome;
 mod diag;
 mod display;
 mod edid;
+mod format;
 mod net;
 mod nvml;
 mod overlay;

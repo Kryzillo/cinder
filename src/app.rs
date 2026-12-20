@@ -81,6 +81,7 @@ pub enum Job {
     Report(Result<PathBuf, String>),
     Install(Result<PathBuf, String>),
     Uninstall(Result<(), String>),
+    Format(Result<String, String>),
 }
 
 /// A question that needs a yes before Cinder acts.
@@ -88,6 +89,7 @@ pub enum Job {
 pub enum Confirm {
     EndProcess(u32, String),
     Uninstall,
+    Format(crate::format::Target),
 }
 
 pub struct Toast {
@@ -131,6 +133,7 @@ pub struct App {
     pub procs: pages::processes::ProcsUi,
     pub net: crate::net::NetPage,
     pub displays: crate::display::Displays,
+    pub format: crate::format::Drives,
     /// Report a bug: the description while its dialog is open.
     pub bug: Option<String>,
     pub query: String,
@@ -220,6 +223,7 @@ impl App {
             procs: Default::default(),
             net: Default::default(),
             displays: Default::default(),
+            format: Default::default(),
             bug: None,
             query: String::new(),
             busy: None,
@@ -330,6 +334,11 @@ impl App {
                     self.toast(format!("Installed to {}. Cinder is in your app menu and opens at login.", dir.display()), true);
                 }
                 Job::Uninstall(Ok(())) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Job::Format(r) => {
+                    self.format.forget(); // which drives may be formatted can change with it
+                    let ok = r.is_ok();
+                    self.toast(r.unwrap_or_else(|e| e), ok);
+                }
             }
         }
     }
@@ -669,22 +678,34 @@ impl App {
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(what) = self.confirm.clone() else { return };
         let (title, body, action) = match &what {
-            Confirm::EndProcess(_, name) => (format!("End “{name}”?"), "The app is asked to quit right away. Anything unsaved in it may be lost.", "End process"),
+            Confirm::EndProcess(_, name) => (format!("End “{name}”?"), "The app is asked to quit right away. Anything unsaved in it may be lost.", "End process".to_string()),
             Confirm::Uninstall => (
                 "Uninstall Cinder?".to_string(),
                 "Removes Cinder, its app menu entry and start at login, and its background service (asks for your password). Your GPU and CPU go back to stock at the next restart. Your settings stay in case you reinstall.",
-                "Uninstall",
+                "Uninstall".to_string(),
             ),
+            Confirm::Format(t) => {
+                let (title, action) = crate::format::words(t);
+                (title, "", action)
+            }
         };
+        let filesystems = self.format.filesystems();
         let resp = widgets::modal("confirm").show(ctx, |ui| {
-            ui.set_width(420.0);
+            ui.set_width(if matches!(what, Confirm::Format(_)) { 500.0 } else { 420.0 });
             ui.label(RichText::new(title).font(semibold(TITLE)).color(pal().text));
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new(body).font(regular(BODY)).color(pal().text2)).wrap());
+            // edited in place, so what's picked and typed outlives this frame's copy
+            let ready = match &mut self.confirm {
+                Some(Confirm::Format(t)) => crate::format::body(ui, t, &filesystems) && self.busy.is_none(),
+                _ => true,
+            };
+            if !body.is_empty() {
+                ui.add(egui::Label::new(RichText::new(body).font(regular(BODY)).color(pal().text2)).wrap());
+            }
             ui.add_space(18.0);
             let mut close = false;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if button(ui, None, action, Kind::Danger).clicked() {
+                if ui.add_enabled_ui(ready, |ui| button(ui, None, &action, Kind::Danger)).inner.clicked() {
                     match &what {
                         Confirm::EndProcess(pid, name) => match sys::end_process(*pid) {
                             Ok(()) => self.toast(format!("Asked {name} to quit"), true),
@@ -693,6 +714,15 @@ impl App {
                         Confirm::Uninstall => {
                             if self.busy.is_none() {
                                 self.spawn_job(ctx, "Uninstalling…", || Job::Uninstall(setup::uninstall()));
+                            }
+                        }
+                        Confirm::Format(_) => {
+                            let work = match &self.confirm {
+                                Some(Confirm::Format(t)) => Some(crate::format::job(t)),
+                                _ => None,
+                            };
+                            if let Some(work) = work {
+                                self.spawn_job(ctx, "Formatting…", move || Job::Format(work()));
                             }
                         }
                     }
