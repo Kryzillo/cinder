@@ -686,7 +686,7 @@ impl App {
             return;
         };
         let now = ctx.input(|i| i.time);
-        let wait = arm_wait(*self.confirm_opened.get_or_insert(now), now);
+        let wait = arm_wait(*self.confirm_opened.get_or_insert(now), now, arm_secs());
         if wait > 0.0 {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
@@ -770,8 +770,19 @@ impl App {
 
 /// Seconds until a confirm dialog opened at `opened` may be confirmed. Its red button opens where the button that
 /// opened it was, so without the wait a double-click's second click would press it and skip the warning.
-fn arm_wait(opened: f64, now: f64) -> f64 {
-    (opened + 0.6 - now).max(0.0)
+fn arm_wait(opened: f64, now: f64, secs: f64) -> f64 {
+    (opened + secs - now).max(0.0)
+}
+
+/// Longer than a double-click: 0.6 s covers the defaults (Windows 500 ms, KDE and GNOME 400 ms); on Windows, a slower
+/// setting of the user's own too.
+fn arm_secs() -> f64 {
+    #[cfg(windows)]
+    let ms = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+    // shortcut: Linux desktops' own double-click time (KDE kdeglobals, GNOME gsettings) isn't read; read it if a tester double-clicks through
+    #[cfg(not(windows))]
+    let ms = 0;
+    (ms as f64 / 1000.0 + 0.1).max(0.6)
 }
 
 fn mix_accent() -> Color32 {
@@ -921,8 +932,10 @@ mod tests {
 
     #[test]
     fn confirm_waits_out_a_double_click() {
-        assert_eq!(arm_wait(0.0, 0.0), 0.6);
-        assert!(arm_wait(0.0, 0.5) > 0.0, "a double-click's second click comes within half a second");
-        assert_eq!((arm_wait(0.0, 0.6), arm_wait(0.0, 42.0)), (0.0, 0.0));
+        assert_eq!(arm_wait(0.0, 0.0, 0.6), 0.6);
+        assert!(arm_wait(0.0, 0.5, 0.6) > 0.0, "a double-click's second click comes within half a second");
+        assert_eq!((arm_wait(0.0, 0.6, 0.6), arm_wait(0.0, 42.0, 0.6)), (0.0, 0.0));
+        assert!(arm_wait(0.0, 0.8, 1.0) > 0.0, "a slow double-click setting waits longer");
+        assert!(arm_secs() >= 0.6);
     }
 }
