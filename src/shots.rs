@@ -118,6 +118,8 @@ fn shots() {
         feeder.tick(&shared, &ctl);
         std::thread::sleep(std::time::Duration::from_millis(400));
     }
+    // made-up drives (before the session, which gives each its speeds), never this PC's own
+    let target = crate::format::sample(&h.state().format, &mut shared.lock().unwrap());
     seed_session(h.state_mut());
 
     let shoot = |h: &mut egui_kittest::Harness<App>, name: &str| {
@@ -165,7 +167,6 @@ fn shots() {
         },
     ];
     h.state_mut().displays.asked = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
-    let target = crate::format::sample(&h.state().format);
     let pages = [
         (Page::Overview, "overview"),
         (Page::Performance, "performance"),
@@ -176,6 +177,7 @@ fn shots() {
         (Page::Sensors, "sensors"),
         (Page::System, "system"),
         (Page::Display, "display"),
+        (Page::Drives, "drives"),
         (Page::Settings, "settings"),
     ];
     h.state_mut().setup_needed = false;
@@ -186,7 +188,7 @@ fn shots() {
     }
     // light mode
     h.state_mut().settings.appearance = 1;
-    for (page, name) in [(Page::Overview, "light-overview"), (Page::Performance, "light-performance"), (Page::Network, "light-network"), (Page::Tuning, "light-tuning"), (Page::Display, "light-display"), (Page::System, "light-system"), (Page::Settings, "light-settings")] {
+    for (page, name) in [(Page::Overview, "light-overview"), (Page::Performance, "light-performance"), (Page::Network, "light-network"), (Page::Tuning, "light-tuning"), (Page::Display, "light-display"), (Page::Drives, "light-drives"), (Page::System, "light-system"), (Page::Settings, "light-settings")] {
         h.state_mut().page = page;
         shoot(&mut h, name);
     }
@@ -218,7 +220,7 @@ fn shots() {
     // thermal throttling: red readings with an (i), and its bubble
     let calm = {
         let d = shared.lock().unwrap();
-        (d.now.gpu_limit, d.now.v[m::GPU_HOT], d.now.cpu_hot, d.now.v[m::CPU_TEMP])
+        (d.now.gpu_limit, d.now.v[m::GPU_HOT], d.now.cpu_hot, d.now.v[m::CPU_TEMP], d.now.disk_temps.clone())
     };
     {
         let mut d = shared.lock().unwrap();
@@ -226,7 +228,10 @@ fn shots() {
         d.now.v[m::GPU_HOT] = 110.0;
         d.now.cpu_hot = true;
         d.now.v[m::CPU_TEMP] = 100.0;
+        d.now.disk_temps[0] = 86.0; // past the Steam drive's 84 °C
     }
+    h.state_mut().page = Page::Drives;
+    shoot(&mut h, "drives-hot");
     h.state_mut().page = Page::Overview;
     shoot(&mut h, "overview-hot");
     h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
@@ -236,12 +241,12 @@ fn shots() {
     h.hover_at(egui::pos2(5.0, 840.0));
     {
         let mut d = shared.lock().unwrap();
-        (d.now.gpu_limit, d.now.v[m::GPU_HOT], d.now.cpu_hot, d.now.v[m::CPU_TEMP]) = calm;
+        (d.now.gpu_limit, d.now.v[m::GPU_HOT], d.now.cpu_hot, d.now.v[m::CPU_TEMP], d.now.disk_temps) = calm;
     }
     seed_session(h.state_mut());
     // whole pages, below the fold
     h.set_size(vec2(1320.0, 1900.0));
-    for (page, name) in [(Page::Performance, "performance-full"), (Page::Tuning, "tuning-full"), (Page::Settings, "settings-full"), (Page::Sensors, "sensors-full"), (Page::Network, "network-full")] {
+    for (page, name) in [(Page::Performance, "performance-full"), (Page::Tuning, "tuning-full"), (Page::Settings, "settings-full"), (Page::Sensors, "sensors-full"), (Page::Network, "network-full"), (Page::Drives, "drives-full")] {
         h.state_mut().page = page;
         shoot(&mut h, name);
     }
@@ -324,7 +329,7 @@ fn shots() {
     h.state_mut().page = Page::Overview;
     shoot(&mut h, "overview-1180");
     h.set_size(vec2(760.0, 520.0)); // the minimum window
-    for (page, name) in [(Page::Overview, "overview-small"), (Page::Tuning, "tuning-small"), (Page::Performance, "performance-small"), (Page::Network, "network-small"), (Page::Display, "display-small"), (Page::System, "system-small")] {
+    for (page, name) in [(Page::Overview, "overview-small"), (Page::Tuning, "tuning-small"), (Page::Performance, "performance-small"), (Page::Network, "network-small"), (Page::Display, "display-small"), (Page::Drives, "drives-small"), (Page::System, "system-small")] {
         h.state_mut().page = page;
         shoot(&mut h, name);
     }
@@ -355,7 +360,7 @@ fn frame_cost() {
     seed_session(h.state_mut());
     h.state_mut().setup_needed = false;
     h.state_mut().settings.chart_range_s = 3600;
-    for page in [Page::Overview, Page::Performance, Page::Processes, Page::Network, Page::Tuning, Page::Overlay, Page::Sensors, Page::System, Page::Display, Page::Settings] {
+    for page in [Page::Overview, Page::Performance, Page::Processes, Page::Network, Page::Tuning, Page::Overlay, Page::Sensors, Page::System, Page::Display, Page::Drives, Page::Settings] {
         h.state_mut().page = page;
         h.run_steps(3);
         let t = std::time::Instant::now();

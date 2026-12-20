@@ -26,7 +26,9 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     ui.add_space(GAP);
     app.net.refresh();
     let adapters = app.net.adapters.lock().unwrap().clone();
-    io_row(ui, data, &app.settings, net::main_adapter(&adapters), f);
+    if io_row(ui, data, &app.settings, net::main_adapter(&adapters), f).1 {
+        app.page = crate::app::Page::Drives;
+    }
 }
 
 /// The narrowest a card in a row of three gets before the row stacks.
@@ -68,14 +70,14 @@ fn hot(data: &Shared, idx: usize) -> Option<&'static str> {
     gpu_hot_for(limit, data.now.v[m::GPU_HOT].is_finite()).filter(|(i, _)| *i == idx).map(|(_, why)| why)
 }
 
-fn disk_hot(d: &crate::sampler::Disk, t: f32, f: bool) -> Option<String> {
+pub fn disk_hot(d: &crate::sampler::Disk, t: f32, f: bool) -> Option<String> {
     d.warn_c.filter(|w| t >= *w).map(|w| {
         format!("This drive passed its warning temperature ({}) and is slowing down to protect itself. NVMe drives often need a heatsink or some airflow, especially when they sit under the graphics card.", temp(w, f))
     })
 }
 
 /// The red (i) beside a throttling temperature, centred on `at`; hovering it explains.
-fn why_icon(ui: &Ui, at: Pos2, align: Align2, id: impl std::hash::Hash + std::fmt::Debug, why: &str) {
+pub fn why_icon(ui: &Ui, at: Pos2, align: Align2, id: impl std::hash::Hash + std::fmt::Debug, why: &str) {
     let r = ui.painter().text(at, align, icon::INFO, regular(15.0), pal().crit);
     let resp = ui.interact(r.expand(4.0), ui.scope_id().with(("why", id)), Sense::hover());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, format!("Thermal throttling. {why}")));
@@ -348,8 +350,9 @@ const ROW: f32 = 22.0;
 /// A drive takes two lines: its name and temperature, then its read and write rates.
 const DRIVE_ROW: f32 = 46.0;
 
-/// Cooling, Disk and Network: three cards on the grid of the row above, all as tall as the tallest needs.
-fn io_row(ui: &mut Ui, data: &Shared, names: &crate::settings::Settings, adapter: Option<&Adapter>, f: bool) -> Vec<Rect> {
+/// Cooling, Disk and Network: three cards on the grid of the row above, all as tall as the tallest needs. True when
+/// the Disk card's "All drives" was clicked.
+fn io_row(ui: &mut Ui, data: &Shared, names: &crate::settings::Settings, adapter: Option<&Adapter>, f: bool) -> (Vec<Rect>, bool) {
     let (fans, widest) = fan_parts(data, names);
     // the width cols() gives each card
     let avail = ui.available_width();
@@ -358,9 +361,9 @@ fn io_row(ui: &mut Ui, data: &Shared, names: &crate::settings::Settings, adapter
     let need = (fans.len().div_ceil(n) as f32 * ROW).max(data.info.disks.len() as f32 * DRIVE_ROW).max(3.0 * ROW);
     let r = cols(ui, 2.0 * PAD + TOP + need, 3, THIRD);
     card_at(ui, r[0], |ui| cooling_card(ui, data, &fans, col, n));
-    card_at(ui, r[1], |ui| disk_card(ui, data, f));
+    let all = card_at(ui, r[1], |ui| disk_card(ui, data, f));
     card_at(ui, r[2], |ui| network_card(ui, data, adapter));
-    r
+    (r, all)
 }
 
 /// The fans' parts, and the widest each gets in normal use: parts sit in columns sized to those, so nothing shifts
@@ -432,16 +435,20 @@ fn clipped(p: &egui::Painter, x: f32, y: f32, right: f32, text: &str, font: egui
     p.galley(pos2(x, y - g.size().y / 2.0), g, color);
 }
 
-/// Every drive: its temperature (red past the drive's own warning point) and what it's reading and writing now.
-fn disk_card(ui: &mut Ui, data: &Shared, f: bool) {
+/// Every drive: its temperature (red past the drive's own warning point) and what it's reading and writing now, with
+/// a link to the Drives page; true when that was clicked.
+fn disk_card(ui: &mut Ui, data: &Shared, f: bool) -> bool {
     let (disks, v) = (&data.info.disks, &data.now.v);
     let total = if disks.len() > 1 { format!("Total {} read · {} write", rate(v[m::DISK_R]), rate(v[m::DISK_W])) } else { String::new() };
-    card_title(ui, icon::HARD_DRIVES, "Disk", &total);
+    let link = galley(ui.painter(), "All drives", medium(SMALL), pal().text).size();
+    let ty = card_title_beside(ui, icon::HARD_DRIVES, "Disk", &total, link.x + 12.0);
     let rect = ui.max_rect();
+    let all = ui.put(egui::Rect::from_min_size(pos2(rect.right() - link.x, ty - link.y / 2.0), link), egui::Link::new(RichText::new("All drives").font(medium(SMALL))));
+    let all = all.on_hover_text("Every drive's partitions and details, and formatting").clicked();
     let p = ui.painter();
     if disks.is_empty() {
         p.text(pos2(rect.left(), rect.top() + TOP + ROW / 2.0), Align2::LEFT_CENTER, "No drives found", regular(BODY), pal().text3);
-        return;
+        return all;
     }
     for (i, d) in disks.iter().enumerate() {
         let top = rect.top() + TOP + i as f32 * DRIVE_ROW;
@@ -461,6 +468,7 @@ fn disk_card(ui: &mut Ui, data: &Shared, f: bool) {
         let x = pair(p, rect.left(), top + 32.0, "Read", &rate(r));
         pair(p, x + 16.0, top + 32.0, "Write", &rate(w));
     }
+    all
 }
 
 /// The main adapter (Wi-Fi or Ethernet, its link speed and hardware) and the traffic of all of them.
@@ -588,7 +596,7 @@ fn io_cards_fit_their_content() {
         let _ = ctx.run_ui(input(), |ui| {
             io_row(ui, &data, &names, Some(&wifi), false);
         });
-        let out = ctx.run_ui(input(), |ui| cards = io_row(ui, &data, &names, Some(&wifi), false));
+        let out = ctx.run_ui(input(), |ui| cards = io_row(ui, &data, &names, Some(&wifi), false).0);
         // side by side on the row above's grid, stacked when narrow
         assert_eq!(cards.len(), 3);
         assert_eq!(cards[0].top() == cards[2].top(), width >= 3.0 * THIRD);

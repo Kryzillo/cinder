@@ -1,6 +1,7 @@
 //! One module per sidebar page.
 
 pub mod display;
+pub mod drives;
 pub mod network;
 pub mod overlay;
 pub mod overview;

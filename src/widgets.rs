@@ -719,7 +719,8 @@ pub fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool, hint: &str
     let (ic, tc) = if selected || hov { (pal().text, pal().text) } else { (pal().text2, pal().text2) };
     if compact {
         p.text(rect.center(), Align2::CENTER_CENTER, icon, regular(19.0), ic);
-        return resp.on_hover_text(format!("{label}  ·  {hint}")).on_hover_cursor(CursorIcon::PointingHand);
+        let tip = if hint.is_empty() { label.to_string() } else { format!("{label}  ·  {hint}") };
+        return resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
     }
     p.text(pos2(rect.left() + 14.0, rect.center().y), Align2::LEFT_CENTER, icon, regular(18.0), ic);
     p.text(pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, label, medium(BODY), tc);
@@ -744,21 +745,24 @@ pub fn search(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Respons
 
 /// Label/value line used in information lists, with a hairline beneath.
 pub fn kv(ui: &mut Ui, key: &str, value: &str, last: bool) {
+    kv_colored(ui, key, value, pal().text, last);
+}
+
+/// `kv` with the value in `color`. Returns the line, for hover text, and where its value was drawn.
+pub fn kv_colored(ui: &mut Ui, key: &str, value: &str, color: Color32, last: bool) -> (Response, Rect) {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{key}: {value}"))); // painted text: give screen readers the line
     let p = ui.painter();
     let kr = p.text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, key, regular(BODY), pal().text2);
-    let mut job = egui::text::LayoutJob::simple_singleline(value.to_string(), regular(BODY), pal().text);
+    let mut job = egui::text::LayoutJob::simple_singleline(value.to_string(), regular(BODY), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.right() - kr.right() - 24.0);
     let vg = p.layout_job(job);
-    let elided = vg.elided;
-    p.galley(pos2(rect.right() - vg.size().x, rect.center().y - vg.size().y / 2.0), vg, pal().text);
+    let (elided, vr) = (vg.elided, Rect::from_min_size(pos2(rect.right() - vg.size().x, rect.center().y - vg.size().y / 2.0), vg.size()));
+    p.galley(vr.min, vg, color);
     if !last {
         p.hline(rect.x_range(), rect.bottom().round() - 0.5, Stroke::new(1.0, pal().border));
     }
-    if elided {
-        resp.on_hover_text(value);
-    }
+    (if elided { resp.on_hover_text(value) } else { resp }, vr)
 }
 
 

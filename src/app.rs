@@ -23,10 +23,11 @@ pub enum Page {
     Sensors,
     System,
     Display,
+    Drives,
     Settings,
 }
 
-pub const PAGES: [(Page, &str, &str); 10] = [
+pub const PAGES: [(Page, &str, &str); 11] = [
     (Page::Overview, icon::SQUARES_FOUR, "Overview"),
     (Page::Performance, icon::CHART_LINE, "Performance"),
     (Page::Processes, icon::LIST_BULLETS, "Processes"),
@@ -36,10 +37,13 @@ pub const PAGES: [(Page, &str, &str); 10] = [
     (Page::Sensors, icon::THERMOMETER, "Sensors"),
     (Page::System, icon::DESKTOP_TOWER, "System"),
     (Page::Display, icon::MONITOR, "Display"),
+    (Page::Drives, icon::HARD_DRIVES, "Drives"),
     (Page::Settings, icon::GEAR_SIX, "Settings"),
 ];
 
 /// The shown pages' shortcuts but Settings', in order. Not Ctrl+0, which resets egui's zoom (Ctrl+Plus and Minus zoom).
+/// shortcut: Linux shows ten pages besides Settings, so the tenth (Drives) has no number key (Windows hides Game
+/// overlay, so there it has one); give it another key if people ask for one
 pub const PAGE_KEYS: [(egui::Key, &str); 9] = [
     (egui::Key::Num1, "Ctrl+1"),
     (egui::Key::Num2, "Ctrl+2"),
@@ -57,7 +61,7 @@ pub const SETTINGS_KEY: (egui::Key, &str) = (egui::Key::Comma, "Ctrl+Comma");
 
 /// How Settings → About sums up the page shortcuts for `n` pages besides Settings.
 pub fn page_keys_text(n: usize) -> String {
-    format!("Ctrl+1–{n} switch pages · {} Settings", SETTINGS_KEY.1)
+    format!("Ctrl+1–{} switch pages · {} Settings", n.min(PAGE_KEYS.len()), SETTINGS_KEY.1)
 }
 
 const WAITING_PASSWORD: &str = "Waiting for your password…";
@@ -572,7 +576,7 @@ impl App {
                             self.toast("System info copied to the clipboard", true);
                         }
                     }
-                    Page::Network | Page::Display | Page::Settings => {}
+                    Page::Network | Page::Display | Page::Drives | Page::Settings => {}
                 }
             });
         });
@@ -901,6 +905,7 @@ impl eframe::App for App {
                         Page::Sensors => pages::sensors::show(self, ui, &data),
                         Page::System => pages::system::show(self, ui, &data),
                         Page::Display => pages::display::show(self, ui),
+                        Page::Drives => pages::drives::show(self, ui, &data),
                         Page::Settings => pages::prefs::show(self, ui, &mut data),
                     }
                 });
@@ -922,12 +927,15 @@ mod tests {
 
     #[test]
     fn every_page_has_a_shortcut() {
-        // Settings has its own key and sits last; the others take Ctrl+1 onwards
-        assert!(PAGES.len() - 1 <= PAGE_KEYS.len(), "add a shortcut key for the new page");
+        // Settings has its own key and sits last; the others take Ctrl+1 onwards, all but Linux's tenth (Drives)
+        let content = |os_shows: fn(Page) -> bool| PAGES.iter().filter(|p| p.0 != Page::Settings && os_shows(p.0)).count();
+        assert!(content(|_| true) <= PAGE_KEYS.len() + 1, "add a shortcut key for the new page");
+        assert!(content(|p| p != Page::Overlay) <= PAGE_KEYS.len(), "every page Windows shows has a key");
         assert_eq!(PAGES.last().map(|p| p.0), Some(Page::Settings));
         // Ctrl+0 stays egui's zoom reset
         assert!(PAGE_KEYS.iter().chain([&SETTINGS_KEY]).all(|k| k.0 != egui::Key::Num0));
         assert_eq!(page_keys_text(9), "Ctrl+1–9 switch pages · Ctrl+Comma Settings");
+        assert_eq!(page_keys_text(10), page_keys_text(9));
     }
 
     #[test]

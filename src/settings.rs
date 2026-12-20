@@ -7,22 +7,29 @@ use std::path::{Path, PathBuf};
 /// Reverse-DNS id: the app menu entry, icon, Wayland app id and Windows notification sender.
 pub const APP_ID: &str = "io.github.cinder_app.Cinder";
 
+/// Cinder's own tests (the screenshots too) read and write a home in the temp folder, never the real one's settings,
+/// log or recordings: test reports include the log.
+const TEST_HOME: Option<&str> = if cfg!(test) { Some("cinder-test-home") } else { None };
+
 pub fn home() -> PathBuf {
-    dirs::home_dir().unwrap_or_else(std::env::temp_dir)
+    match TEST_HOME {
+        Some(t) => std::env::temp_dir().join(t),
+        None => dirs::home_dir().unwrap_or_else(std::env::temp_dir),
+    }
 }
 
 /// Settings: ~/.config/cinder on Linux, %APPDATA%\Cinder on Windows.
 pub fn config_dir() -> PathBuf {
-    let base = dirs::config_dir().unwrap_or_else(|| home().join(".config"));
+    let base = dirs::config_dir().filter(|_| TEST_HOME.is_none()).unwrap_or_else(|| home().join(".config"));
     base.join(if cfg!(windows) { "Cinder" } else { "cinder" })
 }
 
 /// Logs and crash reports: ~/.local/state/cinder on Linux, %LOCALAPPDATA%\Cinder\logs on Windows.
 pub fn log_dir() -> PathBuf {
     if cfg!(windows) {
-        dirs::data_local_dir().unwrap_or_else(home).join("Cinder").join("logs")
+        dirs::data_local_dir().filter(|_| TEST_HOME.is_none()).unwrap_or_else(home).join("Cinder").join("logs")
     } else {
-        dirs::state_dir().unwrap_or_else(|| home().join(".local/state")).join("cinder")
+        dirs::state_dir().filter(|_| TEST_HOME.is_none()).unwrap_or_else(|| home().join(".local/state")).join("cinder")
     }
 }
 
@@ -32,7 +39,7 @@ pub fn tune_path() -> PathBuf {
 }
 
 pub fn recordings_dir() -> PathBuf {
-    dirs::document_dir().unwrap_or_else(home).join("Cinder")
+    dirs::document_dir().filter(|_| TEST_HOME.is_none()).unwrap_or_else(home).join("Cinder")
 }
 
 /// Write via a temp file + rename so readers never see half a file.
@@ -144,4 +151,14 @@ pub fn desktop_entry(exe: &Path) -> String {
          Exec=\"{}\"\nIcon={APP_ID}\nTerminal=false\nCategories=System;Monitor;\nKeywords=hw stats;hwstats;gpu;cpu;temperature;fan;power;tuning;\nStartupWMClass={APP_ID}\n",
         exe.display()
     )
+}
+
+#[test]
+fn tests_keep_out_of_the_real_home() {
+    let tmp = std::env::temp_dir();
+    for dir in [home(), config_dir(), log_dir(), recordings_dir(), tune_path(), Settings::path()] {
+        assert!(dir.starts_with(&tmp), "{}", dir.display());
+    }
+    crate::diag::log("a test's line");
+    assert!(log_dir().join("cinder.log").exists());
 }
