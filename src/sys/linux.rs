@@ -299,7 +299,6 @@ impl Gpu {
                 v[m::GPU_W] = if pw.is_finite() { pw } else { num(hw.join("power1_average")) } / 1e6;
                 v[m::VRAM] = num(dev.join("mem_info_vram_used")) / 1073741824.0;
                 v[m::GPU_MV] = num(hw.join("in0_input"));
-                s.gtt_gb = num(dev.join("mem_info_gtt_used")) / 1073741824.0;
                 s.gpu_cap_w = num(hw.join("power1_cap")) / 1e6;
                 // gpu_metrics v1.3+ (RDNA3): independent throttle status bits at byte 112
                 if let Ok(b) = fs::read(dev.join("gpu_metrics"))
