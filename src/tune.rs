@@ -388,6 +388,20 @@ pub fn drift(st: &State, cfg: &Cfg) -> Vec<&'static str> {
     out
 }
 
+/// After a GPU reset put the clocks and voltage back to stock, drop them from `cfg`, so the tune guard doesn't put
+/// back what most likely crashed the GPU. True if it did; applying the tune again brings them back.
+/// Only a value the GPU reported counts: a failed read (a runtime-suspended GPU) is no reset, and Linux never reads
+/// the minimum core clock.
+pub fn hold_after_reset(cfg: &mut Cfg, st: &State) -> bool {
+    let reverted = [("sclk_max", st.sclk_max), ("mclk_max", st.mclk_max), ("voltage_offset_mv", st.voltage_offset_mv)]
+        .into_iter()
+        .any(|(k, live)| live.is_some() && cfg.get(k).and_then(int_of).is_some_and(|v| Some(v) != live));
+    if reverted {
+        cfg.retain(|k, _| !RISKY.contains(&k.as_str()));
+    }
+    reverted
+}
+
 /// The user's settings JSON. Never follows a symlink at the final path, refuses non-regular files
 /// and (for root) files the desktop user doesn't own. A missing file means stock.
 pub fn load_config(path: &Path, owner: Option<u32>) -> Result<Cfg, String> {
@@ -832,6 +846,24 @@ mod tests {
         assert!(drift(&st, &same).is_empty());
         let other = obj(json!({"sclk_max": 2800, "fan_curve": [[40, 30], [60, 35], [75, 55], [85, 100], [95, 100]]}));
         assert_eq!(drift(&st, &other), vec!["power limit", "core clock", "fan curve"]); // missing power_w = stock 400
+    }
+
+    #[test]
+    fn guard_holds_clocks_and_voltage_after_a_gpu_reset() {
+        // after a reset the card is back at its boot clocks and voltage, and keeps the power limit
+        let st = State { power_w: Some(430), sclk_max: Some(3160), mclk_max: Some(1250), voltage_offset_mv: Some(0), ..Default::default() };
+        let tuned = obj(json!({"power_w": 430, "sclk_max": 2800, "sclk_min": 500, "mclk_max": 1300, "voltage_offset_mv": -100}));
+        let mut cfg = tuned.clone();
+        assert!(hold_after_reset(&mut cfg, &st));
+        assert_eq!(cfg, obj(json!({"power_w": 430})));
+        assert!(drift(&st, &cfg).is_empty()); // so the guard puts nothing back
+        // still tuned; a failed read (all None) isn't a reset; and Linux never reads the minimum core clock
+        let live = State { power_w: Some(430), sclk_max: Some(2800), mclk_max: Some(1300), voltage_offset_mv: Some(-100), ..Default::default() };
+        for st in [live, State::default()] {
+            let mut cfg = tuned.clone();
+            assert!(!hold_after_reset(&mut cfg, &st));
+            assert_eq!(cfg, tuned);
+        }
     }
 
     #[test]
