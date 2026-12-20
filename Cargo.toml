@@ -31,7 +31,8 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11"] }
-# the window's handles, and KWin's title-bar colours: crates eframe's window library already brings in
+# the window's handles, KWin's title-bar colours, and the Display page's monitor details from the compositor: crates
+# eframe's window library already brings in
 raw-window-handle = "0.6"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
@@ -43,6 +44,7 @@ sysinfo = { version = "0.37", default-features = false, features = ["system", "n
 tauri-winrt-notification = "0.7"
 windows-sys = { version = "0.61", features = [
     "Wdk_Graphics_Direct3D",
+    "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Gdi", "Win32_Security",
     "Win32_System_Console", "Win32_System_LibraryLoader",

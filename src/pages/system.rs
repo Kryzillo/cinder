@@ -1,7 +1,8 @@
 //! System: hardware and software details, copyable as plain text.
 
-use super::cols;
+use super::{cols, kv_rows};
 use crate::app::App;
+use crate::display::Monitor;
 use crate::sampler::Shared;
 use crate::theme::*;
 use crate::widgets::*;
@@ -43,7 +44,7 @@ fn uptime() -> String {
     if d > 0 { format!("{d} d {h} h {m} min") } else { format!("{h} h {m} min") }
 }
 
-fn sections(data: &Shared) -> Vec<(&'static str, &'static str, Vec<(&'static str, String)>)> {
+fn sections(data: &Shared, displays: &[Monitor]) -> Vec<(&'static str, &'static str, Vec<(&'static str, String)>)> {
     let i = &data.info;
     let gb = |x: f32| format!("{} GB", num(x, 1));
     let de = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().replace("KDE", "KDE Plasma");
@@ -58,7 +59,7 @@ fn sections(data: &Shared) -> Vec<(&'static str, &'static str, Vec<(&'static str
         (false, false) => Some(format!("{de} · {session}")),
     };
     let cap = data.tune.as_ref().and_then(|t| t.power_range.zip(t.power_default)).map_or("—".into(), |((lo, hi), d)| format!("{d} W stock · {lo}–{hi} W allowed"));
-    vec![
+    let mut out = vec![
         ("Processor", icon::CPU, vec![
             ("Model", i.cpu_name.clone()),
             ("Cores", i.cpu_cores.clone()),
@@ -104,12 +105,16 @@ fn sections(data: &Shared) -> Vec<(&'static str, &'static str, Vec<(&'static str
             }
             v
         }),
-    ]
+    ];
+    if !displays.is_empty() {
+        out.push(("Displays", icon::MONITOR, displays.iter().map(|m| ("Monitor", m.line())).collect()));
+    }
+    out
 }
 
-pub fn summary(data: &Shared) -> String {
+pub fn summary(data: &Shared, displays: &[Monitor]) -> String {
     let mut out = String::new();
-    for (title, _, rows) in sections(data) {
+    for (title, _, rows) in sections(data, displays) {
         out.push_str(&format!("{title}\n"));
         for (k, v) in rows {
             out.push_str(&format!("  {k}: {v}\n"));
@@ -118,8 +123,10 @@ pub fn summary(data: &Shared) -> String {
     out
 }
 
-pub fn show(_app: &mut App, ui: &mut Ui, data: &Shared) {
-    let secs = sections(data);
+pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
+    app.displays.refresh(ui.ctx());
+    let displays = app.displays.list.lock().unwrap().clone();
+    let secs = sections(data, &displays);
     for pair in secs.chunks(2) {
         let h = pair.iter().map(|s| s.2.len()).max().unwrap_or(1) as f32 * 34.0 + 2.0 * PAD + 40.0;
         let rects = cols(ui, h, pair.len(), 420.0);
@@ -127,10 +134,7 @@ pub fn show(_app: &mut App, ui: &mut Ui, data: &Shared) {
             card_at(ui, rect, |ui| {
                 card_title(ui, ic, title, "");
                 ui.add_space(8.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (n, (k, v)) in rows.iter().enumerate() {
-                    kv(ui, k, v, n + 1 == rows.len());
-                }
+                kv_rows(ui, rows);
             });
         }
         ui.add_space(GAP);

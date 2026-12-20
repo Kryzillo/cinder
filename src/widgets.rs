@@ -745,6 +745,7 @@ pub fn search(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Respons
 /// Label/value line used in information lists, with a hairline beneath.
 pub fn kv(ui: &mut Ui, key: &str, value: &str, last: bool) {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{key}: {value}"))); // painted text: give screen readers the line
     let p = ui.painter();
     let kr = p.text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, key, regular(BODY), pal().text2);
     let mut job = egui::text::LayoutJob::simple_singleline(value.to_string(), regular(BODY), pal().text);

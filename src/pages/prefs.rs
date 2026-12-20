@@ -254,7 +254,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         ui.add_space(6.0);
         ui.label(RichText::new("Built with Rust and egui. Geist typeface (SIL Open Font License) and Phosphor icons (MIT).").font(regular(SMALL)).color(pal().text3));
         let pages = crate::app::PAGES.iter().filter(|p| crate::app::page_shown(p.0)).count();
-        ui.label(RichText::new(format!("Shortcuts: Ctrl+1–{pages} switch pages · Ctrl+R record · Ctrl+Q quit")).font(regular(SMALL)).color(pal().text3));
+        ui.label(RichText::new(format!("Shortcuts: {} switch pages · Ctrl+R record · Ctrl+Q quit", crate::app::page_keys_text(pages))).font(regular(SMALL)).color(pal().text3));
         if !app.renderer.is_empty() {
             ui.label(RichText::new(format!("Drawing with {}", app.renderer)).font(regular(SMALL)).color(pal().text3));
         }
