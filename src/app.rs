@@ -121,7 +121,7 @@ pub enum TuneStatus {
     Drifted(Vec<&'static str>),
     Unknown,
     Invalid,
-    /// The helper held back clocks and voltage after an unclean shutdown.
+    /// Clocks and voltage are held back after a crash, until the tune is applied again.
     SafeStart,
 }
 
@@ -292,9 +292,10 @@ impl App {
         }
     }
 
-    pub fn run_setup(&mut self, ctx: &egui::Context) {
+    /// `applying`: Apply's restart was refused, so this setup stands in for it.
+    pub fn run_setup(&mut self, ctx: &egui::Context, applying: bool) {
         if self.busy.is_none() {
-            self.spawn_job(ctx, WAITING_PASSWORD, || Job::Setup(setup::run()));
+            self.spawn_job(ctx, WAITING_PASSWORD, move || Job::Setup(setup::run(applying)));
         }
     }
 
@@ -321,7 +322,7 @@ impl App {
                 }
                 Job::Apply(setup::Restart::NeedsSetup) => {
                     self.setup_needed = true;
-                    self.run_setup(ctx);
+                    self.run_setup(ctx, true);
                 }
                 Job::Apply(setup::Restart::Failed(e)) => self.toast(format!("Couldn't apply the tune: {e}"), false),
                 Job::Setup(Ok(())) => {
@@ -551,7 +552,7 @@ impl App {
             TuneStatus::Stock => (pal().text3, icon::CIRCLE, "Stock GPU settings".into()),
             TuneStatus::Invalid => (pal().warn, icon::WARNING, "Tune file unreadable".into()),
             TuneStatus::Unknown => (pal().text3, icon::CIRCLE, "No tunable GPU".into()),
-            TuneStatus::SafeStart => (pal().warn, icon::SHIELD_WARNING, "Safe start: stock clocks".into()),
+            TuneStatus::SafeStart => (pal().warn, icon::SHIELD_WARNING, "Clocks held at stock".into()),
         });
         if let Some(h) = &data.helper {
             if h["guard"].as_bool() == Some(true) {
@@ -678,7 +679,7 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let enabled = self.busy.is_none();
                         if ui.add_enabled_ui(enabled, |ui| button(ui, None, label, Kind::Primary)).inner.clicked() {
-                            self.run_setup(&ctx);
+                            self.run_setup(&ctx, false);
                         }
                     });
                 });

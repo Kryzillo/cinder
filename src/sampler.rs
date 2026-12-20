@@ -412,10 +412,13 @@ impl Shared {
                 sys::notify(&format!("{what} at {}", deg(t)), &format!("Alert set at {}", deg(limit)), true);
             }
         }
+        let safe = self.helper.as_ref().is_some_and(|h| h["safe_start"] == true);
         let restores = self.helper.as_ref().and_then(|h| h["restores"].as_u64());
+        // while clocks and voltage are held back, "re-applied" would read as the whole tune being back
         if let (Some(now), Some(seen)) = (restores, self.restores_seen)
             && now > seen
             && a.tune
+            && !safe
         {
             let what = self.helper.as_ref().and_then(|h| h["last_drift"].as_str()).unwrap_or_default();
             sys::notify("GPU tune re-applied", &restored_body(what), false);
@@ -423,9 +426,8 @@ impl Shared {
         if restores.is_some() {
             self.restores_seen = restores;
         }
-        let safe = self.helper.as_ref().is_some_and(|h| h["safe_start"] == true);
         if safe && !self.safe_seen && a.tune {
-            sys::notify("GPU clocks and voltage at stock", "Held back after an unclean shutdown. Re-apply in Cinder.", false);
+            sys::notify("GPU clocks and voltage at stock", "Held back after a crash. Re-apply in Cinder.", false);
         }
         self.safe_seen = safe;
     }
