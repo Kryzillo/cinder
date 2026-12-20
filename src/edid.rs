@@ -93,6 +93,8 @@ pub fn parse(b: &[u8]) -> Option<Edid> {
         }
     }
     e.name = e.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+    // shortcut: DisplayID extensions (tag 0x70) are skipped, so a mode listed only there (some 240 Hz and faster
+    // monitors) doesn't show; read their timing blocks if testers miss them
     for block in b[128..].chunks_exact(128).take(base[126] as usize) {
         if block[0] == 0x02 && sums_to_zero(block) {
             cta(&mut e, block);
@@ -136,6 +138,8 @@ fn cta(e: &mut Edid, b: &[u8]) {
             (3, _) if len >= 3 => match u32::from_le_bytes([d[1], d[2], d[3], 0]) {
                 HDMI_LLC => tmds(e, byte(7)),
                 HDMI_FORUM => forum(e, d),
+                // shortcut: FreeSync's layout is reverse-engineered (as edid-decode reads it) and its max is one byte;
+                // check a 360 Hz monitor's EDID if one reports a wrong range
                 AMD if byte(6) > 0 && byte(7) > byte(6) => e.freesync = Some((byte(6) as u16, byte(7) as u16)),
                 _ => {}
             },
