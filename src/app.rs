@@ -31,19 +31,29 @@ pub const PAGES: [(Page, &str, &str); 11] = [
     (Page::Overview, icon::SQUARES_FOUR, "Overview"),
     (Page::Performance, icon::CHART_LINE, "Performance"),
     (Page::Processes, icon::LIST_BULLETS, "Processes"),
-    (Page::Network, icon::WIFI_HIGH, "Network"),
-    (Page::Tuning, icon::SLIDERS_HORIZONTAL, "Tuning"),
-    (Page::Overlay, icon::GAME_CONTROLLER, "Game overlay"),
     (Page::Sensors, icon::THERMOMETER, "Sensors"),
+    (Page::Network, icon::WIFI_HIGH, "Network"),
     (Page::System, icon::DESKTOP_TOWER, "System"),
     (Page::Display, icon::MONITOR, "Display"),
     (Page::Drives, icon::HARD_DRIVES, "Drives"),
+    (Page::Tuning, icon::SLIDERS_HORIZONTAL, "Tuning"),
+    (Page::Overlay, icon::GAME_CONTROLLER, "Game overlay"),
     (Page::Settings, icon::GEAR_SIX, "Settings"),
 ];
 
+/// The sidebar section a page is listed under (each section's pages sit together in PAGES).
+pub fn section(page: Page) -> &'static str {
+    match page {
+        Page::Overview | Page::Performance | Page::Processes | Page::Sensors | Page::Network => "Monitor",
+        Page::System | Page::Display | Page::Drives => "Hardware",
+        Page::Tuning | Page::Overlay => "Tools",
+        Page::Settings => "",
+    }
+}
+
 /// The shown pages' shortcuts but Settings', in order. Not Ctrl+0, which resets egui's zoom (Ctrl+Plus and Minus zoom).
-/// shortcut: Linux shows ten pages besides Settings, so the tenth (Drives) has no number key (Windows hides Game
-/// overlay, so there it has one); give it another key if people ask for one
+/// shortcut: Linux shows ten pages besides Settings, so the tenth (Game overlay) has no number key (Windows hides it);
+/// give it another key if people ask for one
 pub const PAGE_KEYS: [(egui::Key, &str); 9] = [
     (egui::Key::Num1, "Ctrl+1"),
     (egui::Key::Num2, "Ctrl+2"),
@@ -449,11 +459,31 @@ impl App {
             p.text(pos2(logo.right() + 11.0, r.center().y - 8.0), Align2::LEFT_CENTER, "Cinder", semibold(TITLE), pal().text);
             p.text(pos2(logo.right() + 11.0, r.center().y + 9.0), Align2::LEFT_CENTER, "Hardware monitor", regular(SMALL), pal().text3);
         }
-        ui.add_space(18.0);
+        ui.add_space(10.0);
         ui.spacing_mut().item_spacing.y = 4.0;
         let shown: Vec<_> = PAGES.iter().filter(|p| page_shown(p.0)).collect();
         let mut go = None;
+        // section names when the window is tall enough to keep Settings clear of the list, else hairlines, else nothing
+        let items = shown.iter().filter(|p| p.0 != Page::Settings);
+        let sections = items.clone().map(|p| section(p.0)).collect::<std::collections::BTreeSet<_>>().len() as f32;
+        let room = ui.available_height() - 46.0 - items.count() as f32 * 40.0;
+        let (named, lines) = (!compact && room >= sections * 30.0, room >= (sections - 1.0) * 13.0);
+        let mut last = "";
         for (i, (page, ic, name)) in shown.iter().enumerate().filter(|(_, p)| p.0 != Page::Settings) {
+            if section(*page) != last {
+                let w = ui.available_width();
+                if named {
+                    if !last.is_empty() {
+                        ui.add_space(6.0);
+                    }
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), egui::Sense::hover());
+                    ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, section(*page), medium(SMALL), pal().text3);
+                } else if lines && !last.is_empty() {
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 9.0), egui::Sense::hover());
+                    ui.painter().hline(r.x_range().shrink(10.0), r.center().y, Stroke::new(1.0, pal().border));
+                }
+                last = section(*page);
+            }
             if nav_item(ui, ic, name, self.page == *page, PAGE_KEYS.get(i).map_or("", |k| k.1), compact).clicked() {
                 go = Some(*page);
             }
@@ -932,6 +962,10 @@ mod tests {
         assert!(content(|_| true) <= PAGE_KEYS.len() + 1, "add a shortcut key for the new page");
         assert!(content(|p| p != Page::Overlay) <= PAGE_KEYS.len(), "every page Windows shows has a key");
         assert_eq!(PAGES.last().map(|p| p.0), Some(Page::Settings));
+        // each sidebar section is one run of pages, so it gets one heading
+        let mut runs: Vec<&str> = PAGES.iter().map(|p| section(p.0)).collect();
+        runs.dedup();
+        assert_eq!(runs, ["Monitor", "Hardware", "Tools", ""]);
         // Ctrl+0 stays egui's zoom reset
         assert!(PAGE_KEYS.iter().chain([&SETTINGS_KEY]).all(|k| k.0 != egui::Key::Num0));
         assert_eq!(page_keys_text(9), "Ctrl+1–9 switch pages · Ctrl+Comma Settings");

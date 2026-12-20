@@ -28,6 +28,8 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+; tells Explorer to refresh icons, so an upgrade's new logo replaces the cached one on the taskbar and Start
+ChangesAssociations=yes
 RestartApplications=no
 
 [Tasks]

@@ -358,6 +358,12 @@ exit 0"#;
         for cmd in ["kbuildsycoca6", "kbuildsycoca5"] {
             let _ = Command::new(cmd).stdout(Stdio::null()).stderr(Stdio::null()).status();
         }
+        // a running desktop keeps the icon it loaded: GTK rescans a theme whose folder changed, and KDE reloads on the
+        // signal its own icon settings send (one per icon size group), so the taskbar shows a new logo without a re-login
+        let _ = Command::new("touch").arg(data_dir().join("icons/hicolor")).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        for group in 0..6 {
+            let _ = Command::new("busctl").args(["--user", "emit", "/KIconLoader", "org.kde.KIconLoader", "iconChanged", "i", &group.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
     }
 
     /// `cinder --install` and the in-app Install button: copies this program and its helper to
