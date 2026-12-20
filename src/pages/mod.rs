@@ -31,7 +31,7 @@ pub fn cols(ui: &mut Ui, h: f32, n: usize, min_w: f32) -> Vec<Rect> {
         .collect()
 }
 
-/// Label/value lines with hairlines between them (the System and Display pages).
+/// Label/value lines with hairlines between them (the System, Display and Network pages).
 pub fn kv_rows(ui: &mut Ui, rows: &[(&str, String)]) {
     ui.spacing_mut().item_spacing.y = 0.0;
     for (n, (k, v)) in rows.iter().enumerate() {

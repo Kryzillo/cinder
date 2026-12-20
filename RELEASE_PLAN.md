@@ -52,4 +52,4 @@ needs nothing more from this list.
 ## Linux extras
 
 - NVIDIA and Intel graphics card tuning (power limit, clock offsets, fans) through NVML and the xe/i915 driver.
-  The NVML functions are already written in `src/nvml.rs` but not used by the helper yet.
+  Unused NVML setters were removed from `src/nvml.rs` (audit W31); git history keeps them.
