@@ -15,6 +15,9 @@ use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastE
 use windows_sys::Win32::System::Performance::*;
 use windows_sys::Win32::System::Registry::*;
 
+mod display;
+pub use display::displays;
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }

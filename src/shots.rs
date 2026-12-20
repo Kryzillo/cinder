@@ -136,6 +136,32 @@ fn shots() {
         ping_ms: Some(17.0), jitter_ms: Some(1.4), down_mbps: Some(941.3), up_mbps: Some(38.6), server: Some("BOS".into()),
         finished: Some(std::time::Instant::now()), ..Default::default()
     };
+    // two made-up monitors: a DisplayPort gaming screen and an HDMI 2.1 TV
+    let edid = |name: &str, native, v_range, size_cm| crate::edid::Edid {
+        maker: "XYZ".into(), name: Some(name.into()), year: Some(2023), size_cm: Some(size_cm), native: Some(native), v_range: Some(v_range), version: (1, 4),
+        ..Default::default()
+    };
+    let screen = crate::edid::Edid {
+        bpc: Some(10), interface: Some("DisplayPort"), freesync: Some((48, 165)), max_pclk_mhz: Some(690),
+        hdr: Some(crate::edid::Hdr { pq: true, max_nits: Some(436.0), avg_nits: Some(270.0), ..Default::default() }),
+        ..edid("Example 27Q", (2560, 1440, 165.0), (48, 165), (60, 34))
+    };
+    let tv = crate::edid::Edid {
+        hdr: Some(crate::edid::Hdr { pq: true, hlg: true, max_nits: Some(993.0), avg_nits: Some(604.0), min_nits: Some(0.0005) }),
+        bt2020: true, max_tmds_mhz: Some(600), frl: Some((4, 12)), hdmi_vrr: Some((40, 120)), allm: true, dsc: true, freesync: Some((48, 120)),
+        ..edid("Example TV 55", (3840, 2160, 60.0), (24, 120), (121, 68))
+    };
+    *h.state().displays.list.lock().unwrap() = vec![
+        crate::display::Monitor {
+            connector: "DP-1".into(), port: Some("DisplayPort"), maker: Some("Example Displays".into()), edid: Some(screen),
+            mode: Some((2560, 1440, 165.0)), scale: Some(1.0), hdr_on: Some(false), vrr: Some("Automatic (full-screen apps)"), ..Default::default()
+        },
+        crate::display::Monitor {
+            connector: "HDMI-A-1".into(), port: Some("HDMI"), maker: Some("Example Displays".into()), edid: Some(tv),
+            mode: Some((3840, 2160, 119.88)), scale: Some(1.5), hdr_on: Some(true), vrr: Some("On"), ..Default::default()
+        },
+    ];
+    h.state_mut().displays.asked = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
     let pages = [
         (Page::Overview, "overview"),
         (Page::Performance, "performance"),
@@ -145,6 +171,7 @@ fn shots() {
         (Page::Overlay, "overlay"),
         (Page::Sensors, "sensors"),
         (Page::System, "system"),
+        (Page::Display, "display"),
         (Page::Settings, "settings"),
     ];
     h.state_mut().setup_needed = false;
@@ -155,7 +182,7 @@ fn shots() {
     }
     // light mode
     h.state_mut().settings.appearance = 1;
-    for (page, name) in [(Page::Overview, "light-overview"), (Page::Performance, "light-performance"), (Page::Network, "light-network"), (Page::Tuning, "light-tuning"), (Page::Settings, "light-settings")] {
+    for (page, name) in [(Page::Overview, "light-overview"), (Page::Performance, "light-performance"), (Page::Network, "light-network"), (Page::Tuning, "light-tuning"), (Page::Display, "light-display"), (Page::Settings, "light-settings")] {
         h.state_mut().page = page;
         shoot(&mut h, name);
     }
@@ -279,7 +306,7 @@ fn shots() {
     h.state_mut().page = Page::Overview;
     shoot(&mut h, "overview-1180");
     h.set_size(vec2(760.0, 520.0)); // the minimum window
-    for (page, name) in [(Page::Overview, "overview-small"), (Page::Tuning, "tuning-small"), (Page::Performance, "performance-small"), (Page::Network, "network-small")] {
+    for (page, name) in [(Page::Overview, "overview-small"), (Page::Tuning, "tuning-small"), (Page::Performance, "performance-small"), (Page::Network, "network-small"), (Page::Display, "display-small")] {
         h.state_mut().page = page;
         shoot(&mut h, name);
     }
@@ -307,7 +334,7 @@ fn frame_cost() {
     seed_session(h.state_mut());
     h.state_mut().setup_needed = false;
     h.state_mut().settings.chart_range_s = 3600;
-    for page in [Page::Overview, Page::Performance, Page::Processes, Page::Network, Page::Tuning, Page::Overlay, Page::Sensors, Page::System, Page::Settings] {
+    for page in [Page::Overview, Page::Performance, Page::Processes, Page::Network, Page::Tuning, Page::Overlay, Page::Sensors, Page::System, Page::Display, Page::Settings] {
         h.state_mut().page = page;
         h.run_steps(3);
         let t = std::time::Instant::now();
