@@ -89,7 +89,7 @@ pub fn why_icon(ui: &Ui, at: Pos2, align: Align2, id: impl std::hash::Hash + std
 }
 
 /// Warn when the GPU isn't running the saved tune (e.g. the fans fell back to the BIOS curve),
-/// or when the helper held back clocks and voltage after an unclean shutdown.
+/// or when clocks and voltage are held back after a crash.
 fn tune_banner(app: &mut App, ui: &mut Ui, data: &Shared) {
     let now = ui.input(|i| i.time);
     let status = if app.busy.is_some() { TuneStatus::Unknown } else { tune_status(data) };
@@ -98,8 +98,8 @@ fn tune_banner(app: &mut App, ui: &mut Ui, data: &Shared) {
     }
     let (title, body, action) = match status {
         TuneStatus::SafeStart => (
-            "Started without your clock and voltage changes",
-            "Your PC didn't shut down cleanly, so they're at stock for now. Fans and power limit are applied.".to_string(),
+            "Clock and voltage changes held back",
+            "After a crash they stay at stock, in case they caused it, until you apply them again. Fans and power limit are applied.".to_string(),
             "Apply full tune",
         ),
         TuneStatus::Drifted(d) => {

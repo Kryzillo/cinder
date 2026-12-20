@@ -527,6 +527,11 @@ fn marker() -> std::path::PathBuf {
     crate::settings::config_dir().join("tune-applied")
 }
 
+/// Present while clocks and voltage are held back after an unclean shutdown, until the full tune is applied again.
+fn held() -> std::path::PathBuf {
+    crate::settings::config_dir().join("tune-held")
+}
+
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -544,6 +549,7 @@ fn apply_full(cfg: &Cfg, from: &str) -> Vec<String> {
     } else {
         std::fs::remove_file(marker())
     };
+    let _ = std::fs::remove_file(held());
     set_status(&errs, false);
     errs
 }
@@ -602,16 +608,24 @@ pub fn startup(cfg: &Cfg) {
     }
     let applied = std::fs::read_to_string(marker()).ok().and_then(|s| s.trim().parse().ok());
     let boot = unix_now().saturating_sub(super::uptime_s());
-    match tune::start_mode(applied, boot, shutdown_time()) {
+    match tune::start_mode(applied, boot, shutdown_time(), held().exists()) {
         tune::Start::Full => {
             apply_full(cfg, "at sign-in");
         }
         tune::Start::Safe => {
+            // held until the user applies the tune again, not just for this sign-in
+            let risky = tune::RISKY.iter().any(|k| cfg.contains_key(*k));
+            if risky {
+                let _ = std::fs::write(held(), unix_now().to_string());
+            }
             let mut c = cfg.clone();
             c.retain(|k, _| !tune::RISKY.contains(&k.as_str()));
             let r = with(|l| l.apply(&c));
-            log_apply("at sign-in after an unclean shutdown (clocks and voltage left at stock)", &c, &r);
-            set_status(&r.unwrap_or_else(|e| vec![e]), true);
+            log_apply("at sign-in, clocks and voltage held at stock since an unclean shutdown", &c, &r);
+            // like a full start, no status (and no banner) when ADLX isn't there to apply anything
+            if let Ok(errs) = r {
+                set_status(&errs, risky);
+            }
         }
         tune::Start::Leave => {}
     }

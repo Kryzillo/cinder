@@ -212,8 +212,8 @@ pub fn read_state(dev: &Path) -> State {
     }
 }
 
-/// Settings that can crash the GPU if pushed too far. After an unclean shutdown the helper
-/// starts without them once (fans and power limit still apply), like AMD's own driver does.
+/// Settings that can crash the GPU if pushed too far. After a crash they're left out until the tune is applied
+/// again (fans and power limit still apply), like AMD's own driver does.
 pub const RISKY: [&str; 4] = ["sclk_max", "sclk_min", "mclk_max", "voltage_offset_mv"];
 
 /// The graphics card's keys in the settings file.
@@ -231,14 +231,25 @@ pub enum Start {
 
 /// `applied`: when the full tune was last applied; `boot`: this boot; `clean_shutdown`: Windows' last clean shutdown
 /// (all unix seconds). A clean shutdown since applying wins, so Windows' Fast Startup (which keeps the boot clock)
-/// still gets the full tune back.
-pub fn start_mode(applied: Option<u64>, boot: u64, clean_shutdown: Option<u64>) -> Start {
+/// still gets the full tune back. `held`: an earlier start held clocks and voltage back, and the tune hasn't been
+/// applied since.
+pub fn start_mode(applied: Option<u64>, boot: u64, clean_shutdown: Option<u64>, held: bool) -> Start {
     match applied {
+        _ if held => Start::Safe,
         None => Start::Full,
         Some(a) if clean_shutdown.is_some_and(|s| s >= a) => Start::Full,
         Some(a) if a >= boot => Start::Leave,
         Some(_) => Start::Safe,
     }
+}
+
+/// Linux: whether the helper starts without RISKY. `marker`: the boot id its last run left behind (None after a clean
+/// stop); `held`: the boot id saved while clocks and voltage are held back. A boot that ended without stopping the
+/// helper (a crash, hang or power cut) starts a hold. It lasts through clean shutdowns, the helper restarting after it
+/// died and Set up (which writes "setup" into the held file), and ends at a clean restart in the same boot, which is
+/// what Apply does.
+pub fn hold_at_start(marker: Option<&str>, held: Option<&str>, boot: &str) -> bool {
+    marker.is_some_and(|m| m != boot) || held.is_some_and(|h| h != boot || marker.is_some())
 }
 
 /// A plain JSON integer (not a bool, float or string).
@@ -390,16 +401,25 @@ pub fn drift(st: &State, cfg: &Cfg) -> Vec<&'static str> {
 
 /// After a GPU reset put the clocks and voltage back to stock, drop them from `cfg`, so the tune guard doesn't put
 /// back what most likely crashed the GPU. True if it did; applying the tune again brings them back.
-/// Only a value the GPU reported counts: a failed read (a runtime-suspended GPU) is no reset, and Linux never reads
-/// the minimum core clock.
-pub fn hold_after_reset(cfg: &mut Cfg, st: &State) -> bool {
-    let reverted = [("sclk_max", st.sclk_max), ("mclk_max", st.mclk_max), ("voltage_offset_mv", st.voltage_offset_mv)]
+/// It's only a reset once the card has shown the saved values (`live`, kept by the caller across checks), so a value
+/// the card refused isn't one. Only values the card reported count: a failed read (a runtime-suspended GPU) isn't
+/// one either, and Linux never reads the minimum core clock.
+pub fn hold_after_reset(cfg: &mut Cfg, st: &State, live: &mut bool) -> bool {
+    let read: Vec<(i64, i64)> = [("sclk_max", st.sclk_max), ("mclk_max", st.mclk_max), ("voltage_offset_mv", st.voltage_offset_mv)]
         .into_iter()
-        .any(|(k, live)| live.is_some() && cfg.get(k).and_then(int_of).is_some_and(|v| Some(v) != live));
-    if reverted {
+        .filter_map(|(k, got)| Some((cfg.get(k).and_then(int_of)?, got?)))
+        .collect();
+    if read.is_empty() {
+        return false;
+    }
+    if read.iter().all(|(want, got)| want == got) {
+        *live = true;
+        return false;
+    }
+    if *live {
         cfg.retain(|k, _| !RISKY.contains(&k.as_str()));
     }
-    reverted
+    *live
 }
 
 /// The user's settings JSON. Never follows a symlink at the final path, refuses non-regular files
@@ -850,20 +870,21 @@ mod tests {
 
     #[test]
     fn guard_holds_clocks_and_voltage_after_a_gpu_reset() {
-        // after a reset the card is back at its boot clocks and voltage, and keeps the power limit
-        let st = State { power_w: Some(430), sclk_max: Some(3160), mclk_max: Some(1250), voltage_offset_mv: Some(0), ..Default::default() };
         let tuned = obj(json!({"power_w": 430, "sclk_max": 2800, "sclk_min": 500, "mclk_max": 1300, "voltage_offset_mv": -100}));
-        let mut cfg = tuned.clone();
-        assert!(hold_after_reset(&mut cfg, &st));
-        assert_eq!(cfg, obj(json!({"power_w": 430})));
-        assert!(drift(&st, &cfg).is_empty()); // so the guard puts nothing back
-        // still tuned; a failed read (all None) isn't a reset; and Linux never reads the minimum core clock
         let live = State { power_w: Some(430), sclk_max: Some(2800), mclk_max: Some(1300), voltage_offset_mv: Some(-100), ..Default::default() };
-        for st in [live, State::default()] {
-            let mut cfg = tuned.clone();
-            assert!(!hold_after_reset(&mut cfg, &st));
+        // after a reset the card is back at its boot clocks and voltage, and keeps the power limit
+        let reset = State { sclk_max: Some(3160), mclk_max: Some(1250), voltage_offset_mv: Some(0), ..live.clone() };
+        let (mut cfg, mut seen) = (tuned.clone(), false);
+        // not resets: stock values before the card ever showed the tune (it refused a value), a failed read (all None)
+        // before or after, the tune itself, and the minimum core clock, which Linux never reads
+        for st in [&reset, &State::default(), &live, &State::default()] {
+            assert!(!hold_after_reset(&mut cfg, st, &mut seen));
             assert_eq!(cfg, tuned);
         }
+        assert!(seen);
+        assert!(hold_after_reset(&mut cfg, &reset, &mut seen));
+        assert_eq!(cfg, obj(json!({"power_w": 430})));
+        assert!(drift(&reset, &cfg).is_empty()); // so the guard puts nothing back
     }
 
     #[test]
@@ -1006,14 +1027,29 @@ mod tests {
     #[test]
     fn windows_start_mode() {
         let (applied, boot) = (1_000, 2_000);
-        assert_eq!(start_mode(None, boot, None), Start::Full);
+        assert_eq!(start_mode(None, boot, None, false), Start::Full);
         // restarted or shut down cleanly after applying (also Fast Startup, where the boot clock keeps running)
-        assert_eq!(start_mode(Some(applied), boot, Some(1_500)), Start::Full);
-        assert_eq!(start_mode(Some(applied), 500, Some(1_500)), Start::Full);
+        assert_eq!(start_mode(Some(applied), boot, Some(1_500), false), Start::Full);
+        assert_eq!(start_mode(Some(applied), 500, Some(1_500), false), Start::Full);
         // rebooted without a clean shutdown since: a crash or power loss
-        assert_eq!(start_mode(Some(applied), boot, Some(900)), Start::Safe);
-        assert_eq!(start_mode(Some(applied), boot, None), Start::Safe);
+        assert_eq!(start_mode(Some(applied), boot, Some(900), false), Start::Safe);
+        assert_eq!(start_mode(Some(applied), boot, None, false), Start::Safe);
         // only Cinder restarted
-        assert_eq!(start_mode(Some(applied), 500, Some(900)), Start::Leave);
+        assert_eq!(start_mode(Some(applied), 500, Some(900), false), Start::Leave);
+        // held back after that crash: clean shutdowns and restarts since don't bring clocks and voltage back
+        assert_eq!(start_mode(Some(applied), boot, Some(1_500), true), Start::Safe);
+        assert_eq!(start_mode(Some(applied), 500, Some(900), true), Start::Safe);
+    }
+
+    #[test]
+    fn linux_safe_start_lasts_until_applied() {
+        let (b1, b2, b3) = ("boot-1", "boot-2", "boot-3");
+        assert!(!hold_at_start(None, None, b1)); // the last stop was clean
+        assert!(!hold_at_start(Some(b1), None, b1)); // the helper died and restarted, nothing was held
+        assert!(hold_at_start(Some(b1), None, b2)); // boot 1 ended without stopping the helper
+        assert!(hold_at_start(None, Some(b2), b3)); // a clean shutdown since doesn't end the hold
+        assert!(hold_at_start(Some(b3), Some(b3), b3)); // nor does the helper dying and restarting
+        assert!(hold_at_start(None, Some("setup"), b3)); // nor Set up, which marks the hold before it restarts us
+        assert!(!hold_at_start(None, Some(b3), b3)); // Apply: a clean restart in the same boot
     }
 }

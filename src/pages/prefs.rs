@@ -155,7 +155,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             row(ui, state, "Applies your tune at boot, guards it, runs the case-fan boost and reads CPU power", |ui| {
                 let label = if app.setup_needed { "Set up…" } else { "Reinstall…" };
                 if ui.add_enabled_ui(app.busy.is_none(), |ui| button(ui, None, label, Kind::Secondary)).inner.clicked() {
-                    app.run_setup(&ctx);
+                    app.run_setup(&ctx, false);
                 }
             });
         });

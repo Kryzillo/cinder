@@ -69,7 +69,7 @@ control. It asks for your password once, in a box that shows a long technical co
 
 **Tuning** changes clock speeds, power limits and fan curves. You don't need to test it.
 If you do, change one thing at a time by small amounts. **Stock settings** followed by **Apply** undoes a
-tune. If the computer freezes or crashes after a tune, Cinder leaves out the risky settings when it starts again.
+tune. If the computer freezes or crashes after a tune, Cinder leaves out the risky settings (clocks and voltage) until you apply them again.
 
 On Windows, tuning is for AMD Radeon cards only and is experimental; so far one tester has tried it, on a Radeon
 RX 7800 XT. It's off until you turn on **Settings → Graphics tuning**. If you have an AMD card and want to help:

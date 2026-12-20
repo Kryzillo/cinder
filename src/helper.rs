@@ -16,6 +16,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const STATUS_FILE: &str = "/run/cinder/status.json";
 /// Present while the daemon runs (StateDirectory=cinder); holds the boot it was written in.
 const MARKER: &str = "/var/lib/cinder/running";
+/// Holds the boot id while clocks and voltage are held back after a crash, so the hold lasts until the tune is applied
+/// again, not just one boot.
+const HELD: &str = "/var/lib/cinder/held";
 /// "header mode" lines: the motherboard's own control mode for each case fan we took over.
 const FAN_MODES: &str = "/var/lib/cinder/fan-modes";
 /// The CPU settings the BIOS left, recorded at the first start of each boot.
@@ -94,7 +97,7 @@ struct Status {
 impl Status {
     fn summary(&self) -> String {
         let tune = match (self.safe_start, self.errors.is_empty()) {
-            (true, _) => "Safe start: stock clocks and voltage",
+            (true, _) => "Clocks and voltage held at stock",
             (false, true) => "Tune applied",
             (false, false) => "Tune applied with problems",
         };
@@ -207,6 +210,12 @@ fn rapl() -> Option<(PathBuf, f64)> {
     Some((zone.join("energy_uj"), range))
 }
 
+fn hold(boot: &str) {
+    if fs::write(HELD, boot).is_err() {
+        eprintln!("can't write {HELD}");
+    }
+}
+
 fn report(what: &str, errs: &[String]) {
     for e in errs {
         println!("{what}: {e}");
@@ -228,23 +237,29 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
         }
     }
     // A marker from an earlier boot means that boot ended without stopping us: a crash, hang or power cut. Like
-    // AMD's own driver after a crash, start once without the settings that can make the GPU unstable.
+    // AMD's own driver after a crash, leave out the settings that can make the GPU unstable, here until the tune is
+    // applied again.
     let boot = tune::rd("/proc/sys/kernel/random/boot_id").trim().to_string();
-    let crashed = fs::read_to_string(MARKER).is_ok_and(|b| b.trim() != boot);
+    let (marker, held) = (fs::read_to_string(MARKER).ok(), fs::read_to_string(HELD).ok());
+    let held_back = tune::hold_at_start(marker.as_deref().map(str::trim), held.as_deref().map(str::trim), &boot);
     if fs::write(MARKER, &boot).is_err() {
         eprintln!("can't write {MARKER}");
     }
     let stock = cpu_stock(&boot);
     let mut cfg = tune::load_config(cfg_path, Some(uid));
-    if crashed
-        && let Ok(c) = &mut cfg
-        && tune::RISKY.iter().any(|k| c.contains_key(*k))
-    {
-        for k in tune::RISKY {
-            c.remove(k);
+    match &mut cfg {
+        Ok(c) if held_back && tune::RISKY.iter().any(|k| c.contains_key(*k)) => {
+            for k in tune::RISKY {
+                c.remove(k);
+            }
+            st.safe_start = true;
+            hold(&boot);
+            println!("a boot didn't end cleanly since the tune was last applied: starting without clock and voltage changes until it's applied again");
         }
-        st.safe_start = true;
-        println!("the last boot didn't end cleanly: starting without clock and voltage changes");
+        Err(_) if held_back => hold(&boot), // the tune can't be read, so keep holding
+        _ => {
+            let _ = fs::remove_file(HELD);
+        }
     }
     match (&dev, &cfg) {
         (_, Err(e)) => st.errors.push(format!("{e}; nothing changed")), // keep whatever the hardware has
@@ -288,6 +303,7 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
     let (edge, cpu_t) = (gpu_hw.map(|h| h.join("temp1_input")), tune::cpu_temp_input()); // temp1 = edge
     let mut modes = saved_modes();
     let (mut restores, mut tick) = (Vec::<Instant>::new(), 0u64);
+    let mut tune_live = false; // the GPU has shown the saved clocks and voltage this run
     let (rapl, mut energy) = (rapl(), None::<(f64, Instant)>);
     while !nap(if tick == 0 { Duration::ZERO } else { TICK }) {
         tick += 1;
@@ -331,8 +347,10 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
         {
             let state = dev.as_deref().map(tune::read_state);
             if let Some(s) = &state
-                && tune::hold_after_reset(&mut cfg, s)
+                && tune::hold_after_reset(&mut cfg, s, &mut tune_live)
             {
+                hold(&boot); // until the tune is applied again, like a safe start
+                st.safe_start = true;
                 println!("tune guard: the GPU's clocks or voltage went back to stock, most likely in a GPU reset: leaving them at stock until the tune is applied again");
             }
             let gpu_drift = state.as_ref().map(|s| tune::drift(s, &cfg)).unwrap_or_default();
@@ -367,7 +385,7 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
         }
     }
     give_back_fans();
-    let _ = fs::remove_file(MARKER); // a clean stop: the next boot applies everything
+    let _ = fs::remove_file(MARKER); // a clean stop, so the next start isn't taken for a crash
     notify("STOPPING=1");
     0
 }

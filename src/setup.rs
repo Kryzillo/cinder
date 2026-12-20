@@ -32,7 +32,7 @@ mod other {
     pub fn offer_install() -> bool {
         false
     }
-    pub fn run() -> Result<(), String> {
+    pub fn run(_applying: bool) -> Result<(), String> {
         Err(NO.into())
     }
     /// Windows has no service: the AMD tune is applied right here.
@@ -67,7 +67,8 @@ mod linux {
     const RULE_PATH: &str = "/etc/polkit-1/rules.d/49-cinder.rules";
 
     /// Runs as root via pkexec. The helper binary arrives on stdin, so root never opens a path the user can change;
-    /// $1 = its size in bytes, $2 = polkit rule, $3 = unit, $4 = 1 if there's an AMD graphics card to tune. Also replaces HW Stats (Cinder's old name): its service,
+    /// $1 = its size in bytes, $2 = polkit rule, $3 = unit, $4 = 1 if there's an AMD graphics card to tune, $5 = 1 when it
+    /// stands in for Apply (the password-free restart was refused). Also replaces HW Stats (Cinder's old name): its service,
     /// files and boot option, keeping the CPU's stock values it recorded.
     const SETUP: &str = r#"set -e
 umask 022
@@ -115,6 +116,8 @@ rm -f /etc/systemd/system/gpu-fan.service /etc/systemd/system/gpu-fanlink.servic
 chmod 0400 /sys/class/powercap/*/energy_uj 2>/dev/null || true
 systemctl daemon-reload
 systemctl enable cinder.service
+# clocks and voltage held back after a crash stay so until the user applies the tune (see tune::hold_at_start)
+if [ "$5" != 1 ] && [ -f /var/lib/cinder/held ]; then echo setup > /var/lib/cinder/held; fi
 systemctl restart cinder.service
 # GPU tuning needs amdgpu's overdrive bit (0x4000), which only a kernel boot option sets
 if [ -f /etc/default/grub.d/hwstats-overdrive.cfg ]; then
@@ -248,8 +251,9 @@ exit 0"#;
         Ok(buf)
     }
 
-    /// Blocking: shows the system password prompt once and installs everything. Run on a worker thread.
-    pub fn run() -> Result<(), String> {
+    /// Blocking: shows the system password prompt once and installs everything. Run on a worker thread. `applying`:
+    /// it stands in for Apply, so it ends a hold on clocks and voltage like Apply does.
+    pub fn run(applying: bool) -> Result<(), String> {
         let helper = bundled_helper().ok_or("The helper isn't installed next to the app")?;
         let bytes = read_owned(&helper)?;
         if user().is_none() {
@@ -259,7 +263,7 @@ exit 0"#;
             return Err("Your home folder's path has characters the service file can't hold".into());
         }
         let amd = if crate::sys::amd_graphics_card() { "1" } else { "0" };
-        let args = [bytes.len().to_string(), rule_text(), unit_text(), amd.to_string()];
+        let args = [bytes.len().to_string(), rule_text(), unit_text(), amd.to_string(), if applying { "1" } else { "0" }.to_string()];
         let out = with_agent("No authentication agent", || pkexec(SETUP, &args, &bytes))?;
         result(&out, "Setup")
     }
