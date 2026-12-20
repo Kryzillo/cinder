@@ -36,9 +36,11 @@
   mounts at startup (/etc/fstab) or boots from, a Btrfs or bcachefs in use, or the drive Cinder runs from, and checks
   the drive is still the same one right before. On Windows the warning is followed by Windows' own Format window,
   where you choose the file system and press Start; only for a drive with one drive letter, and never C: or the drive
-  Cinder runs from. Not yet tried on a real drive on either system: only try it on an empty USB stick you don't need.
-- Keyboard: Ctrl+1 to Ctrl+9 switch pages (the new Display page included) and Ctrl+Comma opens Settings, on both
-  systems.
+  Cinder runs from. The dialog's red button waits a moment before it can be pressed, so a double-click on Format…
+  can't skip the warning. Not yet tried on a real drive on either system: only try it on an empty USB stick you
+  don't need.
+- Keyboard: Ctrl+1 onwards switch pages in sidebar order (Ctrl+1–9 on Linux, where the new Display page is the
+  ninth) and Ctrl+Comma opens Settings, on both systems.
 - Test reports list each drive (model, size, speeds, temperature), network adapter (type, model, link speed) and
   monitor, with no serial numbers, names or addresses.
 

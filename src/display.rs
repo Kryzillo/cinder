@@ -43,8 +43,10 @@ impl Monitor {
     }
 }
 
+/// "3840×2160 @ 144 Hz", or the size alone when the rate is unknown: Windows says 0 or 1 Hz for "the hardware's
+/// default" (Microsoft's basic display driver reports 1).
 pub fn mode(w: u32, h: u32, refresh: f64) -> String {
-    format!("{w}×{h} @ {} Hz", hz(refresh))
+    if refresh > 1.0 { format!("{w}×{h} @ {} Hz", hz(refresh)) } else { format!("{w}×{h}") }
 }
 
 /// "60", "59.94", "143.86": two decimals at most, none for a whole number.
@@ -89,5 +91,6 @@ mod tests {
         assert_eq!(m.line(), "Example 27Q · 2560×1440 @ 165 Hz · DisplayPort");
         assert_eq!(Monitor { os_name: "Generic PnP".into(), ..Default::default() }.line(), "Generic PnP");
         assert_eq!(Monitor::default().name(), "Monitor");
+        assert_eq!((mode(1280, 800, 1.0), mode(1280, 800, 0.0), mode(1280, 800, 60.0)), ("1280×800".into(), "1280×800".into(), "1280×800 @ 60 Hz".into()));
     }
 }

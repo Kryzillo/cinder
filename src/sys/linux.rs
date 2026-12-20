@@ -57,6 +57,11 @@ fn hwmon_of(dev: &Path) -> Option<PathBuf> {
     v.into_iter().next()
 }
 
+/// A drivetemp chip's drive is a spinning hard drive: its device (the SCSI disk) lists the drive's block device.
+fn spinning(hwmon: &Path) -> bool {
+    fs::read_dir(hwmon.join("device/block")).into_iter().flatten().flatten().any(|b| rd(b.path().join("queue/rotational")).as_deref() == Some("1"))
+}
+
 /// A powered-down device (a laptop's idle dGPU): reading most of its files would wake it up.
 fn asleep(dev: &Path) -> bool {
     rd(dev.join("power/runtime_status")).as_deref() == Some("suspended")
@@ -720,6 +725,10 @@ impl Sampler {
         let mut out = Vec::new();
         for h in hwmons() {
             let name = rd(h.join("name")).unwrap_or_default();
+            // a spinning hard drive's (see disk_temp): listed, it would be read every 30 s, hidden window included
+            if name == "drivetemp" && spinning(&h) {
+                continue;
+            }
             let model = rd(h.join("device/model")).filter(|m| !m.is_empty());
             let chip = match name.as_str() {
                 "coretemp" | "k10temp" | "zenpower" => format!("Processor ({name})"),
@@ -1191,6 +1200,19 @@ mod tests {
         assert_eq!(super::parse_scheme("(<<<uint32 0>>>,)"), Some(true));
         assert_eq!(super::parse_scheme(""), None);
         assert_eq!(super::parse_scheme("v u 7"), None);
+    }
+
+    #[test]
+    fn spinning_drives_are_found() {
+        let h = std::env::temp_dir().join(format!("cinder-drivetemp-{}", std::process::id()));
+        let q = h.join("device/block/sda/queue");
+        std::fs::create_dir_all(&q).unwrap();
+        std::fs::write(q.join("rotational"), "1\n").unwrap();
+        let hdd = super::spinning(&h);
+        std::fs::write(q.join("rotational"), "0\n").unwrap();
+        let ssd = super::spinning(&h);
+        let _ = std::fs::remove_dir_all(&h);
+        assert_eq!((hdd, ssd, super::spinning(&h)), (true, false, false));
     }
 
     #[test]

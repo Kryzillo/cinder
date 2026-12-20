@@ -280,8 +280,10 @@ mod linux {
     use std::path::Path;
     use std::process::{Command, Stdio};
 
+    /// Lossy, so one odd byte (a FUSE mount's folder name, a Latin-1 comment in fstab) can't empty a whole file and
+    /// turn its guard off: the device names, numbers and tags the checks read are ASCII.
     fn rd(p: impl AsRef<Path>) -> String {
-        fs::read_to_string(p).map(|s| s.trim().to_string()).unwrap_or_default()
+        String::from_utf8_lossy(&fs::read(p).unwrap_or_default()).trim().to_string()
     }
 
     /// With a simulated PC the drives on screen aren't the real ones UDisks2 would erase.
@@ -420,7 +422,8 @@ mod linux {
                 return Err("It holds swap space");
             }
         }
-        if holder(&ms, exe).is_some_and(ours) {
+        // made lossy like the mount points, so a folder name that isn't UTF-8 still matches
+        if holder(&ms, Path::new(&*exe.to_string_lossy())).is_some_and(ours) {
             return Err("Cinder is running from it");
         }
         t.busy.map_or(Ok(()), Err)
@@ -641,6 +644,23 @@ mod linux {
             assert_eq!(check(&system, MOUNTINFO, SWAPS, exe), SYSTEM);
             assert_eq!(check(&games, MOUNTINFO, SWAPS, exe), Ok(()));
             assert_eq!(check(&empty, MOUNTINFO, SWAPS, exe), Ok(()));
+        }
+
+        #[test]
+        fn odd_bytes_keep_the_guards() {
+            use std::os::unix::ffi::OsStrExt;
+            // folder names that aren't UTF-8 (the kernel escapes only space, tab, newline and backslash): the Steam
+            // drive's, and an sshfs mount's
+            let (head, tail) = MOUNTINFO.split_once("Games").unwrap();
+            let bytes = [head.as_bytes(), b"Caf\xe9", tail.as_bytes(), b"\n91 24 0:60 / /home/alex/Caf\xe9 rw,nosuid shared:41 - fuse.sshfs alexpc:/ rw"].concat();
+            let f = std::env::temp_dir().join(format!("cinder-mountinfo-{}", std::process::id()));
+            fs::write(&f, bytes).unwrap();
+            let mountinfo = rd(&f);
+            let _ = fs::remove_file(&f);
+            let [system, games, _] = pc();
+            assert_eq!(check(&system, &mountinfo, SWAPS, Path::new(EXE)), SYSTEM);
+            let exe = Path::new(std::ffi::OsStr::from_bytes(b"/run/media/alex/Caf\xe9/cinder"));
+            assert_eq!(check(&games, &mountinfo, SWAPS, exe), Err("Cinder is running from it"));
         }
 
         #[test]
