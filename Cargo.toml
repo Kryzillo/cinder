@@ -31,9 +31,8 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11"] }
-# the window's handles, KWin's title-bar colours, and the Display page's monitor details from the compositor: crates
-# eframe's window library already brings in
-raw-window-handle = "0.6"
+# the Display page's monitor details from the compositor (KDE's output devices, else wl_output): crates eframe's
+# window library already brings in
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }

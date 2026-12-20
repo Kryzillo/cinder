@@ -165,6 +165,7 @@ fn shots() {
         },
     ];
     h.state_mut().displays.asked = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+    let target = crate::format::sample(&h.state().format);
     let pages = [
         (Page::Overview, "overview"),
         (Page::Performance, "performance"),
@@ -185,7 +186,7 @@ fn shots() {
     }
     // light mode
     h.state_mut().settings.appearance = 1;
-    for (page, name) in [(Page::Overview, "light-overview"), (Page::Performance, "light-performance"), (Page::Network, "light-network"), (Page::Tuning, "light-tuning"), (Page::Display, "light-display"), (Page::Settings, "light-settings")] {
+    for (page, name) in [(Page::Overview, "light-overview"), (Page::Performance, "light-performance"), (Page::Network, "light-network"), (Page::Tuning, "light-tuning"), (Page::Display, "light-display"), (Page::System, "light-system"), (Page::Settings, "light-settings")] {
         h.state_mut().page = page;
         shoot(&mut h, name);
     }
@@ -201,8 +202,7 @@ fn shots() {
     h.state_mut().settings.appearance = 2;
     h.state_mut().bug = None;
     // formatting a drive: the red warning first, readable in both modes
-    let target = crate::format::sample(&h.state().format);
-    h.state_mut().confirm = Some(crate::app::Confirm::Format(target));
+    h.state_mut().confirm = Some(crate::app::Confirm::Format(target.clone()));
     shoot(&mut h, "format-dialog");
     h.state_mut().settings.appearance = 1;
     shoot(&mut h, "light-format-dialog");
@@ -317,12 +317,15 @@ fn shots() {
     h.state_mut().page = Page::Overview;
     shoot(&mut h, "overview-1180");
     h.set_size(vec2(760.0, 520.0)); // the minimum window
-    for (page, name) in [(Page::Overview, "overview-small"), (Page::Tuning, "tuning-small"), (Page::Performance, "performance-small"), (Page::Network, "network-small"), (Page::Display, "display-small")] {
+    for (page, name) in [(Page::Overview, "overview-small"), (Page::Tuning, "tuning-small"), (Page::Performance, "performance-small"), (Page::Network, "network-small"), (Page::Display, "display-small"), (Page::System, "system-small")] {
         h.state_mut().page = page;
         shoot(&mut h, name);
     }
+    h.state_mut().confirm = Some(crate::app::Confirm::Format(target));
+    shoot(&mut h, "format-dialog-small");
+    h.state_mut().confirm = None;
     // the whole narrow Overview, down to the memory strip's two-line values
-    h.set_size(vec2(760.0, 1600.0));
+    h.set_size(vec2(760.0, 2400.0));
     h.state_mut().page = Page::Overview;
     shoot(&mut h, "overview-small-full");
 }
