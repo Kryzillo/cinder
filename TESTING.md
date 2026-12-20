@@ -78,9 +78,10 @@ small power-limit change, and check that AMD Software's own Tuning page shows th
 Software's tuning and Cinder's at the same time.
 
 **Formatting a drive** (the **Format…** button next to a drive on the **Drives** page) erases everything on that
-drive, for good. You don't need to test it. If you want to, only use an empty USB stick you don't need: read the
-big red warning, and check that the name and size in the box are that stick's. Never try it on a drive with
-anything you want to keep. On Linux you type ERASE and may be asked for your password; on Windows, Windows' own
+drive, for good. You don't need to test it. If you want to, only use an empty USB stick you don't need. Plug it
+in before you start Cinder (the Drives page lists the drives Cinder found when it started), read the big red
+warning, and check that the name and size in the box are that stick's. Never try it on a drive with anything you
+want to keep. On Linux you type ERASE and may be asked for your password; on Windows, Windows' own
 Format window opens next.
 
 ## 3. Send me a test report
