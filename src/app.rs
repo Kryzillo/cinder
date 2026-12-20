@@ -142,6 +142,8 @@ pub struct App {
     pub busy: Option<&'static str>,
     pub setup_needed: bool,
     pub confirm: Option<Confirm>,
+    /// When the confirm dialog opened (egui's clock), for its red button's wait.
+    confirm_opened: Option<f64>,
     /// What draws the window ("AMD Radeon RX 7900 XTX (OpenGL 4.6)"…), for the test report.
     pub renderer: String,
     /// Why this launch is in safe mode, if it is.
@@ -231,6 +233,7 @@ impl App {
             busy: None,
             setup_needed: false,
             confirm: None,
+            confirm_opened: None,
             renderer: String::new(),
             safe,
             fitted: false,
@@ -678,7 +681,15 @@ impl App {
     }
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
-        let Some(what) = self.confirm.clone() else { return };
+        let Some(what) = self.confirm.clone() else {
+            self.confirm_opened = None;
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        let wait = arm_wait(*self.confirm_opened.get_or_insert(now), now);
+        if wait > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        }
         let (title, body, action) = match &what {
             Confirm::EndProcess(_, name) => (format!("End “{name}”?"), "The app is asked to quit right away. Anything unsaved in it may be lost.", "End process".to_string()),
             Confirm::Uninstall => (
@@ -704,6 +715,10 @@ impl App {
                     crate::format::warning(ui);
                     ui.add_space(12.0);
                     let h = ctx.content_rect().height() - 300.0;
+                    // a bar that shows when the body overflows (the theme's floating one hides until hovered), so the
+                    // Name and ERASE fields below a small window's fold can be found; its handle in the text colour,
+                    // as the floating one's, since a button's fill (solid's) is the dialog's own in dark mode
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle { foreground_color: true, ..egui::style::ScrollStyle::solid() };
                     egui::ScrollArea::vertical().id_salt("format-body").max_height(h).show(ui, |ui| crate::format::body(ui, t, &filesystems)).inner && self.busy.is_none()
                 }
                 _ => true,
@@ -715,7 +730,8 @@ impl App {
             let mut close = false;
             // Min, not Center: a centred row fills the height the dialog had last time, so it could never shrink
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                if ui.add_enabled_ui(ready, |ui| button(ui, None, &action, Kind::Danger)).inner.clicked() {
+                // disabled, it can't take focus or clicks, so neither Enter nor Space presses it early
+                if ui.add_enabled_ui(ready && wait == 0.0, |ui| button(ui, None, &action, Kind::Danger)).inner.clicked() {
                     match &what {
                         Confirm::EndProcess(pid, name) => match sys::end_process(*pid) {
                             Ok(()) => self.toast(format!("Asked {name} to quit"), true),
@@ -732,7 +748,9 @@ impl App {
                                 _ => None,
                             };
                             if let Some(work) = work {
-                                self.spawn_job(ctx, "Formatting…", move || Job::Format(work()));
+                                // Windows: its Format window is open, maybe still waiting for Start
+                                let label = if cfg!(windows) { "Windows' Format is open" } else { "Formatting…" };
+                                self.spawn_job(ctx, label, move || Job::Format(work()));
                             }
                         }
                     }
@@ -748,6 +766,12 @@ impl App {
             self.confirm = None;
         }
     }
+}
+
+/// Seconds until a confirm dialog opened at `opened` may be confirmed. Its red button opens where the button that
+/// opened it was, so without the wait a double-click's second click would press it and skip the warning.
+fn arm_wait(opened: f64, now: f64) -> f64 {
+    (opened + 0.6 - now).max(0.0)
 }
 
 fn mix_accent() -> Color32 {
@@ -893,5 +917,12 @@ mod tests {
         // Ctrl+0 stays egui's zoom reset
         assert!(PAGE_KEYS.iter().chain([&SETTINGS_KEY]).all(|k| k.0 != egui::Key::Num0));
         assert_eq!(page_keys_text(9), "Ctrl+1–9 switch pages · Ctrl+Comma Settings");
+    }
+
+    #[test]
+    fn confirm_waits_out_a_double_click() {
+        assert_eq!(arm_wait(0.0, 0.0), 0.6);
+        assert!(arm_wait(0.0, 0.5) > 0.0, "a double-click's second click comes within half a second");
+        assert_eq!((arm_wait(0.0, 0.6), arm_wait(0.0, 42.0)), (0.0, 0.0));
     }
 }

@@ -170,7 +170,11 @@ pub fn self_test(safe: bool) -> (bool, String) {
     }
     let procs = crate::procs::ProcSampler::new().sample();
     c.check(!procs.is_empty(), format!("{} processes listed", procs.len()));
-    for d in crate::sys::displays() {
+    let displays = crate::sys::displays();
+    if displays.is_empty() {
+        c.info("display: none found");
+    }
+    for d in displays {
         c.info(format!("display: {}{}", d.line(), if d.edid.is_some() { "" } else { " (no EDID)" }));
     }
     for (what, dir) in [("settings", settings::config_dir()), ("log", settings::log_dir())] {

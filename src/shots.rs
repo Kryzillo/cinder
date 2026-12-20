@@ -208,6 +208,13 @@ fn shots() {
     shoot(&mut h, "light-format-dialog");
     h.state_mut().settings.appearance = 2;
     h.state_mut().confirm = None;
+    h.run_steps(1);
+    // just opened, a confirm dialog's red button waits 0.6 s of egui's clock, so a double-click can't press it
+    h.state_mut().confirm = Some(crate::app::Confirm::EndProcess(4242, "steam".into()));
+    h.run_steps(2);
+    h.render().expect("render").save(dir.join("end-process-dialog-opening.png")).unwrap();
+    shoot(&mut h, "end-process-dialog");
+    h.state_mut().confirm = None;
     // thermal throttling: red readings with an (i), and its bubble
     let calm = {
         let d = shared.lock().unwrap();
