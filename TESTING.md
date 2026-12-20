@@ -35,7 +35,8 @@ Leave Cinder open while you use your computer normally, then play a game for 10 
 Please check these and note anything strange:
 
 - [ ] **Overview**: does it name your processor and graphics card correctly?
-- [ ] Do the temperatures look believable? (Usually 30–50 °C when idle and 60–90 °C in games.)
+- [ ] Do the temperatures look believable? (Usually 30–50 °C when idle and 60–90 °C in games. On AMD graphics
+      cards, **Hotspot** is the hottest point on the chip and reads higher: up to about 100 °C in games.)
 - [ ] Does the graphics card's usage and power go up when a game is running?
 - [ ] **Processes**: is your game near the top while it's running?
 - [ ] **Sensors**: are there readings, and do any show impossible numbers (like -40 °C or 9000 W)?
