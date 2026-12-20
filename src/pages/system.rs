@@ -132,7 +132,8 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
                 // the Drive rows follow data.info.disks
                 let mut disks = data.info.disks.iter();
                 for (n, (k, v)) in rows.iter().enumerate() {
-                    match if *k == "Drive" { disks.next() } else { None } {
+                    let disk = if *k == "Drive" { disks.next() } else { None };
+                    match disk {
                         Some(d) => crate::format::drive_row(app, ui, d, k, v, n + 1 == rows.len()),
                         None => kv(ui, k, v, n + 1 == rows.len()),
                     }

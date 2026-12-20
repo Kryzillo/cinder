@@ -745,7 +745,7 @@ mod tests {
 
     #[test]
     fn labels() {
-        for ok in ["", "Games", "Games 2.0_x-y", "ElevenChars"] {
+        for ok in ["", "Games", "Gm 2.0_x-y", "ElevenChars"] {
             assert_eq!(label_ok("exfat", ok), Ok(()), "{ok:?}");
         }
         assert!(label_ok("exfat", "TwelveCharsX").is_err());
