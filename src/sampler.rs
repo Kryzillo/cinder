@@ -81,7 +81,6 @@ pub struct Sample {
     /// The GPU is powered down (a laptop's idle dGPU); reading it would wake it.
     pub gpu_asleep: bool,
     pub gpu_cap_w: f32,
-    pub gtt_gb: f32,
     pub ram_total_gb: f32,
     pub swap_used_gb: f32,
     pub swap_total_gb: f32,
@@ -104,7 +103,6 @@ impl Default for Sample {
             gpu_limit: None,
             gpu_asleep: false,
             gpu_cap_w: f32::NAN,
-            gtt_gb: f32::NAN,
             ram_total_gb: f32::NAN,
             swap_used_gb: f32::NAN,
             swap_total_gb: f32::NAN,
