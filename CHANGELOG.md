@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.0.0-beta.15
+
+- New Drives page, below Display in the sidebar: one card per drive with its size, kind (NVMe SSD, SATA SSD, hard
+  drive, USB drive, SD card), temperature (red with an (i) past the drive's own warning point; none for spinning
+  hard drives, so they can still spin down), read and write speed now, each partition with its filesystem, where
+  it's mounted and how full it is (drive letters on Windows), and how many Steam games are on it. Overview's Disk
+  card has an "All drives" link to it. On Linux it has no Ctrl+number shortcut: Ctrl+1–9 are taken and Ctrl+0 resets
+  the zoom.
+- Format… moved from the System page to the Drives page, beside each drive that may be formatted. Drives that can't
+  be formatted now say why ("The running system uses it", "Windows runs from it", "It has more than one drive
+  letter"…). The warning, typing ERASE on Linux and Windows' own Format window are unchanged.
+- Cinder's own tests no longer write to your log, settings or recordings: building and testing Cinder on a PC that
+  runs it had been adding lines to that PC's `cinder.log`, which test reports include.
+
 ## 3.0.0-beta.14
 
 - Linux: Cinder draws its own title bar, in its own light or dark colours, as part of the page header, with no app

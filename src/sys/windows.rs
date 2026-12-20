@@ -808,6 +808,26 @@ fn spins(h: HANDLE) -> bool {
     storage_query(h, StorageDeviceSeekPenaltyProperty, &mut b) && b[8] != 0
 }
 
+/// "Drive N"'s bus (STORAGE_DEVICE_DESCRIPTOR's BusType: 17 NVMe, 11 SATA, 7 USB…) and whether it spins: property
+/// queries only, no SMART.
+pub fn drive_bus(drive: &str) -> Option<(u32, bool)> {
+    use windows_sys::Win32::System::Ioctl::StorageDeviceProperty;
+    with_drive(drive.strip_prefix("Drive ")?.parse().ok()?, |h| {
+        let mut desc = [0u8; 1024];
+        let bus = if storage_query(h, StorageDeviceProperty, &mut desc) { u32::from_le_bytes(desc[28..32].try_into().unwrap_or_default()) } else { 0 };
+        (bus, spins(h))
+    })
+}
+
+/// Used and total GB of a lettered volume ("D:\").
+pub fn space(root: &str) -> Option<(f32, f32)> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let (mut total, mut free) = (0u64, 0u64);
+    // SAFETY: a NUL-terminated path and two numbers to fill
+    let ok = unsafe { GetDiskFreeSpaceExW(wide(root).as_ptr(), null_mut(), &mut total, &mut free) } != 0;
+    ok.then(|| (total.saturating_sub(free) as f32 / 1e9, total as f32 / 1e9))
+}
+
 /// A volume's GUID path ("\\?\Volume{…}\") from its root ("D:\"): unlike a letter, it stays with its volume.
 pub fn volume_guid(root: &str) -> Option<String> {
     use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;

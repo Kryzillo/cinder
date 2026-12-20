@@ -1,6 +1,6 @@
 [package]
 name = "cinder"
-version = "3.0.0-beta.14"
+version = "3.0.0-beta.15"
 edition = "2024"
 rust-version = "1.88"
 description = "Hardware monitor and tuner for Linux and Windows"
