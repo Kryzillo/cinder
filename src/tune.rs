@@ -94,9 +94,6 @@ pub fn hwmons() -> Vec<PathBuf> {
     v
 }
 
-/// Boot option file Setup writes to turn on overdrive.
-pub const OVERDRIVE_CFG: &str = "/etc/default/grub.d/cinder-overdrive.cfg";
-
 /// The desktop user, whose settings file the helper trusts (0 outside Unix, where nothing checks it).
 pub fn my_uid() -> u32 {
     // SAFETY: getuid can't fail
