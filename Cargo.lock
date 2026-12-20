@@ -592,7 +592,6 @@ dependencies = [
  "image",
  "libc",
  "libloading",
- "raw-window-handle",
  "serde",
  "serde_json",
  "sysinfo",

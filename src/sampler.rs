@@ -332,8 +332,6 @@ pub struct Shared {
     pub now: Sample,
     pub hist: VecDeque<Frame>,
     pub stats: [Track; m::N],
-    /// Each drive's hottest reading this session, like `stats` for the fixed metrics.
-    pub disk_max: Vec<f32>,
     pub procs: Vec<procs::Proc>,
     pub sensors: Vec<Sensor>,
     /// Live overdrive state, refreshed every few seconds (Linux).
@@ -359,7 +357,6 @@ impl Default for Shared {
             now: Sample::default(),
             hist: VecDeque::new(),
             stats: [Track::default(); m::N],
-            disk_max: Vec::new(),
             procs: Vec::new(),
             sensors: Vec::new(),
             tune: None,
@@ -379,7 +376,6 @@ impl Default for Shared {
 impl Shared {
     pub fn reset_stats(&mut self) {
         self.stats = [Track::default(); m::N];
-        self.disk_max.clear();
     }
 
     pub fn push(&mut self, s: Sample) {
@@ -387,10 +383,6 @@ impl Shared {
             if x.is_finite() {
                 tr.add(x);
             }
-        }
-        self.disk_max.resize(s.disk_temps.len(), f32::NAN);
-        for (hi, t) in self.disk_max.iter_mut().zip(&s.disk_temps) {
-            *hi = hi.max(*t); // NaN on either side yields the other
         }
         self.hist.push_back(Frame { t: s.t, v: s.v });
         while self.hist.front().is_some_and(|f| s.t - f.t > HISTORY_S) || self.hist.len() > 7200 {

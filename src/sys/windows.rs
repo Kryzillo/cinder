@@ -744,9 +744,14 @@ const SENSORS: [(&str, &str, usize); 15] = [
 
 /// Runs `f` on \\.\PhysicalDriveN opened for queries only: no read or write access, so no administrator rights.
 fn with_drive<T>(n: u32, f: impl FnOnce(HANDLE) -> T) -> Option<T> {
+    open_device(&format!(r"\\.\PhysicalDrive{n}"), f)
+}
+
+/// Runs `f` on a device (\\.\PhysicalDrive1, \\.\D:) opened for queries only.
+fn open_device<T>(path: &str, f: impl FnOnce(HANDLE) -> T) -> Option<T> {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
-    let path = wide(&format!(r"\\.\PhysicalDrive{n}"));
+    let path = wide(path);
     // SAFETY: a NUL-terminated path; the handle is closed below
     let h = unsafe { CreateFileW(path.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut()) };
     if h == INVALID_HANDLE_VALUE || h.is_null() {
@@ -789,6 +794,34 @@ fn physical_drives() -> Vec<(u32, Disk)> {
             .flatten()
         })
         .collect()
+}
+
+/// The lettered local volumes ("D:\") on "Drive N" (Info.disks' name), from each volume's disk extents.
+pub fn drive_letters(drive: &str) -> Vec<String> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS};
+    let Some(n) = drive.strip_prefix("Drive ").and_then(|n| n.parse().ok()) else { return Vec::new() };
+    // SAFETY: plain query
+    let mask = unsafe { GetLogicalDrives() };
+    (b'A'..=b'Z')
+        .map(|c| format!("{}:\\", c as char))
+        .enumerate()
+        .filter(|(i, root)| {
+            // DRIVE_REMOVABLE or DRIVE_FIXED: network and optical drives are skipped before they're opened
+            // SAFETY: a NUL-terminated path
+            mask & (1 << i) != 0 && matches!(unsafe { GetDriveTypeW(wide(root).as_ptr()) }, 2 | 3) && {
+                let mut b = [0u8; 8 + 24 * 8];
+                open_device(&format!(r"\\.\{}", root.trim_end_matches('\\')), |h| ioctl(h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], &mut b)) == Some(true) && on_drive(&b, n)
+            }
+        })
+        .map(|(_, root)| root)
+        .collect()
+}
+
+/// Whether a VOLUME_DISK_EXTENTS answer has a piece on drive `n`: a count, then 24-byte DISK_EXTENTs from byte 8,
+/// each starting with its drive number.
+fn on_drive(b: &[u8], n: u32) -> bool {
+    let at = |o: usize| b.get(o..o + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap_or_default()));
+    (0..at(0).unwrap_or(0) as usize).take_while(|i| 8 + 24 * i < b.len()).any(|i| at(8 + 24 * i) == Some(n))
 }
 
 /// "Samsung SSD 980 PRO 2TB" from a STORAGE_DEVICE_DESCRIPTOR. NVMe and SATA drives put the whole name in the
@@ -1147,6 +1180,20 @@ mod tests {
         assert_eq!([offset_of!(STORAGE_TEMPERATURE_DATA_DESCRIPTOR, WarningTemperature), offset_of!(STORAGE_TEMPERATURE_DATA_DESCRIPTOR, InfoCount)], [10, 12]);
         assert_eq!(offset_of!(STORAGE_TEMPERATURE_DATA_DESCRIPTOR, TemperatureInfo) + offset_of!(STORAGE_TEMPERATURE_INFO, Temperature), 26);
         assert_eq!(offset_of!(DISK_GEOMETRY_EX, DiskSize), 24);
+        assert_eq!([offset_of!(VOLUME_DISK_EXTENTS, Extents), size_of::<DISK_EXTENT>()], [8, 24]);
+    }
+
+    #[test]
+    fn volumes_on_a_drive() {
+        let mut b = [0u8; 8 + 24 * 2];
+        b[0] = 2; // a volume across drives 1 and 3
+        b[8] = 1;
+        b[32] = 3;
+        assert!(on_drive(&b, 1) && on_drive(&b, 3) && !on_drive(&b, 0));
+        b[0] = 200; // more pieces than the answer holds
+        assert!(on_drive(&b, 3) && !on_drive(&b, 2));
+        assert!(!on_drive(&[], 0));
+        assert!(drive_letters("Drive x").is_empty());
     }
 
     #[test]

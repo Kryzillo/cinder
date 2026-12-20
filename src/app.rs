@@ -696,7 +696,11 @@ impl App {
             ui.add_space(6.0);
             // edited in place, so what's picked and typed outlives this frame's copy
             let ready = match &mut self.confirm {
-                Some(Confirm::Format(t)) => crate::format::body(ui, t, &filesystems) && self.busy.is_none(),
+                // taller than the smallest window: the middle scrolls so the title and buttons stay on screen
+                Some(Confirm::Format(t)) => {
+                    let h = ctx.content_rect().height() - 190.0;
+                    egui::ScrollArea::vertical().id_salt("format-body").max_height(h).show(ui, |ui| crate::format::body(ui, t, &filesystems)).inner && self.busy.is_none()
+                }
                 _ => true,
             };
             if !body.is_empty() {
@@ -704,7 +708,8 @@ impl App {
             }
             ui.add_space(18.0);
             let mut close = false;
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // Min, not Center: a centred row fills the height the dialog had last time, so it could never shrink
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 if ui.add_enabled_ui(ready, |ui| button(ui, None, &action, Kind::Danger)).inner.clicked() {
                     match &what {
                         Confirm::EndProcess(pid, name) => match sys::end_process(*pid) {

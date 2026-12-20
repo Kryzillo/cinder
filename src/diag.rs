@@ -164,7 +164,8 @@ pub fn self_test(safe: bool) -> (bool, String) {
         c.info(format!("drive {}: {} · {:.0} GB · {io} · {:.0} °C", d.name, d.model, d.size_gb, s.disk_temps.get(i).copied().unwrap_or(f32::NAN)));
     }
     for a in crate::sys::net_adapters() {
-        c.info(format!("adapter: {} · {} · {:?} Mb/s · up {}", if a.wifi { "Wi-Fi" } else { "Ethernet" }, a.model, a.link_mbps, a.up));
+        let link = if a.up { a.link_mbps.map_or("connected".into(), crate::net::link_speed) } else { "not connected".into() };
+        c.info(format!("adapter: {} · {} · {link}", if a.wifi { "Wi-Fi" } else { "Ethernet" }, a.model));
     }
     let procs = crate::procs::ProcSampler::new().sample();
     c.check(!procs.is_empty(), format!("{} processes listed", procs.len()));

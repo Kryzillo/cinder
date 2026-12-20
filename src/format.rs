@@ -26,7 +26,7 @@ const WORD: &str = "ERASE";
 /// The drive the confirmation dialog is about, and what the user picks there.
 #[derive(Clone, Default)]
 pub struct Target {
-    /// Linux: the kernel's name ("nvme0n1"); Windows: the volume ("D:\")
+    /// Linux: the kernel's name ("nvme0n1"); Windows: the drive's one volume ("D:\")
     name: String,
     model: String,
     size_gb: f32,
@@ -41,7 +41,7 @@ pub struct Target {
     id: String,
 }
 
-/// Which drives get a Format button. Linux works it out on a worker thread every 5 s while the System page is open.
+/// Which drives get a Format button, worked out on a worker thread every 5 s while the System page is open.
 #[derive(Default)]
 pub struct Drives {
     found: Arc<Mutex<Found>>,
@@ -58,20 +58,21 @@ struct Found {
 impl Drives {
     pub fn refresh(&mut self, disks: &[Disk]) {
         // not in the tests, which draw the System page: they leave UDisks2 and the real drives alone
-        #[cfg(target_os = "linux")]
         if !cfg!(test) && self.asked.is_none_or(|t| t.elapsed().as_secs() >= 5) {
             self.asked = Some(Instant::now());
             let found = self.found.clone();
             let names: Vec<String> = disks.iter().map(|d| d.name.clone()).collect();
             std::thread::spawn(move || {
-                let fs = found.lock().unwrap().fs.clone(); // not locked while busctl runs: the UI reads it every frame
-                let fs = fs.unwrap_or_else(linux::filesystems);
-                let ok = names.into_iter().filter(|n| linux::check_drive(n).is_ok()).collect();
+                #[cfg(target_os = "linux")]
+                let (fs, ok) = {
+                    let fs = found.lock().unwrap().fs.clone(); // not locked while busctl runs: the UI reads it every frame
+                    (fs.unwrap_or_else(linux::filesystems), names.into_iter().filter(|n| linux::check_drive(n).is_ok()).collect())
+                };
+                #[cfg(windows)]
+                let (fs, ok) = (Vec::new(), names.into_iter().filter(|n| win::volume(n).is_some()).collect());
                 *found.lock().unwrap() = Found { fs: Some(fs), ok };
             });
         }
-        #[cfg(windows)]
-        let _ = disks;
     }
 
     /// Check again soon (after a format).
@@ -84,13 +85,9 @@ impl Drives {
     }
 
     fn offer(&self, name: &str) -> bool {
-        #[cfg(windows)]
-        return win::offered(name);
-        #[cfg(not(windows))]
-        {
-            let f = self.found.lock().unwrap();
-            f.fs.as_ref().is_some_and(|v| !v.is_empty()) && f.ok.iter().any(|n| n == name)
-        }
+        let f = self.found.lock().unwrap();
+        // Windows' own Format window picks the filesystem
+        (cfg!(windows) || f.fs.as_ref().is_some_and(|v| !v.is_empty())) && f.ok.iter().any(|n| n == name)
     }
 }
 
@@ -146,7 +143,7 @@ pub fn drive_row(app: &mut App, ui: &mut Ui, d: &Disk, key: &str, value: &str, l
     if !app.format.offer(&d.name) {
         return kv(ui, key, value, last);
     }
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
+    let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let name = if d.model.is_empty() { &d.name } else { &d.model };
         let b = button(ui, Some(icon::ERASER), "Format…", Kind::Secondary).accessible_name(format!("Format {name}…"));
@@ -156,8 +153,13 @@ pub fn drive_row(app: &mut App, ui: &mut Ui, d: &Disk, key: &str, value: &str, l
                 Err(e) => app.toast(e, false),
             }
         }
-        kv(ui, key, value, last);
+        kv(ui, key, value, true);
     });
+    // the row's line runs under the button too, like the rows around it
+    if !last {
+        let r = row.response.rect;
+        ui.painter().hline(r.x_range(), r.bottom().round() - 0.5, Stroke::new(1.0, pal().border));
+    }
 }
 
 /// The dialog's title and its red button's label.
@@ -255,10 +257,10 @@ pub fn job(t: &Target) -> impl FnOnce() -> Result<String, String> + Send + 'stat
     }
 }
 
-/// A drive for the screenshots.
+/// A drive for the screenshots, which also gets a Format… button on the System page.
 #[cfg(test)]
 pub fn sample(drives: &Drives) -> Target {
-    drives.found.lock().unwrap().fs = Some(FS.iter().map(|f| f.1).collect());
+    *drives.found.lock().unwrap() = Found { fs: Some(FS.iter().map(|f| f.1).collect()), ok: vec!["nvme0n1".into()] };
     Target {
         name: "nvme0n1".into(),
         model: "Samsung SSD 980 PRO 2TB".into(),
@@ -664,7 +666,7 @@ mod win {
     }
 
     /// A whole lettered volume (D:\), but not the one Windows or Cinder runs from.
-    pub fn offered(name: &str) -> bool {
+    fn offered(name: &str) -> bool {
         static KEEP: OnceLock<[Option<u8>; 2]> = OnceLock::new();
         let keep = KEEP.get_or_init(|| {
             let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
@@ -674,21 +676,32 @@ mod win {
         p.parent().is_none() && drive_of(p).is_some_and(|d| !keep.contains(&Some(d)))
     }
 
-    pub fn read(d: &Disk) -> Result<Target, String> {
-        if !offered(&d.name) {
-            return Err(format!("Can't format {}", d.name));
+    /// A physical drive's ("Drive 1") one lettered volume, which Windows' Format window erases.
+    /// shortcut: a drive with no letter (blank) or several gets no button; Disk Management does those
+    pub fn volume(drive: &str) -> Option<String> {
+        only(crate::sys::drive_letters(drive))
+    }
+
+    fn only(letters: Vec<String>) -> Option<String> {
+        match &letters[..] {
+            [one] if offered(one) => Some(one.clone()),
+            _ => None,
         }
+    }
+
+    pub fn read(d: &Disk) -> Result<Target, String> {
+        let name = volume(&d.name).ok_or_else(|| format!("Can't format {}", d.name))?;
         let disks = sysinfo::Disks::new_with_refreshed_list();
-        let v = disks.list().iter().find(|v| v.mount_point() == Path::new(&d.name)).ok_or_else(|| format!("{} isn't there any more", d.name))?;
+        let v = disks.list().iter().find(|v| v.mount_point() == Path::new(&name)).ok_or_else(|| format!("{name} isn't there any more"))?;
         let (total, free) = (v.total_space() as f32 / 1e9, v.available_space() as f32 / 1e9);
         // the file system, not the volume label, which is often the owner's name
         let part = format!("{} · {} of {} GB used", v.file_system().to_string_lossy(), num(total - free, 0), num(total, 0));
         Ok(Target {
-            name: d.name.clone(),
             model: if d.model.is_empty() { d.name.clone() } else { d.model.clone() },
-            size_gb: total,
-            parts: vec![(d.name.clone(), part)],
-            steam_games: steam_games(Path::new(&d.name)),
+            size_gb: d.size_gb,
+            parts: vec![(name.clone(), part)],
+            steam_games: steam_games(Path::new(&name)),
+            name,
             ..Default::default()
         })
     }
@@ -735,6 +748,11 @@ mod win {
             let spare = (b'A'..=b'Z').map(|c| c as char).find(|c| ![system.chars().next(), Some(own)].contains(&Some(*c))).unwrap();
             assert!(offered(&format!("{spare}:\\")));
             assert!(!offered(&format!("{spare}:\\Mounted")));
+            // a drive's one letter, never the system's or a second one
+            assert_eq!(only(vec![format!("{spare}:\\")]), Some(format!("{spare}:\\")));
+            assert_eq!(only(vec![format!("{system}\\")]), None);
+            assert_eq!(only(vec![format!("{spare}:\\"), format!("{system}\\")]), None);
+            assert_eq!(only(Vec::new()), None);
         }
     }
 }
