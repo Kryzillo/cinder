@@ -19,7 +19,7 @@ pub fn drag_area(ui: &Ui) {
     let ctx = ui.ctx().clone();
     let win = ctx.viewport_rect();
     // not focusable: an invisible Tab stop would only confuse keyboard users
-    let r = ui.interact(Rect::from_min_size(win.min, vec2(win.width(), BAR_H)), Id::new("title_bar"), Sense::CLICK | Sense::DRAG);
+    let r = ui.interact(Rect::from_min_size(win.min, vec2(win.width(), BAR_H)), Id::unique("title_bar"), Sense::CLICK | Sense::DRAG);
     if r.double_clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!ctx.input(|i| i.viewport().maximized.unwrap_or(false))));
     } else if r.drag_started_by(PointerButton::Primary) {
@@ -43,7 +43,7 @@ pub fn edges(ui: &Ui) {
         Rect::from_min_max(Pos2::new(win.right() - BORDER, win.top()), win.max),
     ];
     for (i, strip) in strips.into_iter().enumerate() {
-        let r = ui.interact(strip, Id::new("resize_edge").with(i), Sense::DRAG);
+        let r = ui.interact(strip, Id::unique("resize_edge").with(i), Sense::DRAG);
         if let Some(dir) = r.hover_pos().and_then(|p| resize_dir(win, p, BORDER)) {
             ctx.set_cursor_icon(cursor(dir));
         }
@@ -92,7 +92,7 @@ fn cursor(dir: ResizeDirection) -> CursorIcon {
 
 /// The app icon for the sidebar, decoded and uploaded once per window.
 pub fn logo(ctx: &egui::Context) -> egui::TextureHandle {
-    let id = Id::new("logo");
+    let id = Id::unique("logo");
     if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return t;
     }
