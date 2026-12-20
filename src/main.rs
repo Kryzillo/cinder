@@ -6,6 +6,8 @@
 mod app;
 mod chrome;
 mod diag;
+mod display;
+mod edid;
 mod net;
 mod nvml;
 mod overlay;

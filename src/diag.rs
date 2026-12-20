@@ -168,6 +168,9 @@ pub fn self_test(safe: bool) -> (bool, String) {
     }
     let procs = crate::procs::ProcSampler::new().sample();
     c.check(!procs.is_empty(), format!("{} processes listed", procs.len()));
+    for d in crate::sys::displays() {
+        c.info(format!("display: {}{}", d.line(), if d.edid.is_some() { "" } else { " (no EDID)" }));
+    }
     for (what, dir) in [("settings", settings::config_dir()), ("log", settings::log_dir())] {
         let probe = dir.join(".write-test");
         let ok = fs::create_dir_all(&dir).and_then(|_| fs::write(&probe, b"ok")).and_then(|_| fs::remove_file(&probe)).is_ok();

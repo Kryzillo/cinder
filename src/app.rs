@@ -22,10 +22,11 @@ pub enum Page {
     Overlay,
     Sensors,
     System,
+    Display,
     Settings,
 }
 
-pub const PAGES: [(Page, &str, &str); 9] = [
+pub const PAGES: [(Page, &str, &str); 10] = [
     (Page::Overview, icon::SQUARES_FOUR, "Overview"),
     (Page::Performance, icon::CHART_LINE, "Performance"),
     (Page::Processes, icon::LIST_BULLETS, "Processes"),
@@ -34,8 +35,28 @@ pub const PAGES: [(Page, &str, &str); 9] = [
     (Page::Overlay, icon::GAME_CONTROLLER, "Game overlay"),
     (Page::Sensors, icon::THERMOMETER, "Sensors"),
     (Page::System, icon::DESKTOP_TOWER, "System"),
+    (Page::Display, icon::MONITOR, "Display"),
     (Page::Settings, icon::GEAR_SIX, "Settings"),
 ];
+
+/// The shown pages' shortcuts, in order: Ctrl+1 to Ctrl+9, then Ctrl+0 for a tenth.
+pub const PAGE_KEYS: [(egui::Key, &str); 10] = [
+    (egui::Key::Num1, "Ctrl+1"),
+    (egui::Key::Num2, "Ctrl+2"),
+    (egui::Key::Num3, "Ctrl+3"),
+    (egui::Key::Num4, "Ctrl+4"),
+    (egui::Key::Num5, "Ctrl+5"),
+    (egui::Key::Num6, "Ctrl+6"),
+    (egui::Key::Num7, "Ctrl+7"),
+    (egui::Key::Num8, "Ctrl+8"),
+    (egui::Key::Num9, "Ctrl+9"),
+    (egui::Key::Num0, "Ctrl+0"),
+];
+
+/// How Settings → About sums up the page shortcuts for `n` pages.
+pub fn page_keys_text(n: usize) -> String {
+    if n >= 10 { "Ctrl+1–9 and Ctrl+0".into() } else { format!("Ctrl+1–{n}") }
+}
 
 const WAITING_PASSWORD: &str = "Waiting for your password…";
 const INSTALLING: &str = "Installing…";
@@ -109,6 +130,7 @@ pub struct App {
     pub overlay: pages::overlay::OverlayUi,
     pub procs: pages::processes::ProcsUi,
     pub net: crate::net::NetPage,
+    pub displays: crate::display::Displays,
     /// Report a bug: the description while its dialog is open.
     pub bug: Option<String>,
     pub query: String,
@@ -197,6 +219,7 @@ impl App {
             overlay: Default::default(),
             procs: Default::default(),
             net: Default::default(),
+            displays: Default::default(),
             bug: None,
             query: String::new(),
             busy: None,
@@ -376,8 +399,7 @@ impl App {
 
     fn shortcuts(&mut self, ctx: &egui::Context, data: &mut Shared) {
         use egui::{Key, Modifiers};
-        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
-        for (k, page) in keys.iter().zip(PAGES.iter().filter(|p| page_shown(p.0))) {
+        for ((k, _), page) in PAGE_KEYS.iter().zip(PAGES.iter().filter(|p| page_shown(p.0))) {
             if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, *k)) {
                 self.page = page.0;
                 self.query.clear();
@@ -413,7 +435,7 @@ impl App {
         let shown: Vec<_> = PAGES.iter().filter(|p| page_shown(p.0)).collect();
         let mut go = None;
         for (i, (page, ic, name)) in shown.iter().enumerate().filter(|(_, p)| p.0 != Page::Settings) {
-            if nav_item(ui, ic, name, self.page == *page, &format!("Ctrl+{}", i + 1), compact).clicked() {
+            if nav_item(ui, ic, name, self.page == *page, PAGE_KEYS.get(i).map_or("", |k| k.1), compact).clicked() {
                 go = Some(*page);
             }
         }
@@ -421,8 +443,8 @@ impl App {
         // Settings pinned to the bottom, with the status block above it
         let avail = ui.available_rect_before_wrap();
         let settings_r = egui::Rect::from_min_max(pos2(avail.left(), (avail.bottom() - 36.0).max(avail.top())), avail.max);
-        let hint = format!("Ctrl+{}", shown.len());
-        if ui.scope_builder(egui::UiBuilder::new().max_rect(settings_r), |ui| nav_item(ui, icon::GEAR_SIX, "Settings", self.page == Page::Settings, &hint, compact)).inner.clicked() {
+        let hint = PAGE_KEYS.get(shown.len() - 1).map_or("", |k| k.1);
+        if ui.scope_builder(egui::UiBuilder::new().max_rect(settings_r), |ui| nav_item(ui, icon::GEAR_SIX, "Settings", self.page == Page::Settings, hint, compact)).inner.clicked() {
             go = Some(Page::Settings);
         }
         if let Some(page) = go {
@@ -531,11 +553,12 @@ impl App {
                             self.create_report(ui.ctx(), data, None);
                         }
                         if button(ui, Some(icon::COPY), "Copy system info", Kind::Secondary).clicked() {
-                            ui.ctx().copy_text(diag::scrub(&pages::system::summary(data))); // testers paste this into bug reports
+                            let displays = self.displays.list.lock().unwrap().clone();
+                            ui.ctx().copy_text(diag::scrub(&pages::system::summary(data, &displays))); // testers paste this into bug reports
                             self.toast("System info copied to the clipboard", true);
                         }
                     }
-                    Page::Network | Page::Settings => {}
+                    Page::Network | Page::Display | Page::Settings => {}
                 }
             });
         });
@@ -802,6 +825,7 @@ impl eframe::App for App {
                         Page::Overlay => pages::overlay::show(self, ui, &data),
                         Page::Sensors => pages::sensors::show(self, ui, &data),
                         Page::System => pages::system::show(self, ui, &data),
+                        Page::Display => pages::display::show(self, ui),
                         Page::Settings => pages::prefs::show(self, ui, &mut data),
                     }
                 });
@@ -814,5 +838,20 @@ impl eframe::App for App {
         if self.busy.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_page_has_a_shortcut() {
+        assert!(PAGES.len() <= PAGE_KEYS.len(), "add a shortcut key for the new page");
+        assert_eq!(PAGE_KEYS[9], (egui::Key::Num0, "Ctrl+0"));
+        // Settings is last, so its hint is the last shown page's key
+        assert_eq!(PAGE_KEYS[PAGES.len() - 1].1, "Ctrl+0");
+        assert_eq!(PAGES.last().map(|p| p.0), Some(Page::Settings));
+        assert_eq!((page_keys_text(10), page_keys_text(8)), ("Ctrl+1–9 and Ctrl+0".to_string(), "Ctrl+1–8".to_string()));
     }
 }
