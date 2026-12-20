@@ -186,7 +186,8 @@ pub fn read(d: &Disk) -> Result<Target, String> {
     #[cfg(target_os = "linux")]
     return linux::read(&d.name).and_then(|t| {
         let was = if d.model.is_empty() { &d.name } else { &d.model };
-        if t.model != *was || (t.size_gb - d.size_gb).abs() > 0.01 { Err(format!("{} changed since Cinder started. Restart Cinder to check it.", d.name)) } else { Ok(t) }
+        // an empty card reader was 0 GB at startup; its model still catches a different drive
+        if t.model != *was || (d.size_gb > 0.0 && (t.size_gb - d.size_gb).abs() > 0.01) { Err(format!("{} changed since Cinder started. Restart Cinder to check it.", d.name)) } else { Ok(t) }
     });
     #[cfg(windows)]
     return win::read(d);
@@ -393,6 +394,12 @@ mod linux {
             .collect()
     }
 
+    /// Mount points of other filesystems (other drives, network shares, automount triggers), which a Steam count on `m`
+    /// mustn't walk into. Subvolumes and bind mounts of `m`'s own filesystem share its dev and stay in.
+    fn elsewhere<'a>(ms: &'a [Mount], m: &Mount) -> Vec<&'a Path> {
+        ms.iter().filter(|a| a.dev != m.dev).map(|a| Path::new(a.point.as_str())).collect()
+    }
+
     /// The mount a path is on: the longest mount point above it (the later one when two stack on one folder).
     fn holder<'a>(ms: &'a [Mount], p: &Path) -> Option<&'a Mount> {
         ms.iter().filter(|m| p.starts_with(&m.point)).max_by_key(|m| m.point.len())
@@ -549,7 +556,6 @@ mod linux {
     fn parts(t: &Tree, ms: &[Mount]) -> (Vec<(String, String)>, usize) {
         let dir = sys("/sys/block").join(&t.name);
         let (mut parts, mut steam) = (Vec::new(), 0);
-        let points: Vec<&Path> = ms.iter().map(|m| Path::new(m.point.as_str())).collect();
         for (n, dev) in t.names.iter().zip(&t.devs) {
             let fs_type = udev(dev, "ID_FS_TYPE");
             // the disk itself only when it was formatted without partitions
@@ -564,7 +570,7 @@ mod linux {
                 Some((used, total)) => space(Some(used), total),
                 None => space(None, rd(if *n == t.name { dir.join("size") } else { dir.join(n).join("size") }).parse::<f32>().unwrap_or(f32::NAN) * 512.0 / 1e9),
             };
-            steam += open.map_or(0, |m| steam_games(Path::new(&m.point), &points));
+            steam += open.map_or(0, |m| steam_games(Path::new(&m.point), &elsewhere(ms, m)));
             let place = at.map_or("not mounted".into(), |m| crate::diag::scrub(&m.point));
             let label = udev(dev, "ID_FS_LABEL");
             let fs_type = if fs_type.is_empty() { "no filesystem".into() } else { fs_type };
@@ -682,6 +688,12 @@ mod linux {
         fn automounts_are_marked() {
             let ms = mounts("40 1 0:44 / /efi rw,relatime shared:9 - autofs systemd-1 rw,fd=37\n41 40 259:5 / /efi rw,relatime shared:10 - vfat /dev/nvme9n1p3 rw\n");
             assert_eq!(ms.iter().map(|m| (m.point.as_str(), m.auto)).collect::<Vec<_>>(), [("/efi", true), ("/efi", false)]);
+        }
+
+        #[test]
+        fn steam_count_skips_only_other_filesystems() {
+            let ms = mounts("1 0 0:28 /@ / rw - btrfs /dev/nvme9n1p2 rw\n2 1 0:28 /@games /games rw - btrfs /dev/nvme9n1p2 rw\n3 1 0:44 / /efi rw - autofs systemd-1 rw\n4 1 259:7 / /home rw - ext4 /dev/nvme9n1p3 rw\n");
+            assert_eq!(elsewhere(&ms, &ms[0]), [Path::new("/efi"), Path::new("/home")]);
         }
 
         // The owner's PC, with a made-up user: SteamOS on nvme2n1 (A/B slots, btrfs root), a Steam library drive the
