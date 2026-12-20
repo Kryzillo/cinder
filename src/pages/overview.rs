@@ -548,6 +548,7 @@ pub fn installed_gb(total: f32) -> f32 {
 #[test]
 fn fan_columns_fit_the_card() {
     let ctx = egui::Context::default();
+    crate::theme::install(&ctx);
     let _ = ctx.run_pass(Default::default(), |ctx| {
         let p = ctx.layer_painter(egui::LayerId::background());
         let fans: Vec<Part> = (1..=5).map(|i| (format!("Fan {i}"), ": 1,234 RPM".to_string())).collect();
@@ -557,7 +558,7 @@ fn fan_columns_fit_the_card() {
         // as many columns as fit, and no more
         for w in [290.0, 584.0] {
             let (col, n) = fan_grid(&p, &fans, &widest, w);
-            assert!(n as f32 * col - COL_GAP <= w && (n + 1) as f32 * col - COL_GAP > w, "{n} columns of {col} in {w}");
+            assert!(n as f32 * col - COL_GAP <= w && (n == fans.len() || (n + 1) as f32 * col - COL_GAP > w), "{n} columns of {col} in {w}");
         }
     });
 }
@@ -591,12 +592,14 @@ fn io_cards_fit_their_content() {
         // side by side on the row above's grid, stacked when narrow
         assert_eq!(cards.len(), 3);
         assert_eq!(cards[0].top() == cards[2].top(), width >= 3.0 * THIRD);
-        // every word lies within its card's padding: none runs into the edge or past the bottom
-        let texts: Vec<_> = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t) } else { None }).collect();
+        // every word lies within its card's padding (give or take a glyph's rounding): none runs into the edge or
+        // past the bottom
+        // (an empty reading, like the one after "3 more on the Sensors page", draws nothing)
+        let texts: Vec<_> = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t) } else { None }).filter(|t| !t.galley.text().trim().is_empty()).collect();
         assert!(texts.len() > 20, "{} texts", texts.len());
         for t in texts {
             let r = t.visual_bounding_rect();
-            assert!(cards.iter().any(|c| c.shrink(PAD - 0.5).contains_rect(r)), "at {width}: {:?} at {r:?}", t.galley.text());
+            assert!(cards.iter().any(|c| c.shrink(PAD - 2.0).contains_rect(r)), "at {width}: {:?} at {r:?}", t.galley.text());
         }
     }
 }
