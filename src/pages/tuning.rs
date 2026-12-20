@@ -974,7 +974,7 @@ fn guard_card(ui: &mut Ui, t: &mut Tune, data: &Shared, setup_needed: bool) {
             });
         });
         ui.add_space(4.0);
-        ui.label(RichText::new("Checks every 10 seconds that the GPU and CPU still have your settings and puts them back if they were dropped, for example by a GPU reset or a resume from sleep.").font(regular(SMALL)).color(pal().text2));
+        ui.label(RichText::new("Checks every 10 seconds that the GPU and CPU still have your settings and puts them back if they were dropped, for example by a resume from sleep. After a GPU reset it leaves clocks and voltage at stock, as they most likely caused it.").font(regular(SMALL)).color(pal().text2));
         ui.add_space(8.0);
         let status = match &data.helper {
             _ if setup_needed => "Starts working after setup.".to_string(),

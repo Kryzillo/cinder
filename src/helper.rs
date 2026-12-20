@@ -263,7 +263,7 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
         st.errors.extend(errs.into_iter().map(|e| format!("CPU: {e}")));
         st.applied_at = now();
     }
-    let cfg = cfg.unwrap_or_default();
+    let mut cfg = cfg.unwrap_or_default();
     let has_cpu = tune::has_cpu(&cfg);
     st.guard = (dev.is_some() || has_cpu) && !cfg.is_empty() && cfg.get("guard").and_then(Value::as_bool).unwrap_or(true);
 
@@ -329,7 +329,13 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
         if let (true, false) = (st.guard, st.guard_paused)
             && tick % GUARD_EVERY == 0
         {
-            let gpu_drift = dev.as_deref().map(|d| tune::drift(&tune::read_state(d), &cfg)).unwrap_or_default();
+            let state = dev.as_deref().map(tune::read_state);
+            if let Some(s) = &state
+                && tune::hold_after_reset(&mut cfg, s)
+            {
+                println!("tune guard: the GPU's clocks or voltage went back to stock, most likely in a GPU reset: leaving them at stock until the tune is applied again");
+            }
+            let gpu_drift = state.as_ref().map(|s| tune::drift(s, &cfg)).unwrap_or_default();
             let cpu_drift = if has_cpu { tune::cpu_drift(&tune::read_cpu(root), &cfg) } else { Vec::new() };
             if !gpu_drift.is_empty() || !cpu_drift.is_empty() {
                 let drifted = [gpu_drift.as_slice(), cpu_drift.as_slice()].concat().join(", ");
