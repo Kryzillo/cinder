@@ -13,15 +13,15 @@ Friends testing it: see [TESTING.md](TESTING.md).
 
 ## Download
 
-**Latest: 3.0.0-beta.13** (beta)
+**Latest: 3.0.0-beta.16** (beta)
 
 | | |
 |---|---|
-| **Windows 10/11** (x64) | [Installer](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.13/Cinder-3.0.0-beta.13-Setup-x64.exe) · [Portable zip](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.13/Cinder-3.0.0-beta.13-windows-x64-portable.zip) |
-| **Linux** (x86-64) | [Cinder-3.0.0-beta.13-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.13/Cinder-3.0.0-beta.13-linux-x86_64.tar.gz): extract it, open `cinder` and click Install (or run `./install.sh`) |
+| **Windows 10/11** (x64) | [Installer](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.16/Cinder-3.0.0-beta.16-Setup-x64.exe) · [Portable zip](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.16/Cinder-3.0.0-beta.16-windows-x64-portable.zip) |
+| **Linux** (x86-64) | [Cinder-3.0.0-beta.16-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.16/Cinder-3.0.0-beta.16-linux-x86_64.tar.gz): extract it, open `cinder` and click Install (or run `./install.sh`) |
 
 Linux needs glibc 2.34 or newer: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9, SteamOS 3.5 and later.
-[Checksums](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.13/SHA256SUMS.txt) ·
+[Checksums](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.16/SHA256SUMS.txt) ·
 [What's new](CHANGELOG.md) · [All releases](https://github.com/Kryzillo/cinder/releases)
 
 ## Command line
