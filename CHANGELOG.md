@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.0.0-beta.16
+
+- The sidebar is grouped: **Monitor** (Overview, Performance, Processes, Sensors, Network), **Hardware** (System,
+  Display, Drives) and **Tools** (Tuning, Game overlay), with Settings at the bottom as before. Ctrl+1 onwards follow
+  the new order: on Linux Drives is now Ctrl+8, Tuning Ctrl+9 and Game overlay has no number key. In a short or
+  narrow window the section names become thin lines, or are left out, so Settings stays visible.
+- The taskbar and app menu show the new ember logo after an update, without signing out: installing now tells KDE
+  and GNOME that the icon changed (before, Plasma kept the old icon until you signed out), and the Windows installer
+  tells Explorer to refresh its icons.
+
 ## 3.0.0-beta.15
 
 - New Drives page, below Display in the sidebar: one card per drive with its size, kind (NVMe SSD, SATA SSD, hard
