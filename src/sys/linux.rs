@@ -380,7 +380,8 @@ pub struct Sampler {
     nics: Vec<String>,
     prev_stat: Vec<(u64, u64)>,
     prev_energy: Option<(f64, Instant)>,
-    prev_disk: Option<(f64, f64, Instant)>,
+    /// Each drive's bytes read and written so far, for its rates.
+    prev_disk: Option<(Vec<[f64; 2]>, Instant)>,
     prev_net: Option<(f64, f64, Instant)>,
     cpu_throttle: u64,
     cpu_throttling: bool,
@@ -447,7 +448,10 @@ impl Sampler {
         blocks.sort();
         let disk_temp = |b: &str| -> Option<PathBuf> {
             let dev = sys("/sys/block").join(b).join("device");
-            fs::read_dir(&dev).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("hwmon"))).map(|h| h.join("temp1_input"))
+            // SATA drives (drivetemp) keep theirs a level down, in device/hwmon/hwmonN; NVMe in device/hwmonN
+            hwmon_of(&dev)
+                .or_else(|| fs::read_dir(&dev).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("hwmon"))))
+                .map(|h| h.join("temp1_input"))
         };
         let disks: Vec<(String, Option<PathBuf>)> = blocks.iter().map(|b| (b.clone(), disk_temp(b))).collect();
         let mut nics: Vec<String> = fs::read_dir(sys("/sys/class/net")).into_iter().flatten().flatten()
@@ -651,23 +655,21 @@ impl Sampler {
         }
 
         // disks and network throughput
-        let (mut r, mut w) = (0.0, 0.0);
-        for (b, _) in &self.disks {
+        let bytes: Vec<[f64; 2]> = self.disks.iter().map(|(b, _)| {
             let f: Vec<f64> = rd(sys(&format!("/sys/block/{b}/stat"))).unwrap_or_default().split_whitespace().map(|x| x.parse().unwrap_or(0.0)).collect();
-            r += f.get(2).copied().unwrap_or(0.0) * 512.0;
-            w += f.get(6).copied().unwrap_or(0.0) * 512.0;
-        }
+            [2usize, 6].map(|i| f.get(i).copied().unwrap_or(0.0) * 512.0)
+        }).collect();
         // NVMe temperatures are SMART queries that wake the drive: every 10 s is plenty
         if self.tick % 10 == 0 {
             self.disk_temps = self.disks.iter().map(|(_, t)| t.as_ref().map_or(f32::NAN, |p| num(p) / 1000.0)).collect();
         }
         s.disk_temps = self.disk_temps.clone();
-        if let Some((pr, pw, pt)) = self.prev_disk {
-            let dt = now.duration_since(pt).as_secs_f64().max(0.05);
-            v[m::DISK_R] = ((r - pr).max(0.0) / 1e6 / dt) as f32;
-            v[m::DISK_W] = ((w - pw).max(0.0) / 1e6 / dt) as f32;
+        if let Some((prev, pt)) = &self.prev_disk {
+            s.disk_io = disk_rates(prev, &bytes, now.duration_since(*pt).as_secs_f64().max(0.05));
+            v[m::DISK_R] = s.disk_io.iter().map(|d| d[0]).sum();
+            v[m::DISK_W] = s.disk_io.iter().map(|d| d[1]).sum();
         }
-        self.prev_disk = Some((r, w, now));
+        self.prev_disk = Some((bytes, now));
         let (mut rx, mut tx) = (0.0, 0.0);
         for n in &self.nics {
             // f64: these counters outgrow f32 precision after ~100 GB
@@ -903,6 +905,19 @@ pub fn set_autostart(on: bool) -> std::io::Result<()> {
     }
 }
 
+/// Each drive's MB/s read and written, from its byte counts `dt` seconds apart. A count that went down (the drive
+/// was reset) reads 0.
+fn disk_rates(prev: &[[f64; 2]], now: &[[f64; 2]], dt: f64) -> Vec<[f32; 2]> {
+    now.iter().zip(prev).map(|(n, p)| [0usize, 1].map(|i| ((n[i] - p[i]).max(0.0) / 1e6 / dt) as f32)).collect()
+}
+
+#[test]
+fn drive_rates() {
+    let prev = [[0.0, 0.0], [4e6, 2e6]];
+    let now = [[5e6, 1e6], [1e6, 3e6]];
+    assert_eq!(disk_rates(&prev, &now, 0.5), [[10.0, 2.0], [0.0, 2.0]]);
+}
+
 // ---- network page ----
 
 /// The system's curl, for the speed test.
@@ -932,9 +947,15 @@ pub fn net_adapters() -> Vec<crate::net::Adapter> {
             let dir = e.path();
             let wifi = dir.join("wireless").exists() || dir.join("phy80211").exists();
             let ips = addrs.get(&n).cloned().unwrap_or_default();
+            let up = rd(dir.join("operstate")).is_some_and(|s| s == "up");
+            // the hardware database's name, which udev keeps for every adapter, else the driver's
+            let model = rd(dir.join("ifindex")).and_then(|i| rd(sys(&format!("/run/udev/data/n{i}")))).and_then(|db| udev_model(&db))
+                .or_else(|| fs::read_link(dir.join("device/driver")).ok()?.file_name().map(|d| d.to_string_lossy().into_owned()))
+                .unwrap_or_default();
             crate::net::Adapter {
-                up: rd(dir.join("operstate")).is_some_and(|s| s == "up"),
-                link_mbps: if wifi { None } else { rd(dir.join("speed")).and_then(|s| s.parse::<i64>().ok()).filter(|s| *s > 0).map(|s| s as u32) },
+                up,
+                link_mbps: if wifi { up.then(|| wifi_rate(&n)).flatten() } else { rd(dir.join("speed")).and_then(|s| s.parse::<i64>().ok()).filter(|s| *s > 0).map(|s| s as u32) },
+                model,
                 signal_dbm: if wifi { signal(&n) } else { None },
                 ipv4: ips.iter().filter(|a| a.is_ipv4()).map(|a| a.to_string()).collect(),
                 ipv6: ips.iter().filter(|a| a.is_ipv6()).map(|a| a.to_string()).collect(),
@@ -948,6 +969,49 @@ pub fn net_adapters() -> Vec<crate::net::Adapter> {
         .collect();
     out.sort_by(|a, b| b.up.cmp(&a.up).then_with(|| a.name.cmp(&b.name)));
     out
+}
+
+/// "Realtek RTL8125 2.5GbE" from an adapter's udev record (/run/udev/data/n<ifindex>): the hardware database's
+/// names, the vendor cut to its first word ("Realtek Semiconductor Co., Ltd.").
+fn udev_model(db: &str) -> Option<String> {
+    let get = |k: &str| db.lines().find_map(|l| l.strip_prefix("E:")?.strip_prefix(k)?.strip_prefix('=')).map(str::trim).filter(|s| !s.is_empty());
+    let model = get("ID_MODEL_FROM_DATABASE")?;
+    let model = model.strip_suffix(" Controller").unwrap_or(model);
+    let vendor = get("ID_VENDOR_FROM_DATABASE").and_then(|v| v.split_whitespace().next()).unwrap_or_default();
+    Some(if vendor.is_empty() || model.to_lowercase().starts_with(&vendor.to_lowercase()) { model.to_string() } else { format!("{vendor} {model}") })
+}
+
+#[test]
+fn adapter_models_from_udev() {
+    let db = "I:5301722\nE:ID_NET_NAME_PATH=enp9s0\nE:ID_VENDOR_FROM_DATABASE=Realtek Semiconductor Co., Ltd.\nE:ID_MODEL_FROM_DATABASE=RTL8125 2.5GbE Controller\n";
+    assert_eq!(udev_model(db).as_deref(), Some("Realtek RTL8125 2.5GbE"));
+    let db = "E:ID_VENDOR_FROM_DATABASE=Intel Corporation\nE:ID_MODEL_FROM_DATABASE=Ethernet Controller I225-V\n";
+    assert_eq!(udev_model(db).as_deref(), Some("Intel Ethernet Controller I225-V"));
+    assert_eq!(udev_model("E:ID_MODEL_FROM_DATABASE=Wi-Fi 6 AX200\n").as_deref(), Some("Wi-Fi 6 AX200"));
+    assert_eq!(udev_model("E:ID_VENDOR_FROM_DATABASE=Intel Corporation\nE:ID_MODEL_FROM_DATABASE_X=nope\n"), None);
+}
+
+/// A Wi-Fi adapter's current transmit rate in Mb/s, from the kernel's wireless extensions (no root needed). None
+/// when the driver doesn't say: newer kernels may refuse it for Wi-Fi 7 multi-link connections.
+fn wifi_rate(name: &str) -> Option<u32> {
+    if name.len() >= libc::IFNAMSIZ {
+        return None;
+    }
+    // SAFETY: a plain socket, closed below; the request is zeroed, so the copied name stays NUL-terminated
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
+        if fd < 0 {
+            return None;
+        }
+        let mut req: libc::iwreq = std::mem::zeroed();
+        for (d, b) in req.ifr_ifrn.ifrn_name.iter_mut().zip(name.bytes()) {
+            *d = b as libc::c_char;
+        }
+        let ok = libc::ioctl(fd, libc::SIOCGIWRATE as _, &mut req) == 0;
+        libc::close(fd);
+        let bps = req.u.bitrate.value;
+        (ok && bps > 0).then(|| (bps / 1_000_000) as u32)
+    }
 }
 
 /// Each interface's IPv4 and IPv6 addresses.

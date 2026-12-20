@@ -158,6 +158,14 @@ pub fn self_test(safe: bool) -> (bool, String) {
     let mut sensors = sampler.sensors();
     sampler.refresh_sensors(&mut sensors);
     c.info(format!("{} sensors, {} with a reading", sensors.len(), sensors.iter().filter(|x| x.value.is_finite()).count()));
+    // the Overview's Disk and Network cards: models and rates only (no serials, names or addresses)
+    for (i, d) in info.disks.iter().enumerate() {
+        let io = s.disk_io.get(i).map_or("no rates".into(), |[r, w]| format!("{r:.1} / {w:.1} MB/s"));
+        c.info(format!("drive {}: {} · {:.0} GB · {io} · {:.0} °C", d.name, d.model, d.size_gb, s.disk_temps.get(i).copied().unwrap_or(f32::NAN)));
+    }
+    for a in crate::sys::net_adapters() {
+        c.info(format!("adapter: {} · {} · {:?} Mb/s · up {}", if a.wifi { "Wi-Fi" } else { "Ethernet" }, a.model, a.link_mbps, a.up));
+    }
     let procs = crate::procs::ProcSampler::new().sample();
     c.check(!procs.is_empty(), format!("{} processes listed", procs.len()));
     for (what, dir) in [("settings", settings::config_dir()), ("log", settings::log_dir())] {

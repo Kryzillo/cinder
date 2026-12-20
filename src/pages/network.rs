@@ -13,8 +13,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
     app.net.refresh();
     let test = app.net.test.lock().unwrap().clone();
     let adapters = app.net.adapters.lock().unwrap().clone();
-    // the busiest connected adapter, so a virtual machine's host-only adapter doesn't take the card
-    let main = adapters.iter().filter(|a| a.up).max_by_key(|a| a.rx + a.tx).or(adapters.first());
+    let main = net::main_adapter(&adapters);
 
     let rects = cols(ui, 280.0, 2, 420.0);
     card_at(ui, rects[0], |ui| speed_card(app, ui, &test));
@@ -100,7 +99,9 @@ fn connection_card(ui: &mut Ui, a: Option<&Adapter>) {
         ui.label(egui::RichText::new("No network adapter found.").font(regular(BODY)).color(pal().text3));
         return;
     };
-    card_title(ui, if a.wifi { icon::WIFI_HIGH } else { icon::PLUGS_CONNECTED }, "Connection", &a.name);
+    // the card's rows fill its height: the hardware's name goes beside the title
+    let detail = if a.model.is_empty() { a.name.clone() } else { format!("{} · {}", a.model, a.name) };
+    card_title(ui, if a.wifi { icon::WIFI_HIGH } else { icon::PLUGS_CONNECTED }, "Connection", &detail);
     ui.add_space(8.0);
     ui.spacing_mut().item_spacing.y = 0.0;
     let rows = adapter_rows(a);
@@ -111,10 +112,9 @@ fn connection_card(ui: &mut Ui, a: Option<&Adapter>) {
 
 fn adapter_rows(a: &Adapter) -> Vec<(&'static str, String)> {
     let kind = if a.wifi { "Wi-Fi" } else { "Ethernet" };
-    let mut rows = vec![("Status", if a.up { format!("Connected · {kind}") } else { format!("Not connected · {kind}") })];
-    if let Some(s) = a.link_mbps {
-        rows.push(("Link speed", format!("{} Mbps", num(s as f32, 0))));
-    }
+    // the link speed shares the status line, so Wi-Fi's extra signal row still fits the card
+    let speed = a.link_mbps.map_or(String::new(), |s| format!(" · {}", net::link_speed(s)));
+    let mut rows = vec![("Status", if a.up { format!("Connected · {kind}{speed}") } else { format!("Not connected · {kind}") })];
     if let Some(d) = a.signal_dbm {
         let q = match d {
             d if d >= -55 => "Excellent",
@@ -175,7 +175,7 @@ fn adapters_card(ui: &mut Ui, list: &[Adapter]) {
         let kind = if a.wifi { "Wi-Fi" } else { "Ethernet" };
         let state = if a.up { "connected" } else { "not connected" };
         let addr = a.ipv4.first().map_or(String::new(), |ip| format!(" · {ip}"));
-        let link = a.link_mbps.map_or(String::new(), |s| format!(" · {} Mbps", num(s as f32, 0)));
+        let link = a.link_mbps.map_or(String::new(), |s| format!(" · {}", net::link_speed(s)));
         kv(ui, &a.name, &format!("{kind}, {state}{addr}{link}"), i + 1 == list.len());
     }
 }

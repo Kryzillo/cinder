@@ -12,8 +12,10 @@ pub struct Adapter {
     pub name: String,
     pub wifi: bool,
     pub up: bool,
-    /// Negotiated link speed in Mb/s (wired adapters on Linux).
+    /// Negotiated link speed in Mb/s (Wi-Fi: the current transmit rate).
     pub link_mbps: Option<u32>,
+    /// The hardware's name ("Intel Ethernet Controller I225-V"); the driver's when nothing better is known.
+    pub model: String,
     /// Wi-Fi signal strength in dBm (Linux).
     pub signal_dbm: Option<i32>,
     pub ipv4: Vec<String>,
@@ -57,6 +59,20 @@ impl NetPage {
             });
         }
     }
+}
+
+/// The adapter Overview and the Network page describe: the busiest connected one, so a virtual machine's
+/// host-only adapter doesn't take the card.
+pub fn main_adapter(list: &[Adapter]) -> Option<&Adapter> {
+    list.iter().filter(|a| a.up).max_by_key(|a| a.rx + a.tx).or(list.first())
+}
+
+/// A link speed as network gear prints it: "2.5 Gb/s", "1 Gb/s", "866 Mb/s".
+pub fn link_speed(mbps: u32) -> String {
+    if mbps < 1000 {
+        return format!("{mbps} Mb/s");
+    }
+    format!("{} Gb/s", format!("{:.1}", mbps as f32 / 1000.0).trim_end_matches(".0"))
 }
 
 #[derive(Clone, Default)]
@@ -330,6 +346,11 @@ mod tests {
         let s = state.lock().unwrap();
         println!("ping {:?} ms, jitter {:?} ms, down {:?} Mbps, up {:?} Mbps, server {:?}, error {:?}", s.ping_ms, s.jitter_ms, s.down_mbps, s.up_mbps, s.server, s.error);
         assert!(s.error.is_none() && s.down_mbps.is_some() && s.up_mbps.is_some() && s.ping_ms.is_some());
+    }
+
+    #[test]
+    fn link_speeds_read_like_the_box() {
+        assert_eq!([2500, 1000, 10000, 866, 2402, 100].map(link_speed), ["2.5 Gb/s", "1 Gb/s", "10 Gb/s", "866 Mb/s", "2.4 Gb/s", "100 Mb/s"]);
     }
 
     #[test]
