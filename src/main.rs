@@ -5,6 +5,7 @@
 
 mod app;
 mod diag;
+mod format;
 mod net;
 mod nvml;
 mod overlay;

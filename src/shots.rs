@@ -170,6 +170,14 @@ fn shots() {
     shoot(&mut h, "light-bug-dialog-empty");
     h.state_mut().settings.appearance = 2;
     h.state_mut().bug = None;
+    // formatting a drive: the red warning first, readable in both modes
+    let target = crate::format::sample(&h.state().format);
+    h.state_mut().confirm = Some(crate::app::Confirm::Format(target));
+    shoot(&mut h, "format-dialog");
+    h.state_mut().settings.appearance = 1;
+    shoot(&mut h, "light-format-dialog");
+    h.state_mut().settings.appearance = 2;
+    h.state_mut().confirm = None;
     // thermal throttling: red readings with an (i), and its bubble
     let calm = {
         let d = shared.lock().unwrap();

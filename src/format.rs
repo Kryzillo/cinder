@@ -1,0 +1,786 @@
+//! Formatting a whole drive from the System page. Cinder never formats anything itself and never as root: on Linux it
+//! asks UDisks2 over D-Bus (through busctl), which asks for a password when the system wants one; on Windows it opens
+//! Windows' own Format window. Only drives that hold nothing the running system uses are offered.
+
+use crate::app::{App, Confirm};
+use crate::sampler::Disk;
+use crate::theme::*;
+use crate::widgets::*;
+use egui::{Align, Layout, Margin, RichText, Stroke, Ui, vec2};
+use egui_phosphor::regular as icon;
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+/// The filesystems offered: (shown name, UDisks2's name, GPT partition type, longest label).
+/// exFAT goes in a Microsoft basic data partition, the only kind Windows gives a drive letter.
+const FS: [(&str, &str, &str, usize); 2] = [
+    ("exFAT", "exfat", "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7", 11),
+    ("ext4", "ext4", "0fc63daf-8483-4772-8e79-3d69d8477de4", 16),
+];
+
+/// What the user types to unlock the erase button.
+const WORD: &str = "ERASE";
+
+/// The drive the confirmation dialog is about, and what the user picks there.
+#[derive(Clone, Default)]
+pub struct Target {
+    /// Linux: the kernel's name ("nvme0n1"); Windows: the volume ("D:\")
+    name: String,
+    model: String,
+    size_gb: f32,
+    /// One line per partition: its label (or name) and "ext4 · /run/media/… · 960 of 1,968 GB used"
+    parts: Vec<(String, String)>,
+    steam_games: usize,
+    /// Linux: UDisks2's name for the new filesystem, its label, and what was typed to confirm
+    fs: &'static str,
+    label: String,
+    typed: String,
+    /// The sysfs path, size, serial and WWID when the dialog opened: never shown, only compared before erasing
+    id: String,
+}
+
+/// Which drives get a Format button. Linux works it out on a worker thread every 5 s while the System page is open.
+#[derive(Default)]
+pub struct Drives {
+    found: Arc<Mutex<Found>>,
+    asked: Option<Instant>,
+}
+
+#[derive(Default)]
+struct Found {
+    /// What UDisks2 can make, asked once; empty hides the feature
+    fs: Option<Vec<&'static str>>,
+    ok: Vec<String>,
+}
+
+impl Drives {
+    pub fn refresh(&mut self, disks: &[Disk]) {
+        // not in the tests, which draw the System page: they leave UDisks2 and the real drives alone
+        #[cfg(target_os = "linux")]
+        if !cfg!(test) && self.asked.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+            self.asked = Some(Instant::now());
+            let found = self.found.clone();
+            let names: Vec<String> = disks.iter().map(|d| d.name.clone()).collect();
+            std::thread::spawn(move || {
+                let fs = found.lock().unwrap().fs.clone(); // not locked while busctl runs: the UI reads it every frame
+                let fs = fs.unwrap_or_else(linux::filesystems);
+                let ok = names.into_iter().filter(|n| linux::check_drive(n).is_ok()).collect();
+                *found.lock().unwrap() = Found { fs: Some(fs), ok };
+            });
+        }
+        #[cfg(windows)]
+        let _ = disks;
+    }
+
+    /// Check again soon (after a format).
+    pub fn forget(&mut self) {
+        self.asked = None;
+    }
+
+    pub fn filesystems(&self) -> Vec<&'static str> {
+        self.found.lock().unwrap().fs.clone().unwrap_or_default()
+    }
+
+    fn offer(&self, name: &str) -> bool {
+        #[cfg(windows)]
+        return win::offered(name);
+        #[cfg(not(windows))]
+        {
+            let f = self.found.lock().unwrap();
+            f.fs.as_ref().is_some_and(|v| !v.is_empty()) && f.ok.iter().any(|n| n == name)
+        }
+    }
+}
+
+fn shown(fs: &str) -> &str {
+    FS.iter().find(|f| f.1 == fs).map_or(fs, |f| f.0)
+}
+
+/// The new filesystem's label: empty, or one both filesystems take and busctl can't mistake for an option.
+/// shortcut: ASCII only (both take Unicode); allow it if asked, counting exFAT's limit in UTF-16 units
+fn label_ok(fs: &str, label: &str) -> Result<(), &'static str> {
+    let max = FS.iter().find(|f| f.1 == fs).map_or(0, |f| f.3);
+    if label.len() > max {
+        return Err(if max == 11 { "Up to 11 characters for exFAT" } else { "Up to 16 characters for ext4" });
+    }
+    if label.starts_with('-') {
+        return Err("Can't start with -");
+    }
+    if !label.bytes().all(|c| c.is_ascii_alphanumeric() || b" _-.".contains(&c)) {
+        return Err("Letters, digits, spaces and - _ . only");
+    }
+    Ok(())
+}
+
+fn confirmed(typed: &str) -> bool {
+    typed.trim() == WORD
+}
+
+/// Games in Steam libraries at the top of `root` or one folder down (SteamLibrary/steamapps).
+fn steam_games(root: &Path) -> usize {
+    let count = |dir: &Path| {
+        fs::read_dir(dir.join("steamapps")).map_or(0, |d| {
+            d.flatten()
+                .filter(|e| {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    n.starts_with("appmanifest_") && n.ends_with(".acf")
+                })
+                .count()
+        })
+    };
+    count(root) + fs::read_dir(root).map_or(0, |d| d.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| count(&e.path())).sum::<usize>())
+}
+
+/// The dialog's details, read when it opens (Linux also checks the drive may be formatted).
+fn read(d: &Disk) -> Result<Target, String> {
+    #[cfg(target_os = "linux")]
+    return linux::read(&d.name);
+    #[cfg(windows)]
+    return win::read(d);
+}
+
+/// A drive's line on the System page, with a Format… button when it may be formatted.
+pub fn drive_row(app: &mut App, ui: &mut Ui, d: &Disk, key: &str, value: &str, last: bool) {
+    if !app.format.offer(&d.name) {
+        return kv(ui, key, value, last);
+    }
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let name = if d.model.is_empty() { &d.name } else { &d.model };
+        let b = button(ui, Some(icon::ERASER), "Format…", Kind::Secondary).accessible_name(format!("Format {name}…"));
+        if b.on_hover_text("Erase this drive and give it a new, empty filesystem").clicked() {
+            match read(d) {
+                Ok(t) => app.confirm = Some(Confirm::Format(t)),
+                Err(e) => app.toast(e, false),
+            }
+        }
+        kv(ui, key, value, last);
+    });
+}
+
+/// The dialog's title and its red button's label.
+pub fn words(t: &Target) -> (String, String) {
+    if cfg!(windows) {
+        (format!("Format {}?", t.model), "Continue to Windows' Format…".into())
+    } else {
+        (format!("Erase {}?", t.model), format!("Erase {}", t.model))
+    }
+}
+
+/// Big, red and in words (not colour alone): the warning the dialog starts with.
+fn warning(ui: &mut Ui) {
+    egui::Frame::new()
+        // a light tint keeps the red text at 4.5:1 or better in both modes
+        .fill(mix(pal().popup, pal().crit, 0.08))
+        .stroke(Stroke::new(1.5, pal().crit))
+        .corner_radius(10)
+        .inner_margin(Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon::WARNING).font(regular(30.0)).color(pal().crit));
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.add(egui::Label::new(RichText::new("Formatting deletes everything on this drive").font(semibold(19.0)).color(pal().crit)).wrap());
+                    ui.add(egui::Label::new(RichText::new("This can't be undone. Copy anything you want to keep first.").font(medium(BODY)).color(pal().text)).wrap());
+                });
+            });
+        });
+}
+
+/// The dialog under its title: the warning, what's on the drive and, on Linux, the new filesystem and the typed
+/// confirmation. True when the red button may be pressed.
+pub fn body(ui: &mut Ui, t: &mut Target, filesystems: &[&'static str]) -> bool {
+    warning(ui);
+    ui.add_space(12.0);
+    let mut rows = vec![("Drive".to_string(), format!("{} · {} GB", t.model, num(t.size_gb, 0)))];
+    if t.parts.is_empty() {
+        rows.push(("Partitions".into(), "None".into()));
+    }
+    rows.extend(t.parts.iter().cloned());
+    if t.steam_games > 0 {
+        rows.push(("Steam library".into(), format!("{} game{}", t.steam_games, if t.steam_games == 1 { "" } else { "s" })));
+    }
+    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (n, (k, v)) in rows.iter().enumerate() {
+            kv(ui, k, v, n + 1 == rows.len());
+        }
+    });
+    ui.add_space(12.0);
+    if cfg!(windows) {
+        ui.add(egui::Label::new(RichText::new("Windows' own Format window opens next: choose the file system there and press Start.").font(regular(BODY)).color(pal().text2)).wrap());
+        return true;
+    }
+    if !filesystems.contains(&t.fs)
+        && let Some(f) = filesystems.first()
+    {
+        t.fs = *f;
+    }
+    ui.label(RichText::new("New filesystem").font(medium(BODY)).color(pal().text));
+    let names: Vec<&str> = filesystems.iter().map(|f| shown(f)).collect();
+    let mut i = filesystems.iter().position(|f| *f == t.fs).unwrap_or(0);
+    if segmented(ui, "format-fs", &mut i, &names) {
+        t.fs = filesystems[i];
+    }
+    ui.label(RichText::new("exFAT also works on Windows and Mac. ext4 is for Linux only.").font(regular(SMALL)).color(pal().text3));
+    ui.add_space(8.0);
+    let name = ui.label(RichText::new("Name (optional)").font(medium(BODY)).color(pal().text));
+    ui.add(field(&mut t.label).hint_text("Games")).labelled_by(name.id);
+    let label = label_ok(t.fs, &t.label);
+    if let Err(e) = label {
+        ui.label(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).font(regular(SMALL)).color(pal().crit));
+    }
+    ui.add_space(8.0);
+    let word = ui.label(RichText::new(format!("Type {WORD} to confirm")).font(medium(BODY)).color(pal().text));
+    ui.add(field(&mut t.typed)).labelled_by(word.id);
+    filesystems.contains(&t.fs) && label.is_ok() && confirmed(&t.typed)
+}
+
+fn field(text: &mut String) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).char_limit(16).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)).font(regular(BODY))
+}
+
+/// The red button's work, for a worker thread; made on the UI thread (Windows' Format window belongs to Cinder's).
+pub fn job(t: &Target) -> impl FnOnce() -> Result<String, String> + Send + 'static {
+    #[cfg(windows)]
+    return win::job(t);
+    #[cfg(target_os = "linux")]
+    {
+        let t = t.clone();
+        move || linux::erase(&t)
+    }
+}
+
+/// A drive for the screenshots.
+#[cfg(test)]
+pub fn sample(drives: &Drives) -> Target {
+    drives.found.lock().unwrap().fs = Some(FS.iter().map(|f| f.1).collect());
+    Target {
+        name: "nvme0n1".into(),
+        model: "Samsung SSD 980 PRO 2TB".into(),
+        size_gb: 2000.4,
+        parts: vec![("Games".into(), "ext4 · /run/media/alex/Games · 960 of 1,968 GB used".into())],
+        steam_games: 16,
+        fs: "exfat",
+        ..Default::default()
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::{FS, Target, confirmed, label_ok, shown, steam_games};
+    use crate::sys::sys;
+    use crate::widgets::num;
+    use std::fs;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    fn rd(p: impl AsRef<Path>) -> String {
+        fs::read_to_string(p).map(|s| s.trim().to_string()).unwrap_or_default()
+    }
+
+    /// With a simulated PC the drives on screen aren't the real ones UDisks2 would erase.
+    fn simulated() -> bool {
+        std::env::var_os("CINDER_FAKE_ROOT").is_some()
+    }
+
+    /// A whole disk as /sys/block shows it.
+    struct Tree {
+        name: String,
+        /// The disk's and its partitions' kernel names ("nvme0n1", "nvme0n1p1") and device numbers ("259:1")
+        names: Vec<String>,
+        devs: Vec<String>,
+        /// Held by LVM, LUKS or RAID, or part of a ZFS pool, a RAID set or a multi-disk Btrfs volume
+        pooled: bool,
+        read_only: bool,
+        sectors: u64,
+    }
+
+    struct Mount {
+        dev: String,
+        point: String,
+        source: String,
+    }
+
+    /// The kernel writes a space, tab, newline or backslash in a path as \040, \011, \012 or \134.
+    fn unescape(s: &str) -> String {
+        let (b, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
+        while i < b.len() {
+            match b.get(i + 1..i + 4).filter(|d| b[i] == b'\\' && d.iter().all(|c| (b'0'..=b'7').contains(c))) {
+                Some(d) => {
+                    out.push((d.iter().fold(0u16, |n, c| n * 8 + (c - b'0') as u16)) as u8);
+                    i += 4;
+                }
+                None => {
+                    out.push(b[i]);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// /proc/self/mountinfo: "36 35 98:0 /root /mnt/point rw,… shared:1 - ext4 /dev/sda1 rw".
+    fn mounts(mountinfo: &str) -> Vec<Mount> {
+        mountinfo
+            .lines()
+            .filter_map(|l| {
+                let (a, b) = l.split_once(" - ")?;
+                let a: Vec<&str> = a.split(' ').collect();
+                Some(Mount { dev: a.get(2)?.to_string(), point: unescape(a.get(4)?), source: unescape(b.split(' ').nth(1)?) })
+            })
+            .collect()
+    }
+
+    /// The mount a path is on: the longest mount point above it (the later one when two stack on one folder).
+    fn holder<'a>(ms: &'a [Mount], p: &Path) -> Option<&'a Mount> {
+        ms.iter().filter(|m| p.starts_with(&m.point)).max_by_key(|m| m.point.len())
+    }
+
+    /// Why a whole disk can't be formatted, if it can't. Whole disks only, so SteamOS's unmounted A/B slots go with
+    /// the running ones.
+    /// shortcut: an fstab automount nobody has opened yet (source "systemd-1") isn't traced to its disk; read
+    /// /etc/fstab if a boot partition on another disk ever shows a Format button
+    fn check(t: &Tree, mountinfo: &str, swaps: &str, exe: &Path) -> Result<(), &'static str> {
+        // the drive list's kinds, no loop, zram or RAM disks; UDisks2's object path takes the name as it is
+        let listed = ["nvme", "sd", "mmcblk", "vd", "xvd"].iter().any(|p| t.name.starts_with(p)) && t.name.bytes().all(|c| c.is_ascii_alphanumeric());
+        if !listed {
+            return Err("Not a physical drive");
+        }
+        if t.sectors == 0 {
+            return Err("No disk in the drive");
+        }
+        if t.read_only {
+            return Err("The drive is read-only");
+        }
+        if t.pooled {
+            return Err("Part of an LVM, RAID, ZFS or encrypted volume");
+        }
+        let ms = mounts(mountinfo);
+        // by source: btrfs gives its mounts made-up device numbers (0:28)
+        let ours = |m: &Mount| t.devs.contains(&m.dev) || m.source.strip_prefix("/dev/").is_some_and(|n| t.names.iter().any(|x| x == n));
+        // UDisks2 unmounts what the desktop mounted (/run/media, or /media on Debian and Ubuntu); the rest is the system's
+        if ms.iter().any(|m| ours(m) && !["/run/media/", "/media/"].iter().any(|p| m.point.starts_with(p))) {
+            return Err("It holds part of the running system");
+        }
+        for l in swaps.lines().skip(1) {
+            let mut f = l.split_whitespace();
+            let (Some(file), Some(kind)) = (f.next(), f.next()) else { continue };
+            let file = unescape(file);
+            let hit = if kind == "partition" { file.strip_prefix("/dev/").is_some_and(|n| t.names.iter().any(|x| x == n)) } else { holder(&ms, Path::new(&file)).is_some_and(ours) };
+            if hit {
+                return Err("It holds swap space");
+            }
+        }
+        if holder(&ms, exe).is_some_and(ours) {
+            return Err("Cinder is running from it");
+        }
+        Ok(())
+    }
+
+    /// A property udev recorded for a block device ("ID_FS_TYPE"…), from its database, which anyone can read.
+    fn udev(dev: &str, key: &str) -> String {
+        let data = rd(sys(&format!("/run/udev/data/b{dev}")));
+        data.lines().find_map(|l| l.strip_prefix("E:")?.strip_prefix(key)?.strip_prefix('=')).unwrap_or("").to_string()
+    }
+
+    fn tree(name: &str) -> Tree {
+        let dir = sys("/sys/block").join(name);
+        let mut parts: Vec<String> = fs::read_dir(&dir).into_iter().flatten().flatten()
+            .filter(|e| e.path().join("partition").exists())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        parts.sort();
+        let names: Vec<String> = std::iter::once(name.to_string()).chain(parts).collect();
+        let path = |n: &String| if n == name { dir.clone() } else { dir.join(n) };
+        let devs: Vec<String> = names.iter().map(|n| rd(path(n).join("dev"))).collect();
+        let held = names.iter().any(|n| fs::read_dir(path(n).join("holders")).is_ok_and(|mut d| d.next().is_some()));
+        // ZFS doesn't register holders
+        let member = devs.iter().any(|d| udev(d, "ID_FS_TYPE").ends_with("_member"));
+        let btrfs = fs::read_dir(sys("/sys/fs/btrfs")).into_iter().flatten().flatten().any(|v| {
+            let devices: Vec<String> = fs::read_dir(v.path().join("devices")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            devices.len() > 1 && devices.iter().any(|d| names.contains(d))
+        });
+        Tree { name: name.into(), devs, pooled: held || member || btrfs, read_only: rd(dir.join("ro")) == "1", sectors: rd(dir.join("size")).parse().unwrap_or(0), names }
+    }
+
+    pub fn check_drive(name: &str) -> Result<(), &'static str> {
+        check(&tree(name), &rd(sys("/proc/self/mountinfo")), &rd(sys("/proc/swaps")), &std::env::current_exe().unwrap_or_default())
+    }
+
+    /// Used and total GB of the filesystem mounted at `point`.
+    fn usage(point: &str) -> Option<(f32, f32)> {
+        let c = std::ffi::CString::new(point).ok()?;
+        // SAFETY: statvfs fills the zeroed struct it's given
+        let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+            return None;
+        }
+        let gb = |blocks: f64| (blocks * s.f_frsize as f64 / 1e9) as f32;
+        Some((gb(s.f_blocks as f64 - s.f_bfree as f64), gb(s.f_blocks as f64)))
+    }
+
+    /// The dialog's details for `name`, if it may be formatted.
+    pub fn read(name: &str) -> Result<Target, String> {
+        let t = tree(name);
+        let mountinfo = rd(sys("/proc/self/mountinfo"));
+        check(&t, &mountinfo, &rd(sys("/proc/swaps")), &std::env::current_exe().unwrap_or_default()).map_err(|e| format!("Can't format {name}: {e}"))?;
+        let (ms, dir) = (mounts(&mountinfo), sys("/sys/block").join(name));
+        let (mut parts, mut steam) = (Vec::new(), 0);
+        for (n, dev) in t.names.iter().zip(&t.devs) {
+            let fs_type = udev(dev, "ID_FS_TYPE");
+            // the disk itself only when it was formatted without partitions
+            if n == name && fs_type.is_empty() {
+                continue;
+            }
+            let at = ms.iter().find(|m| m.dev == *dev || m.source.strip_prefix("/dev/") == Some(n.as_str()));
+            let size = match at.and_then(|m| usage(&m.point)) {
+                Some((used, total)) => format!("{} of {} GB used", num(used, 0), num(total, 0)),
+                None => format!("{} GB", num(rd(if n == name { dir.join("size") } else { dir.join(n).join("size") }).parse::<f32>().unwrap_or(f32::NAN) * 512.0 / 1e9, 0)),
+            };
+            steam += at.map_or(0, |m| steam_games(Path::new(&m.point)));
+            let place = at.map_or("not mounted".into(), |m| crate::diag::scrub(&m.point));
+            let label = udev(dev, "ID_FS_LABEL");
+            let fs_type = if fs_type.is_empty() { "no filesystem".into() } else { fs_type };
+            parts.push((if label.is_empty() { n.clone() } else { label }, format!("{fs_type} · {place} · {size}")));
+        }
+        let model = rd(dir.join("device/model"));
+        let serial = ["ID_SERIAL", "ID_WWN"].map(|k| udev(&t.devs[0], k)).join("|");
+        Ok(Target {
+            name: name.into(),
+            model: if model.is_empty() { name.into() } else { model },
+            size_gb: t.sectors as f32 * 512.0 / 1e9,
+            parts,
+            steam_games: steam,
+            fs: FS[0].1,
+            // the sysfs path changes when a drive is unplugged and plugged back in
+            id: format!("{}|{}|{serial}", fs::canonicalize(&dir).unwrap_or_default().display(), t.sectors),
+            ..Default::default()
+        })
+    }
+
+    /// The filesystems UDisks2 can make here (it needs each one's mkfs tool); none when it doesn't answer.
+    pub fn filesystems() -> Vec<&'static str> {
+        if simulated() {
+            return Vec::new();
+        }
+        let can = |fs: &str| {
+            let out = Command::new("busctl")
+                .args(["--system", "--timeout=5", "call", "org.freedesktop.UDisks2", "/org/freedesktop/UDisks2/Manager", "org.freedesktop.UDisks2.Manager", "CanFormat", "s", fs])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output();
+            // "bs true """
+            out.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).split_whitespace().nth(1) == Some("true"))
+        };
+        FS.iter().map(|f| f.1).filter(|f| can(*f)).collect()
+    }
+
+    /// One UDisks2 call on a block device. busctl lets polkit show its password prompt; every argument is its own.
+    fn call(dev: &str, args: &[&str]) -> Result<(), String> {
+        let obj = format!("/org/freedesktop/UDisks2/block_devices/{dev}");
+        let run = || {
+            Command::new("busctl")
+                .args(["--system", "--timeout=600", "call", "org.freedesktop.UDisks2", obj.as_str()])
+                .args(args)
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| format!("Couldn't start busctl: {e}"))
+        };
+        // what UDisks2 answers when polkit had no prompt to ask with
+        let out = crate::setup::with_agent("Not authorized to perform operation", run)?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let err = String::from_utf8_lossy(&out.stderr);
+        let err = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("UDisks2 didn't say why").trim().trim_start_matches("Call failed: ");
+        Err(if err.contains("dismissed") {
+            "Cancelled: nothing was erased".into()
+        } else if err.contains("busy") {
+            format!("{err}. Close anything using the drive (Steam, a file manager) and try again.")
+        } else {
+            err.to_string()
+        })
+    }
+
+    /// A new GPT partition table, then one partition filling the drive with the new filesystem.
+    fn udisks_format(dev: &str, fs: &str, label: &str) -> Result<(), String> {
+        let &(_, fs, kind, _) = FS.iter().find(|f| f.1 == fs).ok_or("Unknown filesystem")?;
+        call(dev, &["org.freedesktop.UDisks2.Block", "Format", "sa{sv}", "gpt", "1", "tear-down", "b", "true"]).map_err(|e| format!("Couldn't erase the drive: {e}"))?;
+        let mut opts = Vec::new();
+        if !label.is_empty() {
+            opts.extend(["label", "s", label]);
+        }
+        if fs == "ext4" {
+            opts.extend(["take-ownership", "b", "true"]); // the user owns the new filesystem, not root
+        }
+        let n = (opts.len() / 3).to_string();
+        let mut args = vec!["org.freedesktop.UDisks2.PartitionTable", "CreatePartitionAndFormat", "ttssa{sv}sa{sv}", "0", "0", kind, "", "0", fs, n.as_str()];
+        args.extend(opts);
+        call(dev, &args).map_err(|e| format!("The drive was erased, but making its new partition failed: {e}"))
+    }
+
+    /// Blocking: checks the drive again and has UDisks2 erase and format it. Run on a worker thread.
+    pub fn erase(t: &Target) -> Result<String, String> {
+        if simulated() {
+            return Err("Formatting is off while Cinder shows a simulated PC".into());
+        }
+        if !confirmed(&t.typed) {
+            return Err("Type ERASE to confirm".into());
+        }
+        label_ok(t.fs, &t.label)?;
+        // a drive unplugged since the dialog opened can come back under the same name as another one
+        if read(&t.name)?.id != t.id {
+            return Err(format!("{} changed since the dialog opened, so nothing was erased. Open it again to check.", t.model));
+        }
+        udisks_format(&t.name, t.fs, &t.label)?;
+        crate::diag::log(&format!("formatted a drive as {}", t.fs));
+        Ok(format!("Erased {} and formatted it as {}", t.model, shown(t.fs)))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        // The owner's PC, with a made-up user: SteamOS on nvme2n1 (A/B slots, btrfs root), a Steam library drive the
+        // desktop mounted, and an empty drive.
+        const MOUNTINFO: &str = "24 1 0:28 /@ / ro,relatime shared:1 - btrfs /dev/nvme2n1p5 ro,ssd,subvol=/@
+30 24 259:7 / /var rw,relatime shared:2 - ext4 /dev/nvme2n1p7 rw
+31 24 259:3 / /efi rw,relatime shared:3 - vfat /dev/nvme2n1p3 rw
+32 24 259:1 / /esp rw,relatime shared:4 - vfat /dev/nvme2n1p1 rw
+33 24 259:8 / /home rw,relatime shared:5 - ext4 /dev/nvme2n1p8 rw
+34 30 259:8 /lib/flatpak /var/lib/flatpak rw,relatime shared:6 - ext4 /dev/nvme2n1p8 rw
+40 24 0:25 / /proc rw,nosuid shared:7 - proc proc rw
+90 24 259:10 / /run/media/alex/Games rw,nosuid,nodev,relatime shared:40 - ext4 /dev/nvme0n1p1 rw";
+        const SWAPS: &str = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority
+/dev/zram0                              partition\t16252924\t0\t\t100
+/home/swapfile                          file\t\t8388604\t\t0\t\t-2";
+        const EXE: &str = "/home/alex/.local/share/cinder/cinder";
+
+        /// A disk with `parts` partitions and device numbers 259:`minor` onwards.
+        fn disk(name: &str, parts: usize, minor: usize) -> Tree {
+            let p = if name.starts_with("nvme") { "p" } else { "" };
+            let names: Vec<String> = std::iter::once(name.to_string()).chain((1..=parts).map(|i| format!("{name}{p}{i}"))).collect();
+            let devs = (0..names.len()).map(|i| format!("259:{}", minor + i)).collect();
+            Tree { name: name.into(), names, devs, pooled: false, read_only: false, sectors: 3_907_029_168 }
+        }
+
+        fn pc() -> [Tree; 3] {
+            [disk("nvme2n1", 8, 0), disk("nvme0n1", 1, 9), disk("nvme1n1", 0, 11)]
+        }
+
+        const SYSTEM: Result<(), &str> = Err("It holds part of the running system");
+
+        #[test]
+        fn only_spare_drives_are_offered() {
+            let [system, games, empty] = pc();
+            let exe = Path::new(EXE);
+            assert_eq!(check(&system, MOUNTINFO, SWAPS, exe), SYSTEM);
+            assert_eq!(check(&games, MOUNTINFO, SWAPS, exe), Ok(()));
+            assert_eq!(check(&empty, MOUNTINFO, SWAPS, exe), Ok(()));
+        }
+
+        #[test]
+        fn btrfs_root_is_found_by_its_source() {
+            // / alone, with btrfs's made-up device number
+            let root = MOUNTINFO.lines().next().unwrap();
+            assert_eq!(check(&pc()[0], root, "", Path::new("/usr/bin/cinder")), SYSTEM);
+        }
+
+        #[test]
+        fn swap_and_cinder_itself_keep_a_drive() {
+            let [_, games, empty] = pc();
+            let swaps = format!("{SWAPS}\n/run/media/alex/Games/swapfile file 4194300 0 -3");
+            assert_eq!(check(&games, MOUNTINFO, &swaps, Path::new(EXE)), Err("It holds swap space"));
+            assert_eq!(check(&empty, MOUNTINFO, "Filename Type\n/dev/nvme1n1 partition 1 0 -2", Path::new(EXE)), Err("It holds swap space"));
+            assert_eq!(check(&games, MOUNTINFO, SWAPS, Path::new("/run/media/alex/Games/cinder/cinder")), Err("Cinder is running from it"));
+        }
+
+        #[test]
+        fn other_mounts_and_volumes_keep_a_drive() {
+            let [_, games, mut empty] = pc();
+            let exe = Path::new(EXE);
+            // mounted from fstab rather than by the desktop
+            assert_eq!(check(&games, &MOUNTINFO.replace("/run/media/alex/Games", "/mnt/games"), SWAPS, exe), SYSTEM);
+            // a space in the folder's name, as the kernel writes it
+            let spaced = MOUNTINFO.replace("/run/media/alex/Games", "/run/media/alex/My\\040Games");
+            assert_eq!(check(&games, &spaced, SWAPS, Path::new("/run/media/alex/My Games/cinder")), Err("Cinder is running from it"));
+            // an unlocked LUKS container holds it
+            empty.pooled = true;
+            assert_eq!(check(&empty, MOUNTINFO, SWAPS, exe), Err("Part of an LVM, RAID, ZFS or encrypted volume"));
+            for name in ["loop0", "zram0", "ram0", "dm-0", "sd-a"] {
+                assert_eq!(check(&disk(name, 0, 50), MOUNTINFO, SWAPS, exe), Err("Not a physical drive"), "{name}");
+            }
+            let mut card = disk("mmcblk0", 1, 60);
+            card.sectors = 0;
+            assert_eq!(check(&card, MOUNTINFO, SWAPS, exe), Err("No disk in the drive"));
+        }
+
+        /// Formats a loop device made for the test, through UDisks2, end to end. By hand only, from a terminal in the
+        /// desktop session (not over SSH, where polkit asks for an admin password):
+        ///   cargo test --release format_loop_device -- --ignored
+        #[test]
+        #[ignore]
+        fn format_loop_device() {
+            let img = std::env::temp_dir().join(format!("cinder-format-{}.img", std::process::id()));
+            assert!(Command::new("truncate").args(["-s", "256M"]).arg(&img).status().unwrap().success());
+            let out = Command::new("udisksctl").args(["loop-setup", "-f"]).arg(&img).output().unwrap();
+            // "Mapped file /tmp/cinder-format-1.img as /dev/loop7."
+            let dev = String::from_utf8_lossy(&out.stdout).split_whitespace().last().unwrap_or("").trim_end_matches('.').trim_start_matches("/dev/").to_string();
+            assert!(dev.starts_with("loop"), "{out:?}");
+            assert!(read(&dev).is_err(), "the drive list never offers a loop device");
+            let result = udisks_format(&dev, "exfat", "CINDERTEST");
+            let _ = Command::new("udevadm").arg("settle").status();
+            let made = Command::new("lsblk").args(["-no", "FSTYPE,LABEL"]).arg(format!("/dev/{dev}p1")).output().unwrap();
+            let _ = Command::new("udisksctl").args(["loop-delete", "-b"]).arg(format!("/dev/{dev}")).status();
+            let _ = fs::remove_file(&img);
+            result.unwrap();
+            assert_eq!(String::from_utf8_lossy(&made.stdout).split_whitespace().collect::<Vec<_>>(), ["exfat", "CINDERTEST"]);
+        }
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use super::{Target, steam_games};
+    use crate::sampler::Disk;
+    use crate::widgets::num;
+    use std::path::{Component, Path, Prefix};
+    use std::sync::OnceLock;
+
+    /// The drive letter of a path on a lettered drive, in upper case.
+    fn drive_of(p: &Path) -> Option<u8> {
+        match p.components().next()? {
+            Component::Prefix(x) => match x.kind() {
+                Prefix::Disk(d) | Prefix::VerbatimDisk(d) => Some(d.to_ascii_uppercase()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// A whole lettered volume (D:\), but not the one Windows or Cinder runs from.
+    pub fn offered(name: &str) -> bool {
+        static KEEP: OnceLock<[Option<u8>; 2]> = OnceLock::new();
+        let keep = KEEP.get_or_init(|| {
+            let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+            [drive_of(Path::new(&format!("{system}\\"))), std::env::current_exe().ok().and_then(|e| drive_of(&e))]
+        });
+        let p = Path::new(name);
+        p.parent().is_none() && drive_of(p).is_some_and(|d| !keep.contains(&Some(d)))
+    }
+
+    pub fn read(d: &Disk) -> Result<Target, String> {
+        if !offered(&d.name) {
+            return Err(format!("Can't format {}", d.name));
+        }
+        let disks = sysinfo::Disks::new_with_refreshed_list();
+        let v = disks.list().iter().find(|v| v.mount_point() == Path::new(&d.name)).ok_or_else(|| format!("{} isn't there any more", d.name))?;
+        let (total, free) = (v.total_space() as f32 / 1e9, v.available_space() as f32 / 1e9);
+        // the file system, not the volume label, which is often the owner's name
+        let part = format!("{} · {} of {} GB used", v.file_system().to_string_lossy(), num(total - free, 0), num(total, 0));
+        Ok(Target {
+            name: d.name.clone(),
+            model: if d.model.is_empty() { d.name.clone() } else { d.model.clone() },
+            size_gb: total,
+            parts: vec![(d.name.clone(), part)],
+            steam_games: steam_games(Path::new(&d.name)),
+            ..Default::default()
+        })
+    }
+
+    /// Opens Windows' Format window for the drive, owned by Cinder's window, which is in front now (on the UI thread).
+    pub fn job(t: &Target) -> impl FnOnce() -> Result<String, String> + Send + 'static {
+        use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        use windows_sys::Win32::UI::Shell::{SHFMT_CANCEL, SHFMT_ERROR, SHFMT_ID_DEFAULT, SHFMT_NOFORMAT, SHFMT_OPT_NONE, SHFormatDrive};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetDesktopWindow, GetForegroundWindow};
+        // SAFETY: plain query; the handle crosses threads as a number and only goes back to Windows
+        let owner = unsafe { GetForegroundWindow() } as usize;
+        let name = t.name.clone();
+        move || {
+            let drive = drive_of(Path::new(&name)).filter(|_| offered(&name)).ok_or_else(|| format!("Can't format {name}"))?;
+            // SAFETY: COM for the shell's window on this thread; the Format window needs an owner, so the desktop
+            // stands in when nothing was in front. Modal: returns when the Format window closes.
+            let r = unsafe {
+                CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+                let owner = if owner == 0 { GetDesktopWindow() } else { owner as _ };
+                SHFormatDrive(owner, (drive - b'A') as u32, SHFMT_ID_DEFAULT, SHFMT_OPT_NONE as u32)
+            };
+            match r {
+                SHFMT_NOFORMAT => Err(format!("Windows can't format {name}")),
+                // ERROR also when the window was closed without formatting
+                SHFMT_ERROR | SHFMT_CANCEL => Err(format!("{name} wasn't formatted")),
+                _ => Ok(format!("Windows formatted {name}")),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn system_and_own_drive_are_kept() {
+            assert_eq!(drive_of(Path::new("d:\\")), Some(b'D'));
+            assert_eq!(drive_of(Path::new(r"\\?\E:\Games")), Some(b'E'));
+            assert_eq!(drive_of(Path::new(r"\\alexpc\share")), None);
+            let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+            assert!(!offered(&format!("{system}\\")));
+            let own = drive_of(&std::env::current_exe().unwrap()).unwrap() as char;
+            assert!(!offered(&format!("{own}:\\")));
+            let spare = (b'A'..=b'Z').map(|c| c as char).find(|c| ![system.chars().next(), Some(own)].contains(&Some(*c))).unwrap();
+            assert!(offered(&format!("{spare}:\\")));
+            assert!(!offered(&format!("{spare}:\\Mounted")));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels() {
+        for ok in ["", "Games", "Games 2.0_x-y", "ElevenChars"] {
+            assert_eq!(label_ok("exfat", ok), Ok(()), "{ok:?}");
+        }
+        assert!(label_ok("exfat", "TwelveCharsX").is_err());
+        assert_eq!(label_ok("ext4", "SixteenCharsLong"), Ok(()));
+        assert!(label_ok("ext4", "SeventeenCharsLng").is_err());
+        // busctl would take it for an option
+        assert!(label_ok("ext4", "-q").is_err());
+        for bad in ["a/b", "a\"b", "a\nb", "Spiele·", "a;b", "a$b"] {
+            assert!(label_ok("ext4", bad).is_err(), "{bad:?}");
+        }
+        assert!(label_ok("ntfs", "Games").is_err());
+    }
+
+    #[test]
+    fn erasing_needs_the_word() {
+        assert!(confirmed("ERASE"));
+        assert!(confirmed(" ERASE "));
+        for no in ["", "erase", "Erase", "ERASED", "ERAS", "E R A S E"] {
+            assert!(!confirmed(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn counts_steam_games() {
+        let root = std::env::temp_dir().join(format!("cinder-steam-{}", std::process::id()));
+        let lib = root.join("SteamLibrary").join("steamapps");
+        fs::create_dir_all(&lib).unwrap();
+        fs::create_dir_all(root.join("steamapps")).unwrap();
+        fs::create_dir_all(root.join("Movies")).unwrap();
+        for f in ["appmanifest_10.acf", "appmanifest_20.acf", "libraryfolders.vdf", "appmanifest_30.acf.tmp"] {
+            fs::write(lib.join(f), "").unwrap();
+        }
+        fs::write(root.join("steamapps").join("appmanifest_40.acf"), "").unwrap();
+        assert_eq!(steam_games(&root), 3);
+        assert_eq!(steam_games(&root.join("missing")), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+}
