@@ -542,7 +542,7 @@ pub fn window_controls(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(28.0 * 3.0, 28.0), Sense::hover());
     for (i, (ic, name, cmd)) in buttons.into_iter().enumerate() {
         let cell = Rect::from_min_size(pos2(rect.left() + 28.0 * i as f32, rect.top()), vec2(28.0, 28.0));
-        let r = ui.interact(cell, Id::new("window_controls").with(i), Sense::click());
+        let r = ui.interact(cell, Id::unique("window_controls").with(i), Sense::click());
         r.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
         let (fill, fg) = match (r.hovered(), name == "Close") {
             (true, true) => (pal().crit, Color32::WHITE),
