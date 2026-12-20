@@ -507,7 +507,7 @@ pub fn button(ui: &mut Ui, icon: Option<&str>, label: &str, kind: Kind) -> Respo
     let ig = icon.map(|i| galley(ui.painter(), i, regular(15.0), pal().text));
     let iw = ig.as_ref().map_or(0.0, |g| g.size().x + if label.is_empty() { 0.0 } else { 7.0 });
     let pad = if label.is_empty() { 8.0 } else { 14.0 };
-    let (rect, resp) = ui.allocate_exact_size(vec2(pad * 2.0 + iw + tg.size().x, 32.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(button_w(ui, icon, label), 32.0), Sense::click());
     let enabled = ui.is_enabled();
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     let (hov, down) = (resp.hovered() && enabled, resp.is_pointer_button_down_on());
@@ -678,7 +678,7 @@ pub fn chip_width(p: &Painter, text: &str) -> f32 {
 
 pub fn chip_at(p: &Painter, right_center: Pos2, text: &str, color: Color32) -> Rect {
     let tg = galley(p, text, medium(SMALL), pal().text);
-    let w = 25.0 + tg.size().x + 12.0;
+    let w = chip_width(p, text);
     let rect = Rect::from_min_size(pos2(right_center.x - w, right_center.y - 12.0), vec2(w, 24.0));
     p.rect(rect, 12, pal().raised, Stroke::new(1.0, pal().border_hi), StrokeKind::Inside);
     p.circle_filled(pos2(rect.left() + 14.0, rect.center().y), 4.0, color);

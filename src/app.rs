@@ -311,7 +311,7 @@ impl App {
                     #[cfg(windows)]
                     let status = Some(crate::sys::adlx::status());
                     #[cfg(not(windows))]
-                    let status = std::fs::read(sampler::STATUS_FILE).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+                    let status = std::fs::read(tune::STATUS_FILE).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
                     let errors: Vec<String> = status
                         .and_then(|v| v["errors"].as_array().map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect()))
                         .unwrap_or_default();

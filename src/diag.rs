@@ -244,7 +244,7 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
             files.push((n.to_string_lossy().into_owned(), b));
         }
     }
-    let extra = [("settings.json", settings::Settings::path()), ("tune.json", settings::tune_path()), ("helper-status.json", PathBuf::from(crate::sampler::STATUS_FILE))];
+    let extra = [("settings.json", settings::Settings::path()), ("tune.json", settings::tune_path()), ("helper-status.json", PathBuf::from(crate::tune::STATUS_FILE))];
     for (name, p) in extra {
         if let Ok(b) = fs::read(p) {
             files.push((name.into(), if name == "settings.json" { without_names(&b) } else { b }));

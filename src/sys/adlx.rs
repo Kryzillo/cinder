@@ -532,10 +532,6 @@ fn held() -> std::path::PathBuf {
     crate::settings::config_dir().join("tune-held")
 }
 
-fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
 /// Applies the whole saved tune.
 fn apply_full(cfg: &Cfg, from: &str) -> Vec<String> {
     let r = with(|l| l.apply(cfg));
@@ -545,7 +541,7 @@ fn apply_full(cfg: &Cfg, from: &str) -> Vec<String> {
         Err(e) => return vec![e],
     };
     let _ = if tune::GPU_KEYS.iter().any(|k| cfg.contains_key(*k)) {
-        std::fs::write(marker(), unix_now().to_string())
+        std::fs::write(marker(), tune::unix_now().to_string())
     } else {
         std::fs::remove_file(marker())
     };
@@ -607,7 +603,7 @@ pub fn startup(cfg: &Cfg) {
         return;
     }
     let applied = std::fs::read_to_string(marker()).ok().and_then(|s| s.trim().parse().ok());
-    let boot = unix_now().saturating_sub(super::uptime_s());
+    let boot = tune::unix_now().saturating_sub(super::uptime_s());
     match tune::start_mode(applied, boot, shutdown_time(), held().exists()) {
         tune::Start::Full => {
             apply_full(cfg, "at sign-in");
@@ -616,7 +612,7 @@ pub fn startup(cfg: &Cfg) {
             // held until the user applies the tune again, not just for this sign-in
             let risky = tune::RISKY.iter().any(|k| cfg.contains_key(*k));
             if risky {
-                let _ = std::fs::write(held(), unix_now().to_string());
+                let _ = std::fs::write(held(), tune::unix_now().to_string());
             }
             let mut c = cfg.clone();
             c.retain(|k, _| !tune::RISKY.contains(&k.as_str()));

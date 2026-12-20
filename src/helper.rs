@@ -6,14 +6,15 @@
 #[path = "tune.rs"]
 mod tune;
 
+use tune::STATUS_FILE;
+
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-const STATUS_FILE: &str = "/run/cinder/status.json";
 /// Present while the daemon runs (StateDirectory=cinder); holds the boot it was written in.
 const MARKER: &str = "/var/lib/cinder/running";
 /// Holds the boot id while clocks and voltage are held back after a crash, so the hold lasts until the tune is applied
@@ -46,10 +47,6 @@ pub fn main() {
             std::process::exit(2);
         }
     }
-}
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Sleep up to `d`, returning true as soon as SIGTERM/SIGINT arrives.
@@ -120,7 +117,7 @@ impl Status {
             "version": 3, "src": tune::HELPER_SRC, "pid": std::process::id(), "applied_at": self.applied_at, "errors": self.errors,
             "guard": self.guard, "guard_paused": self.guard_paused, "restores": self.restores,
             "last_restore": self.last_restore, "last_drift": self.last_drift,
-            "fans": fans, "fan_panic": self.fan_panic, "safe_start": self.safe_start, "cpu_w": self.cpu_w, "at": now(),
+            "fans": fans, "fan_panic": self.fan_panic, "safe_start": self.safe_start, "cpu_w": self.cpu_w, "at": tune::unix_now(),
         });
         let tmp = format!("{STATUS_FILE}.tmp");
         if fs::write(&tmp, v.to_string()).and_then(|_| fs::rename(&tmp, STATUS_FILE)).is_err() {
@@ -276,7 +273,7 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
         let errs = tune::apply_cpu(root, c, &stock);
         report("CPU", &errs);
         st.errors.extend(errs.into_iter().map(|e| format!("CPU: {e}")));
-        st.applied_at = now();
+        st.applied_at = tune::unix_now();
     }
     let mut cfg = cfg.unwrap_or_default();
     let has_cpu = tune::has_cpu(&cfg);
@@ -371,7 +368,7 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
                     }
                     restores.push(Instant::now());
                     st.restores += 1;
-                    st.last_restore = now();
+                    st.last_restore = tune::unix_now();
                     st.last_drift = drifted;
                     println!("tune guard: {} had reverted; re-applied{}", st.last_drift, if errs.is_empty() { String::new() } else { format!(" with problems: {}", errs.join("; ")) });
                 }

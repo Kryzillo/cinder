@@ -51,12 +51,6 @@ fn labelled(hw: &Path, kind: &str, labels: &[&str]) -> Option<PathBuf> {
     labels.iter().find_map(|l| by_label(hw, kind, l))
 }
 
-fn hwmon_of(dev: &Path) -> Option<PathBuf> {
-    let mut v: Vec<PathBuf> = fs::read_dir(dev.join("hwmon")).ok()?.flatten().map(|e| e.path()).collect();
-    v.sort();
-    v.into_iter().next()
-}
-
 /// A drivetemp chip's drive is a spinning hard drive: its device (the SCSI disk) lists the drive's block device.
 fn spinning(hwmon: &Path) -> bool {
     fs::read_dir(hwmon.join("device/block")).into_iter().flatten().flatten().any(|b| rd(b.path().join("queue/rotational")).as_deref() == Some("1"))
@@ -138,7 +132,7 @@ fn is_pci(k: &str) -> bool {
 fn is_apu(dev: &Path) -> bool {
     match fs::read(dev.join("gpu_metrics")) {
         Ok(b) if b.len() >= 4 => b[2] >= 2,
-        _ => hwmon_of(dev).is_some_and(|hw| by_label(&hw, "in", "vddnb").is_some()),
+        _ => crate::tune::hwmon(dev).is_some_and(|hw| by_label(&hw, "in", "vddnb").is_some()),
     }
 }
 
@@ -258,7 +252,7 @@ struct Gpu {
 
 impl Gpu {
     fn open(f: Found, safe: bool) -> Gpu {
-        let hw = if asleep(&f.dev) { None } else { hwmon_of(&f.dev) };
+        let hw = if asleep(&f.dev) { None } else { crate::tune::hwmon(&f.dev) };
         let h = hw.clone().unwrap_or_default();
         let kind = match f.driver.as_str() {
             "amdgpu" => Kind::Amd {
@@ -461,7 +455,7 @@ impl Sampler {
             }
             let dev = sys("/sys/block").join(b).join("device");
             // SATA drives (drivetemp) keep theirs a level down, in device/hwmon/hwmonN; NVMe in device/hwmonN
-            hwmon_of(&dev)
+            crate::tune::hwmon(&dev)
                 .or_else(|| fs::read_dir(&dev).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("hwmon"))))
                 .map(|h| h.join("temp1_input"))
         };
