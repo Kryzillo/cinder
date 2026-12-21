@@ -287,7 +287,10 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         1 => cpu_tab(ui, data, &mut t),
         _ => fans_tab(app, ui, data, &mut t),
     }
-    app.tuning.draft = Some(t);
+    // None: "Tune this card instead" dropped the draft, to be loaded again from the new file
+    if app.tuning.draft.is_some() {
+        app.tuning.draft = Some(t);
+    }
     preset_dialog(app, ui);
     rename_dialog(app, ui);
 }
@@ -314,6 +317,8 @@ fn empty(ui: &mut Ui, title: &str, body: &str) {
     });
 }
 
+const NO_NV: &str = "NVIDIA tuning is on, but the graphics card Cinder is showing isn't an NVIDIA card it can read. If you picked another card under Settings > Troubleshooting > Graphics card, pick the NVIDIA card there to tune it; its saved tune stays applied meanwhile. Otherwise check that NVIDIA's driver is installed, then restart Cinder.";
+
 /// The card shown is an NVIDIA one and NVIDIA tuning (alpha) is on.
 fn nv_shown(app: &App, data: &Shared) -> bool {
     app.settings.nvidia_tuning && data.nv.is_some()
@@ -321,6 +326,12 @@ fn nv_shown(app: &App, data: &Shared) -> bool {
 
 fn gpu_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
     if let Some(nv) = data.nv.clone() {
+        if app.settings.nvidia_tuning
+            && let Ok(saved) = &data.tune_saved
+            && tune::nv_other_card(saved, &nv)
+        {
+            return nv_other_card(app, ui, saved, &nv);
+        }
         return nvidia_tab(app, ui, data, t, &nv);
     }
     let Some(st) = data.tune.clone() else {
@@ -328,10 +339,10 @@ fn gpu_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
         return if app.settings.amd_tuning {
             empty(ui, "Nothing to tune on this graphics card", &crate::sys::adlx::unavailable())
         } else {
-            empty(ui, "No NVIDIA card to tune", "NVIDIA tuning is on, but Cinder can't read an NVIDIA card through its driver. Check that NVIDIA's driver is installed, then restart Cinder.")
+            empty(ui, "No NVIDIA card to tune", NO_NV)
         };
         #[cfg(not(windows))]
-        return nothing_on_linux(ui, data);
+        return if app.settings.nvidia_tuning && data.tune_saved.as_ref().is_ok_and(|c| c.contains_key("nv_pci")) { empty(ui, "No NVIDIA card to tune", NO_NV) } else { nothing_on_linux(ui, data) };
     };
     presets(app, ui, t);
     ui.add_space(GAP);
@@ -393,6 +404,42 @@ fn nvidia_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune, nv: &NvSt
     split(ui, |ui| nv_power_card(ui, &mut t.borrow_mut(), nv, data), |ui| nv_fan_card(ui, &mut t.borrow_mut(), nv, data, f, drag));
 }
 
+/// The saved NVIDIA tune is for another card (a second NVIDIA card, or the card was swapped): its values aren't
+/// shown as this card's, and only this button points the tune at the card shown, starting from stock.
+fn nv_other_card(app: &mut App, ui: &mut Ui, saved: &Cfg, nv: &NvState) {
+    let ctx = ui.ctx().clone();
+    // the same model at another address: most likely this very card, renumbered by a BIOS change or a new slot
+    let moved = saved.get("nv_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty() && id == nv.id);
+    let (title, body, label) = if moved {
+        ("The saved NVIDIA tune names another slot", "The tune was saved for a card of this model at another address, so it isn't applied here. That happens when the card moves to another slot or a BIOS change renumbers it. If this is the card you tuned, you can use the saved tune for it.", "Use the saved tune for this card")
+    } else {
+        ("The saved NVIDIA tune is for another card", "Cinder keeps one NVIDIA tune, and it was saved for a different card or slot than the one shown here, so it isn't applied to this one. You can start a new tune for this card from stock settings. The other card keeps what it has now until the PC restarts.", "Tune this card instead")
+    };
+    card(ui, |ui| {
+        ui.label(RichText::new(title).font(semibold(TITLE)).color(pal().text));
+        ui.label(RichText::new(body).font(regular(BODY)).color(pal().text2));
+        ui.add_space(12.0);
+        if ui.add_enabled_ui(app.busy.is_none(), |ui| button(ui, None, label, Kind::Secondary)).inner.clicked() {
+            // shortcut: the other card isn't set back to stock (it keeps its settings until restart), reset it from the helper and the task if two-card PCs turn up among testers
+            let mut cfg = saved.clone();
+            if moved {
+                cfg.insert("nv_pci".into(), Value::from(nv.pci.as_str())); // before the gate, which then sees this card
+            } else {
+                cfg.retain(|k, _| !tune::NV_KEYS.contains(&k.as_str()));
+            }
+            nv_gate(&mut cfg, Some(nv), app.settings.nvidia_tuning);
+            match settings::save_atomic(&settings::tune_path(), serde_json::to_string_pretty(&Value::Object(cfg)).unwrap_or_default().as_bytes()) {
+                Ok(()) => {
+                    (app.tuning.base, app.tuning.draft) = (None, None); // loaded again from the new file
+                    app.ctl.refresh_tune.store(true, std::sync::atomic::Ordering::Release);
+                    app.apply_tune(&ctx);
+                }
+                Err(e) => app.toast(format!("Couldn't save the tune: {e}"), false),
+            }
+        }
+    });
+}
+
 /// Windows: NVIDIA's settings need an administrator, so a background task applies them. Shows how to set it up, and
 /// returns true, until it's running and from this version.
 #[cfg(windows)]
@@ -407,6 +454,7 @@ fn nv_task_card(app: &mut App, ui: &mut Ui, data: &Shared) -> bool {
             "Set up NVIDIA tuning…",
         ),
         Setup::Outdated(v) => ("Update NVIDIA tuning", format!("Its background task is from Cinder {v}. Update it to match this version. {ask}"), "Update NVIDIA tuning…"),
+        Setup::OtherAccount => ("NVIDIA tuning is set up for another account", format!("Its background task applies another Windows account's tune. Setting it up here moves it to this account. {ask}"), "Set up NVIDIA tuning…"),
         Setup::Stopped => ("NVIDIA tuning isn't running", format!("Its background task starts when you sign in. You can start it now. {ask}"), "Start NVIDIA tuning…"),
     };
     let ctx = ui.ctx().clone();
@@ -730,6 +778,11 @@ fn cpu_power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, data: &Shared) {
         let r = ui.max_rect();
         ui.painter().text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("Drawing {} W", num(data.now.v[m::CPU_W], 0)), medium(BODY), pal().text2);
         ui.add_space(10.0);
+        // AMD's limits (PPT) aren't open to Linux; a saved limit still shows its switch, to turn it off
+        if cs.pl1_uw.is_none() && t.cpu_pl1_w.is_none() && t.cpu_pl2_w.is_none() {
+            ui.label(RichText::new("Linux can't change this processor's power limits. Set them in the BIOS (AMD calls them PPT).").font(regular(SMALL)).color(pal().text3));
+            return;
+        }
         let tdp = cs.tdp_w.unwrap_or(125);
         let mut on = t.cpu_pl1_w.is_some() || t.cpu_pl2_w.is_some();
         let hint = if on { "" } else { "Off: the motherboard's own limits apply. Many boards ship with them effectively unlimited." };
@@ -766,8 +819,9 @@ fn cpu_clock_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, data: &Shared) {
         ui.add_space(10.0);
         if let Some(stock) = cs.turbo {
             let mut on = t.cpu_turbo.unwrap_or(stock);
-            setting_row(ui, "Turbo Boost", "Lets cores run above their base clock when there's power and thermal headroom.", |ui| {
-                if toggle(ui, &mut on, "Turbo Boost").changed() {
+            let name = if data.info.cpu_name.contains("Intel") { "Turbo Boost" } else { "Core boost" };
+            setting_row(ui, name, "Lets cores run above their base clock when there's power and thermal headroom.", |ui| {
+                if toggle(ui, &mut on, name).changed() {
                     t.cpu_turbo = (on != stock || t.cpu_turbo.is_some()).then_some(on);
                 }
             });
@@ -874,7 +928,9 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
                         t.fans.insert(n, FanRule::Fixed(live.unwrap_or(50)));
                     }
                     _ => {
-                        t.fans.insert(n, FanRule::Curve(Src::Both, FAN_CURVE_DEFAULT.to_vec()));
+                        // a GPU without a temperature of its own (Intel's integrated graphics) can't drive a fan
+                        let src = if v[m::GPU_EDGE].is_finite() || data.now.gpu_asleep { Src::Both } else { Src::Cpu };
+                        t.fans.insert(n, FanRule::Curve(src, FAN_CURVE_DEFAULT.to_vec()));
                     }
                 }
             }
@@ -1169,7 +1225,7 @@ fn apply(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
     let Some(draft) = app.tuning.draft.clone() else { return };
     let base = data.tune_saved.clone().unwrap_or_default();
     let mut cfg = draft.to_cfg(&base);
-    nv_gate(&mut cfg, data.nv.as_ref().map(|nv| nv.pci.as_str()), app.settings.nvidia_tuning);
+    nv_gate(&mut cfg, data.nv.as_ref(), app.settings.nvidia_tuning);
     match settings::save_atomic(&settings::tune_path(), serde_json::to_string_pretty(&Value::Object(cfg.clone())).unwrap_or_default().as_bytes()) {
         Ok(()) => {
             app.tuning.base = Some(draft);
@@ -1181,16 +1237,22 @@ fn apply(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
 }
 
 /// The root helper (and the Windows task) ignores NVIDIA settings unless the alpha switch was on when the tune was
-/// saved, and tunes the card named here. Switching off keeps the values for switching on again. True if `cfg` changed.
-fn nv_gate(cfg: &mut Cfg, pci: Option<&str>, on: bool) -> bool {
-    let gate = |c: &Cfg| (c.get("nvidia_alpha").cloned(), c.get("nv_pci").cloned());
+/// saved, and tunes the card named here (`nv`, the one shown), by address and model. Settings saved for another card
+/// stay that card's. Switching off keeps the values for switching on again. True if `cfg` changed.
+fn nv_gate(cfg: &mut Cfg, nv: Option<&NvState>, on: bool) -> bool {
+    let gate = |c: &Cfg| (c.get("nvidia_alpha").cloned(), c.get("nv_pci").cloned(), c.get("nv_id").cloned());
     let before = gate(cfg);
-    match (pci, on) {
-        (Some(pci), true) => {
+    match (nv, on) {
+        (Some(nv), true) if !tune::nv_other_card(cfg, nv) => {
             cfg.insert("nvidia_alpha".into(), Value::Bool(true));
-            cfg.insert("nv_pci".into(), Value::from(pci));
+            cfg.insert("nv_pci".into(), Value::from(nv.pci.as_str()));
+            if nv.id.is_empty() { cfg.remove("nv_id") } else { cfg.insert("nv_id".into(), Value::from(nv.id.as_str())) };
         }
-        (None, true) => {}
+        // another card is shown (or none can be read): the saved NVIDIA tune goes on as it is
+        (_, true) if cfg.contains_key("nv_pci") => {
+            cfg.insert("nvidia_alpha".into(), Value::Bool(true));
+        }
+        (_, true) => {}
         (_, false) => {
             cfg.remove("nvidia_alpha");
         }
@@ -1209,13 +1271,13 @@ pub fn nvidia_switched(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
         return;
     }
     crate::app::WIN_NVIDIA.store(cfg!(windows) && on && app.safe.is_none(), std::sync::atomic::Ordering::Relaxed);
-    let pci = data.nv.as_ref().map(|nv| nv.pci.clone());
+    let nv = data.nv.clone();
     app.ctl.refresh_tune.store(true, std::sync::atomic::Ordering::Release);
     // from the file: on Windows `data` doesn't have it while tuning is off or in safe mode
     data.tune_saved = tune::load_config(&settings::tune_path(), Some(tune::my_uid()));
     if let Ok(mut cfg) = data.tune_saved.clone()
         && (!on || tune::NV_KEYS.iter().any(|k| cfg.contains_key(*k)))
-        && nv_gate(&mut cfg, pci.as_deref(), on)
+        && nv_gate(&mut cfg, nv.as_ref(), on)
     {
         match settings::save_atomic(&settings::tune_path(), serde_json::to_string_pretty(&Value::Object(cfg.clone())).unwrap_or_default().as_bytes()) {
             Ok(()) => {
@@ -1228,8 +1290,9 @@ pub fn nvidia_switched(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
             Err(e) => app.toast(format!("Couldn't save the tune: {e}"), false),
         }
     }
+    // the task may serve another Windows account's tune: that one stays
     #[cfg(windows)]
-    if !on {
+    if !on && crate::nvtask::status()["nv_other"] != true {
         app.nvidia_task(ctx, false);
     }
 }
@@ -1340,12 +1403,23 @@ mod tests {
     #[test]
     fn nvidia_switch_gates_the_tune() {
         let mut cfg: Cfg = serde_json::from_value(json!({"nv_power_w": 300, "power_w": 200})).unwrap();
+        let card = NvState { pci: "0000:01:00.0".into(), id: "10de2684:16f31043".into(), ..Default::default() };
         assert!(!nv_gate(&mut cfg, None, true), "no NVIDIA card read: nothing to name");
-        assert!(nv_gate(&mut cfg, Some("0000:01:00.0"), true));
-        assert_eq!((cfg["nvidia_alpha"].clone(), cfg["nv_pci"].clone()), (json!(true), json!("0000:01:00.0")));
-        assert!(!nv_gate(&mut cfg, Some("0000:01:00.0"), true), "already on");
-        assert!(nv_gate(&mut cfg, Some("0000:01:00.0"), false));
+        assert!(nv_gate(&mut cfg, Some(&card), true));
+        assert_eq!((cfg["nvidia_alpha"].clone(), cfg["nv_pci"].clone(), cfg["nv_id"].clone()), (json!(true), json!("0000:01:00.0"), json!("10de2684:16f31043")));
+        assert!(!nv_gate(&mut cfg, Some(&card), true), "already on");
+        // a second NVIDIA card shown, or another model swapped into the slot: the tune stays the first card's
+        let second = NvState { pci: "0000:02:00.0".into(), ..card.clone() };
+        let swapped = NvState { id: "10de2206:38971462".into(), ..card.clone() };
+        assert!(!nv_gate(&mut cfg, Some(&second), true) && !nv_gate(&mut cfg, Some(&swapped), true));
+        assert_eq!(cfg["nv_pci"], json!("0000:01:00.0"));
+        assert!(nv_gate(&mut cfg, Some(&card), false));
         assert!(!tune::nv_on(&cfg));
+        // off and on again while another card is shown: the saved tune is on again, still for its own card
+        assert!(nv_gate(&mut cfg, None, true) && tune::nv_on(&cfg));
+        assert!(nv_gate(&mut cfg, Some(&second), false) && nv_gate(&mut cfg, Some(&second), true));
+        assert_eq!((tune::nv_on(&cfg), cfg["nv_pci"].clone()), (true, json!("0000:01:00.0")));
+        assert!(nv_gate(&mut cfg, Some(&card), false));
         assert_eq!((cfg["nv_power_w"].clone(), cfg["power_w"].clone()), (json!(300), json!(200)), "values stay for switching on again");
         assert!(!nv_gate(&mut cfg, None, false), "already off");
     }

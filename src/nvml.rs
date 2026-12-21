@@ -155,6 +155,13 @@ impl Nvml {
             .collect()
     }
 
+    /// Which card model this is: PCI device and subsystem ids, as "10de2684:16f31043". Two cards of one model share it.
+    pub fn pci_ids(&self, d: Device) -> Option<String> {
+        // SAFETY: plain C struct of integers and char arrays; all-zero is valid
+        let mut pci: PciInfo = unsafe { std::mem::zeroed() };
+        self.call(self.f.nvmlDeviceGetPciInfo_v3, |f| unsafe { f(d.0, &mut pci) }).then(|| format!("{:08x}:{:08x}", pci.pci_device_id, pci.pci_subsystem_id))
+    }
+
     /// The GPU at a Linux PCI address ("0000:01:00.0").
     pub fn by_pci(&self, addr: &str) -> Option<Device> {
         self.devices().into_iter().find(|(_, a, _)| a.eq_ignore_ascii_case(addr)).map(|d| d.0)
@@ -243,6 +250,8 @@ impl Nvml {
         };
         let (mut now, mut lo, mut hi) = (0, 0, 0);
         let ok = self.call(get, |f| unsafe { f(d.0, &mut now) }) && self.call(range, |f| unsafe { f(d.0, &mut lo, &mut hi) });
+        // some drivers hand the negative minimum back as a huge positive number: offer zero and up
+        let lo = if lo > hi && hi >= 0 { 0 } else { lo };
         (ok && lo <= hi).then_some((now as i64, (lo as i64, hi as i64)))
     }
 
@@ -264,11 +273,11 @@ impl Nvml {
         self.ok(ok, "set the fan speed")
     }
 
-    /// Hand the fans back to the card's own curve.
-    pub fn auto_fans(&self, d: Device, fans: u32) {
-        for i in 0..fans {
-            self.call(self.f.nvmlDeviceSetDefaultFanSpeed_v2, |f| unsafe { f(d.0, i) });
-        }
+    /// Hand the fans back to the card's own curve. True when every fan took it.
+    #[allow(clippy::unnecessary_fold)] // `all` would stop at the first fan that refuses
+    pub fn auto_fans(&self, d: Device, fans: u32) -> bool {
+        // no short-circuit: every fan gets the call even after one refuses
+        (0..fans).fold(true, |ok, i| self.call(self.f.nvmlDeviceSetDefaultFanSpeed_v2, |f| unsafe { f(d.0, i) }) && ok)
     }
 
     fn ok(&self, ok: bool, what: &str) -> Result<(), String> {

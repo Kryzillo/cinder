@@ -139,7 +139,7 @@ pub fn tune_status(data: &Shared) -> TuneStatus {
         (Ok(cfg), ..) if !tune::has_gpu(cfg) => TuneStatus::Stock,
         _ if data.helper.as_ref().is_some_and(|h| h["safe_start"] == true) => TuneStatus::SafeStart,
         (Ok(cfg), Some(st), _) => status(tune::drift(st, cfg)),
-        (Ok(cfg), None, Some(nv)) if tune::nv_on(cfg) => status(tune::nv_drift(nv, cfg)),
+        (Ok(cfg), None, Some(nv)) if tune::nv_on(cfg) && !tune::nv_other_card(cfg, nv) => status(tune::nv_drift(nv, cfg)),
         _ => TuneStatus::Unknown,
     }
 }

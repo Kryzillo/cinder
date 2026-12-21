@@ -4,7 +4,7 @@
 
 use crate::nvml::{self, Nvml};
 use crate::procs::Proc;
-use crate::sampler::{Core, Disk, Info, Sample, Sensor, m, nvidia_limit};
+use crate::sampler::{Core, Disk, Info, Level, Sample, Sensor, m, nvidia_limit};
 use std::collections::HashMap;
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -187,7 +187,8 @@ fn adapters() -> Vec<Adapter> {
         // SAFETY: plain C structs; all-zero is valid
         let (mut ty, mut ids, mut addr, mut seg, mut reg, mut umd): (D3DKMT_ADAPTERTYPE, D3DKMT_QUERY_DEVICE_IDS, D3DKMT_ADAPTERADDRESS, D3DKMT_SEGMENTSIZEINFO, D3DKMT_ADAPTERREGISTRYINFO, D3DKMT_UMD_DRIVER_VERSION) = unsafe { std::mem::zeroed() };
         let bits = if kmt_query(h, KMTQAITYPE_ADAPTERTYPE, &mut ty) { unsafe { ty.Anonymous.Value } } else { 0 };
-        let (render, software, hybrid_integrated) = (bits & 1 != 0, bits & 4 != 0, bits & 0x20 != 0);
+        // compute-only (0x800): an NPU such as Intel AI Boost, not a graphics card
+        let (render, software, hybrid_integrated) = (bits & 1 != 0 && bits & 0x800 == 0, bits & 4 != 0, bits & 0x20 != 0);
         kmt_query(h, KMTQAITYPE_PHYSICALADAPTERDEVICEIDS, &mut ids);
         let d = ids.DeviceIds;
         if !render || software || d.VendorID == 0x1414 || d.VendorID == 0 {
@@ -420,7 +421,8 @@ mod adl {
 enum Vendor {
     Nvidia(Box<Nvml>, nvml::Device),
     Amd(adl::Adl, i32),
-    /// Whatever the Direct3D kernel interface reports (Intel, or a library that didn't load).
+    Intel(crate::igcl::Igcl),
+    /// Whatever the Direct3D kernel interface reports: the card's own library didn't load.
     Basic,
 }
 
@@ -431,12 +433,19 @@ struct Gpu {
 
 impl Gpu {
     fn open(a: Adapter, safe: bool) -> Gpu {
+        let vendor = Self::vendor(&a, safe);
+        Gpu { a, vendor }
+    }
+
+    /// The maker's own library for this card, if it answers.
+    fn vendor(a: &Adapter, safe: bool) -> Vendor {
         let vendor = match a.ids.0 {
             0x10de if !safe => Nvml::load().and_then(|n| n.devices().into_iter().find(|d| d.2 == a.bus).map(|d| d.0).map(|d| Vendor::Nvidia(Box::new(n), d))),
+            0x8086 if !safe => crate::igcl::Igcl::open(a.bus).map(Vendor::Intel),
             0x1002 if !safe => adl::Adl::load().and_then(|l| l.index_on_bus(a.bus).map(|i| Vendor::Amd(l, i))),
             _ => None,
         };
-        Gpu { a, vendor: vendor.unwrap_or(Vendor::Basic) }
+        vendor.unwrap_or(Vendor::Basic)
     }
 
     fn sample(&self, s: &mut Sample) {
@@ -471,6 +480,21 @@ impl Gpu {
                 }
                 // RDNA3 and newer report the whole board; older cards the chip
                 v[m::GPU_W] = x[adl::BOARD_POWER].or(x[adl::ASIC_POWER]).map_or(f32::NAN, |n| n as f32);
+            }
+            Vendor::Intel(g) => {
+                // Windows' own readings first: Intel's replace what they cover, and usage and VRAM stay with Windows' counters
+                self.d3d(v);
+                let Some(r) = g.read() else { return };
+                for (idx, x) in [(m::GPU_EDGE, r.temp), (m::GPU_MEMT, r.vram_temp), (m::GPU_W, r.power_w), (m::GPU_MV, r.voltage_mv), (m::GPU_SCLK, r.clock_mhz), (m::GPU_MCLK, r.vram_mhz), (m::GPU_FAN, r.fan_rpm)] {
+                    if x.is_finite() {
+                        v[idx] = x;
+                    }
+                }
+                s.gpu_limit = if r.temp_limited {
+                    Some((Level::Warn, "Limited by temperature"))
+                } else {
+                    r.power_limited.then_some((Level::Info, "Limited by power"))
+                };
             }
             Vendor::Basic => self.d3d(v),
         }
@@ -548,6 +572,7 @@ impl Sampler {
         if let Some(g) = &gpu {
             match (g.a.ids.0, &g.vendor) {
                 (0x10de, Vendor::Basic) => missing.push(if safe { "NVIDIA readings are off in safe mode".into() } else { "NVIDIA readings need the NVIDIA driver's nvml.dll".into() }),
+                (0x8086, Vendor::Basic) => missing.push(if safe { "Intel graphics' own readings are off in safe mode".into() } else { "Temperature, power and fan speed of Intel graphics need a recent Intel graphics driver (Arc, or 11th-generation Core and newer)".into() }),
                 (0x1002, Vendor::Basic) => missing.push(if safe { "AMD readings are off in safe mode".into() } else { "AMD readings need AMD Software (the Radeon driver); if it's installed, a test report shows why they're missing".into() }),
                 _ => {}
             }
@@ -631,8 +656,19 @@ impl Sampler {
         };
         // the Sensors page lists what this PC actually reports
         let probe = s.sample(false, None);
-        s.sensor_idx = SENSORS.iter().map(|x| x.2).filter(|i| probe.v[*i].is_finite()).collect();
+        // Intel's power is the difference of two energy readings: none yet, but it has its row
+        let intel_w = matches!(&s.gpu, Some(Gpu { vendor: Vendor::Intel(g), .. }) if g.has_power());
+        s.sensor_idx = SENSORS.iter().map(|x| x.2).filter(|i| probe.v[*i].is_finite() || (intel_w && *i == m::GPU_W)).collect();
         (s, info)
+    }
+
+    /// Opens the shown card's driver library again: after a driver update without a restart the old session answers
+    /// nothing. Only the library: the card shown, the history and the sensor list stay.
+    pub fn reopen_gpu(&mut self, safe: bool) {
+        if let Some(g) = &mut self.gpu {
+            g.vendor = Vendor::Basic; // closed first: NVML counts its sessions, and a second one would reuse the dead one
+            g.vendor = Gpu::vendor(&g.a, safe);
+        }
     }
 
     /// The NVIDIA card's tuning controls (reading them needs no administrator; NVIDIA tuning's task applies them).

@@ -541,7 +541,7 @@ fn apply_full(cfg: &Cfg, from: &str) -> Vec<String> {
         Err(e) => return vec![e],
     };
     let _ = if tune::GPU_KEYS.iter().any(|k| cfg.contains_key(*k)) {
-        std::fs::write(marker(), tune::unix_now().to_string())
+        tune::write_synced(&marker(), &tune::unix_now().to_string())
     } else {
         std::fs::remove_file(marker())
     };
@@ -597,6 +597,26 @@ pub fn shutdown_time() -> Option<u64> {
     (r == 0 && size == 8).then(|| (u64::from_le_bytes(ft) / 10_000_000).checked_sub(11_644_473_600)).flatten()
 }
 
+/// The event log filter for an unexpected shutdown (Kernel-Power 41, EventLog 6008) in the last `age_s` seconds.
+fn crash_query(age_s: u64) -> String {
+    format!(
+        "*[System[((Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or (Provider[@Name='EventLog'] and EventID=6008)) and TimeCreated[timediff(@SystemTime) <= {}]]]",
+        age_s.saturating_mul(1000)
+    )
+}
+
+/// Windows logged an unexpected shutdown (crash, hang and reset, power cut) since `applied` (unix seconds). The
+/// registry's shutdown time can't tell: one clean restart after the crash overwrites it. False when the log can't
+/// be read.
+pub fn crashed_since(applied: Option<u64>) -> bool {
+    let Some(age) = applied.map(|a| tune::unix_now().saturating_sub(a)) else { return false };
+    super::quiet(r"System32\wevtutil.exe")
+        .args(["qe", "System", "/c:1", "/rd:true", "/f:xml"])
+        .arg(format!("/q:{}", crash_query(age)))
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("<Event"))
+}
+
 /// At Cinder's start (it opens at sign-in): put the saved tune back, minus clocks and voltage after a crash.
 pub fn startup(cfg: &Cfg) {
     if !tune::GPU_KEYS.iter().any(|k| cfg.contains_key(*k)) {
@@ -604,7 +624,9 @@ pub fn startup(cfg: &Cfg) {
     }
     let applied = std::fs::read_to_string(marker()).ok().and_then(|s| s.trim().parse().ok());
     let boot = tune::unix_now().saturating_sub(super::uptime_s());
-    match tune::start_mode(applied, boot, shutdown_time(), held().exists()) {
+    // there but unreadable: a crash cut its write short
+    let cut_short = applied.is_none() && marker().exists();
+    match tune::start_mode(applied, boot, shutdown_time(), held().exists() || cut_short || crashed_since(applied)) {
         tune::Start::Full => {
             apply_full(cfg, "at sign-in");
         }
@@ -630,6 +652,12 @@ pub fn startup(cfg: &Cfg) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crash_filter() {
+        assert!(crash_query(90).ends_with("TimeCreated[timediff(@SystemTime) <= 90000]]]"));
+        assert!(!crashed_since(None), "no tune applied: nothing to hold");
+    }
 
     #[test]
     fn log_summary_keeps_numbers_only() {

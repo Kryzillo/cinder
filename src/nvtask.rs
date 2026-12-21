@@ -59,6 +59,8 @@ pub enum Setup {
     Outdated(String),
     /// Set up, but not running (it stops if NVIDIA's library never loads, and is started again within a minute).
     Stopped,
+    /// Running, but for another Windows account's tune.
+    OtherAccount,
     Running,
 }
 
@@ -67,6 +69,7 @@ pub fn setup_state(status: &Value, now: u64) -> Setup {
     match status["nv_setup"].as_str() {
         None => Setup::Missing,
         Some(v) if v != env!("CARGO_PKG_VERSION") => Setup::Outdated(v.chars().take(24).collect()),
+        _ if status["nv_other"] == true => Setup::OtherAccount,
         _ if status["at"].as_u64().is_some_and(|at| now.abs_diff(at) <= 15) => Setup::Running,
         _ => Setup::Stopped,
     }
@@ -137,6 +140,10 @@ mod win {
         if let Some(ver) = read("version.txt") {
             v["nv_setup"] = json!(String::from_utf8_lossy(&ver).trim());
         }
+        // the task is machine-wide but serves the tune file of the account that set it up
+        let mine = crate::settings::tune_path();
+        let other = v["tune"].as_str().is_some_and(|t| !t.eq_ignore_ascii_case(&mine.to_string_lossy()));
+        v["nv_other"] = json!(other);
         v
     }
 
@@ -220,6 +227,7 @@ mod win {
         }
         Restart::Failed(match setup_state(&status(), tune::unix_now()) {
             Setup::Missing | Setup::Outdated(_) => "NVIDIA tuning isn't set up: the Tuning page has the button".into(),
+            Setup::OtherAccount => "NVIDIA tuning is set up for another Windows account: the Tuning page has the button".into(),
             _ => "NVIDIA tuning's background task didn't answer. Restarting the PC starts it again".into(),
         })
     }
@@ -276,13 +284,14 @@ mod win {
         }
     }
 
-    /// Elevated: stop and delete the task, give the fans back to the card, delete the folder.
+    /// Elevated: stop and delete the task, set the cards back to stock (nothing is left to undo a tune), delete the folder.
     fn remove_now() -> i32 {
         let _ = schtasks(&["/End", "/TN", TASK]);
         let _ = schtasks(&["/Delete", "/TN", TASK, "/F"]);
         // it was stopped, maybe mid-curve: every NVIDIA card runs its own fans again
         if let Some(nv) = Nvml::load() {
             for (d, ..) in nv.devices() {
+                let _ = tune::nv_apply(&nv, d, &tune::Cfg::new()); // no keys: stock power limit, zero offsets
                 tune::nv_release_fans(&nv, d);
             }
         }
@@ -310,7 +319,7 @@ mod win {
         let Some(dir) = dir() else { return 11 };
         let write = |errors: &[String], held: bool, applied_ms: u64| {
             let errors: Vec<String> = errors.iter().map(|e| format!("NVIDIA: {e}")).collect();
-            let v = json!({ "at": tune::unix_now(), "applied_ms": applied_ms, "errors": errors, "safe_start": held });
+            let v = json!({ "at": tune::unix_now(), "applied_ms": applied_ms, "errors": errors, "safe_start": held, "tune": path.to_string_lossy() });
             let _ = crate::settings::save_atomic(&dir.join("status.json"), v.to_string().as_bytes());
         };
         // the driver may still be starting at sign-in
@@ -323,15 +332,19 @@ mod win {
             write(&["the driver's library (nvml.dll) didn't load".into()], false, 0);
             return 1;
         };
+        // an older copy may have been stopped mid-curve, for a card this tune doesn't name
+        for (d, ..) in nv.devices() {
+            tune::nv_release_fans(&nv, d);
+        }
         let raw = fs::read_to_string(dir.join("applied")).ok();
         let applied = raw.as_ref().and_then(|s| s.trim().parse().ok());
         // there but unreadable: a crash cut its write short
         let cut_short = applied.is_none() && dir.join("applied").exists();
         let boot = tune::unix_now().saturating_sub(crate::sys::uptime_s());
         // Leave (the task restarted in the boot it last applied in) applies in full too: only what differs is set
-        let mut held = tune::start_mode(applied, boot, crate::sys::adlx::shutdown_time(), cut_short || dir.join("held").exists()) == tune::Start::Safe;
+        let mut held = tune::start_mode(applied, boot, crate::sys::adlx::shutdown_time(), cut_short || dir.join("held").exists() || crate::sys::adlx::crashed_since(applied)) == tune::Start::Safe;
         let (mut seen, mut curve, mut pct, mut errors, mut applied_ms) = (None, None::<Curve>, None, Vec::new(), 0);
-        let (mut tick, mut last_ms, mut retries) = (0u64, now_ms(), 0);
+        let (mut tick, mut last_ms, mut retries, mut fan_fails) = (0u64, now_ms(), 0, 0u32);
         loop {
             // the clock jumped: the PC slept, or was shut down with Fast Startup, which keeps this task. The driver may
             // have dropped the tune, and the crash check needs a time after that shutdown, so apply again.
@@ -344,7 +357,7 @@ mod win {
                     // a change after the start is the user's Apply (or the switch going off), which ends a hold
                     held &= tick == 0 || mtime == seen;
                     seen = mtime;
-                    pct = None;
+                    (pct, fan_fails) = (None, 0);
                     let ready;
                     (errors, ready) = apply(&nv, path, &dir, &mut held, &mut curve);
                     if ready {
@@ -352,16 +365,44 @@ mod win {
                     }
                     applied_ms = now_ms();
                     write(&errors, held, applied_ms);
+                    // still no card: after a driver update this copy of NVML never sees it again, so the task's
+                    // every-minute trigger starts a fresh process
+                    if !ready && retries == 0 && nv.devices().is_empty() {
+                        return 1;
+                    }
                 }
             }
             if let Some((d, pts, st)) = &curve {
                 match tune::nv_fan_step(&nv, *d, pts, st, pct) {
-                    Ok(p) => pct = p,
+                    Ok(p) => {
+                        pct = p;
+                        if std::mem::take(&mut fan_fails) > 0 {
+                            errors.retain(|e| !e.ends_with("trying again"));
+                            write(&errors, held, applied_ms);
+                        }
+                    }
                     Err(e) => {
-                        tune::nv_release_fans(&nv, *d);
-                        errors.push(format!("{e}; fans handed back to the card"));
-                        curve = None;
-                        write(&errors, held, applied_ms);
+                        // the fans must not stay at the last speed: back to the card, and the curve tries again
+                        let back = nv.auto_fans(*d, st.fans);
+                        (pct, fan_fails) = (None, fan_fails + 1);
+                        let line = tune::nv_fan_fail_text(&e, back);
+                        if !errors.contains(&line) {
+                            errors.retain(|e| !e.ends_with("trying again"));
+                            errors.push(line);
+                            write(&errors, held, applied_ms);
+                        }
+                        match tune::nv_fan_fail(fan_fails, back) {
+                            tune::FanFail::Retry => {}
+                            tune::FanFail::Stop => {
+                                errors.retain(|e| !e.ends_with("trying again"));
+                                errors.push(format!("{e}; the fan curve is off and the card runs its own fans"));
+                                curve = None;
+                                write(&errors, held, applied_ms);
+                            }
+                            // NVML is gone for this process: the task's every-minute trigger starts a fresh one,
+                            // which hands the fans back or takes them again
+                            tune::FanFail::Dead => return 1,
+                        }
                     }
                 }
             }
@@ -390,6 +431,9 @@ mod win {
             Err(e) => return (vec![format!("{e}; nothing changed")], true),
         };
         let Some(d) = dev else { return (vec![format!("no card at {}", pci.unwrap_or_default().chars().take(16).collect::<String>())], false) };
+        if !tune::nv_same_card(&cfg, &nv.pci_ids(d).unwrap_or_default()) {
+            return (vec![tune::NV_OTHER_CARD.into()], true);
+        }
         let st = tune::nv_state(nv, d, "");
         if st.power_range.is_none() && st.core_range.is_none() && st.fan_range.is_none() {
             return (vec!["the card's driver doesn't offer any controls".into()], false);
@@ -451,6 +495,7 @@ mod tests {
         assert_eq!(setup_state(&json!({"nv_setup": "3.0.0-beta.1", "at": 1000}), 1000), Setup::Outdated("3.0.0-beta.1".into()));
         assert_eq!(setup_state(&json!({"nv_setup": me}), 1000), Setup::Stopped);
         assert_eq!(setup_state(&json!({"nv_setup": me, "at": 990}), 1000), Setup::Running);
+        assert_eq!(setup_state(&json!({"nv_setup": me, "at": 990, "nv_other": true}), 1000), Setup::OtherAccount);
         assert_eq!(setup_state(&json!({"nv_setup": me, "at": 900}), 1000), Setup::Stopped); // stale status
     }
 

@@ -49,7 +49,7 @@ mod other {
         let amd = crate::app::WIN_TUNING.load(Relaxed).then(crate::sys::adlx::apply_saved);
         // a PC with one kind of card: the other switch's "nothing to tune" isn't news
         match (nv, amd) {
-            (Some(Restart::Failed(_)), Some(Restart::Ok)) => Restart::Ok,
+            (Some(Restart::Failed(_)), Some(Restart::Ok)) if !crate::tune::load_config(&crate::settings::tune_path(), None).is_ok_and(|c| crate::tune::nv_on(&c)) => Restart::Ok,
             (Some(r), _) | (None, Some(r)) => r,
             (None, None) => Restart::Failed("graphics tuning is off in Settings".into()),
         }

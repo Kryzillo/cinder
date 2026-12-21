@@ -563,6 +563,33 @@ pub fn nvidia_limit(bits: u64, usage: f32) -> Option<(Level, &'static str)> {
     })
 }
 
+/// Counts the passes in a row without a GPU temperature, once there has been one.
+fn gpu_blank(seen: bool, blank: u32, has_temp: bool) -> (bool, u32) {
+    (seen || has_temp, if has_temp || !seen { 0 } else { blank + 1 })
+}
+
+/// Open the card's driver library again: after 10 blank passes, then once a minute, five times in all (a card that
+/// was switched off, or another one picked that has no temperature, stays blank).
+#[cfg(any(windows, test))]
+fn reopen_gpu(blank: u32) -> bool {
+    blank % 60 == 10 && blank < 300
+}
+
+#[test]
+fn gpu_readings_reopen() {
+    assert_eq!(gpu_blank(false, 0, false), (false, 0), "a card without a temperature never counts");
+    let mut s = gpu_blank(false, 0, true);
+    let mut asked = Vec::new();
+    for pass in 1..=600 {
+        s = gpu_blank(s.0, s.1, false);
+        if reopen_gpu(s.1) {
+            asked.push(pass);
+        }
+    }
+    assert_eq!(asked, [10, 70, 130, 190, 250]);
+    assert_eq!(gpu_blank(true, 25, true), (true, 0));
+}
+
 /// One sampling pass's state; `spawn` runs `tick` on a timer (tests call it directly).
 pub struct Feeder {
     sampler: sys::Sampler,
@@ -570,6 +597,9 @@ pub struct Feeder {
     sensors: Vec<Sensor>,
     cfg_path: PathBuf,
     tick: u64,
+    /// Whether the GPU's temperature was ever read, and for how many passes in a row it hasn't been since.
+    gpu_seen: bool,
+    gpu_blank: u32,
 }
 
 impl Feeder {
@@ -580,7 +610,7 @@ impl Feeder {
         crate::diag::log(&format!("hardware: {} · {}{driver} · {}", info.cpu_name, info.gpu_name, info.os));
         let sensors = sampler.sensors();
         shared.lock().unwrap().info = info;
-        Feeder { sampler, procs: procs::ProcSampler::new(), sensors, cfg_path: crate::settings::tune_path(), tick: 0 }
+        Feeder { sampler, procs: procs::ProcSampler::new(), sensors, cfg_path: crate::settings::tune_path(), tick: 0, gpu_seen: false, gpu_blank: 0 }
     }
 
     pub fn tick(&mut self, shared: &Mutex<Shared>, ctl: &Control) {
@@ -608,6 +638,12 @@ impl Feeder {
         let helper_cpu_w = helper_cpu_w(helper.as_ref());
         let visible = ctl.visible();
         let sample = self.sampler.sample(visible || tick % 10 == 0, helper_cpu_w);
+        // Windows: a driver update without a restart leaves NVIDIA's or Intel's library answering nothing
+        (self.gpu_seen, self.gpu_blank) = gpu_blank(self.gpu_seen, self.gpu_blank, sample.v[m::GPU_EDGE].is_finite());
+        #[cfg(windows)]
+        if reopen_gpu(self.gpu_blank) {
+            self.sampler.reopen_gpu(ctl.safe);
+        }
 
         // Page-only work runs while that page is on screen, so a hidden window leaves the drives (SMART queries)
         // and the GPU's power-management lock (overdrive tables) alone.

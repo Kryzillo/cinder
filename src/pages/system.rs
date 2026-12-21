@@ -27,8 +27,9 @@ fn pcie(data: &Shared) -> String {
 fn dimm_speed(now: u32, rated: u32) -> String {
     match (now, rated) {
         (0, 0) => String::new(),
-        (n, r) if n == r || r == 0 => format!("{n} MT/s"),
         (0, r) => format!("{r} MT/s"),
+        // at or above the firmware's figure (XMP/EXPO): nothing is held back
+        (n, r) if n >= r => format!("{n} MT/s"),
         (n, r) => format!("{n} MT/s now · rated {r} MT/s"),
     }
 }
@@ -195,4 +196,5 @@ fn memory_module_lines() {
     assert_eq!((dimm_temp(&[41.0], false), dimm_temp(&[41.0, 45.0, 39.0], false)), ("41 °C".into(), "45 °C hottest of 3 sensors".into()));
     assert!(!dimm_temp(&[], false).is_empty());
     assert_eq!((dimm_speed(3200, 3200), dimm_speed(3200, 0), dimm_speed(0, 4800)), ("3200 MT/s".into(), "3200 MT/s".into(), "4800 MT/s".into()));
+    assert_eq!(dimm_speed(6000, 4800), "6000 MT/s", "XMP/EXPO: faster than the firmware's standard speed");
 }

@@ -1,5 +1,59 @@
 # Changelog
 
+Version numbers: while Cinder is in beta they read **Beta 0.N.P**, where N is the number of the beta release and P
+counts changes made between releases. The betas before this one were numbered 3.0.0-beta.N.
+
+## Beta 0.19.0
+
+Fixes from checking Intel, AMD and NVIDIA hardware support on Linux and Windows. Not yet run on a real Intel graphics
+card, AMD processor or NVIDIA card.
+
+- Intel graphics on Windows: temperature, power, voltage, clocks, fan speed and memory temperature, read through Intel's
+  own driver (Arc, and integrated graphics where the driver shares them). Before, Cinder only showed what Windows
+  reports.
+- Intel Arc on Linux: the temperature now shows with the i915 driver, and power, voltage and the power limit with the xe
+  driver.
+- Processor tuning on Linux: on processors with favoured cores that clock higher than the rest, applying a tune no longer
+  holds those cores down to the first core's speed.
+- AMD processors on Linux: Tuning → Processor now has a Core boost switch, and says that power limits are set in the BIOS
+  instead of showing a switch that couldn't work.
+- A PC with an AMD processor's integrated graphics and an NVIDIA or Intel card: Cinder no longer offers to tune the
+  integrated graphics in place of the card (Linux).
+- Case fans that follow the GPU now work with NVIDIA and Intel cards on Linux. Before, they ran at 100% all the time.
+  With several cards they follow the hottest.
+- Tuning only the processor or case fans on a PC without an AMD card no longer reports "no AMD GPU with overdrive found".
+- Windows: after a crash or freeze with a GPU tune, clocks and voltage now stay at stock even if Cinder (or NVIDIA
+  tuning's task) didn't get to run before the next restart. Cinder now also checks Windows' own record of unexpected
+  shutdowns; before, one normal restart after the crash was enough for the crashing tune to come back.
+- NVIDIA tuning (alpha): if the driver refuses a fan speed, the fan curve hands the fans back to the card and keeps
+  trying for half a minute instead of stopping until the next Apply, and Cinder only says the fans were handed back
+  when the card took them. On Windows, the background task restarts itself if the driver stops answering altogether.
+- NVIDIA tuning (alpha): a tune now stays with the card it was made for. With two NVIDIA cards, or after swapping
+  the card, Cinder no longer applies the saved tune to the other card; Tuning → Graphics says so and offers to start
+  a new tune for the card shown.
+- Windows: after a graphics driver update without a restart, Cinder opens NVIDIA's or Intel's driver again by
+  itself when the temperature goes blank, and NVIDIA tuning's task restarts itself when it no longer finds the card.
+- NVIDIA tuning on Windows: uninstalling Cinder, or turning NVIDIA tuning off, now sets the power limit and clock
+  offsets of every NVIDIA card back to stock instead of leaving them until the next restart.
+- NVIDIA tuning: with another graphics card picked in Settings, Tuning now says so instead of blaming the driver
+  (Windows) or saying only Radeon cards can be tuned (Linux), and switching NVIDIA tuning off and on in that state
+  really turns the saved tune back on.
+- NVIDIA tuning on Windows: on a second Windows account, Tuning says the background task belongs to another
+  account and offers to move it, instead of an Apply that never answers.
+- Windows: Apply no longer says "GPU tune applied" when the AMD part worked but NVIDIA tuning's task didn't answer.
+- NVIDIA tuning on Linux: Apply no longer waits 30 seconds when the NVIDIA card can't be reached; the wait is kept
+  for the service's first start after the PC boots, while the driver may still be loading.
+- NVIDIA tuning: a driver that reports a wrong minimum for a clock offset still gets its slider (from zero up), and
+  an offset the driver can't report back no longer shows the tune as drifted.
+- Linux: a Radeon card is found for tuning even when a Ryzen's built-in graphics have as much memory or more, or a
+  dock's display driver is loaded. Case fans on a GPU curve follow the graphics card, not the Ryzen's own graphics.
+- Linux: Stock settings turns Core boost back on in the session where you updated from an older beta.
+- Linux: an Intel Arc card's fan on the Sensors page no longer reads 0 RPM.
+- Intel graphics on Windows: GPU power now has its row on the Sensors page and in the test report.
+- Windows: Intel's AI Boost (NPU) is no longer offered as a graphics card.
+- Memory: with XMP or EXPO on, the speed reads "6000 MT/s", not "6000 MT/s now · rated 4800 MT/s".
+- Linux: the background service changed, so Cinder asks you to click Set up… (your password) once more.
+
 ## 3.0.0-beta.18
 
 - Drives page and System page: each NVMe drive shows its PCIe link, such as "PCIe 4.0 ×4", and says so when it runs

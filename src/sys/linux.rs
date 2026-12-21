@@ -4,6 +4,7 @@
 
 use crate::nvml::{self, Nvml};
 use crate::sampler::{Core, Dimm, Disk, Info, Sample, Sensor, amd_limit, m, nvidia_limit};
+use crate::tune::{asleep, by_label, is_apu};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,15 +39,6 @@ fn hwmons() -> Vec<PathBuf> {
     v
 }
 
-/// The hwmon `{kind}N_input` file whose label is `label`.
-fn by_label(hw: &Path, kind: &str, label: &str) -> Option<PathBuf> {
-    fs::read_dir(hw).ok()?.flatten().find_map(|e| {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let stem = name.strip_suffix("_label").filter(|s| s.starts_with(kind))?;
-        (rd(e.path()).as_deref() == Some(label)).then(|| hw.join(format!("{stem}_input")))
-    })
-}
-
 fn labelled(hw: &Path, kind: &str, labels: &[&str]) -> Option<PathBuf> {
     labels.iter().find_map(|l| by_label(hw, kind, l))
 }
@@ -54,11 +46,6 @@ fn labelled(hw: &Path, kind: &str, labels: &[&str]) -> Option<PathBuf> {
 /// A drivetemp chip's drive is a spinning hard drive: its device (the SCSI disk) lists the drive's block device.
 fn spinning(hwmon: &Path) -> bool {
     fs::read_dir(hwmon.join("device/block")).into_iter().flatten().flatten().any(|b| rd(b.path().join("queue/rotational")).as_deref() == Some("1"))
-}
-
-/// A powered-down device (a laptop's idle dGPU): reading most of its files would wake it up.
-fn asleep(dev: &Path) -> bool {
-    rd(dev.join("power/runtime_status")).as_deref() == Some("suspended")
 }
 
 fn pci_ids() -> String {
@@ -128,14 +115,6 @@ fn is_pci(k: &str) -> bool {
     b.len() == 12 && b[4] == b':' && b[7] == b':' && b[10] == b'.'
 }
 
-/// An AMD APU's graphics: their gpu_metrics tables are format 2 (3 on Ryzen AI 300), a graphics card's format 1.
-fn is_apu(dev: &Path) -> bool {
-    match fs::read(dev.join("gpu_metrics")) {
-        Ok(b) if b.len() >= 4 => b[2] >= 2,
-        _ => crate::tune::hwmon(dev).is_some_and(|hw| by_label(&hw, "in", "vddnb").is_some()),
-    }
-}
-
 /// Every PCI graphics card, cards before integrated graphics.
 /// An AMD graphics card (not integrated graphics) that GPU tuning can work with.
 /// shortcut: found once per run; a card plugged in while Cinder runs (eGPU) shows after a restart
@@ -159,7 +138,7 @@ fn find_gpus() -> Vec<Found> {
         let driver = fs::read_link(dev.join("driver")).ok().and_then(|l| l.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
         let integrated = match driver.as_str() {
             "i915" | "xe" => key.starts_with("0000:00:"),
-            "amdgpu" => !asleep(&dev) && is_apu(&dev),
+            "amdgpu" => is_apu(&dev),
             _ => false,
         };
         out.push(Found { key, dev, card: e.path(), driver, integrated });
@@ -248,6 +227,9 @@ struct Gpu {
     kind: Kind,
     /// Energy counter reading (µJ) and when, for cards that report energy rather than power (Intel).
     energy: Option<(f64, Instant)>,
+    /// The last fan speed read. Intel's drivers count pulses since the previous read of the file, so a second
+    /// reader in the same second would get next to nothing: the Sensors page shows this instead.
+    fan: f32,
 }
 
 impl Gpu {
@@ -266,13 +248,13 @@ impl Gpu {
             "nvidia" => Kind::Nvidia(None),
             "i915" | "xe" => Kind::Intel {
                 act: [f.card.join("gt_act_freq_mhz"), f.dev.join("tile0/gt0/freq0/act_freq")].into_iter().find(|p| p.exists()),
-                temp: labelled(&h, "temp", &["pkg", "gpu"]),
+                temp: crate::tune::intel_temp(&h),
                 vram_temp: by_label(&h, "temp", "vram"),
                 busy: Busy::default(),
             },
             _ => Kind::Other,
         };
-        Gpu { f, hw, kind, energy: None }
+        Gpu { f, hw, kind, energy: None, fan: f32::NAN }
     }
 
     /// The NVIDIA card's tuning controls (reading them needs no root). Not while it sleeps: NVML would wake it.
@@ -336,10 +318,14 @@ impl Gpu {
                 v[m::GPU_EDGE] = t(temp);
                 v[m::GPU_MEMT] = t(vram_temp);
                 v[m::GPU_USE] = busy.percent(&self.f.key);
-                v[m::GPU_MV] = num(hw.join("in0_input"));
-                s.gpu_cap_w = num(hw.join("power1_max")) / 1e6;
+                // i915 numbers its readings from the start; xe puts the whole card first and the GPU package second, and
+                // which of them it has depends on the card. A limit of 0 means none is set
+                let first = |files: [&str; 2]| files.map(|f| num(hw.join(f))).into_iter().find(|x| *x > 0.0).unwrap_or(f32::NAN);
+                v[m::GPU_MV] = first(["in0_input", "in1_input"]);
+                s.gpu_cap_w = first(["power1_max", "power2_max"]) / 1e6;
                 // only discrete Arc cards report energy; integrated graphics are part of the CPU package
-                if let Ok(e) = rd(hw.join("energy1_input")).unwrap_or_default().parse::<f64>() {
+                let energy = ["energy1_input", "energy2_input"].iter().find_map(|f| rd(hw.join(f))?.parse::<f64>().ok());
+                if let Some(e) = energy {
                     let now = Instant::now();
                     if let Some((pe, pt)) = self.energy {
                         let w = (e - pe) / 1e6 / now.duration_since(pt).as_secs_f64();
@@ -353,7 +339,8 @@ impl Gpu {
                 v[m::GPU_W] = num(hw.join("power1_input")) / 1e6;
             }
         }
-        v[m::GPU_FAN] = num(hw.join("fan1_input"));
+        self.fan = num(hw.join("fan1_input"));
+        v[m::GPU_FAN] = self.fan;
         let pwm_max = num(hw.join("pwm1_max"));
         v[m::GPU_FAN_PCT] = num(hw.join("pwm1")) / if pwm_max > 0.0 { pwm_max } else { 255.0 } * 100.0;
     }
@@ -805,6 +792,9 @@ impl Sampler {
             nv = Some([n.temp(*d), n.power_w(*d), n.clock_mhz(*d, nvml::GRAPHICS), n.clock_mhz(*d, nvml::MEM), n.fan_pct(*d)]);
         }
         let mut nv_i = 0;
+        let gpu_fan = self.gpu.as_ref().and_then(|g| Some((g.hw.as_ref()?.file_name()?.to_owned(), g.fan)));
+        // the same file as the sampler's, by its hwmon number (the two reach it by different paths)
+        let is_gpu_fan = |p: &Path| gpu_fan.as_ref().is_some_and(|(hw, _)| p.file_name().is_some_and(|f| f == "fan1_input") && p.parent().and_then(Path::file_name) == Some(hw.as_os_str()));
         for s in list {
             if s.path.as_os_str().is_empty() {
                 let x = nv.map_or(f32::NAN, |v| v.get(nv_i).copied().unwrap_or(f32::NAN));
@@ -812,6 +802,8 @@ impl Sampler {
                 s.update(x);
             } else if s.pm.as_ref().is_some_and(|p| rd(p).as_deref() == Some("suspended")) {
                 s.value = f32::NAN; // don't wake a sleeping GPU for its sensors
+            } else if is_gpu_fan(&s.path) {
+                s.update(gpu_fan.as_ref().map_or(f32::NAN, |g| g.1));
             } else {
                 s.update(num(&s.path) / s.div);
             }
@@ -1320,6 +1312,33 @@ mod tests {
         let lpddr = "E:MEMORY_DEVICE_0_SIZE=8589934592\nE:MEMORY_DEVICE_0_CONFIGURED_VOLTAGE=0.6\n";
         assert_eq!(super::dimms_from_udev(lpddr).0[0].volts, 0.6);
         assert_eq!(super::dimms_from_udev(""), (Vec::new(), 0));
+    }
+
+    /// Arc cards' hwmon files as i915 and xe name them: i915's have no labels; xe on an A-series card has only the
+    /// package's readings (the second of each), and on a B-series card the whole card's too.
+    #[test]
+    fn arc_readings_from_both_drivers() {
+        use super::{Found, Gpu, Sample, fs, m};
+        type Files = &'static [(&'static str, &'static str)];
+        let i915: Files = &[("temp1_input", "61000"), ("in0_input", "950"), ("power1_max", "190000000"), ("energy1_input", "1000000"), ("fan1_input", "1200")];
+        let a_series: Files = &[("temp2_label", "pkg"), ("temp2_input", "62000"), ("temp3_label", "vram"), ("temp3_input", "70000"), ("in1_input", "960"), ("power2_max", "190000000"), ("energy2_input", "1000000")];
+        let b_series: Files = &[("temp2_label", "pkg"), ("temp2_input", "63000"), ("power1_max", "0"), ("power2_max", "200000000"), ("energy1_input", "1000000"), ("energy2_input", "5")];
+        for (n, (driver, files, temp, vram, mv, cap)) in [("i915", i915, 61.0, f32::NAN, 950.0, 190.0), ("xe", a_series, 62.0, 70.0, 960.0, 190.0), ("xe", b_series, 63.0, f32::NAN, f32::NAN, 200.0)].into_iter().enumerate() {
+            let dev = std::env::temp_dir().join(format!("cinder-test-{}-arc{n}", std::process::id()));
+            let _ = fs::remove_dir_all(&dev);
+            let hw = dev.join("hwmon/hwmon4");
+            fs::create_dir_all(&hw).unwrap();
+            for (f, text) in files {
+                fs::write(hw.join(f), text).unwrap();
+            }
+            let mut g = Gpu::open(Found { key: "0000:03:00.0".into(), dev: dev.clone(), card: dev.clone(), driver: driver.into(), integrated: false }, false);
+            let mut s = Sample::default();
+            g.sample(&mut s);
+            let same = |a: f32, b: f32| a == b || (a.is_nan() && b.is_nan());
+            assert!(same(s.v[m::GPU_EDGE], temp) && same(s.v[m::GPU_MEMT], vram) && same(s.v[m::GPU_MV], mv) && same(s.gpu_cap_w, cap), "{driver} {n}: {:?} {}", s.v, s.gpu_cap_w);
+            assert_eq!(g.energy.map(|e| e.0), Some(1_000_000.0), "{driver} {n}: power comes from this counter");
+            let _ = fs::remove_dir_all(&dev);
+        }
     }
 
     /// A fake /sys/block: an NVMe drive (its device is the controller; device/device the PCI function), one behind

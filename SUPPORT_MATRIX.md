@@ -71,7 +71,11 @@ These have code paths but have never been run on the real thing:
   whether it works without administrator rights. The function tables were checked against AMD's ADLX 2.0 headers
   (`tools/check_adlx_vtables.py`), and on the VM, which has no AMD driver, Cinder said so and changed nothing.
   RX 500 and Vega cards stay monitoring-only.
-- **Intel graphics** on real Linux (i915 and xe) and Windows (Direct3D kernel counters).
+- **Intel graphics** on real Linux (i915 and xe) and Windows. Beta 0.19.0 corrected which files Linux reads, from the
+  drivers' source, and added Intel's driver library (IGCL) on Windows; both ran only against simulated cards (made-up
+  sensor files, and a stand-in for the library's functions).
+- **Beta 0.19.0's AMD processor boost switch, favoured-core clocks, and case fans following an NVIDIA or Intel card**: checked
+  by unit tests with made-up sensor files only.
 - **beta.10's NVIDIA green and Intel teal** were only checked with a colour-blindness palette checker beside the
   processor's blue, not seen with a real card of either kind.
 - **Real graphics cards on Windows other than one RX 7800 XT.** That card drew Cinder's window normally (Vulkan,
@@ -118,8 +122,10 @@ These have code paths but have never been run on the real thing:
   password each time instead of once at Setup.
 - On Arch and other systems without `update-grub`, rpm-ostree, grubby or kernelstub, the GPU tuning boot option
   has to be added by hand; the Tuning page shows the exact text.
-- Case fans set to follow the GPU only follow the CPU with an NVIDIA card (NVIDIA's driver doesn't report its
-  temperature where the background service reads it).
+- Case fans can't follow Intel's integrated graphics (it has no temperature of its own on Linux); set them to follow
+  the CPU.
+- Intel graphics on Linux: no VRAM figures (the drivers only share them through `/dev/dri`, which Cinder never opens).
+- AMD processors on Linux: no power limits (the kernel offers none); set PPT in the BIOS.
 - Case fans are only read and controlled on Nuvoton (nct67xx) motherboard chips, not ITE or nct6687.
 - On Windows, Command Prompt doesn't wait for Cinder's command-line options; use `start /wait cinder --self-test`.
 - Network page on Windows: no Wi-Fi signal strength yet.
@@ -149,6 +155,6 @@ These have code paths but have never been run on the real thing:
 ## Not supported
 
 - 32-bit and ARM computers, macOS.
-- Tuning on Windows for Intel graphics cards and for processors; case-fan control and the in-game
-  overlay on Windows.
+- Tuning Intel graphics cards, on Linux and Windows.
+- On Windows: processor tuning, case-fan control and the in-game overlay.
 - CPU temperature and power on Windows (needs a kernel driver; see RELEASE_PLAN.md).

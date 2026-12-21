@@ -34,7 +34,7 @@ pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
         let text = format!(
-            "Cinder {} crashed\nSystem: {} {}\nThread: {thread}\n{info}\n\nBacktrace:\n{}\n",
+            "Cinder Beta {} crashed\nSystem: {} {}\nThread: {thread}\n{info}\n\nBacktrace:\n{}\n",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH,
@@ -119,7 +119,7 @@ impl Checks {
 /// `--self-test`: finds the hardware, takes three samples a moment apart and checks they make sense. Missing
 /// readings are listed, not failed: what a PC exposes varies. Also checks Cinder can write its folders.
 pub fn self_test(safe: bool) -> (bool, String) {
-    let mut c = Checks { ok: true, text: format!("Cinder {} self-test, {}\n", env!("CARGO_PKG_VERSION"), stamp(false)) };
+    let mut c = Checks { ok: true, text: format!("Cinder Beta {} self-test, {}\n", env!("CARGO_PKG_VERSION"), stamp(false)) };
     let t0 = Instant::now();
     let (mut sampler, info) = crate::sys::Sampler::new(None, safe);
     let took = t0.elapsed();
@@ -206,7 +206,7 @@ pub struct ReportInput {
 pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     let ReportInput { info, now, sensors, renderer, safe, description } = input;
     let (_, selftest) = self_test(safe.is_some());
-    let mut r = format!("Cinder {} test report, {}\n\n", env!("CARGO_PKG_VERSION"), stamp(false));
+    let mut r = format!("Cinder Beta {} test report, {}\n\n", env!("CARGO_PKG_VERSION"), stamp(false));
     r += &format!("System: {} · {}\nProcessor: {} · {}\nBoard: {} · BIOS {}\n", info.os, info.kernel, info.cpu_name, info.cpu_cores, info.board, info.bios);
     r += &format!("Graphics: {} ({}) · driver {} · {}\n", info.gpu_name, info.gpu_vendor, info.gpu_driver, info.gpu_ids);
     for (key, name) in &info.gpus {

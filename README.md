@@ -64,6 +64,8 @@ CI builds and tests both platforms on every push, and a `v*` tag makes a draft p
   notifications, login items, single instance).
 - `src/sampler.rs`: the sample format, alerts, recording, and the background thread that feeds the UI.
 - `src/nvml.rs`: NVIDIA's NVML, loaded at run time, so nothing needs CUDA or a particular vendor.
+- `src/igcl.rs`: Intel's graphics driver library on Windows, loaded at run time. After editing its structs, check them with
+  `tools/check_igcl_layout.c`.
 - `src/helper.rs`: the Linux root service (`cinder.service`) that applies tunes and drives fans. The app
   installs it through pkexec and checks its fingerprint; it only reads its settings from a file the user owns.
 - `src/tune.rs`: GPU and CPU tuning shared by the app and the service.

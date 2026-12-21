@@ -30,6 +30,7 @@ const CPU_STOCK: &str = "/var/lib/cinder/cpu-stock.json";
 const NV_FANS: &str = "/var/lib/cinder/nvidia-fans";
 const TICK: Duration = Duration::from_secs(1);
 const GUARD_EVERY: u64 = 10; // ticks between drift checks (10 s)
+const GPUS_EVERY: u64 = 10; // ticks between looks for graphics cards to cool
 const GUARD_MAX: usize = 5; // restores per 10 minutes before the guard gives up
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -202,6 +203,14 @@ fn cpu_stock(boot: &str) -> tune::CpuStock {
     if let Ok(v) = serde_json::from_str::<Value>(&tune::rd(CPU_STOCK))
         && v["boot"].as_str() == Some(boot)
     {
+        let mut v = v;
+        // saved by a helper from before the boost switch, which never changed boost: what's there now is the BIOS's
+        if v["turbo"].is_null()
+            && let Some(on) = tune::read_cpu(Path::new("/")).stock().turbo
+        {
+            v["turbo"] = json!(on);
+            let _ = fs::write(CPU_STOCK, v.to_string());
+        }
         return tune::CpuStock { pl1_uw: v["pl1_uw"].as_i64(), pl2_uw: v["pl2_uw"].as_i64(), turbo: v["turbo"].as_bool(), epp: v["epp"].as_str().map(String::from) };
     }
     let s = tune::read_cpu(Path::new("/")).stock();
@@ -232,11 +241,11 @@ fn report(what: &str, errs: &[String]) {
     }
 }
 
-/// An AMD display device on the PCI bus (known before its driver loads).
+/// An AMD graphics card on the PCI bus (known before its driver loads, which then tells an APU's graphics apart).
 fn amd_card() -> bool {
     fs::read_dir("/sys/bus/pci/devices").into_iter().flatten().flatten().any(|e| {
         let rd = |n: &str| tune::rd(e.path().join(n));
-        rd("vendor").trim() == "0x1002" && rd("class").starts_with("0x03")
+        rd("vendor").trim() == "0x1002" && rd("class").starts_with("0x03") && !tune::is_apu(&e.path())
     })
 }
 
@@ -259,14 +268,14 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
     if tune::write_synced(Path::new(MARKER), &boot).is_err() {
         eprintln!("can't write {MARKER}");
     }
+    // the stock record names the boot it was read in: not this one means the service's first start since the PC booted
+    let first_start = serde_json::from_str::<Value>(&tune::rd(CPU_STOCK)).map_or(true, |v| v["boot"].as_str() != Some(boot.as_str()));
     let stock = cpu_stock(&boot);
     let mut cfg = tune::load_config(cfg_path, Some(uid));
-    let nv_only = cfg.as_ref().is_ok_and(tune::nv_only);
     let mut dev = None;
-    let wait = cfg.as_ref().map_or(true, |c| tune::wait_for_amd(c, amd_card()));
     for _ in 0..30 {
         dev = tune::find_gpu(); // at boot the GPU may still be initialising
-        if dev.is_some() || !wait || nap(TICK) {
+        if dev.is_some() || !cfg.as_ref().map_or(true, |c| tune::wait_for_amd(c, amd_card())) || nap(TICK) {
             break;
         }
     }
@@ -293,8 +302,9 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
     let nv_pci = cfg.as_ref().ok().filter(|c| tune::nv_on(c)).and_then(|c| c.get("nv_pci")?.as_str().filter(|p| !p.is_empty()).map(String::from));
     match (&dev, &cfg) {
         (_, Err(e)) => st.errors.push(format!("{e}; nothing changed")), // keep whatever the hardware has
-        (None, Ok(_)) if nv_only || nv_pci.is_some() => {} // NVIDIA tuning: its own errors say if the card is missing
-        (None, Ok(_)) => st.errors.push("no AMD GPU with overdrive found".into()),
+        // only a tune for an AMD card misses one: NVIDIA's has its own errors, and CPU and case-fan tunes need no card
+        (None, Ok(c)) if tune::GPU_KEYS.iter().any(|k| c.contains_key(*k)) => st.errors.push("no AMD GPU with overdrive found".into()),
+        (None, Ok(_)) => {}
         (Some(d), Ok(c)) => {
             st.errors = tune::apply(d, c);
             report("GPU", &st.errors);
@@ -306,7 +316,10 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
     // the NVIDIA card named in the tune, when NVIDIA tuning is on (its driver may still be loading at boot)
     let mut nv = None;
     if let Some(pci) = &nv_pci {
-        for _ in 0..30 {
+        // only worth the wait while the PC is starting and the card is fitted: the service isn't "ready" until this ends
+        let fitted = pci.bytes().all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.') && Path::new("/sys/bus/pci/devices").join(pci).exists();
+        let tries = if first_start && fitted { 30 } else { 1 };
+        for _ in 0..tries {
             nv = nvml::Nvml::load().and_then(|n| n.by_pci(pci).map(|d| (n, d)));
             if nv.is_some() || nap(TICK) {
                 break;
@@ -314,6 +327,12 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
         }
         if nv.is_none() {
             st.errors.push(format!("NVIDIA: no card at {}", pci.chars().take(16).collect::<String>()));
+        }
+        let other = matches!((&nv, &cfg), (Some((n, d)), Ok(c)) if !tune::nv_same_card(c, &n.pci_ids(*d).unwrap_or_default()));
+        if other {
+            println!("NVIDIA: {}", tune::NV_OTHER_CARD);
+            st.errors.push(format!("NVIDIA: {}", tune::NV_OTHER_CARD));
+            nv = None;
         }
     }
     let mut nv_curve = None;
@@ -358,13 +377,13 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
     let mut summary = st.summary();
     notify(&format!("READY=1\nSTATUS={summary}"));
 
-    // shortcut: NVIDIA's driver has no hwmon, so with an NVIDIA card case fans follow the CPU only; read NVML here to fix
-    let gpu_hw = dev.as_deref().and_then(tune::hwmon);
-    let (edge, cpu_t) = (gpu_hw.map(|h| h.join("temp1_input")), tune::cpu_temp_input()); // temp1 = edge
+    let cpu_t = tune::cpu_temp_input();
+    let (mut gpus, mut nv_temps) = (Vec::new(), None::<nvml::Nvml>); // for the case fans
     let mut modes = saved_modes();
     let (mut restores, mut tick) = (Vec::<Instant>::new(), 0u64);
     let mut tune_live = false; // the GPU has shown the saved clocks and voltage this run
     let mut nv_pct = None; // the speed the NVIDIA fans were last set to
+    let mut nv_fan_fails = 0u32; // failed fan steps in a row
     let (rapl, mut energy) = (rapl(), None::<(f64, Instant)>);
     while !nap(if tick == 0 { Duration::ZERO } else { TICK }) {
         tick += 1;
@@ -384,7 +403,16 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
         // case fans: each header follows its rule; everything custom runs flat out when the CPU or GPU is very hot,
         // or when neither temperature can be read (a fixed low speed must never outlast a sensor going missing)
         if !fans.is_empty() {
-            let (c, g) = (temp_c(cpu_t.as_ref()), temp_c(edge.as_ref()));
+            // looked up again every so often: at boot a card's driver may still be loading
+            if tick % GPUS_EVERY == 1 {
+                tune::keep_gpus(&mut gpus, tune::gpu_temps(root));
+                if nv.is_none() && nv_temps.is_none() && gpus.iter().any(|g| g.input.is_none() && !tune::asleep(&g.dev)) {
+                    nv_temps = nvml::Nvml::load();
+                }
+            }
+            let nvml = nv.as_ref().map(|n| &n.0).or(nv_temps.as_ref());
+            let g = tune::hottest_gpu(&gpus, |pci| nvml.and_then(|n| Some(n.temp(n.by_pci(pci)?))).unwrap_or(f32::NAN));
+            let c = temp_c(cpu_t.as_ref());
             st.fan_panic = c >= tune::FAN_PANIC_C.0 || g >= tune::FAN_PANIC_C.1 || (c.is_nan() && g.is_nan());
             for f in &mut fans {
                 let mut want = if st.fan_panic { 100 } else { f.rule.pct(c, g).clamp(0, 100) };
@@ -405,13 +433,30 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
         // the NVIDIA card's fan curve; on a driver error the card gets its fans back
         if let (Some((n, d)), Some((curve, nst))) = (&nv, &nv_curve) {
             match tune::nv_fan_step(n, *d, curve, nst, nv_pct) {
-                Ok(p) => nv_pct = p,
+                Ok(p) => {
+                    nv_pct = p;
+                    if std::mem::take(&mut nv_fan_fails) > 0 {
+                        st.errors.retain(|e| !e.ends_with("trying again"));
+                    }
+                }
                 Err(e) => {
-                    tune::nv_release_fans(n, *d);
-                    let _ = fs::remove_file(NV_FANS);
-                    println!("NVIDIA: {e}; fans handed back to the card");
-                    st.errors.push(format!("NVIDIA: {e}; fans handed back to the card"));
-                    nv_curve = None;
+                    // the fans must not stay at the last speed: back to the card, and the curve tries again
+                    let back = n.auto_fans(*d, nst.fans);
+                    (nv_pct, nv_fan_fails) = (None, nv_fan_fails + 1);
+                    let line = format!("NVIDIA: {}", tune::nv_fan_fail_text(&e, back));
+                    if !st.errors.contains(&line) {
+                        println!("{line}");
+                        st.errors.retain(|e| !e.ends_with("trying again"));
+                        st.errors.push(line);
+                    }
+                    // Dead keeps trying here: stopping the service runs release-fans with a fresh NVML (NV_FANS stays)
+                    if tune::nv_fan_fail(nv_fan_fails, back) == tune::FanFail::Stop {
+                        let _ = fs::remove_file(NV_FANS);
+                        println!("NVIDIA: {e}; the fan curve is off and the card runs its own fans");
+                        st.errors.retain(|e| !e.ends_with("trying again"));
+                        st.errors.push(format!("NVIDIA: {e}; the fan curve is off and the card runs its own fans"));
+                        nv_curve = None;
+                    }
                 }
             }
         }

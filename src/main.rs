@@ -9,6 +9,8 @@ mod diag;
 mod display;
 mod edid;
 mod format;
+#[cfg_attr(not(windows), allow(dead_code))] // Windows only; compiled and tested everywhere
+mod igcl;
 mod net;
 mod nvml;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows' NVIDIA tuning task; its pure parts are tested everywhere
@@ -70,7 +72,7 @@ fn main() -> eframe::Result {
     }
     if has("--help") || has("-h") || has("--version") {
         sys::attach_console();
-        out(if has("--version") { concat!("Cinder ", env!("CARGO_PKG_VERSION")) } else { USAGE });
+        out(if has("--version") { concat!("Cinder Beta ", env!("CARGO_PKG_VERSION")) } else { USAGE });
         return Ok(());
     }
     if has("--self-test") {
@@ -125,7 +127,7 @@ fn main() -> eframe::Result {
     }
 
     let safe = diag::safe_mode();
-    diag::log(&format!("Cinder {} starting{}", env!("CARGO_PKG_VERSION"), if safe.is_some() { " in safe mode" } else { "" }));
+    diag::log(&format!("Cinder Beta {} starting{}", env!("CARGO_PKG_VERSION"), if safe.is_some() { " in safe mode" } else { "" }));
     let result = run(safe);
     if let Err(e) = &result {
         diag::log(&format!("couldn't open the window: {e}"));

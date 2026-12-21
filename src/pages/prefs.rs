@@ -258,7 +258,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     card(ui, |ui| {
         card_title(ui, icon::INFO, "About", "");
         ui.add_space(10.0);
-        ui.label(RichText::new(format!("Cinder {}", env!("CARGO_PKG_VERSION"))).font(medium(BODY)).color(pal().text));
+        ui.label(RichText::new(format!("Cinder Beta {}", env!("CARGO_PKG_VERSION"))).font(medium(BODY)).color(pal().text));
         ui.label(RichText::new("Made by Kyle and Claude").font(regular(BODY)).color(pal().text2));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -337,7 +337,7 @@ fn issue_url(text: &str, data: &Shared, renderer: &str) -> String {
     let text = crate::diag::scrub(text);
     let title: String = text.lines().next().unwrap_or("").trim().chars().take(70).collect();
     let system = crate::diag::scrub(&format!(
-        "**System**\n\n- Cinder {}\n- {} · {}\n- Processor: {}\n- Graphics: {} · {}\n- Drawing with: {renderer}\n",
+        "**System**\n\n- Cinder Beta {}\n- {} · {}\n- Processor: {}\n- Graphics: {} · {}\n- Drawing with: {renderer}\n",
         env!("CARGO_PKG_VERSION"), i.os, i.kernel, i.cpu_name, i.gpu_name, i.gpu_driver
     ));
     let link = |words: &str| format!("{REPO}/issues/new?title={}&body={}", encode(&title), encode(&format!("**What went wrong**\n\n{words}\n\n{system}")));
