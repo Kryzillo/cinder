@@ -175,6 +175,24 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             });
         });
     }
+    // shown while on even without NVIDIA's library (safe mode), so it can always be turned off
+    if app.settings.nvidia_tuning || data.info.gpu_driver.starts_with("NVIDIA") {
+        ui.add_space(GAP);
+        card(ui, |ui| {
+            card_title(ui, icon::SLIDERS_HORIZONTAL, "Graphics tuning", "Alpha");
+            ui.add_space(12.0);
+            let admin = if cfg!(windows) { " Windows asks for permission once to set it up." } else { "" };
+            let desc = format!("Power limit, clock offsets and fan curve for NVIDIA cards. {}{admin}", crate::pages::tuning::NV_WARNING);
+            row(ui, "NVIDIA tuning (alpha)", &desc, |ui| {
+                if toggle(ui, &mut app.settings.nvidia_tuning, "NVIDIA tuning (alpha)").changed() {
+                    changed = true;
+                    crate::pages::tuning::nvidia_switched(app, &ctx, data);
+                }
+            });
+            let off = if cfg!(windows) { "Turning it off stops Cinder changing the card and removes its background task (Windows asks for permission)." } else { "Turning it off stops Cinder changing the card." };
+            ui.label(RichText::new(format!("{off} What it already set stays until the PC restarts: click Stock settings, then Apply, to undo it first.")).font(regular(SMALL)).color(pal().text3));
+        });
+    }
     ui.add_space(GAP);
     card(ui, |ui| {
         card_title(ui, icon::LIFEBUOY, "Troubleshooting", "");

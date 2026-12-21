@@ -65,12 +65,26 @@ fns! {
     nvmlDeviceGetTemperature: fn(*mut c_void, c_int, *mut c_uint);
     nvmlDeviceGetPowerUsage: fn(*mut c_void, *mut c_uint);
     nvmlDeviceGetEnforcedPowerLimit: fn(*mut c_void, *mut c_uint);
+    nvmlDeviceGetPowerManagementLimit: fn(*mut c_void, *mut c_uint);
+    nvmlDeviceGetPowerManagementLimitConstraints: fn(*mut c_void, *mut c_uint, *mut c_uint);
+    nvmlDeviceGetPowerManagementDefaultLimit: fn(*mut c_void, *mut c_uint);
+    nvmlDeviceSetPowerManagementLimit: fn(*mut c_void, c_uint);
     nvmlDeviceGetUtilizationRates: fn(*mut c_void, *mut Util);
     nvmlDeviceGetClockInfo: fn(*mut c_void, c_int, *mut c_uint);
     nvmlDeviceGetFanSpeed: fn(*mut c_void, *mut c_uint);
+    nvmlDeviceGetNumFans: fn(*mut c_void, *mut c_uint);
+    nvmlDeviceGetMinMaxFanSpeed: fn(*mut c_void, *mut c_uint, *mut c_uint);
+    nvmlDeviceSetFanSpeed_v2: fn(*mut c_void, c_uint, c_uint);
+    nvmlDeviceSetDefaultFanSpeed_v2: fn(*mut c_void, c_uint);
     nvmlDeviceGetMemoryInfo: fn(*mut c_void, *mut Memory);
     nvmlDeviceGetCurrentClocksEventReasons: fn(*mut c_void, *mut c_ulonglong);
     nvmlDeviceGetCurrentClocksThrottleReasons: fn(*mut c_void, *mut c_ulonglong);
+    nvmlDeviceGetGpcClkVfOffset: fn(*mut c_void, *mut c_int);
+    nvmlDeviceSetGpcClkVfOffset: fn(*mut c_void, c_int);
+    nvmlDeviceGetGpcClkMinMaxVfOffset: fn(*mut c_void, *mut c_int, *mut c_int);
+    nvmlDeviceGetMemClkVfOffset: fn(*mut c_void, *mut c_int);
+    nvmlDeviceSetMemClkVfOffset: fn(*mut c_void, c_int);
+    nvmlDeviceGetMemClkMinMaxVfOffset: fn(*mut c_void, *mut c_int, *mut c_int);
 }
 
 pub struct Nvml {
@@ -195,6 +209,69 @@ impl Nvml {
         let mut v: c_ulonglong = 0;
         let f = self.f.nvmlDeviceGetCurrentClocksEventReasons.or(self.f.nvmlDeviceGetCurrentClocksThrottleReasons);
         if self.call(f, |f| unsafe { f(d.0, &mut v) }) { v } else { 0 }
+    }
+
+    // ---- tuning (setters need root on Linux, an administrator on Windows) ----
+
+    /// Power limit now, the range allowed and the default, watts.
+    pub fn power_limits(&self, d: Device) -> Option<(i64, (i64, i64), i64)> {
+        let (mut lo, mut hi) = (0, 0);
+        if !self.call(self.f.nvmlDeviceGetPowerManagementLimitConstraints, |f| unsafe { f(d.0, &mut lo, &mut hi) }) || lo > hi || hi == 0 {
+            return None;
+        }
+        // the limit Cinder sets, not the enforced one (Dynamic Boost and other caps can hold that lower)
+        let now = self.uint(self.f.nvmlDeviceGetPowerManagementLimit, d).or_else(|| self.uint(self.f.nvmlDeviceGetEnforcedPowerLimit, d))?;
+        let def = self.uint(self.f.nvmlDeviceGetPowerManagementDefaultLimit, d)?;
+        let w = |mw: u32| (mw as i64 + 500) / 1000;
+        // whole watts inside the driver's range: it refuses a limit even a fraction outside
+        let (lo, hi) = ((lo as i64 + 999) / 1000, hi as i64 / 1000);
+        (lo <= hi).then_some((w(now), (lo, hi), w(def)))
+    }
+
+    pub fn set_power_limit(&self, d: Device, watts: i64) -> Result<(), String> {
+        let mw = c_uint::try_from(watts * 1000).map_err(|_| "power limit out of range".to_string())?;
+        self.ok(self.call(self.f.nvmlDeviceSetPowerManagementLimit, |f| unsafe { f(d.0, mw) }), "set the power limit")
+    }
+
+    /// Core (graphics) or memory clock offset now and its range, MHz.
+    pub fn offset(&self, d: Device, memory: bool) -> Option<(i64, (i64, i64))> {
+        let (get, range) = if memory {
+            (self.f.nvmlDeviceGetMemClkVfOffset, self.f.nvmlDeviceGetMemClkMinMaxVfOffset)
+        } else {
+            (self.f.nvmlDeviceGetGpcClkVfOffset, self.f.nvmlDeviceGetGpcClkMinMaxVfOffset)
+        };
+        let (mut now, mut lo, mut hi) = (0, 0, 0);
+        let ok = self.call(get, |f| unsafe { f(d.0, &mut now) }) && self.call(range, |f| unsafe { f(d.0, &mut lo, &mut hi) });
+        (ok && lo <= hi).then_some((now as i64, (lo as i64, hi as i64)))
+    }
+
+    pub fn set_offset(&self, d: Device, memory: bool, mhz: i64) -> Result<(), String> {
+        let set = if memory { self.f.nvmlDeviceSetMemClkVfOffset } else { self.f.nvmlDeviceSetGpcClkVfOffset };
+        let v = c_int::try_from(mhz).map_err(|_| "offset out of range".to_string())?;
+        self.ok(self.call(set, |f| unsafe { f(d.0, v) }), if memory { "set the memory clock offset" } else { "set the core clock offset" })
+    }
+
+    /// The fan speed range the card accepts, %, and how many fans it has.
+    pub fn fan_range(&self, d: Device) -> Option<((i64, i64), u32)> {
+        let (mut lo, mut hi) = (0, 0);
+        let fans = self.uint(self.f.nvmlDeviceGetNumFans, d).filter(|n| *n > 0)?;
+        (self.call(self.f.nvmlDeviceGetMinMaxFanSpeed, |f| unsafe { f(d.0, &mut lo, &mut hi) }) && lo <= hi && hi <= 100).then_some(((lo as i64, hi as i64), fans))
+    }
+
+    pub fn set_fans(&self, d: Device, fans: u32, pct: i64) -> Result<(), String> {
+        let ok = (0..fans).all(|i| self.call(self.f.nvmlDeviceSetFanSpeed_v2, |f| unsafe { f(d.0, i, pct.clamp(0, 100) as c_uint) }));
+        self.ok(ok, "set the fan speed")
+    }
+
+    /// Hand the fans back to the card's own curve.
+    pub fn auto_fans(&self, d: Device, fans: u32) {
+        for i in 0..fans {
+            self.call(self.f.nvmlDeviceSetDefaultFanSpeed_v2, |f| unsafe { f(d.0, i) });
+        }
+    }
+
+    fn ok(&self, ok: bool, what: &str) -> Result<(), String> {
+        if ok { Ok(()) } else { Err(format!("the NVIDIA driver wouldn't {what}")) }
     }
 }
 

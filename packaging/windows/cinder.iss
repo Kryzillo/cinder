@@ -80,12 +80,17 @@ begin
   Result := '';
 end;
 
-// also removes "Open at login", which may have been turned on from inside the app
+// also removes "Open at login", which may have been turned on from inside the app, and NVIDIA tuning's background
+// task, which lives in Program Files (so Windows asks for permission; saying no leaves it, see TESTING.md)
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Code: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
     StopCinder;
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Cinder');
+    if FileExists(ExpandConstant('{commonpf64}\Cinder\NVIDIA\cinder.exe')) then
+      ShellExec('runas', ExpandConstant('{app}\cinder.exe'), '--nvidia-remove', '', SW_HIDE, ewWaitUntilTerminated, Code);
   end;
 end;

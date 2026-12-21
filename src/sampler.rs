@@ -399,6 +399,8 @@ pub struct Shared {
     pub sensors: Vec<Sensor>,
     /// Live overdrive state, refreshed every few seconds (Linux).
     pub tune: Option<tune::State>,
+    /// The NVIDIA card's controls, refreshed with `tune`.
+    pub nv: Option<tune::NvState>,
     /// Live CPU power limits, clocks and energy preference, refreshed with `tune` (Linux).
     pub cpu: Option<tune::CpuState>,
     /// The saved tune (what the root helper applies).
@@ -423,6 +425,7 @@ impl Default for Shared {
             procs: Vec::new(),
             sensors: Vec::new(),
             tune: None,
+            nv: None,
             cpu: None,
             tune_saved: Ok(tune::Cfg::new()),
             helper: None,
@@ -592,6 +595,7 @@ impl Feeder {
             info
         });
         let win_tuning = cfg!(windows) && crate::app::WIN_TUNING.load(Relaxed);
+        let win_nvidia = cfg!(windows) && crate::app::WIN_NVIDIA.load(Relaxed);
         // Windows has no boot-time service: Cinder puts the saved AMD tune back when it starts at sign-in
         #[cfg(windows)]
         if self.tick == 1 && win_tuning && let Ok(cfg) = tune::load_config(&self.cfg_path, None) {
@@ -600,7 +604,7 @@ impl Feeder {
         // a tiny tmpfs file; it also carries CPU power when the energy counter is root-only
         let helper = helper_status();
         #[cfg(windows)]
-        let helper = helper.or_else(|| win_tuning.then(sys::adlx::status));
+        let helper = helper.or_else(|| crate::nvtask::merge(win_tuning.then(sys::adlx::status), win_nvidia.then(crate::nvtask::status)));
         let helper_cpu_w = helper_cpu_w(helper.as_ref());
         let visible = ctl.visible();
         let sample = self.sampler.sample(visible || tick % 10 == 0, helper_cpu_w);
@@ -609,8 +613,8 @@ impl Feeder {
         // and the GPU's power-management lock (overdrive tables) alone.
         let plist = (visible && ctl.want_procs.load(Relaxed) && tick % 2 == 0).then(|| self.procs.sample());
         let refresh = ctl.refresh_tune.swap(false, Relaxed);
-        let tune = ((cfg!(target_os = "linux") || win_tuning) && (refresh || tick % 60 == 0 || (visible && ctl.want_tune.load(Relaxed) && tick % 5 == 0)))
-            .then(|| (gpu_tune_state(), tune::load_config(&self.cfg_path, Some(tune::my_uid())), if cfg!(target_os = "linux") { tune::read_cpu(Path::new("/")) } else { Default::default() }));
+        let tune = ((cfg!(target_os = "linux") || win_tuning || win_nvidia) && (refresh || tick % 60 == 0 || (visible && ctl.want_tune.load(Relaxed) && tick % 5 == 0)))
+            .then(|| ((!cfg!(windows) || win_tuning).then(gpu_tune_state).flatten(), tune::load_config(&self.cfg_path, Some(tune::my_uid())), if cfg!(target_os = "linux") { tune::read_cpu(Path::new("/")) } else { Default::default() }, self.sampler.nv_tune()));
         let sensors = tick % 30 == 0 || (visible && ctl.want_sensors.load(Relaxed) && tick % 2 == 0);
         if sensors {
             self.sampler.refresh_sensors(&mut self.sensors);
@@ -621,8 +625,9 @@ impl Feeder {
             g.info = info;
         }
         g.helper = helper;
-        if let Some((st, saved, cpu)) = tune {
+        if let Some((st, saved, cpu, nv)) = tune {
             g.tune = st;
+            g.nv = nv;
             g.tune_saved = saved;
             g.cpu = (!cpu.groups.is_empty()).then_some(cpu);
         }

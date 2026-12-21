@@ -418,7 +418,7 @@ mod adl {
 }
 
 enum Vendor {
-    Nvidia(Nvml, nvml::Device),
+    Nvidia(Box<Nvml>, nvml::Device),
     Amd(adl::Adl, i32),
     /// Whatever the Direct3D kernel interface reports (Intel, or a library that didn't load).
     Basic,
@@ -432,7 +432,7 @@ struct Gpu {
 impl Gpu {
     fn open(a: Adapter, safe: bool) -> Gpu {
         let vendor = match a.ids.0 {
-            0x10de if !safe => Nvml::load().and_then(|n| n.devices().into_iter().find(|d| d.2 == a.bus).map(|d| d.0).map(|d| Vendor::Nvidia(n, d))),
+            0x10de if !safe => Nvml::load().and_then(|n| n.devices().into_iter().find(|d| d.2 == a.bus).map(|d| d.0).map(|d| Vendor::Nvidia(Box::new(n), d))),
             0x1002 if !safe => adl::Adl::load().and_then(|l| l.index_on_bus(a.bus).map(|i| Vendor::Amd(l, i))),
             _ => None,
         };
@@ -633,6 +633,13 @@ impl Sampler {
         let probe = s.sample(false, None);
         s.sensor_idx = SENSORS.iter().map(|x| x.2).filter(|i| probe.v[*i].is_finite()).collect();
         (s, info)
+    }
+
+    /// The NVIDIA card's tuning controls (reading them needs no administrator; NVIDIA tuning's task applies them).
+    pub fn nv_tune(&self) -> Option<crate::tune::NvState> {
+        let Some(Gpu { a, vendor: Vendor::Nvidia(nv, d) }) = &self.gpu else { return None };
+        let pci = nv.devices().into_iter().find(|x| x.2 == a.bus)?.1;
+        Some(crate::tune::nv_state(nv, *d, &pci))
     }
 
     pub fn sample(&mut self, _read_fans: bool, _helper_cpu_w: Option<f32>) -> Sample {
@@ -1096,7 +1103,7 @@ pub fn uptime_s() -> u64 {
 const NO_WINDOW: u32 = 0x0800_0000;
 
 /// A Windows program by full path: a bare name would be searched for in Cinder's own folder first.
-fn quiet(exe: &str) -> std::process::Command {
+pub fn quiet(exe: &str) -> std::process::Command {
     use std::os::windows::process::CommandExt;
     let mut buf = [0u16; 260];
     // SAFETY: the buffer and its length match

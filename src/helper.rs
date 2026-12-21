@@ -1,10 +1,12 @@
 //! Root daemon behind cinder.service. Applies the GPU and CPU tune at boot, re-applies it if it's reverted
-//! (tune guard) and runs the case fans on their custom rules.
+//! (tune guard) and runs the case fans on their custom rules, and the NVIDIA card's fan curve (alpha).
 //! Cinder's one-time setup installs it root-owned at /etc/cinder/cinder-helper.
 #![allow(dead_code)] // tune.rs is shared with the app, which uses more of it
 
 #[path = "tune.rs"]
 mod tune;
+#[path = "nvml.rs"]
+mod nvml;
 
 use tune::STATUS_FILE;
 
@@ -24,10 +26,11 @@ const HELD: &str = "/var/lib/cinder/held";
 const FAN_MODES: &str = "/var/lib/cinder/fan-modes";
 /// The CPU settings the BIOS left, recorded at the first start of each boot.
 const CPU_STOCK: &str = "/var/lib/cinder/cpu-stock.json";
+/// The PCI address of the NVIDIA card whose fans we set, so they're handed back even if the daemon died.
+const NV_FANS: &str = "/var/lib/cinder/nvidia-fans";
 const TICK: Duration = Duration::from_secs(1);
 const GUARD_EVERY: u64 = 10; // ticks between drift checks (10 s)
 const GUARD_MAX: usize = 5; // restores per 10 minutes before the guard gives up
-const EASE_DOWN: i64 = 3; // % per second a fan may slow down, so it doesn't pulse
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -167,8 +170,18 @@ fn take_over(fan: &Fan, modes: &mut BTreeMap<u8, String>) -> std::io::Result<()>
     fs::write(enable_path(&fan.pwm), "1\n")
 }
 
-/// Hand every header we took over back to the motherboard.
+/// Hand every header we took over back to the motherboard, and the NVIDIA card's fans back to the card.
 fn give_back_fans() {
+    let pci = tune::rd(NV_FANS);
+    if !pci.trim().is_empty() {
+        if let Some(nv) = nvml::Nvml::load()
+            && let Some(d) = nv.by_pci(pci.trim())
+        {
+            tune::nv_release_fans(&nv, d);
+            println!("NVIDIA fans back to the card's control");
+        }
+        let _ = fs::remove_file(NV_FANS);
+    }
     let Some(hw) = tune::case_fan_hwmon() else { return };
     for (n, mode) in saved_modes() {
         let en = hw.join(format!("pwm{n}_enable"));
@@ -244,6 +257,12 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
     }
     let stock = cpu_stock(&boot);
     let mut cfg = tune::load_config(cfg_path, Some(uid));
+    // NVIDIA tuning is opt-in (alpha): without the switch its settings don't exist here
+    if let Ok(c) = &mut cfg
+        && !tune::nv_on(c)
+    {
+        c.retain(|k, _| !tune::NV_KEYS.contains(&k.as_str()));
+    }
     match &mut cfg {
         Ok(c) if held_back && tune::RISKY.iter().any(|k| c.contains_key(*k)) => {
             for k in tune::RISKY {
@@ -258,8 +277,10 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
             let _ = fs::remove_file(HELD);
         }
     }
+    let nv_pci = cfg.as_ref().ok().filter(|c| tune::nv_on(c)).and_then(|c| c.get("nv_pci")?.as_str().filter(|p| !p.is_empty()).map(String::from));
     match (&dev, &cfg) {
         (_, Err(e)) => st.errors.push(format!("{e}; nothing changed")), // keep whatever the hardware has
+        (None, Ok(_)) if nv_pci.is_some() => {} // NVIDIA tuning: its own errors say if the card is missing
         (None, Ok(_)) => st.errors.push("no AMD GPU with overdrive found".into()),
         (Some(d), Ok(c)) => {
             st.errors = tune::apply(d, c);
@@ -268,6 +289,35 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
             let brief: serde_json::Map<String, Value> = c.iter().filter(|(k, v)| k.len() <= 32 && (v.is_number() || v.is_boolean())).map(|(k, v)| (k.clone(), v.clone())).collect();
             println!("{} on {}: {}", if st.errors.is_empty() { "applied" } else { "applied with problems" }, d.display(), Value::Object(brief));
         }
+    }
+    // the NVIDIA card named in the tune, when NVIDIA tuning is on (its driver may still be loading at boot)
+    let mut nv = None;
+    if let Some(pci) = &nv_pci {
+        for _ in 0..30 {
+            nv = nvml::Nvml::load().and_then(|n| n.by_pci(pci).map(|d| (n, d)));
+            if nv.is_some() || nap(TICK) {
+                break;
+            }
+        }
+        if nv.is_none() {
+            st.errors.push(format!("NVIDIA: no card at {}", pci.chars().take(16).collect::<String>()));
+        }
+    }
+    let mut nv_curve = None;
+    if let (Some((n, d)), Ok(c)) = (&nv, &cfg) {
+        let mut errs = tune::nv_apply(n, *d, c);
+        let nst = tune::nv_state(n, *d, "");
+        nv_curve = tune::nv_fan_curve(c, &nst, &mut errs).map(|curve| (curve, nst.clone()));
+        if nv_curve.is_some() {
+            if fs::write(NV_FANS, nv_pci.as_deref().unwrap_or_default()).is_err() {
+                eprintln!("can't write {NV_FANS}");
+            }
+        } else {
+            tune::nv_release_fans(n, *d); // no curve: the card's own
+        }
+        report("NVIDIA", &errs);
+        println!("NVIDIA settings {} on {}", if errs.is_empty() { "applied" } else { "applied with problems" }, nv_pci.as_deref().unwrap_or_default());
+        st.errors.extend(errs.into_iter().map(|e| format!("NVIDIA: {e}")));
     }
     if let Ok(c) = &cfg {
         let errs = tune::apply_cpu(root, c, &stock);
@@ -301,6 +351,7 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
     let mut modes = saved_modes();
     let (mut restores, mut tick) = (Vec::<Instant>::new(), 0u64);
     let mut tune_live = false; // the GPU has shown the saved clocks and voltage this run
+    let mut nv_pct = None; // the speed the NVIDIA fans were last set to
     let (rapl, mut energy) = (rapl(), None::<(f64, Instant)>);
     while !nap(if tick == 0 { Duration::ZERO } else { TICK }) {
         tick += 1;
@@ -325,7 +376,7 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
             for f in &mut fans {
                 let mut want = if st.fan_panic { 100 } else { f.rule.pct(c, g).clamp(0, 100) };
                 if let Some(prev) = f.pct {
-                    want = want.max(prev - EASE_DOWN);
+                    want = want.max(prev - tune::EASE_DOWN);
                 }
                 if f.pct == Some(want) {
                     continue;
@@ -334,6 +385,20 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
                 if took && fs::write(&f.pwm, format!("{}\n", (want * 255 + 50) / 100)).is_ok() {
                     f.pct = Some(want);
                     st.fans.insert(f.n, want);
+                }
+            }
+        }
+
+        // the NVIDIA card's fan curve; on a driver error the card gets its fans back
+        if let (Some((n, d)), Some((curve, nst))) = (&nv, &nv_curve) {
+            match tune::nv_fan_step(n, *d, curve, nst, nv_pct) {
+                Ok(p) => nv_pct = p,
+                Err(e) => {
+                    tune::nv_release_fans(n, *d);
+                    let _ = fs::remove_file(NV_FANS);
+                    println!("NVIDIA: {e}; fans handed back to the card");
+                    st.errors.push(format!("NVIDIA: {e}; fans handed back to the card"));
+                    nv_curve = None;
                 }
             }
         }
@@ -381,7 +446,7 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
             notify(&format!("STATUS={summary}"));
         }
     }
-    give_back_fans();
+    give_back_fans(); // NVIDIA's too: a fixed speed must not outlast the curve
     let _ = fs::remove_file(MARKER); // a clean stop, so the next start isn't taken for a crash
     notify("STOPPING=1");
     0

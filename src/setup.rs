@@ -35,12 +35,24 @@ mod other {
     pub fn run(_applying: bool) -> Result<(), String> {
         Err(NO.into())
     }
-    /// Windows has no service: the AMD tune is applied right here.
+    /// Windows has no service: the AMD tune is applied right here, the NVIDIA one by its own task.
     pub fn restart_service() -> Restart {
         #[cfg(windows)]
-        return crate::sys::adlx::apply_saved();
+        return apply_windows();
         #[cfg(not(windows))]
         Restart::Failed(NO.into())
+    }
+    #[cfg(windows)]
+    fn apply_windows() -> Restart {
+        use std::sync::atomic::Ordering::Relaxed;
+        let nv = crate::app::WIN_NVIDIA.load(Relaxed).then(crate::nvtask::apply_saved);
+        let amd = crate::app::WIN_TUNING.load(Relaxed).then(crate::sys::adlx::apply_saved);
+        // a PC with one kind of card: the other switch's "nothing to tune" isn't news
+        match (nv, amd) {
+            (Some(Restart::Failed(_)), Some(Restart::Ok)) => Restart::Ok,
+            (Some(r), _) | (None, Some(r)) => r,
+            (None, None) => Restart::Failed("graphics tuning is off in Settings".into()),
+        }
     }
     pub fn install() -> Result<PathBuf, String> {
         Err("On Windows, install Cinder with its setup program".into())

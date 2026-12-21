@@ -91,6 +91,9 @@ pub struct Settings {
     pub gpu: Option<String>,
     /// Windows: the experimental AMD graphics tuning (off until the user turns it on).
     pub amd_tuning: bool,
+    /// NVIDIA graphics tuning, in alpha (off until the user turns it on; also saved in the tune as "nvidia_alpha", so
+    /// the root helper and Windows' background task ignore NVIDIA settings without it).
+    pub nvidia_tuning: bool,
     /// 0 follows the desktop's light/dark setting, 1 light, 2 dark (a number, so an unknown value can't reset the file).
     pub appearance: u8,
 }
@@ -110,6 +113,7 @@ impl Default for Settings {
             overlay: Default::default(),
             gpu: None,
             amd_tuning: false,
+            nvidia_tuning: false,
             appearance: 0,
         }
     }

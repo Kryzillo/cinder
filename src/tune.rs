@@ -1,5 +1,6 @@
-//! Linux tuning (amdgpu overdrive, CPU limits, case fans), shared by the app (reads state) and the root helper
-//! (applies settings). On Windows this compiles but finds nothing to tune; the Tuning page is hidden there.
+//! Linux tuning (amdgpu overdrive, CPU limits, case fans, and NVIDIA through NVML in alpha), shared by the app
+//! (reads state) and the root helper (applies settings). On Windows this compiles but finds nothing to tune; the
+//! Tuning page is hidden there. The NVIDIA part takes an NVML handle, so it works on any OS.
 //!
 //! Root never runs user-writable code: the helper reads only numbers from the user's JSON and
 //! rejects any value outside the range the GPU itself reports. A missing key means "stock".
@@ -8,7 +9,7 @@ use serde_json::{Map, Value};
 
 /// Fingerprint of the root helper's source. The helper reports it, so the app knows whether the installed helper is
 /// current; comparing binaries doesn't work because rebuilding the same source gives different bytes.
-pub const HELPER_SRC: u64 = fnv1a(concat!(include_str!("helper.rs"), include_str!("tune.rs")).as_bytes());
+pub const HELPER_SRC: u64 = fnv1a(concat!(include_str!("helper.rs"), include_str!("tune.rs"), include_str!("nvml.rs")).as_bytes());
 
 const fn fnv1a(b: &[u8]) -> u64 {
     let (mut h, mut i) = (0xcbf2_9ce4_8422_2325u64, 0);
@@ -24,6 +25,8 @@ use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+
+use super::nvml::{Device, Nvml};
 
 pub type Cfg = Map<String, Value>;
 pub type Range = Option<(i64, i64)>;
@@ -218,7 +221,7 @@ pub fn read_state(dev: &Path) -> State {
 
 /// Settings that can crash the GPU if pushed too far. After a crash they're left out until the tune is applied
 /// again (fans and power limit still apply), like AMD's own driver does.
-pub const RISKY: [&str; 4] = ["sclk_max", "sclk_min", "mclk_max", "voltage_offset_mv"];
+pub const RISKY: [&str; 6] = ["sclk_max", "sclk_min", "mclk_max", "voltage_offset_mv", "nv_core_offset_mhz", "nv_mem_offset_mhz"];
 
 /// The graphics card's keys in the settings file.
 pub const GPU_KEYS: [&str; 9] = ["power_w", "sclk_max", "sclk_min", "mclk_max", "voltage_offset_mv", "profile", "zero_rpm", "fan_min_pwm", "fan_curve"];
@@ -407,7 +410,8 @@ pub fn drift(st: &State, cfg: &Cfg) -> Vec<&'static str> {
 /// back what most likely crashed the GPU. True if it did; applying the tune again brings them back.
 /// It's only a reset once the card has shown the saved values (`live`, kept by the caller across checks), so a value
 /// the card refused isn't one. Only values the card reported count: a failed read (a runtime-suspended GPU) isn't
-/// one either, and Linux never reads the minimum core clock.
+/// one either, and Linux never reads the minimum core clock. AMD only: NVIDIA's offsets aren't read back here (the
+/// guard doesn't re-apply NVIDIA settings), though a hold drops them from `cfg` with the rest of RISKY.
 pub fn hold_after_reset(cfg: &mut Cfg, st: &State, live: &mut bool) -> bool {
     let read: Vec<(i64, i64)> = [("sclk_max", st.sclk_max), ("mclk_max", st.mclk_max), ("voltage_offset_mv", st.voltage_offset_mv)]
         .into_iter()
@@ -433,6 +437,13 @@ pub fn load_config(path: &Path, owner: Option<u32>) -> Result<Cfg, String> {
     open.read(true);
     #[cfg(unix)]
     open.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    // Windows, where the NVIDIA task reads it as SYSTEM: not through a link at the final path
+    // (FILE_FLAG_OPEN_REPARSE_POINT), and a pipe planted in its place can't act as the reader (SECURITY_IDENTIFICATION)
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        open.custom_flags(0x0020_0000).security_qos_flags(0x0001_0000);
+    }
     let f = match open.open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Cfg::new()),
@@ -696,6 +707,8 @@ pub type FanRules = std::collections::BTreeMap<u8, FanRule>;
 pub const FAN_TEMP: (i64, i64) = (20, 100);
 /// Above either temperature every custom fan runs flat out, whatever its rule says.
 pub const FAN_PANIC_C: (f32, f32) = (90.0, 90.0); // CPU package, GPU edge
+/// % per second a fan on a custom curve may slow down, so it doesn't pulse (it speeds up at once).
+pub const EASE_DOWN: i64 = 3;
 
 /// Fan speed the curve gives at `c` degrees (flat beyond its first and last points).
 pub fn curve_at(pts: &[[i64; 2]], c: f32) -> f32 {
@@ -733,21 +746,29 @@ impl FanRule {
     }
 }
 
+fn pct_of(v: &Value) -> Option<i64> {
+    int_of(v).filter(|p| (0..=100).contains(p))
+}
+
+/// A fan curve: 2 to 8 [°C, %] points, temperatures rising within FAN_TEMP, speeds 0-100.
+pub fn curve_points(v: &Value) -> Option<Vec<[i64; 2]>> {
+    let pts = v.as_array().filter(|a| (2..=8).contains(&a.len()))?;
+    let pts = pts
+        .iter()
+        .map(|p| {
+            let p = p.as_array().filter(|p| p.len() == 2)?;
+            Some([int_of(&p[0]).filter(|t| (FAN_TEMP.0..=FAN_TEMP.1).contains(t))?, pct_of(&p[1])?])
+        })
+        .collect::<Option<Vec<_>>>()?;
+    pts.windows(2).all(|w| w[0][0] < w[1][0]).then_some(pts)
+}
+
 fn fan_rule(v: &Value) -> Option<FanRule> {
-    let pct = |v: &Value| int_of(v).filter(|p| (0..=100).contains(p));
     match v.get("mode")?.as_str()? {
-        "fixed" => Some(FanRule::Fixed(pct(v.get("pct")?)?)),
+        "fixed" => Some(FanRule::Fixed(pct_of(v.get("pct")?)?)),
         "curve" => {
             let src = Src::ALL.into_iter().find(|s| v.get("source").and_then(Value::as_str) == Some(s.key()))?;
-            let pts = v.get("points")?.as_array().filter(|a| (2..=8).contains(&a.len()))?;
-            let pts = pts
-                .iter()
-                .map(|p| {
-                    let p = p.as_array().filter(|p| p.len() == 2)?;
-                    Some([int_of(&p[0]).filter(|t| (FAN_TEMP.0..=FAN_TEMP.1).contains(t))?, pct(&p[1])?])
-                })
-                .collect::<Option<Vec<_>>>()?;
-            pts.windows(2).all(|w| w[0][0] < w[1][0]).then_some(FanRule::Curve(src, pts))
+            Some(FanRule::Curve(src, curve_points(v.get("points")?)?))
         }
         _ => None,
     }
@@ -790,6 +811,142 @@ pub fn cpu_temp_input() -> Option<PathBuf> {
     }).collect();
     let input = ["Package id 0", "Tdie", "Tctl"].iter().find_map(|want| labels.iter().find(|(l, _)| l == want)).map(|(_, b)| hw.join(format!("{b}_input")));
     input.or_else(|| Some(hw.join("temp1_input")))
+}
+
+// ---- NVIDIA (alpha) ----
+// Opt-in: the helper ignores these keys unless "nvidia_alpha" is true, and "nv_pci" names the card. Missing keys
+// mean stock. Values come from a user-writable file, so each is clamped into the range the driver reports.
+
+/// The NVIDIA card's keys in the settings file.
+pub const NV_KEYS: [&str; 4] = ["nv_power_w", "nv_core_offset_mhz", "nv_mem_offset_mhz", "nv_fan_curve"];
+
+/// The user turned on NVIDIA tuning (alpha) when the tune was last applied.
+pub fn nv_on(cfg: &Cfg) -> bool {
+    cfg.get("nvidia_alpha").and_then(Value::as_bool) == Some(true)
+}
+
+/// True when `cfg` changes the graphics card (AMD keys, or NVIDIA ones while NVIDIA tuning is on).
+pub fn has_gpu(cfg: &Cfg) -> bool {
+    GPU_KEYS.iter().any(|k| cfg.contains_key(*k)) || (nv_on(cfg) && NV_KEYS.iter().any(|k| cfg.contains_key(*k)))
+}
+
+/// An NVIDIA card's controls now and their ranges (None = the driver doesn't offer it). Watts, MHz, %.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NvState {
+    /// PCI address, Linux style ("0000:01:00.0").
+    pub pci: String,
+    pub power_w: Option<i64>,
+    pub power_range: Range,
+    pub power_default: Option<i64>,
+    pub core_offset: Option<i64>,
+    pub core_range: Range,
+    pub mem_offset: Option<i64>,
+    pub mem_range: Range,
+    pub fan_range: Range,
+    pub fans: u32,
+}
+
+/// Reading needs no root (or administrator).
+pub fn nv_state(nv: &Nvml, d: Device, pci: &str) -> NvState {
+    let (p, core, mem, fan) = (nv.power_limits(d), nv.offset(d, false), nv.offset(d, true), nv.fan_range(d));
+    NvState {
+        pci: pci.to_string(),
+        power_w: p.map(|p| p.0),
+        power_range: p.map(|p| p.1),
+        power_default: p.map(|p| p.2),
+        core_offset: core.map(|c| c.0),
+        core_range: core.map(|c| c.1),
+        mem_offset: mem.map(|m| m.0),
+        mem_range: mem.map(|m| m.1),
+        fan_range: fan.map(|f| f.0),
+        fans: fan.map_or(0, |f| f.1),
+    }
+}
+
+/// What `cfg` asks of the card, clamped into its ranges: power limit, core offset, memory offset. Each is None when
+/// the card already has it or the driver doesn't offer it; a value that isn't a whole number is reported and skipped.
+pub fn nv_plan(st: &NvState, cfg: &Cfg, errs: &mut Vec<String>) -> [Option<i64>; 3] {
+    let mut want = |key: &str, rng: Range, stock: Option<i64>, now: Option<i64>| {
+        let (lo, hi) = match (cfg.get(key), rng) {
+            (None, None) => return None,
+            (Some(_), None) => {
+                errs.push(format!("{key}: this card's driver doesn't offer it"));
+                return None;
+            }
+            (_, Some(r)) => r,
+        };
+        let v = match cfg.get(key) {
+            None => stock?,
+            Some(v) => match int_of(v) {
+                Some(n) => n,
+                None => {
+                    errs.push(format!("{key}={} rejected (not a whole number)", v.to_string().chars().take(40).collect::<String>()));
+                    return None;
+                }
+            },
+        };
+        Some(v.clamp(lo, hi)).filter(|v| Some(*v) != now)
+    };
+    [
+        want("nv_power_w", st.power_range, st.power_default, st.power_w),
+        want("nv_core_offset_mhz", st.core_range, Some(0), st.core_offset),
+        want("nv_mem_offset_mhz", st.mem_range, Some(0), st.mem_offset),
+    ]
+}
+
+/// The NVIDIA settings in `cfg` the card doesn't have now.
+pub fn nv_drift(st: &NvState, cfg: &Cfg) -> Vec<&'static str> {
+    let plan = nv_plan(st, cfg, &mut Vec::new());
+    ["power limit", "core clock offset", "memory clock offset"].into_iter().zip(plan).filter(|(_, p)| p.is_some()).map(|(n, _)| n).collect()
+}
+
+/// Set the card's power limit and clock offsets from `cfg` (needs root, or an administrator on Windows). Returns the
+/// problems. The fan curve runs separately, a step a second (`nv_fan_step`).
+pub fn nv_apply(nv: &Nvml, d: Device, cfg: &Cfg) -> Vec<String> {
+    let mut errs = Vec::new();
+    let [power, core, mem] = nv_plan(&nv_state(nv, d, ""), cfg, &mut errs);
+    let done = [power.map(|w| nv.set_power_limit(d, w)), core.map(|o| nv.set_offset(d, false, o)), mem.map(|o| nv.set_offset(d, true, o))];
+    errs.extend(done.into_iter().flatten().filter_map(Result::err));
+    errs
+}
+
+/// The fan curve in `cfg`, if there is a usable one.
+pub fn nv_fan_curve(cfg: &Cfg, st: &NvState, errs: &mut Vec<String>) -> Option<Vec<[i64; 2]>> {
+    let v = cfg.get("nv_fan_curve")?;
+    if st.fan_range.is_none() {
+        errs.push("nv_fan_curve: this card's driver doesn't offer fan control".into());
+        return None;
+    }
+    let pts = curve_points(v);
+    if pts.is_none() {
+        errs.push("nv_fan_curve must be 2 to 8 [temp, %] pairs with rising temperatures".into());
+    }
+    pts
+}
+
+/// Fan speed for `temp` on `curve` within the card's `range`: flat out at the panic temperature or with no reading;
+/// it rises at once but falls at most EASE_DOWN a step from `prev`, so it doesn't hunt.
+pub fn nv_fan_pct(curve: &[[i64; 2]], (lo, hi): (i64, i64), temp: f32, prev: Option<i64>) -> i64 {
+    let want = if !temp.is_finite() || temp >= FAN_PANIC_C.1 { 100 } else { curve_at(curve, temp).round() as i64 };
+    prev.map_or(want, |p| want.max(p - EASE_DOWN)).clamp(lo, hi.max(lo))
+}
+
+/// Hand the fans back to the card's own control: with no curve, when the curve stops, and after a driver error.
+pub fn nv_release_fans(nv: &Nvml, d: Device) {
+    if let Some((_, fans)) = nv.fan_range(d) {
+        nv.auto_fans(d, fans);
+    }
+}
+
+/// One step of the fan curve, once a second: every fan to the speed for the card's temperature now. Returns the
+/// speed set (`prev` when nothing changed). On an error the caller should hand the fans back (`Nvml::auto_fans`).
+pub fn nv_fan_step(nv: &Nvml, d: Device, curve: &[[i64; 2]], st: &NvState, prev: Option<i64>) -> Result<Option<i64>, String> {
+    let Some(range) = st.fan_range else { return Ok(prev) };
+    let want = nv_fan_pct(curve, range, nv.temp(d), prev);
+    if prev == Some(want) {
+        return Ok(prev);
+    }
+    nv.set_fans(d, st.fans, want).map(|()| Some(want))
 }
 
 #[cfg(test)]
@@ -1043,6 +1200,95 @@ mod tests {
         // held back after that crash: clean shutdowns and restarts since don't bring clocks and voltage back
         assert_eq!(start_mode(Some(applied), boot, Some(1_500), true), Start::Safe);
         assert_eq!(start_mode(Some(applied), 500, Some(900), true), Start::Safe);
+    }
+
+    fn nv_card() -> NvState {
+        NvState {
+            power_w: Some(320),
+            power_range: Some((100, 400)),
+            power_default: Some(320),
+            core_offset: Some(0),
+            core_range: Some((-200, 1000)),
+            mem_offset: Some(0),
+            mem_range: Some((-500, 1500)),
+            fan_range: Some((30, 100)),
+            fans: 2,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn nvidia_plan_clamps_and_skips() {
+        let st = nv_card();
+        let mut errs = Vec::new();
+        // in range, out of range (clamped), not a number (skipped)
+        let cfg = obj(json!({"nv_power_w": 9999, "nv_core_offset_mhz": 150, "nv_mem_offset_mhz": "500; reboot"}));
+        assert_eq!(nv_plan(&st, &cfg, &mut errs), [Some(400), Some(150), None]);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        // missing keys are stock, and what the card already has isn't set again
+        errs.clear();
+        let tuned = NvState { power_w: Some(250), core_offset: Some(-300), mem_offset: Some(0), ..st.clone() };
+        assert_eq!(nv_plan(&tuned, &Cfg::new(), &mut errs), [Some(320), Some(0), None]);
+        assert_eq!(nv_plan(&st, &Cfg::new(), &mut errs), [None, None, None]);
+        assert!(errs.is_empty());
+        // an older driver without offsets or fan control: those are reported, never sent
+        let old = NvState { core_range: None, core_offset: None, mem_range: None, fan_range: None, fans: 0, ..st.clone() };
+        let cfg = obj(json!({"nv_core_offset_mhz": 100, "nv_fan_curve": [[30, 40], [80, 100]]}));
+        assert_eq!(nv_plan(&old, &cfg, &mut errs), [None, None, None]);
+        assert_eq!(nv_fan_curve(&cfg, &old, &mut errs), None);
+        assert_eq!(errs.len(), 2, "{errs:?}");
+        // drift: what the card doesn't have now
+        assert_eq!(nv_drift(&tuned, &obj(json!({"nv_power_w": 250}))), vec!["core clock offset"]);
+        assert!(nv_drift(&st, &Cfg::new()).is_empty());
+    }
+
+    #[test]
+    fn nvidia_needs_the_alpha_switch() {
+        let mut cfg = obj(json!({"nv_power_w": 300}));
+        assert!(!nv_on(&cfg) && !has_gpu(&cfg));
+        cfg.insert("nvidia_alpha".into(), json!(true));
+        assert!(nv_on(&cfg) && has_gpu(&cfg));
+        assert!(has_gpu(&obj(json!({"power_w": 300}))));
+        assert!(!nv_on(&obj(json!({"nvidia_alpha": "true"}))));
+    }
+
+    #[test]
+    fn nvidia_offsets_are_risky() {
+        let tuned = obj(json!({"nvidia_alpha": true, "nv_power_w": 300, "nv_core_offset_mhz": 150, "nv_mem_offset_mhz": 500, "nv_fan_curve": [[30, 40], [80, 100]]}));
+        for k in ["nv_core_offset_mhz", "nv_mem_offset_mhz"] {
+            assert!(RISKY.contains(&k));
+        }
+        // an AMD reset hold drops them along with AMD's clocks; power and fans stay
+        let mut cfg = tuned.clone();
+        cfg.insert("sclk_max".into(), json!(2800));
+        let mut live = true;
+        assert!(hold_after_reset(&mut cfg, &State { sclk_max: Some(3160), ..Default::default() }, &mut live));
+        assert_eq!(cfg, obj(json!({"nvidia_alpha": true, "nv_power_w": 300, "nv_fan_curve": [[30, 40], [80, 100]]})));
+        // and held offsets go back to stock (0) on the card
+        let st = NvState { core_offset: Some(150), mem_offset: Some(500), power_w: Some(300), ..nv_card() };
+        assert_eq!(nv_plan(&st, &cfg, &mut Vec::new()), [None, Some(0), Some(0)]);
+    }
+
+    #[test]
+    fn nvidia_fan_curve() {
+        let mut errs = Vec::new();
+        let st = nv_card();
+        let curve = nv_fan_curve(&obj(json!({"nv_fan_curve": [[30, 20], [60, 50], [80, 100]]})), &st, &mut errs).unwrap();
+        for bad in [json!([[30, 20]]), json!([[60, 20], [50, 100]]), json!([[30, 120], [60, 100]]), json!("x")] {
+            assert_eq!(nv_fan_curve(&obj(json!({"nv_fan_curve": bad})), &st, &mut errs), None);
+        }
+        assert_eq!(errs.len(), 4);
+        assert_eq!(nv_fan_curve(&Cfg::new(), &st, &mut errs), None); // no curve: the card's own
+        let range = (30, 100);
+        assert_eq!(nv_fan_pct(&curve, range, 45.0, None), 35);
+        assert_eq!(nv_fan_pct(&curve, range, 20.0, None), 30); // 20% clamped up to the card's minimum
+        assert_eq!(nv_fan_pct(&curve, range, 92.0, None), 100); // panic temperature
+        assert_eq!(nv_fan_pct(&curve, range, f32::NAN, None), 100); // no reading
+        assert_eq!(nv_fan_pct(&curve, (30, 90), f32::NAN, None), 90);
+        // up at once, down EASE_DOWN at a time
+        assert_eq!(nv_fan_pct(&curve, range, 70.0, Some(40)), 75);
+        assert_eq!(nv_fan_pct(&curve, range, 45.0, Some(75)), 72);
+        assert_eq!(nv_fan_pct(&curve, range, 45.0, Some(36)), 35);
     }
 
     #[test]

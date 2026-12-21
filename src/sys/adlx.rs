@@ -586,7 +586,7 @@ pub fn apply_saved() -> crate::setup::Restart {
 }
 
 /// Windows' last clean shutdown or restart (unix seconds). Not written after a crash or power loss.
-fn shutdown_time() -> Option<u64> {
+pub fn shutdown_time() -> Option<u64> {
     use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY, RegGetValueW};
     let key: Vec<u16> = "SYSTEM\\CurrentControlSet\\Control\\Windows".encode_utf16().chain(Some(0)).collect();
     let val: Vec<u16> = "ShutdownTime".encode_utf16().chain(Some(0)).collect();

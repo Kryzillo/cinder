@@ -1,12 +1,12 @@
-//! Tuning: the GPU (power, clocks, voltage, profile, fan curve, presets), the CPU (power limits, clocks, turbo,
-//! energy preference) and the case fans (motherboard, fixed, or a curve on CPU or GPU temperature), plus the
-//! tune guard. Everything lands in one settings file that the root helper applies.
+//! Tuning: the GPU (power, clocks, voltage, profile, fan curve, presets; NVIDIA's power, clock offsets and fan curve
+//! in alpha), the CPU (power limits, clocks, turbo, energy preference) and the case fans (motherboard, fixed, or a
+//! curve on CPU or GPU temperature), plus the tune guard. Everything lands in one settings file that the root helper applies.
 
 use crate::app::App;
 use crate::sampler::{Shared, m};
 use crate::settings::{self, Preset};
 use crate::theme::*;
-use crate::tune::{self, Cfg, CpuState, FanRule, Src, State};
+use crate::tune::{self, Cfg, CpuState, FanRule, NvState, Src, State};
 use crate::widgets::*;
 use egui::epaint::{Mesh, PathStroke};
 use egui::{Align, Align2, CursorIcon, Layout, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
@@ -26,6 +26,11 @@ pub struct Tune {
     pub zero_rpm: Option<bool>,
     pub fan_min_pwm: Option<i64>,
     pub fan_curve: Option<Vec<[i64; 2]>>,
+    /// NVIDIA (alpha): watts, MHz, and a curve on its temperature (None = the card's own fan control).
+    pub nv_power_w: Option<i64>,
+    pub nv_core_offset: Option<i64>,
+    pub nv_mem_offset: Option<i64>,
+    pub nv_fan_curve: Option<Vec<[i64; 2]>>,
     pub cpu_pl1_w: Option<i64>,
     pub cpu_pl2_w: Option<i64>,
     /// Max clock of the P-cores (or of every core on a non-hybrid CPU), MHz.
@@ -39,6 +44,9 @@ pub struct Tune {
 }
 
 const FAN_CURVE_DEFAULT: [[i64; 2]; 5] = [[30, 30], [45, 40], [60, 60], [70, 85], [80, 100]];
+
+/// Shown with NVIDIA tuning, in Settings and on this page.
+pub const NV_WARNING: &str = "New and barely tested. It may have bugs, and a bad setting can crash or freeze your PC. Start with small changes.";
 
 impl Tune {
     pub fn from_cfg(c: &Cfg) -> Self {
@@ -59,6 +67,10 @@ impl Tune {
             zero_rpm: c.get("zero_rpm").and_then(|v| v.as_bool().or(tune::int_of(v).map(|n| n != 0))),
             fan_min_pwm: i("fan_min_pwm"),
             fan_curve: curve,
+            nv_power_w: i("nv_power_w"),
+            nv_core_offset: i("nv_core_offset_mhz"),
+            nv_mem_offset: i("nv_mem_offset_mhz"),
+            nv_fan_curve: c.get("nv_fan_curve").and_then(tune::curve_points),
             cpu_pl1_w: i("cpu_pl1_w"),
             cpu_pl2_w: i("cpu_pl2_w"),
             cpu_p_max: i("cpu_p_max_mhz"),
@@ -90,6 +102,10 @@ impl Tune {
         set("zero_rpm", self.zero_rpm.map(Value::from));
         set("fan_min_pwm", self.fan_min_pwm.map(Value::from));
         set("fan_curve", self.fan_curve.as_ref().map(|c| json!(c)));
+        set("nv_power_w", self.nv_power_w.map(Value::from));
+        set("nv_core_offset_mhz", self.nv_core_offset.map(Value::from));
+        set("nv_mem_offset_mhz", self.nv_mem_offset.map(Value::from));
+        set("nv_fan_curve", self.nv_fan_curve.as_ref().map(|c| json!(c)));
         set("cpu_pl1_w", self.cpu_pl1_w.map(Value::from));
         set("cpu_pl2_w", self.cpu_pl2_w.map(Value::from));
         set("cpu_p_max_mhz", self.cpu_p_max.map(Value::from));
@@ -106,7 +122,7 @@ impl Tune {
 
     fn gpu_only(&self) -> Cfg {
         let mut c = self.to_cfg(&Cfg::new());
-        c.retain(|k, _| tune::GPU_KEYS.contains(&k.as_str()));
+        c.retain(|k, _| tune::GPU_KEYS.contains(&k.as_str()) || tune::NV_KEYS.contains(&k.as_str()));
         c
     }
 
@@ -118,14 +134,14 @@ impl Tune {
                 out.push(name);
             }
         };
-        diff(self.power_w != other.power_w, "GPU power limit");
-        diff(self.sclk_max != other.sclk_max || self.sclk_min != other.sclk_min, "core clock");
-        diff(self.mclk_max != other.mclk_max, "memory clock");
+        diff(self.power_w != other.power_w || self.nv_power_w != other.nv_power_w, "GPU power limit");
+        diff(self.sclk_max != other.sclk_max || self.sclk_min != other.sclk_min || self.nv_core_offset != other.nv_core_offset, "core clock");
+        diff(self.mclk_max != other.mclk_max || self.nv_mem_offset != other.nv_mem_offset, "memory clock");
         diff(self.voltage_offset_mv != other.voltage_offset_mv, "voltage");
         diff(self.profile != other.profile, "power profile");
         diff(self.zero_rpm != other.zero_rpm, "zero RPM");
         diff(self.fan_min_pwm != other.fan_min_pwm, "minimum fan speed");
-        diff(self.fan_curve != other.fan_curve, "GPU fan curve");
+        diff(self.fan_curve != other.fan_curve || self.nv_fan_curve != other.nv_fan_curve, "GPU fan curve");
         diff(self.cpu_pl1_w != other.cpu_pl1_w || self.cpu_pl2_w != other.cpu_pl2_w, "CPU power limits");
         diff(self.cpu_p_max != other.cpu_p_max || self.cpu_e_max != other.cpu_e_max, "CPU clocks");
         diff(self.cpu_turbo != other.cpu_turbo, "turbo");
@@ -155,6 +171,10 @@ impl Tune {
             zero_rpm: g.zero_rpm,
             fan_min_pwm: g.fan_min_pwm,
             fan_curve: g.fan_curve.clone(),
+            nv_power_w: g.nv_power_w,
+            nv_core_offset: g.nv_core_offset,
+            nv_mem_offset: g.nv_mem_offset,
+            nv_fan_curve: g.nv_fan_curve.clone(),
             ..self.clone()
         }
     }
@@ -210,7 +230,7 @@ fn src_label(s: Src) -> &'static str {
 pub fn header_actions(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     let Some(draft) = app.tuning.draft.clone() else { return };
     match app.tuning.tab {
-        0 if data.tune.is_none() => {}
+        0 if data.tune.is_none() && !nv_shown(app, data) => {}
         1 if data.cpu.is_none() => {}
         0 => {
             if button(ui, Some(icon::ARROW_COUNTER_CLOCKWISE), "Stock settings", Kind::Secondary).on_hover_text("Load the GPU's stock settings into the editor").clicked() {
@@ -250,8 +270,10 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     let Some(mut t) = app.tuning.draft.clone() else { return };
     if cfg!(windows) {
         app.tuning.tab = 0; // Windows tunes the graphics card only
-        let note = "Experimental on Windows: tried on one card so far. If games crash or the screen flickers, click Stock settings, then Apply.";
-        ui.label(RichText::new(format!("{} {note}", icon::WARNING)).font(regular(BODY)).color(pal().warn));
+        if data.nv.is_none() && app.settings.amd_tuning {
+            let note = "Experimental on Windows: tried on one card so far. If games crash or the screen flickers, click Stock settings, then Apply.";
+            ui.label(RichText::new(format!("{} {note}", icon::WARNING)).font(regular(BODY)).color(pal().warn));
+        }
     } else {
         segmented(ui, "tune-tab", &mut app.tuning.tab, &["Graphics", "Processor", "Case fans"]);
     }
@@ -292,10 +314,22 @@ fn empty(ui: &mut Ui, title: &str, body: &str) {
     });
 }
 
+/// The card shown is an NVIDIA one and NVIDIA tuning (alpha) is on.
+fn nv_shown(app: &App, data: &Shared) -> bool {
+    app.settings.nvidia_tuning && data.nv.is_some()
+}
+
 fn gpu_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
+    if let Some(nv) = data.nv.clone() {
+        return nvidia_tab(app, ui, data, t, &nv);
+    }
     let Some(st) = data.tune.clone() else {
         #[cfg(windows)]
-        return empty(ui, "Nothing to tune on this graphics card", &crate::sys::adlx::unavailable());
+        return if app.settings.amd_tuning {
+            empty(ui, "Nothing to tune on this graphics card", &crate::sys::adlx::unavailable())
+        } else {
+            empty(ui, "No NVIDIA card to tune", "NVIDIA tuning is on, but Cinder can't read an NVIDIA card through its driver. Check that NVIDIA's driver is installed, then restart Cinder.")
+        };
         #[cfg(not(windows))]
         return nothing_on_linux(ui, data);
     };
@@ -335,6 +369,123 @@ fn nothing_on_linux(ui: &mut Ui, data: &Shared) {
         format!("GPU tuning works with AMD Radeon graphics cards. Your {} can still be monitored on the other pages.", data.info.gpu_name)
     };
     empty(ui, "Nothing to tune on this graphics card", &body)
+}
+
+fn nvidia_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune, nv: &NvState) {
+    if !app.settings.nvidia_tuning {
+        return empty(ui, "NVIDIA tuning is off", "It's new and still being tested. To try it, turn on NVIDIA tuning (alpha) in Settings, under Graphics tuning.");
+    }
+    ui.label(RichText::new(format!("{} NVIDIA tuning is in alpha. {NV_WARNING}", icon::WARNING)).font(regular(BODY)).color(pal().warn));
+    // what the background service couldn't do last time it applied the tune
+    let errors = data.helper.as_ref().and_then(|h| h["errors"].as_array()).into_iter().flatten().filter_map(Value::as_str).filter(|e| e.starts_with("NVIDIA: "));
+    for e in errors.take(3) {
+        ui.label(RichText::new(format!("{} {e}", icon::WARNING)).font(regular(SMALL)).color(pal().warn));
+    }
+    ui.add_space(GAP);
+    #[cfg(windows)]
+    if nv_task_card(app, ui, data) {
+        return;
+    }
+    presets(app, ui, t);
+    ui.add_space(GAP);
+    let (f, drag) = (app.settings.fahrenheit, &mut app.tuning.drag);
+    let t = std::cell::RefCell::new(t);
+    split(ui, |ui| nv_power_card(ui, &mut t.borrow_mut(), nv, data), |ui| nv_fan_card(ui, &mut t.borrow_mut(), nv, data, f, drag));
+}
+
+/// Windows: NVIDIA's settings need an administrator, so a background task applies them. Shows how to set it up, and
+/// returns true, until it's running and from this version.
+#[cfg(windows)]
+fn nv_task_card(app: &mut App, ui: &mut Ui, data: &Shared) -> bool {
+    use crate::nvtask::Setup;
+    let ask = "Windows asks for permission once.";
+    let (title, body, label) = match crate::nvtask::setup_state(data.helper.as_ref().unwrap_or(&Value::Null), tune::unix_now()) {
+        Setup::Running => return false,
+        Setup::Missing => (
+            "Set up NVIDIA tuning",
+            format!("Windows only lets programs with administrator rights change NVIDIA settings, so Cinder adds a small background task that applies your tune when you sign in. {ask}"),
+            "Set up NVIDIA tuning…",
+        ),
+        Setup::Outdated(v) => ("Update NVIDIA tuning", format!("Its background task is from Cinder {v}. Update it to match this version. {ask}"), "Update NVIDIA tuning…"),
+        Setup::Stopped => ("NVIDIA tuning isn't running", format!("Its background task starts when you sign in. You can start it now. {ask}"), "Start NVIDIA tuning…"),
+    };
+    let ctx = ui.ctx().clone();
+    card(ui, |ui| {
+        ui.label(RichText::new(title).font(semibold(TITLE)).color(pal().text));
+        ui.label(RichText::new(body).font(regular(BODY)).color(pal().text2));
+        ui.add_space(12.0);
+        if ui.add_enabled_ui(app.busy.is_none(), |ui| button(ui, Some(icon::SHIELD_CHECK), label, Kind::Primary)).inner.clicked() {
+            app.nvidia_task(&ctx, true);
+        }
+    });
+    true
+}
+
+/// A control this card's driver doesn't offer (older NVIDIA drivers lack clock offsets and fan control).
+fn unavailable(ui: &mut Ui, label: &str) {
+    setting_row(ui, label, "", |ui| {
+        ui.label(RichText::new("Not offered by this driver").font(regular(SMALL)).color(pal().text3));
+    });
+}
+
+fn nv_power_card(ui: &mut Ui, t: &mut Tune, nv: &NvState, data: &Shared) {
+    card(ui, |ui| {
+        card_title(ui, icon::LIGHTNING, "Power & clocks", "");
+        ui.add_space(10.0);
+        match nv.power_range {
+            Some((lo, hi)) => {
+                let mut v = t.nv_power_w.or(nv.power_w).unwrap_or(hi).clamp(lo, hi);
+                let stock = nv.power_default.map_or("—".into(), |s| s.to_string());
+                let hint = format!("Stock {stock} W · drawing {} W now", num(data.now.v[m::GPU_W], 0));
+                if slider_row(ui, "Power limit", &mut v, (lo, hi), 5, nv.power_default, "W", &hint) {
+                    t.nv_power_w = Some(v);
+                }
+            }
+            None => unavailable(ui, "Power limit"),
+        }
+        let core = format!("Running at {} MHz now. Too high can crash games: go up 15 MHz at a time.", num(data.now.v[m::GPU_SCLK], 0));
+        let mem = "Too high can crash games or show glitches: go up 50 MHz at a time.";
+        for (label, field, now, range, step, hint) in [
+            ("Core clock offset", &mut t.nv_core_offset, nv.core_offset, nv.core_range, 5, core.as_str()),
+            ("Memory clock offset", &mut t.nv_mem_offset, nv.mem_offset, nv.mem_range, 10, mem),
+        ] {
+            ui.add_space(14.0);
+            let Some((lo, hi)) = range else {
+                unavailable(ui, label);
+                continue;
+            };
+            let mut v = field.or(now).unwrap_or(0).clamp(lo, hi);
+            if slider_row(ui, label, &mut v, (lo, hi), step, Some(0), "MHz", hint) {
+                *field = Some(v);
+            }
+        }
+    });
+}
+
+fn nv_fan_card(ui: &mut Ui, t: &mut Tune, nv: &NvState, data: &Shared, f: bool, drag: &mut Option<(u8, usize)>) {
+    card(ui, |ui| {
+        let ty = card_title(ui, icon::FAN, "GPU fan", "");
+        let r = ui.max_rect();
+        ui.painter().text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("{}%", num(data.now.v[m::GPU_FAN_PCT], 0)), medium(BODY), pal().text2);
+        ui.add_space(10.0);
+        let Some(pcts) = nv.fan_range else { return unavailable(ui, "Fan curve") };
+        let mut on = t.nv_fan_curve.is_some();
+        let hint = if on { "" } else { "Off: the card runs its fans itself." };
+        setting_row(ui, "Custom fan curve", hint, |ui| {
+            if toggle(ui, &mut on, "Custom fan curve").changed() {
+                t.nv_fan_curve = on.then(|| curve_seed(&FAN_CURVE_DEFAULT, tune::FAN_TEMP, pcts));
+            }
+        });
+        if let Some(pts) = &mut t.nv_fan_curve {
+            ui.add_space(10.0);
+            let (gpu, pct) = (data.now.v[m::GPU_EDGE], data.now.v[m::GPU_FAN_PCT]);
+            let c = Curve { key: 0, temps: tune::FAN_TEMP, pcts, markers: vec![("GPU", gpu)], op: (gpu.is_finite() && pct.is_finite()).then_some((gpu, pct)), height: 250.0 };
+            curve_editor(ui, pts, &c, f, drag);
+            ui.add_space(4.0);
+            let panic = format!("The fans go to full speed if the GPU reaches {} or its temperature can't be read.", temp(tune::FAN_PANIC_C.1, f));
+            ui.label(RichText::new(panic).font(regular(SMALL)).color(pal().text3));
+        }
+    });
 }
 
 fn presets(app: &mut App, ui: &mut Ui, t: &mut Tune) {
@@ -1017,7 +1168,8 @@ pub fn footer(app: &mut App, ui: &mut Ui, data: &mut Shared) {
 fn apply(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
     let Some(draft) = app.tuning.draft.clone() else { return };
     let base = data.tune_saved.clone().unwrap_or_default();
-    let cfg = draft.to_cfg(&base);
+    let mut cfg = draft.to_cfg(&base);
+    nv_gate(&mut cfg, data.nv.as_ref().map(|nv| nv.pci.as_str()), app.settings.nvidia_tuning);
     match settings::save_atomic(&settings::tune_path(), serde_json::to_string_pretty(&Value::Object(cfg.clone())).unwrap_or_default().as_bytes()) {
         Ok(()) => {
             app.tuning.base = Some(draft);
@@ -1025,6 +1177,57 @@ fn apply(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
             app.apply_tune(ctx);
         }
         Err(e) => app.toast(format!("Couldn't save the tune: {e}"), false),
+    }
+}
+
+/// The root helper (and the Windows task) ignores NVIDIA settings unless the alpha switch was on when the tune was
+/// saved, and tunes the card named here. Switching off keeps the values for switching on again. True if `cfg` changed.
+fn nv_gate(cfg: &mut Cfg, pci: Option<&str>, on: bool) -> bool {
+    let gate = |c: &Cfg| (c.get("nvidia_alpha").cloned(), c.get("nv_pci").cloned());
+    let before = gate(cfg);
+    match (pci, on) {
+        (Some(pci), true) => {
+            cfg.insert("nvidia_alpha".into(), Value::Bool(true));
+            cfg.insert("nv_pci".into(), Value::from(pci));
+        }
+        (None, true) => {}
+        (_, false) => {
+            cfg.remove("nvidia_alpha");
+        }
+    }
+    gate(cfg) != before
+}
+
+/// NVIDIA tuning was switched on or off in Settings. Off: the background service stops applying it and hands the fans
+/// back (on Windows its task is removed too); what it already set stays until the PC restarts. On: a saved NVIDIA
+/// tune goes back on. While Cinder is busy the switch flips back, so it never says off while the card is still tuned.
+pub fn nvidia_switched(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
+    let on = app.settings.nvidia_tuning;
+    if app.busy.is_some() {
+        app.settings.nvidia_tuning = !on;
+        app.toast("Cinder is busy. Try again in a moment.", false);
+        return;
+    }
+    crate::app::WIN_NVIDIA.store(cfg!(windows) && on && app.safe.is_none(), std::sync::atomic::Ordering::Relaxed);
+    let pci = data.nv.as_ref().map(|nv| nv.pci.clone());
+    if let Ok(mut cfg) = data.tune_saved.clone()
+        && (!on || tune::NV_KEYS.iter().any(|k| cfg.contains_key(*k)))
+        && nv_gate(&mut cfg, pci.as_deref(), on)
+    {
+        match settings::save_atomic(&settings::tune_path(), serde_json::to_string_pretty(&Value::Object(cfg.clone())).unwrap_or_default().as_bytes()) {
+            Ok(()) => {
+                data.tune_saved = Ok(cfg);
+                // on Windows a running task notices the file; without one the Tuning page offers setup
+                if !cfg!(windows) {
+                    app.apply_tune(ctx);
+                }
+            }
+            Err(e) => app.toast(format!("Couldn't save the tune: {e}"), false),
+        }
+    }
+    #[cfg(windows)]
+    if !on {
+        app.nvidia_task(ctx, false);
     }
 }
 
@@ -1096,5 +1299,51 @@ mod tests {
         let gpus = vec![[40, 20], [60, 35], [75, 55], [85, 100], [95, 100]];
         assert_eq!(curve_seed(&gpus, (25, 100), (15, 100)), gpus);
         assert_eq!(curve_seed(&st.fan_curve, (100, 25), (15, 100)).len(), 5); // a reversed range from a driver can't panic
+    }
+
+    #[test]
+    fn nvidia_settings_round_trip() {
+        let saved: Cfg = serde_json::from_value(json!({"nvidia_alpha": true, "nv_pci": "0000:01:00.0", "nv_power_w": 300, "nv_core_offset_mhz": 120,
+                                                       "nv_mem_offset_mhz": -50, "nv_fan_curve": [[30, 35], [60, 55], [80, 100]], "power_w": 400})).unwrap();
+        let t = Tune::from_cfg(&saved);
+        assert_eq!((t.nv_power_w, t.nv_core_offset, t.nv_mem_offset), (Some(300), Some(120), Some(-50)));
+        assert_eq!(t.to_cfg(&saved), saved); // unknown keys (the switch, the card) kept
+        // presets carry NVIDIA settings; stock drops them
+        assert_eq!(t.gpu_only().len(), 5);
+        assert_eq!(t.stock_gpu().to_cfg(&Cfg::new()), Cfg::new());
+        // a curve the helper would refuse isn't loaded into the editor
+        let bad: Cfg = serde_json::from_value(json!({"nv_fan_curve": [[60, 35], [30, 55]]})).unwrap();
+        assert_eq!(Tune::from_cfg(&bad).nv_fan_curve, None);
+    }
+
+    #[test]
+    fn nvidia_cards_draw_without_changing_the_tune() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let full = NvState { power_w: Some(300), power_range: Some((100, 400)), power_default: Some(320), core_range: Some((-200, 1000)), mem_range: Some((-500, 1500)), fan_range: Some((30, 100)), fans: 2, ..Default::default() };
+        let old = NvState { core_range: None, mem_range: None, fan_range: None, fans: 0, ..full.clone() }; // an older driver
+        let (mut t, data) = (Tune::default(), Shared::default());
+        for nv in [&full, &old] {
+            ctx.run_ui(Default::default(), |ui| {
+                nv_power_card(ui, &mut t, nv, &data);
+                nv_fan_card(ui, &mut t, nv, &data, false, &mut None);
+            })
+            .textures_delta
+            .clear();
+        }
+        assert_eq!(t, Tune::default());
+    }
+
+    #[test]
+    fn nvidia_switch_gates_the_tune() {
+        let mut cfg: Cfg = serde_json::from_value(json!({"nv_power_w": 300, "power_w": 200})).unwrap();
+        assert!(!nv_gate(&mut cfg, None, true), "no NVIDIA card read: nothing to name");
+        assert!(nv_gate(&mut cfg, Some("0000:01:00.0"), true));
+        assert_eq!((cfg["nvidia_alpha"].clone(), cfg["nv_pci"].clone()), (json!(true), json!("0000:01:00.0")));
+        assert!(!nv_gate(&mut cfg, Some("0000:01:00.0"), true), "already on");
+        assert!(nv_gate(&mut cfg, Some("0000:01:00.0"), false));
+        assert!(!tune::nv_on(&cfg));
+        assert_eq!((cfg["nv_power_w"].clone(), cfg["power_w"].clone()), (json!(300), json!(200)), "values stay for switching on again");
+        assert!(!nv_gate(&mut cfg, None, false), "already off");
     }
 }

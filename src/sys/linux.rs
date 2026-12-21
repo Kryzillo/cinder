@@ -275,6 +275,15 @@ impl Gpu {
         Gpu { f, hw, kind, energy: None }
     }
 
+    /// The NVIDIA card's tuning controls (reading them needs no root). Not while it sleeps: NVML would wake it.
+    fn nv_tune(&self) -> Option<crate::tune::NvState> {
+        match &self.kind {
+            _ if asleep(&self.f.dev) => None,
+            Kind::Nvidia(Some((nv, d))) => Some(crate::tune::nv_state(nv, *d, &self.f.key)),
+            _ => None,
+        }
+    }
+
     /// Fills the GPU metrics of `s`.
     fn sample(&mut self, s: &mut Sample) {
         if asleep(&self.f.dev) {
@@ -578,6 +587,11 @@ impl Sampler {
             tick: 0,
         };
         (s, info)
+    }
+
+    /// The NVIDIA card's tuning controls, if the card shown is one.
+    pub fn nv_tune(&self) -> Option<crate::tune::NvState> {
+        self.gpu.as_ref().and_then(Gpu::nv_tune)
     }
 
     /// `read_fans` is off while the window is hidden: a case-fan read makes the Super I/O driver refresh every

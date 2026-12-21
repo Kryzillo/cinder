@@ -108,7 +108,7 @@ fn tune_banner(app: &mut App, ui: &mut Ui, data: &Shared) {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
                 return;
             }
-            let body = if cfg!(windows) {
+            let body = if cfg!(windows) && data.nv.is_none() {
                 // no guard on Windows: Cinder doesn't fight the driver, it says what happened
                 format!("AMD's driver changed the GPU's {}. That happens after a driver crash, or when AMD Software's Tuning page is used.", d.join(", "))
             } else {

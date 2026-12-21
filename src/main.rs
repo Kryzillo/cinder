@@ -11,6 +11,8 @@ mod edid;
 mod format;
 mod net;
 mod nvml;
+#[cfg_attr(not(windows), allow(dead_code))] // Windows' NVIDIA tuning task; its pure parts are tested everywhere
+mod nvtask;
 mod overlay;
 mod pages;
 mod procs;
@@ -55,6 +57,11 @@ fn main() -> eframe::Result {
     sys::system_dlls_only();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |f: &str| args.iter().any(|a| a == f);
+    // NVIDIA tuning's elevated setup and its scheduled task: no window, nothing else of the app
+    #[cfg(windows)]
+    if let Some(code) = nvtask::run_mode(&args) {
+        std::process::exit(code);
+    }
     let known = ["--safe-mode", "--self-test", "--install", "--uninstall", "--version", "--help", "-h", "--restart"];
     if let Some(bad) = args.iter().find(|a| !known.contains(&a.as_str())) {
         sys::attach_console();

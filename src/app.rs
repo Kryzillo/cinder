@@ -76,16 +76,20 @@ pub fn page_keys_text(n: usize) -> String {
 
 const WAITING_PASSWORD: &str = "Waiting for your password…";
 const INSTALLING: &str = "Installing…";
+#[cfg(windows)]
+const WAITING_PERMISSION: &str = "Waiting for permission…";
 
 /// Windows: the experimental AMD tuning switch in Settings (read by the sampler too).
 pub static WIN_TUNING: AtomicBool = AtomicBool::new(false);
+/// Windows: the NVIDIA tuning (alpha) switch in Settings.
+pub static WIN_NVIDIA: AtomicBool = AtomicBool::new(false);
 
 /// The game overlay needs MangoHud, so it's Linux-only; tuning on Windows waits for the experimental switch.
 pub fn page_shown(page: Page) -> bool {
     match page {
         _ if cfg!(target_os = "linux") => true,
         Page::Overlay => false,
-        Page::Tuning => WIN_TUNING.load(Relaxed),
+        Page::Tuning => WIN_TUNING.load(Relaxed) || WIN_NVIDIA.load(Relaxed),
         _ => true,
     }
 }
@@ -98,6 +102,9 @@ pub enum Job {
     Install(Result<PathBuf, String>),
     Uninstall(Result<(), String>),
     Format(Result<String, String>),
+    /// Windows: NVIDIA tuning's background task set up (true) or removed.
+    #[cfg(windows)]
+    Nvidia(bool, Result<(), String>),
 }
 
 /// A question that needs a yes before Cinder acts.
@@ -126,14 +133,13 @@ pub enum TuneStatus {
 }
 
 pub fn tune_status(data: &Shared) -> TuneStatus {
-    match (&data.tune_saved, &data.tune) {
-        (Err(_), _) => TuneStatus::Invalid,
-        (Ok(cfg), _) if !tune::GPU_KEYS.iter().any(|k| cfg.contains_key(*k)) => TuneStatus::Stock,
+    let status = |d: Vec<&'static str>| if d.is_empty() { TuneStatus::Active } else { TuneStatus::Drifted(d) };
+    match (&data.tune_saved, &data.tune, &data.nv) {
+        (Err(_), ..) => TuneStatus::Invalid,
+        (Ok(cfg), ..) if !tune::has_gpu(cfg) => TuneStatus::Stock,
         _ if data.helper.as_ref().is_some_and(|h| h["safe_start"] == true) => TuneStatus::SafeStart,
-        (Ok(cfg), Some(st)) => {
-            let d = tune::drift(st, cfg);
-            if d.is_empty() { TuneStatus::Active } else { TuneStatus::Drifted(d) }
-        }
+        (Ok(cfg), Some(st), _) => status(tune::drift(st, cfg)),
+        (Ok(cfg), None, Some(nv)) if tune::nv_on(cfg) => status(tune::nv_drift(nv, cfg)),
         _ => TuneStatus::Unknown,
     }
 }
@@ -216,6 +222,7 @@ impl App {
         crate::theme::follow(ctx, settings.appearance);
         // safe mode keeps vendor libraries out, AMD's tuning one included
         WIN_TUNING.store(cfg!(windows) && settings.amd_tuning && safe.is_none(), Relaxed);
+        WIN_NVIDIA.store(cfg!(windows) && settings.nvidia_tuning && safe.is_none(), Relaxed);
         let shared = Arc::new(Mutex::new(Shared::default()));
         let ctl = Arc::new(Control::new(settings.interval_ms, settings.gpu.clone(), safe.is_some()));
         let show_request = Arc::new(AtomicBool::new(false));
@@ -292,6 +299,14 @@ impl App {
         }
     }
 
+    /// Windows: set up (or update) NVIDIA tuning's background task, or remove it. Windows asks for permission.
+    #[cfg(windows)]
+    pub fn nvidia_task(&mut self, ctx: &egui::Context, on: bool) {
+        if self.busy.is_none() {
+            self.spawn_job(ctx, WAITING_PERMISSION, move || Job::Nvidia(on, if on { crate::nvtask::set_up() } else { crate::nvtask::remove() }));
+        }
+    }
+
     /// `applying`: Apply's restart was refused, so this setup stands in for it.
     pub fn run_setup(&mut self, ctx: &egui::Context, applying: bool) {
         if self.busy.is_none() {
@@ -309,7 +324,7 @@ impl App {
                 Job::SetupNeeded(n) => self.setup_needed = n,
                 Job::Apply(setup::Restart::Ok) => {
                     #[cfg(windows)]
-                    let status = Some(crate::sys::adlx::status());
+                    let status = crate::nvtask::merge(WIN_TUNING.load(Relaxed).then(crate::sys::adlx::status), WIN_NVIDIA.load(Relaxed).then(crate::nvtask::status));
                     #[cfg(not(windows))]
                     let status = std::fs::read(tune::STATUS_FILE).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
                     let errors: Vec<String> = status
@@ -341,6 +356,11 @@ impl App {
                     }
                 }
                 Job::Setup(Err(e)) => self.toast(e, false),
+                #[cfg(windows)]
+                Job::Nvidia(on, r) => match r {
+                    Ok(()) => self.toast(if on { "NVIDIA tuning is set up" } else { "NVIDIA tuning is off" }, true),
+                    Err(e) => self.toast(e, false),
+                },
                 Job::Report(Ok(path)) => {
                     self.toast(format!("Saved {}. Send that file to whoever asked for it; Cinder never uploads it.", path.display()), true);
                     if let Some(dir) = path.parent() {
@@ -988,5 +1008,20 @@ mod tests {
         assert_eq!((arm_wait(0.0, 0.6, 0.6), arm_wait(0.0, 42.0, 0.6)), (0.0, 0.0));
         assert!(arm_wait(0.0, 0.8, 1.0) > 0.0, "a slow double-click setting waits longer");
         assert!(arm_secs() >= 0.6);
+    }
+
+    #[test]
+    fn nvidia_tune_status() {
+        let nv = tune::NvState { power_w: Some(300), power_range: Some((100, 400)), power_default: Some(350), core_offset: Some(100), core_range: Some((-500, 500)), ..Default::default() };
+        let mut data = Shared::default();
+        data.nv = Some(nv);
+        let mut tuned = |cfg: serde_json::Value| {
+            data.tune_saved = Ok(serde_json::from_value(cfg).unwrap());
+            tune_status(&data)
+        };
+        assert!(matches!(tuned(serde_json::json!({"nvidia_alpha": true, "nv_power_w": 300, "nv_core_offset_mhz": 100})), TuneStatus::Active));
+        assert!(matches!(tuned(serde_json::json!({"nvidia_alpha": true, "nv_power_w": 250})), TuneStatus::Drifted(d) if d == ["power limit", "core clock offset"]));
+        // switched off: the values are kept, but nothing is tuned
+        assert!(matches!(tuned(serde_json::json!({"nv_power_w": 250})), TuneStatus::Stock));
     }
 }

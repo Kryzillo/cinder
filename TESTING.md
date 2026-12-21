@@ -114,6 +114,8 @@ backed up to OneDrive or another cloud service, that service will copy the repor
 ## Uninstall
 
 - **Windows:** Settings, then Apps, then Installed apps, then Cinder, then Uninstall. Your Cinder settings stay in
-  `%APPDATA%\Cinder`; delete that folder too if you want everything gone.
+  `%APPDATA%\Cinder`; delete that folder too if you want everything gone. If you turned on NVIDIA tuning, the
+  uninstaller asks Windows' permission to remove its background task; it's simplest to turn NVIDIA tuning off in
+  Cinder's Settings first.
 - **Linux:** In Cinder, go to **Settings**, then **Troubleshooting**, then **Uninstall**. If you set up the
   background service, it asks for your password to remove that too.

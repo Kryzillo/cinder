@@ -250,6 +250,10 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
             files.push((name.into(), if name == "settings.json" { without_names(&b) } else { b }));
         }
     }
+    #[cfg(windows)]
+    if let Some(b) = crate::nvtask::status_path().and_then(|p| fs::read(p).ok()) {
+        files.push(("nvidia-status.json".into(), b));
+    }
 
     let dir = dirs::desktop_dir().filter(|d| d.is_dir()).unwrap_or_else(settings::home);
     let kind = if description.is_some() { "bug-report" } else { "test-report" };
