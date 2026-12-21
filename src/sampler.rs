@@ -87,6 +87,10 @@ pub struct Sample {
     pub disk_temps: Vec<f32>,
     /// Each drive's MB/s read and written, in `Info::disks` order like `disk_temps`.
     pub disk_io: Vec<[f32; 2]>,
+    /// Each drive's PCIe link as [`pcie_link`] words it, in `Info::disks` order; empty for SATA, USB and SD drives.
+    pub disk_links: Vec<String>,
+    /// Memory module temperatures (spd5118 or jc42 sensors), when the PC has them.
+    pub dimm_temps: Vec<f32>,
     pub power_parts: Vec<(String, f32)>,
     pub cpu_locked: bool,
     pub cpu_throttle: u64,
@@ -108,6 +112,8 @@ impl Default for Sample {
             swap_total_gb: f32::NAN,
             disk_temps: Vec::new(),
             disk_io: Vec::new(),
+            disk_links: Vec::new(),
+            dimm_temps: Vec::new(),
             power_parts: Vec::new(),
             cpu_locked: false,
             cpu_throttle: 0,
@@ -123,6 +129,34 @@ pub struct Disk {
     pub size_gb: f32,
     /// The drive's own warning temperature, where it starts slowing down (NVMe WCTEMP, from hwmon temp1_max).
     pub warn_c: Option<f32>,
+    /// "NVMe SSD", "Hard drive"… as `format::kind` words it, found at startup; empty when it isn't clear.
+    pub kind: &'static str,
+}
+
+/// One installed memory module, as the firmware's SMBIOS tables describe it. Never its serial number or asset tag.
+/// Text the firmware leaves out is empty, numbers 0.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Dimm {
+    /// The slot ("Controller0-ChannelA-DIMM1", "DIMM_A2")
+    pub locator: String,
+    /// Manufacturer and part number
+    pub name: String,
+    pub size_gb: f32,
+    /// "DDR4", "DDR5"…
+    pub kind: String,
+    /// MT/s it runs at now, and what it's rated for
+    pub mts: u32,
+    pub rated_mts: u32,
+    pub volts: f32,
+    /// "DIMM", "SODIMM"…
+    pub form: String,
+    pub rank: u32,
+}
+
+/// Firmware text that means "nothing here".
+pub fn unset(s: &str) -> bool {
+    let s = s.trim();
+    s.is_empty() || s == "0" || ["Not Specified", "Unknown", "<OUT OF SPEC>", "None"].iter().any(|x| s.eq_ignore_ascii_case(x))
 }
 
 /// One raw reading for the Sensors page, with its low and high since launch.
@@ -187,6 +221,9 @@ pub struct Info {
     pub os: String,
     pub kernel: String,
     pub disks: Vec<Disk>,
+    /// Installed memory modules, and how many slots the board has (0 = not known)
+    pub dimms: Vec<Dimm>,
+    pub dimm_slots: u32,
     pub nics: Vec<String>,
     pub fan_headers: Vec<u8>,
     /// Things the platform can't read, with why (shown on the System page and in test reports).
@@ -293,6 +330,35 @@ pub fn cpu_name(raw: &str) -> String {
         words.pop();
     }
     words.join(" ")
+}
+
+/// "PCIe 4.0 ×4" from a link's speed ("16.0 GT/s PCIe") and width at most, plus " · running at 3.0 ×4 now" when it
+/// runs slower now (a GPU or drive idling drops its link). Empty when there's no link to tell.
+pub fn pcie_link((cs, cw): (&str, &str), (ms, mw): (&str, &str)) -> String {
+    let generation = |speed: &str| match speed.split_whitespace().next().unwrap_or("") {
+        "2.5" => "1.0",
+        "5.0" => "2.0",
+        "8.0" => "3.0",
+        "16.0" => "4.0",
+        "32.0" => "5.0",
+        "64.0" => "6.0",
+        _ => "?",
+    };
+    if cs.is_empty() {
+        return String::new();
+    }
+    let max = format!("PCIe {} ×{mw}", generation(ms));
+    if cs == ms && cw == mw { max } else { format!("{max} · running at {} ×{cw} now", generation(cs)) }
+}
+
+/// `pcie_link` from Windows' DEVPKEY_PciDevice_* link properties, read by `prop(pid)`: 9 speed now, 10 width now,
+/// 11 max speed, 12 max width. Speeds are codes: 1 = 2.5 GT/s … 6 = 64 GT/s.
+#[cfg(any(windows, test))]
+pub fn pci_link_codes(prop: impl Fn(u32) -> Option<u32>) -> String {
+    const GTS: [&str; 6] = ["2.5", "5.0", "8.0", "16.0", "32.0", "64.0"];
+    let speed = |pid| prop(pid).and_then(|c| GTS.get((c as usize).wrapping_sub(1)).copied()).unwrap_or("");
+    let width = |pid| prop(pid).map_or(String::new(), |w| w.to_string());
+    pcie_link((speed(9), &width(10)), (speed(11), &width(12)))
 }
 
 pub fn stamp(compact: bool) -> String {
@@ -647,6 +713,20 @@ mod tests {
         assert_eq!(nvidia_limit(0x4, 99.0), Some((Level::Info, "Limited by power")));
         assert_eq!(nvidia_limit(0x1, 99.0), None); // idle
         assert_eq!(nvidia_limit(0x4, 5.0), None);
+    }
+
+    #[test]
+    fn pcie_links() {
+        let x16 = ("16.0 GT/s PCIe", "4");
+        assert_eq!(pcie_link(x16, x16), "PCIe 4.0 ×4");
+        assert_eq!(pcie_link(("8.0 GT/s PCIe", "4"), x16), "PCIe 4.0 ×4 · running at 3.0 ×4 now");
+        assert_eq!(pcie_link(("2.5 GT/s PCIe", "1"), ("32.0 GT/s PCIe", "16")), "PCIe 5.0 ×16 · running at 1.0 ×1 now");
+        assert_eq!(pcie_link(("", ""), x16), "");
+        // Windows: a 4.0 ×4 drive in a 3.0 slot; 7 and 8 (payload and read request sizes) must not be read as the link
+        let props = |pid| [(7, 1), (8, 2), (9, 3), (10, 4), (11, 4), (12, 4)].iter().find(|p| p.0 == pid).map(|p| p.1);
+        assert_eq!(pci_link_codes(props), "PCIe 4.0 ×4 · running at 3.0 ×4 now");
+        assert_eq!(pci_link_codes(|_| Some(0)), ""); // unknown speed code
+        assert_eq!(pci_link_codes(|_| None), "");
     }
 
     #[test]

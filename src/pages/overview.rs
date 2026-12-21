@@ -576,7 +576,7 @@ fn io_cards_fit_their_content() {
     let ctx = egui::Context::default();
     crate::theme::install(&ctx);
     let mut data = Shared::default();
-    let disk = |model: &str| crate::sampler::Disk { name: "nvme0n1".into(), model: model.into(), size_gb: 2000.0, warn_c: Some(80.0) };
+    let disk = |model: &str| crate::sampler::Disk { name: "nvme0n1".into(), model: model.into(), size_gb: 2000.0, warn_c: Some(80.0), kind: "" };
     data.info.disks = vec![disk("Samsung SSD 980 PRO 2TB"), disk("CT2000P5PSSD8"), disk("WDC WD40EFRX-68N32N0 4 TB with a long model name")];
     // the third drive has no rates yet, the second is past its warning temperature
     (data.now.disk_io, data.now.disk_temps) = (vec![[1450.0, 35.0], [0.1, 1234.5]], vec![54.9, 85.0, f32::NAN]);

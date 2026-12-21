@@ -611,7 +611,7 @@ impl App {
                         }
                         if button(ui, Some(icon::COPY), "Copy system info", Kind::Secondary).clicked() {
                             let displays = self.displays.list.lock().unwrap().clone();
-                            ui.ctx().copy_text(diag::scrub(&pages::system::summary(data, &displays))); // testers paste this into bug reports
+                            ui.ctx().copy_text(diag::scrub(&pages::system::summary(data, &displays, self.settings.fahrenheit))); // testers paste this into bug reports
                             self.toast("System info copied to the clipboard", true);
                         }
                     }

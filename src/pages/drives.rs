@@ -14,6 +14,7 @@ type Line = (String, String, Color32, Option<&'static str>, Option<String>);
 
 const HDD_TEMP: &str = "Not read: asking a spinning hard drive for its temperature can keep it from spinning down.";
 const NO_TEMP: &str = "This drive doesn't report a temperature.";
+const LINK: &str = "How the drive connects: its PCIe generation and lanes. If it runs slower than it can, the slot it's in is usually the limit.";
 
 pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
     // shortcut: only the drives found at startup (Info::disks) are listed; set ctl.rediscover when /sys/block or Windows' drive count changes if testers plug sticks in later
@@ -70,12 +71,15 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
     }
 }
 
-/// Size, kind, temperature, speeds now, Steam games and, when it can't be formatted, why.
+/// Size, kind, PCIe link, temperature, speeds now, Steam games and, when it can't be formatted, why.
 fn drive_lines(data: &Shared, i: usize, d: &Disk, x: Option<&crate::format::Details>, f: bool) -> Vec<Line> {
     let line = |k: &str, v: String| (k.to_string(), v, pal().text, None, None);
     let mut out = vec![line("Size", format!("{} GB", num(d.size_gb, 0)))];
     if let Some(k) = x.map(|x| x.kind).filter(|k| !k.is_empty()) {
         out.push(line("Kind", k.into()));
+    }
+    if let Some(l) = data.now.disk_links.get(i).filter(|l| !l.is_empty()) {
+        out.push(("Link".into(), l.clone(), pal().text, Some(LINK), None));
     }
     let t = data.now.disk_temps.get(i).copied().unwrap_or(f32::NAN);
     let why = disk_hot(d, t, f);

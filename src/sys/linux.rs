@@ -3,8 +3,8 @@
 //! hardware simulations the tests and beta testers run.
 
 use crate::nvml::{self, Nvml};
-use crate::sampler::{Core, Disk, Info, Sample, Sensor, amd_limit, m, nvidia_limit};
-use std::collections::{HashMap, HashSet};
+use crate::sampler::{Core, Dimm, Disk, Info, Sample, Sensor, amd_limit, m, nvidia_limit};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -378,6 +378,12 @@ pub struct Sampler {
     fans: Vec<u8>,
     battery: Option<PathBuf>,
     disks: Vec<(String, Option<PathBuf>)>,
+    /// Each drive's NVMe controller (its PCI device), whose link files `disk_links` reads.
+    links: Vec<Option<PathBuf>>,
+    disk_links: Vec<String>,
+    /// Memory module temperature sensors (spd5118, jc42) and their last readings.
+    dimm_sensors: Vec<PathBuf>,
+    dimm_temps: Vec<f32>,
     nics: Vec<String>,
     prev_stat: Vec<(u64, u64)>,
     prev_energy: Option<(f64, Instant)>,
@@ -459,6 +465,9 @@ impl Sampler {
                 .map(|h| h.join("temp1_input"))
         };
         let disks: Vec<(String, Option<PathBuf>)> = blocks.iter().map(|b| (b.clone(), disk_temp(b))).collect();
+        let links = blocks.iter().map(|b| if b.starts_with("nvme") { nvme_link(&sys("/sys/block").join(b)) } else { None }).collect();
+        let dimm_sensors = chips.iter().filter(|(_, n)| n == "spd5118" || n == "jc42").map(|(h, _)| h.join("temp1_input")).collect();
+        let (dimms, dimm_slots) = dimms_from_udev(&rd(sys("/run/udev/data/+dmi:id")).unwrap_or_default());
         let mut nics: Vec<String> = fs::read_dir(sys("/sys/class/net")).into_iter().flatten().flatten()
             .filter(|e| e.path().join("device").exists())
             .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -530,8 +539,10 @@ impl Sampler {
                 let dev = sys("/sys/block").join(b);
                 // a drive's warning temperature sits beside its reading; some report nonsense like 65535 °C
                 let warn_c = disks.iter().find(|d| &d.0 == b).and_then(|d| d.1.as_ref()).map(|t| num(t.with_file_name("temp1_max")) / 1000.0).filter(|w| (40.0..=110.0).contains(w));
-                Disk { name: b.clone(), model: rd(dev.join("device/model")).unwrap_or_default(), size_gb: num(dev.join("size")) * 512.0 / 1e9, warn_c }
+                Disk { name: b.clone(), model: rd(dev.join("device/model")).unwrap_or_default(), size_gb: num(dev.join("size")) * 512.0 / 1e9, warn_c, kind: crate::format::drive_kind(b) }
             }).collect(),
+            dimms,
+            dimm_slots,
             nics: nics.clone(),
             fan_headers: fans.clone(),
             missing,
@@ -551,6 +562,10 @@ impl Sampler {
             fans,
             battery,
             disks,
+            links,
+            disk_links: Vec::new(),
+            dimm_sensors,
+            dimm_temps: Vec::new(),
             nics,
             prev_stat: Vec::new(),
             prev_energy: None,
@@ -664,11 +679,16 @@ impl Sampler {
             let f: Vec<f64> = rd(sys(&format!("/sys/block/{b}/stat"))).unwrap_or_default().split_whitespace().map(|x| x.parse().unwrap_or(0.0)).collect();
             [2usize, 6].map(|i| f.get(i).copied().unwrap_or(0.0) * 512.0)
         }).collect();
-        // NVMe temperatures are SMART queries that wake the drive: every 10 s is plenty
+        // NVMe temperatures are SMART queries that wake the drive: every 10 s is plenty. The same for the links and
+        // memory temperatures.
         if self.tick % 10 == 0 {
             self.disk_temps = self.disks.iter().map(|(_, t)| t.as_ref().map_or(f32::NAN, |p| num(p) / 1000.0)).collect();
+            self.disk_links = self.links.iter().map(|l| l.as_deref().map_or_else(String::new, link_at)).collect();
+            self.dimm_temps = self.dimm_sensors.iter().map(|p| num(p) / 1000.0).collect();
         }
         s.disk_temps = self.disk_temps.clone();
+        s.disk_links = self.disk_links.clone();
+        s.dimm_temps = self.dimm_temps.clone();
         if let Some((prev, pt)) = &self.prev_disk {
             s.disk_io = disk_rates(prev, &bytes, now.duration_since(*pt).as_secs_f64().max(0.05));
             v[m::DISK_R] = s.disk_io.iter().map(|d| d[0]).sum();
@@ -912,6 +932,54 @@ pub fn set_autostart(on: bool) -> std::io::Result<()> {
             _ => Ok(()),
         }
     }
+}
+
+/// The PCI device of an NVMe drive's controller (/sys/block/nvme0n1 → its device/device), which has the link files.
+/// With native multipath the drive's device is its subsystem, which lists its controllers.
+fn nvme_link(block: &Path) -> Option<PathBuf> {
+    let dev = block.join("device");
+    let subsys = fs::read_dir(&dev).into_iter().flatten().flatten().map(|e| e.path().join("device"));
+    std::iter::once(dev.join("device")).chain(subsys).find(|p| p.join("current_link_speed").exists())
+}
+
+/// A PCI device's link, as `pcie_link` words it.
+fn link_at(dev: &Path) -> String {
+    let f = |n: &str| rd(dev.join(n)).unwrap_or_default();
+    crate::sampler::pcie_link((&f("current_link_speed"), &f("current_link_width")), (&f("max_link_speed"), &f("max_link_width")))
+}
+
+/// Installed memory modules and how many slots there are, from udev's copy of the firmware's SMBIOS memory tables
+/// (/run/udev/data/+dmi:id, readable without root): `E:MEMORY_DEVICE_<n>_<FIELD>=<value>` lines. Empty slots have
+/// PRESENT=0 or no size. Serial numbers and asset tags are never read.
+fn dimms_from_udev(db: &str) -> (Vec<Dimm>, u32) {
+    let mut slots: BTreeMap<u32, HashMap<&str, &str>> = BTreeMap::new();
+    let mut count = None;
+    for (k, v) in db.lines().filter_map(|l| l.strip_prefix("E:")?.split_once('=')) {
+        if k == "MEMORY_ARRAY_NUM_DEVICES" {
+            count = v.parse().ok();
+        } else if let Some((n, field)) = k.strip_prefix("MEMORY_DEVICE_").and_then(|r| r.split_once('_')).and_then(|(n, f)| Some((n.parse::<u32>().ok()?, f))) {
+            slots.entry(n).or_default().insert(field, v);
+        }
+    }
+    let n_slots = count.unwrap_or_else(|| slots.keys().last().map_or(0, |n| n + 1));
+    let dimms = slots.values().filter(|d| d.get("PRESENT") != Some(&"0")).filter_map(|d| {
+        let text = |f: &str| d.get(f).filter(|v| !crate::sampler::unset(v)).map_or(String::new(), |v| v.trim().to_string());
+        let number = |f: &str| d.get(f).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0);
+        let size = number("SIZE");
+        (size > 0.0).then(|| Dimm {
+            locator: text("LOCATOR"),
+            name: [text("MANUFACTURER"), text("PART_NUMBER")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "),
+            size_gb: (size / 1073741824.0) as f32,
+            kind: text("TYPE"),
+            mts: number("CONFIGURED_SPEED_MTS") as u32,
+            rated_mts: number("SPEED_MTS") as u32,
+            // udev writes whole tenths with printf "%.1g" (1.2 V → "1"), so only a value with a decimal point is exact
+            volts: if d.get("CONFIGURED_VOLTAGE").is_some_and(|v| v.contains('.')) { number("CONFIGURED_VOLTAGE") as f32 } else { 0.0 },
+            form: text("FORM_FACTOR"),
+            rank: number("RANK") as u32,
+        })
+    }).collect();
+    (dimms, n_slots)
 }
 
 /// Each drive's MB/s read and written, from its byte counts `dt` seconds apart. A count that went down (the drive
@@ -1206,6 +1274,59 @@ mod tests {
         let ssd = super::spinning(&h);
         let _ = std::fs::remove_dir_all(&h);
         assert_eq!((hdd, ssd, super::spinning(&h)), (true, false, false));
+    }
+
+    /// udev's memory table from a PC with two of four slots filled (serial numbers included: they must stay out).
+    #[test]
+    fn memory_modules_from_udev() {
+        let db = "I:7187704\nE:MEMORY_ARRAY_LOCATION=System Board Or Motherboard\nE:MEMORY_DEVICE_0_PRESENT=0\n\
+            E:MEMORY_DEVICE_0_LOCATOR=Controller0-ChannelA-DIMM0\nE:MEMORY_DEVICE_0_TYPE=Unknown\n\
+            E:MEMORY_DEVICE_0_MANUFACTURER=Not Specified\nE:MEMORY_DEVICE_1_SIZE=34359738368\nE:MEMORY_DEVICE_1_FORM_FACTOR=DIMM\n\
+            E:MEMORY_DEVICE_1_LOCATOR=Controller0-ChannelA-DIMM1\nE:MEMORY_DEVICE_1_BANK_LOCATOR=BANK 0\nE:MEMORY_DEVICE_1_TYPE=DDR4\n\
+            E:MEMORY_DEVICE_1_SPEED_MTS=3200\nE:MEMORY_DEVICE_1_MANUFACTURER=Team Group Inc\nE:MEMORY_DEVICE_1_SERIAL_NUMBER=TEST0001\n\
+            E:MEMORY_DEVICE_1_PART_NUMBER=TEAMGROUP-UD4-3600\nE:MEMORY_DEVICE_1_RANK=2\nE:MEMORY_DEVICE_1_CONFIGURED_SPEED_MTS=3200\n\
+            E:MEMORY_DEVICE_1_CONFIGURED_VOLTAGE=1\nE:MEMORY_DEVICE_1_MAXIMUM_VOLTAGE=1.35\nE:MEMORY_DEVICE_2_PRESENT=0\n\
+            E:MEMORY_DEVICE_3_SIZE=8589934592\nE:MEMORY_DEVICE_3_MANUFACTURER=Unknown\nE:MEMORY_DEVICE_3_PART_NUMBER=<OUT OF SPEC>\n\
+            E:MEMORY_DEVICE_3_ASSET_TAG=TESTASSET1\nG:systemd\n";
+        let (dimms, slots) = super::dimms_from_udev(db);
+        assert_eq!(slots, 4); // from the highest index
+        let want = super::Dimm {
+            locator: "Controller0-ChannelA-DIMM1".into(),
+            name: "Team Group Inc TEAMGROUP-UD4-3600".into(),
+            size_gb: 32.0,
+            kind: "DDR4".into(),
+            mts: 3200,
+            rated_mts: 3200,
+            volts: 0.0, // udev's rounded "1" is not the real 1.2 V
+            form: "DIMM".into(),
+            rank: 2,
+        };
+        assert_eq!(dimms, [want, super::Dimm { size_gb: 8.0, ..Default::default() }]);
+        assert_eq!(super::dimms_from_udev(&format!("{db}E:MEMORY_ARRAY_NUM_DEVICES=8\n")).1, 8);
+        let lpddr = "E:MEMORY_DEVICE_0_SIZE=8589934592\nE:MEMORY_DEVICE_0_CONFIGURED_VOLTAGE=0.6\n";
+        assert_eq!(super::dimms_from_udev(lpddr).0[0].volts, 0.6);
+        assert_eq!(super::dimms_from_udev(""), (Vec::new(), 0));
+    }
+
+    /// A fake /sys/block: an NVMe drive (its device is the controller; device/device the PCI function), one behind
+    /// native multipath (its device is the subsystem, listing the controller) and a SATA drive with no link.
+    #[test]
+    fn nvme_links_from_sysfs() {
+        let dir = std::env::temp_dir().join(format!("cinder-links-{}", std::process::id()));
+        let pci = |p: &str, now: &str| {
+            let d = dir.join(p);
+            std::fs::create_dir_all(&d).unwrap();
+            for (f, v) in [("current_link_speed", now), ("current_link_width", "4"), ("max_link_speed", "16.0 GT/s PCIe"), ("max_link_width", "4")] {
+                std::fs::write(d.join(f), format!("{v}\n")).unwrap();
+            }
+        };
+        pci("nvme0n1/device/device", "16.0 GT/s PCIe");
+        pci("nvme1n1/device/nvme1/device", "8.0 GT/s PCIe");
+        std::fs::create_dir_all(dir.join("nvme1n1/device/nvme1n1")).unwrap();
+        std::fs::create_dir_all(dir.join("sda/device/scsi_disk")).unwrap();
+        let found: Vec<String> = ["nvme0n1", "nvme1n1", "sda"].iter().map(|b| super::nvme_link(&dir.join(b)).map_or_else(String::new, |d| super::link_at(&d))).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found, ["PCIe 4.0 ×4", "PCIe 4.0 ×4 · running at 3.0 ×4 now", ""]);
     }
 
     #[test]

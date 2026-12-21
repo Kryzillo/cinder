@@ -43,7 +43,7 @@ sysinfo = { version = "0.37", default-features = false, features = ["system", "n
 tauri-winrt-notification = "0.7"
 windows-sys = { version = "0.61", features = [
     "Wdk_Graphics_Direct3D",
-    "Win32_Devices_Display",
+    "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Display", "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Graphics_Gdi", "Win32_Security",
     "Win32_System_Com",

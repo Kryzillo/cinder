@@ -514,6 +514,9 @@ pub struct Sampler {
     /// The drive number behind each `Info::disks` entry (\\.\PhysicalDriveN), and whether it's a spinning hard drive.
     drives: Vec<(u32, bool)>,
     disk_temps: Vec<f32>,
+    /// Each NVMe drive's PCI device node, whose link `disk_links` reads.
+    links: Vec<Option<u32>>,
+    disk_links: Vec<String>,
     tick: u64,
     gpu_busy: Option<Counter>,
     gpu_mem: Option<Counter>,
@@ -564,6 +567,11 @@ impl Sampler {
         let bios = r"HARDWARE\DESCRIPTION\System\BIOS";
         let breg = |v: &str| reg_str(hklm, bios, v).unwrap_or_default();
         let drives = physical_drives();
+        let nodes = disk_nodes();
+        // only NVMe drives (bus 17): a USB or SATA drive's nearest PCI device is its controller, not the drive
+        let buses: Vec<(u32, bool)> = drives.iter().map(|(_, d, _)| drive_bus(&d.name).unwrap_or((0, false))).collect();
+        let links = drives.iter().zip(&buses).map(|((n, ..), b)| if b.0 == 17 { nodes.get(n).and_then(|&node| pci_node(node)) } else { None }).collect();
+        let (dimms, dimm_slots) = memory_modules();
         let nets = sysinfo::Networks::new_with_refreshed_list();
         let g = gpu.as_ref();
         let (gpu_name, gpu_driver) = match g {
@@ -591,7 +599,9 @@ impl Sampler {
             bios: format!("{} ({})", breg("BIOSVersion"), breg("BIOSReleaseDate")),
             os: format!("{product} {}", reg_str(hklm, nt, "DisplayVersion").unwrap_or_default()).trim().to_string(),
             kernel: format!("build {build}.{}", reg_dword(hklm, nt, "UBR").unwrap_or(0)),
-            disks: drives.iter().map(|d| d.1.clone()).collect(),
+            disks: drives.iter().zip(&buses).map(|(d, &b)| Disk { kind: crate::format::bus_kind(b), ..d.1.clone() }).collect(),
+            dimms,
+            dimm_slots,
             nics: nets.iter().filter(|(_, n)| n.mac_address().0 != [0; 6]).map(|(name, _)| name.clone()).collect(),
             fan_headers: Vec::new(),
             missing,
@@ -608,6 +618,8 @@ impl Sampler {
             disk_w,
             drives: drives.iter().map(|d| (d.0, d.2)).collect(),
             disk_temps: Vec::new(),
+            links,
+            disk_links: Vec::new(),
             tick: 0,
             gpu_busy,
             gpu_mem,
@@ -664,9 +676,11 @@ impl Sampler {
         // a temperature is a SMART query: every 10 s is plenty, as on Linux, and never a hard drive's (see spins)
         if self.tick % 10 == 0 {
             self.disk_temps = self.drives.iter().map(|&(d, spins)| if spins { f32::NAN } else { with_drive(d, |h| drive_temp(h).0).unwrap_or(f32::NAN) }).collect();
+            self.disk_links = self.links.iter().map(|l| l.map_or_else(String::new, pci_link)).collect();
         }
         self.tick += 1;
         s.disk_temps = self.disk_temps.clone();
+        s.disk_links = self.disk_links.clone();
         self.nets.refresh(true);
         if let Some(t) = self.prev_net {
             let dt = now.duration_since(t).as_secs_f32().max(0.05);
@@ -794,7 +808,7 @@ pub fn physical_drive(n: u32) -> Option<(Disk, bool)> {
         let model = if storage_query(h, StorageDeviceProperty, &mut desc) { drive_model(&desc) } else { String::new() };
         let spins = spins(h);
         let warn_c = if spins { None } else { drive_temp(h).1 };
-        (size > 0).then(|| (Disk { name: format!("Drive {n}"), model, size_gb: size as f32 / 1e9, warn_c }, spins))
+        (size > 0).then(|| (Disk { name: format!("Drive {n}"), model, size_gb: size as f32 / 1e9, warn_c, kind: "" }, spins))
     })
     .flatten()
 }
@@ -890,6 +904,98 @@ fn drive_temp(h: HANDLE) -> (f32, Option<f32>) {
     let at = |o: usize| i16::from_le_bytes([b[o], b[o + 1]]) as f32;
     let (warn, t) = (at(10), at(26));
     (if at(12) > 0.0 && (1.0..=150.0).contains(&t) { t } else { f32::NAN }, (40.0..=110.0).contains(&warn).then_some(warn))
+}
+
+/// Each disk's device node by its drive number (\\.\PhysicalDriveN), from the disk interfaces SetupAPI lists.
+fn disk_nodes() -> HashMap<u32, u32> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
+    use windows_sys::Win32::System::Ioctl::{GUID_DEVINTERFACE_DISK, IOCTL_STORAGE_GET_DEVICE_NUMBER};
+    let mut out = HashMap::new();
+    // SAFETY: a plain query; the list is destroyed below
+    let set = unsafe { SetupDiGetClassDevsW(&GUID_DEVINTERFACE_DISK, null(), null_mut(), DIGCF_PRESENT | DIGCF_DEVICEINTERFACE) };
+    if set == -1 {
+        return out;
+    }
+    for i in 0..64 {
+        // SAFETY: plain C structs, zeroed with their sizes set as SetupAPI wants
+        let mut itf: SP_DEVICE_INTERFACE_DATA = unsafe { std::mem::zeroed() };
+        itf.cbSize = size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
+        // SAFETY: the list and interface struct above
+        if unsafe { SetupDiEnumDeviceInterfaces(set, null(), &GUID_DEVINTERFACE_DISK, i, &mut itf) } == 0 {
+            break;
+        }
+        // SP_DEVICE_INTERFACE_DETAIL_DATA_W: its size, then the interface's path from byte 4
+        let mut buf = [0u32; 512];
+        buf[0] = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+        // SAFETY: as above
+        let mut dev: SP_DEVINFO_DATA = unsafe { std::mem::zeroed() };
+        dev.cbSize = size_of::<SP_DEVINFO_DATA>() as u32;
+        // SAFETY: the buffer is 4-byte aligned and its length is passed
+        if unsafe { SetupDiGetDeviceInterfaceDetailW(set, &itf, buf.as_mut_ptr().cast(), (buf.len() * 4) as u32, null_mut(), &mut dev) } == 0 {
+            continue;
+        }
+        // SAFETY: the same buffer read as UTF-16, from the path on
+        let path = from_wide(unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u16>().add(2), buf.len() * 2 - 2) });
+        // STORAGE_DEVICE_NUMBER: DeviceType, then DeviceNumber
+        let number = open_device(&path, |h| {
+            let mut b = [0u8; 12];
+            ioctl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, &[], &mut b).then(|| u32::from_le_bytes([b[4], b[5], b[6], b[7]]))
+        });
+        if let Some(Some(n)) = number {
+            out.insert(n, dev.DevInst);
+        }
+    }
+    // SAFETY: our own list, destroyed once
+    unsafe { SetupDiDestroyDeviceInfoList(set) };
+    out
+}
+
+/// One of a PCI device's link properties (DEVPKEY_PciDevice_*: 9 speed now, 10 width now, 11 max speed, 12 max width;
+/// windows-sys has the keys only under its WiFi feature).
+fn pci_prop(node: u32, pid: u32) -> Option<u32> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_DevNode_PropertyW, CR_SUCCESS};
+    let key = windows_sys::Win32::Foundation::DEVPROPKEY { fmtid: windows_sys::core::GUID::from_u128(0x3ab22e31_8264_4b4e_9af5_a8d2d8e33e62), pid };
+    let (mut ty, mut v, mut size) = (0u32, 0u32, 4u32);
+    // SAFETY: a 4-byte buffer and its size
+    let ok = unsafe { CM_Get_DevNode_PropertyW(node, &key, &mut ty, (&raw mut v).cast(), &mut size, 0) } == CR_SUCCESS;
+    (ok && size == 4).then_some(v)
+}
+
+/// The PCI device holding an NVMe disk's link: the first node up from the disk that has link properties (the disk's
+/// parent is the NVMe controller, or a storage node under it).
+fn pci_node(mut node: u32) -> Option<u32> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{CM_Get_Parent, CR_SUCCESS};
+    for _ in 0..4 {
+        let mut parent = 0;
+        // SAFETY: plain query
+        if unsafe { CM_Get_Parent(&mut parent, node, 0) } != CR_SUCCESS {
+            return None;
+        }
+        node = parent;
+        if pci_prop(node, 11).is_some() {
+            return Some(node);
+        }
+    }
+    None
+}
+
+/// A PCI device's link, as `pcie_link` words it.
+fn pci_link(node: u32) -> String {
+    crate::sampler::pci_link_codes(|pid| pci_prop(node, pid))
+}
+
+/// Installed memory modules and slots, from the SMBIOS tables the firmware hands Windows (no administrator rights).
+fn memory_modules() -> (Vec<crate::sampler::Dimm>, u32) {
+    use windows_sys::Win32::System::SystemInformation::{GetSystemFirmwareTable, RSMB};
+    // SAFETY: a size query, then a buffer of that size
+    let n = unsafe { GetSystemFirmwareTable(RSMB, 0, null_mut(), 0) };
+    let mut b = vec![0u8; n as usize];
+    if n < 8 || unsafe { GetSystemFirmwareTable(RSMB, 0, b.as_mut_ptr(), n) } != n {
+        return (Vec::new(), 0);
+    }
+    // RawSMBIOSData: version bytes and the table's length, then the table
+    let len = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
+    crate::smbios::memory(b.get(8..8 + len).unwrap_or(&b[8..]))
 }
 
 /// The drive number a PhysicalDisk counter instance starts with ("1 D: E:" → 1); "_Total" has none.
@@ -1217,6 +1323,9 @@ mod tests {
         assert_eq!(offset_of!(DISK_GEOMETRY_EX, DiskSize), 24);
         assert_eq!([offset_of!(VOLUME_DISK_EXTENTS, Extents), size_of::<DISK_EXTENT>()], [8, 24]);
         assert_eq!(offset_of!(DEVICE_SEEK_PENALTY_DESCRIPTOR, IncursSeekPenalty), 8);
+        assert_eq!([offset_of!(STORAGE_DEVICE_NUMBER, DeviceNumber), size_of::<STORAGE_DEVICE_NUMBER>()], [4, 12]);
+        use windows_sys::Win32::Devices::DeviceAndDriverInstallation::SP_DEVICE_INTERFACE_DETAIL_DATA_W;
+        assert_eq!(offset_of!(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath), 4);
     }
 
     #[test]

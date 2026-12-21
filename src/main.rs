@@ -17,6 +17,8 @@ mod procs;
 mod sampler;
 mod settings;
 mod setup;
+#[cfg(any(windows, test))]
+mod smbios;
 mod sys;
 mod theme;
 #[allow(dead_code)] // also compiled into the root helper, which uses the rest

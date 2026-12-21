@@ -291,7 +291,7 @@ pub fn job(t: &Target) -> impl FnOnce() -> Result<String, String> + Send + 'stat
 /// drive's Format dialog.
 #[cfg(test)]
 pub fn sample(drives: &Drives, data: &mut crate::sampler::Shared) -> Target {
-    let disk = |name: &str, model: &str, size_gb, warn_c| Disk { name: name.into(), model: model.into(), size_gb, warn_c };
+    let disk = |name: &str, model: &str, size_gb, warn_c| Disk { name: name.into(), model: model.into(), size_gb, warn_c, kind: "" };
     let part = |label: &str, line: &str| (label.to_string(), line.to_string());
     let details = |kind, parts, steam_games, format| Details { kind, parts, steam_games, format };
     let games = vec![part("Games", "ext4 · /run/media/alex/Games · 960 of 1,968 GB used")];
@@ -308,6 +308,11 @@ pub fn sample(drives: &Drives, data: &mut crate::sampler::Shared) -> Target {
     *drives.found.lock().unwrap() = Found { fs: Some(FS.iter().map(|f| f.1).collect()), drives: drives_found };
     Target { name: "nvme0n1".into(), model: "WD_BLACK SN850X 2000GB".into(), size_gb: 2000.4, parts: games, steam_games: 16, fs: "exfat", ..Default::default() }
 }
+
+#[cfg(target_os = "linux")]
+pub use linux::drive_kind;
+#[cfg(windows)]
+pub use win::bus_kind;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -528,15 +533,20 @@ mod linux {
         let t = tree(name);
         let (format, ms) = checked(&t);
         let (parts, steam_games) = parts(&t, &ms);
+        Details { kind: drive_kind(name), parts, steam_games, format }
+    }
+
+    /// "NVMe SSD", "Hard drive"… for the drive `name`, from sysfs and udev only.
+    pub fn drive_kind(name: &str) -> &'static str {
         let dir = sys("/sys/block").join(name);
         let spins = rd(dir.join("queue/rotational")) == "1";
         // an MMC device's type is "SD" for a memory card, "MMC" for built-in eMMC
         let bus = match name {
             n if n.starts_with("nvme") => "nvme".into(),
             n if n.starts_with("mmcblk") => String::from(if rd(dir.join("device/type")) == "MMC" { "mmc" } else { "sd" }),
-            _ => udev(&t.devs[0], "ID_BUS"),
+            _ => udev(&rd(dir.join("dev")), "ID_BUS"),
         };
-        Details { kind: super::kind(&bus, spins), parts, steam_games, format }
+        super::kind(&bus, spins)
     }
 
     /// Used and total GB of the filesystem mounted at `point`.
@@ -913,8 +923,12 @@ mod win {
         let used = |l: &String| crate::sys::space(l).map_or("—".into(), |(used, total)| super::space(Some(used), total));
         let parts = letters.iter().map(|l| (l.clone(), used(l))).collect();
         let steam_games = letters.iter().map(|l| steam_games(Path::new(l), &[])).sum();
-        let (bus, spins) = crate::sys::drive_bus(drive).unwrap_or((0, false));
-        // STORAGE_BUS_TYPE
+        let kind = bus_kind(crate::sys::drive_bus(drive).unwrap_or((0, false)));
+        Details { kind, parts, steam_games, format: only(letters).map(drop) }
+    }
+
+    /// "NVMe SSD", "Hard drive"… from `sys::drive_bus`'s bus (STORAGE_BUS_TYPE) and whether the drive spins.
+    pub fn bus_kind((bus, spins): (u32, bool)) -> &'static str {
         let bus = match bus {
             17 => "nvme",
             3 | 11 => "ata",
@@ -923,7 +937,7 @@ mod win {
             13 => "mmc",
             _ => "",
         };
-        Details { kind: super::kind(bus, spins), parts, steam_games, format: only(letters).map(drop) }
+        super::kind(bus, spins)
     }
 
     /// What must still hold when Windows' Format window opens, as one string, and the drive as it is now: its number,
