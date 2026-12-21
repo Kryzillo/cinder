@@ -1261,7 +1261,8 @@ fn nv_gate(cfg: &mut Cfg, nv: Option<&NvState>, on: bool) -> bool {
 }
 
 /// NVIDIA tuning was switched on or off in Settings. Off: the background service stops applying it and hands the fans
-/// back (on Windows its task is removed too); what it already set stays until the PC restarts. On: a saved NVIDIA
+/// back; what it already set stays until the PC restarts (on Windows its task is removed, which sets the card back to
+/// stock). On: a saved NVIDIA
 /// tune goes back on. While Cinder is busy the switch flips back, so it never says off while the card is still tuned.
 pub fn nvidia_switched(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
     let on = app.settings.nvidia_tuning;

@@ -1,5 +1,6 @@
 //! Game overlay: design the in-game overlay with a live preview, then apply it to one of Steam's
-//! Performance Overlay levels (and to desktop-mode games run through MangoHud).
+//! Performance Overlay levels (and to desktop-mode games run through MangoHud). On Windows Cinder draws
+//! the same layout itself (src/hud.rs), with this page's layout code.
 
 use super::prefs::divider;
 use super::tuning::{setting_row, slider_row};
@@ -39,7 +40,7 @@ pub fn header_actions(app: &mut App, ui: &mut Ui) {
     if button(ui, Some(icon::ARROW_COUNTER_CLOCKWISE), "Default layout", Kind::Secondary).on_hover_text("Load the starting layout into the editor").clicked() {
         app.overlay.draft = Some(Overlay::default());
     }
-    if written(app) && button(ui, Some(icon::X), "Remove", Kind::Ghost).on_hover_text("Delete the overlay files so Steam's own layouts come back").clicked() {
+    if !cfg!(windows) && written(app) && button(ui, Some(icon::X), "Remove", Kind::Ghost).on_hover_text("Delete the overlay files so Steam's own layouts come back").clicked() {
         match overlay::remove() {
             Ok(()) => {
                 app.overlay.written = Some(false);
@@ -56,7 +57,7 @@ pub fn footer(app: &mut App, ui: &mut Ui, data: &Shared) {
     }
     let o = draft(app).clone();
     let dirty = o != app.settings.overlay;
-    if !dirty && written(app) {
+    if !dirty && (cfg!(windows) || written(app)) {
         return;
     }
     let text = if dirty { "Unsaved overlay changes".to_string() } else { format!("Not applied yet: Steam's level {} shows its own layout", o.level) };
@@ -68,6 +69,12 @@ pub fn footer(app: &mut App, ui: &mut Ui, data: &Shared) {
 }
 
 fn apply(app: &mut App, data: &Shared, o: Overlay) {
+    if cfg!(windows) {
+        // no files: the overlay's window takes the layout from the settings
+        app.settings.overlay = o;
+        app.sync_settings();
+        return app.toast(if app.settings.overlay_on { "Overlay updated" } else { "Overlay saved. Turn it on at the top of this page to see it." }, true);
+    }
     let gpu = data.info.gpu_dev.as_deref().and_then(overlay::gpu_power_file);
     match overlay::write(&o, app.settings.fahrenheit, gpu.as_deref()) {
         Ok(()) => {
@@ -82,8 +89,8 @@ fn apply(app: &mut App, data: &Shared, o: Overlay) {
 
 /// Checked once per run: installing it means restarting Cinder.
 fn mangohud_installed() -> bool {
-    if cfg!(test) {
-        return true; // the screenshot tests show the editor
+    if cfg!(test) || cfg!(windows) {
+        return true; // the screenshot tests show the editor; Windows draws the overlay itself
     }
     static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FOUND.get_or_init(|| {
@@ -100,20 +107,48 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
         });
         return;
     }
+    if cfg!(windows) {
+        windows_card(app, ui);
+        ui.add_space(GAP);
+    }
     if app.overlay.stacked {
         preview_card(app, ui, data);
+        if cfg!(windows) {
+            ui.add_space(GAP);
+        }
     }
     let mut o = draft(app).clone();
-    if where_card(ui, &mut o) {
-        app.toast("Copied", true);
+    if !cfg!(windows) {
+        if where_card(ui, &mut o) {
+            app.toast("Copied", true);
+        }
+        ui.add_space(GAP);
     }
-    ui.add_space(GAP);
     rows_card(ui, &mut o, data, &app.settings);
     ui.add_space(GAP);
     layout_card(ui, &mut o);
     ui.add_space(GAP);
     look_card(ui, &mut o);
     app.overlay.draft = Some(o);
+}
+
+/// Windows: the switch, and what to expect. Cinder draws the overlay in a window above the game, so nothing is
+/// added to the game itself.
+fn windows_card(app: &mut App, ui: &mut Ui) {
+    let mut switched = false;
+    card(ui, |ui| {
+        card_title(ui, icon::GAME_CONTROLLER, "Show it", "");
+        ui.add_space(12.0);
+        setting_row(ui, "Show the overlay", "On top of games and everything else, on the screen the game is on. Alt+Shift+F9 hides and shows it while you play.", |ui| {
+            switched = toggle(ui, &mut app.settings.overlay_on, "Show the overlay").changed();
+        });
+        divider(ui);
+        let notes = "Cinder has to be running (it can be minimized). The overlay shows over games in borderless or windowed mode; a game in exclusive fullscreen covers it, so switch that game to borderless. It can't show FPS or frame times: Cinder doesn't put anything inside the game, which also keeps it clear of anti-cheat.";
+        ui.label(RichText::new(notes).font(regular(SMALL)).color(pal().text3));
+    });
+    if switched {
+        app.sync_settings();
+    }
 }
 
 /// Returns true when the launch option was copied.
@@ -182,7 +217,13 @@ fn rows_card(ui: &mut Ui, o: &mut Overlay, data: &Shared, names: &Settings) {
         let n = o.rows.len();
         let (mut swap, mut remove) = (None, None);
         for i in 0..n {
-            if i > 0 {
+            if !overlay::row_ok(&o.rows[i].id) {
+                continue; // a line this system can't show
+            }
+            // the shown lines above and below (Windows hides some): the arrows step over hidden ones
+            let prev = (0..i).rfind(|&j| overlay::row_ok(&o.rows[j].id));
+            let next = (i + 1..n).find(|&j| overlay::row_ok(&o.rows[j].id));
+            if prev.is_some() {
                 let r = ui.available_rect_before_wrap();
                 ui.painter().hline(r.x_range(), r.top().round() + 0.5, Stroke::new(1.0, pal().border));
             }
@@ -206,11 +247,11 @@ fn rows_card(ui: &mut Ui, o: &mut Overlay, data: &Shared, names: &Settings) {
                     if row.sensor.is_some() && button(ui, Some(icon::TRASH), "", Kind::Ghost).on_hover_text("Remove this sensor").clicked() {
                         remove = Some(i);
                     }
-                    if ui.add_enabled_ui(i + 1 < n, |ui| button(ui, Some(icon::CARET_DOWN), "", Kind::Ghost)).inner.on_hover_text("Move down").clicked() {
-                        swap = Some((i, i + 1));
+                    if ui.add_enabled_ui(next.is_some(), |ui| button(ui, Some(icon::CARET_DOWN), "", Kind::Ghost)).inner.on_hover_text("Move down").clicked() {
+                        swap = next.map(|j| (i, j));
                     }
-                    if ui.add_enabled_ui(i > 0, |ui| button(ui, Some(icon::CARET_UP), "", Kind::Ghost)).inner.on_hover_text("Move up").clicked() {
-                        swap = Some((i - 1, i));
+                    if ui.add_enabled_ui(prev.is_some(), |ui| button(ui, Some(icon::CARET_UP), "", Kind::Ghost)).inner.on_hover_text("Move up").clicked() {
+                        swap = prev.map(|j| (j, i));
                     }
                 });
             });
@@ -219,10 +260,10 @@ fn rows_card(ui: &mut Ui, o: &mut Overlay, data: &Shared, names: &Settings) {
                 indent.show(ui, |ui| ui.label(RichText::new(format!("{} · {}", s.chip, s.name)).font(regular(SMALL)).color(pal().text3)));
             }
             let id = o.rows[i].id.clone();
-            if o.rows[i].on && PARTS.iter().any(|p| p.0 == id) {
+            if o.rows[i].on && PARTS.iter().any(|p| p.0 == id && overlay::part_ok(p.1)) {
                 indent.show(ui, |ui| ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                    for (_, key, label) in PARTS.iter().filter(|p| p.0 == id) {
+                    for (_, key, label) in PARTS.iter().filter(|p| p.0 == id && overlay::part_ok(p.1)) {
                         let on = o.parts.contains(*key);
                         if chip(ui, label, on) {
                             if on {
@@ -251,8 +292,9 @@ fn rows_card(ui: &mut Ui, o: &mut Overlay, data: &Shared, names: &Settings) {
                     last = &s.chip;
                 }
                 let now = if s.value.is_finite() { format!("  {} {}", num(s.value, if s.unit == "V" { 2 } else { 0 }), s.unit) } else { String::new() };
+                // Windows' readings have no file: the overlay finds them by name
                 if ui.selectable_label(false, format!("{}{now}", s.label)).clicked()
-                    && let Some(path) = s.stable_path()
+                    && let Some(path) = if cfg!(windows) { Some(String::new()) } else { s.stable_path() }
                 {
                     let label = sensor_label(&s.chip, &s.label, names);
                     let sensor = SensorRef { label, chip: s.chip.clone(), name: s.label.clone(), path, unit: s.unit.to_string(), div: s.div };
@@ -341,7 +383,8 @@ fn look_card(ui: &mut Ui, o: &mut Overlay) {
             ("Frame time graph", &mut c.frametime),
         ];
         egui::Grid::new("ov-colors").num_columns(4).spacing([18.0, 10.0]).min_col_width(60.0).show(ui, |ui| {
-            for (i, (name, rgb)) in list.into_iter().enumerate() {
+            // the last two colour a game's FPS and frame times, which Windows' overlay doesn't have
+            for (i, (name, rgb)) in list.into_iter().take(if cfg!(windows) { 6 } else { 8 }).enumerate() {
                 ui.label(RichText::new(name).font(regular(BODY)).color(pal().text2));
                 ui.color_edit_button_srgb(rgb);
                 if i % 2 == 1 {
@@ -354,8 +397,16 @@ fn look_card(ui: &mut Ui, o: &mut Overlay) {
 
 // ---------------------------------------------------------------- preview
 
-/// The connected display's preferred mode, which Game Mode renders at.
+/// The connected display's preferred mode, which Game Mode renders at (Windows: the main screen).
 fn screen_px() -> Vec2 {
+    #[cfg(windows)]
+    return crate::hud::screen_px();
+    #[cfg(not(windows))]
+    screen_px_linux()
+}
+
+#[cfg(not(windows))]
+fn screen_px_linux() -> Vec2 {
     for e in std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten() {
         let p = e.path();
         if std::fs::read_to_string(p.join("status")).is_ok_and(|s| s.trim() == "connected")
@@ -391,10 +442,10 @@ fn lines(o: &Overlay, data: &Shared, f: bool, screen: Vec2) -> Vec<Line> {
     // MangoHud draws % and degrees full size, other units small and raised
     let pct = |x: f32| (format!("{}%", n0(x)), "");
     let deg = |x: f32| format!("{}{}", n0(temp_val(x, f)), if f { "°F" } else { "°C" });
-    let parts = |id: &'static str| PARTS.iter().filter(move |p| p.0 == id && o.has(p.1)).map(|p| p.1);
+    let parts = |id: &'static str| PARTS.iter().filter(move |p| p.0 == id && o.has(p.1) && overlay::part_ok(p.1)).map(|p| p.1);
     let small = |label: &str, value: String| Line { small: true, ..line(label, c.text, vec![(value, "")]) };
     let mut out = Vec::new();
-    for r in o.rows.iter().filter(|r| r.on) {
+    for r in o.rows.iter().filter(|r| r.on && overlay::row_ok(&r.id)) {
         let l = match r.id.as_str() {
             "gpu_stats" => {
                 let mut cells = vec![pct(v[m::GPU_USE])];
@@ -402,6 +453,8 @@ fn lines(o: &Overlay, data: &Shared, f: bool, screen: Vec2) -> Vec<Line> {
                     "gpu_temp" => (deg(v[m::GPU_EDGE]), ""),
                     "gpu_junction_temp" => (deg(v[m::GPU_HOT]), "Jnc"),
                     "gpu_mem_temp" => (deg(v[m::GPU_MEMT]), "Mem"),
+                    // NVIDIA on Windows reports the fan in percent only
+                    "gpu_fan" if !v[m::GPU_FAN].is_finite() && v[m::GPU_FAN_PCT].is_finite() => pct(v[m::GPU_FAN_PCT]),
                     "gpu_fan" => (n0(v[m::GPU_FAN]), "RPM"),
                     "gpu_core_clock" => (n0(v[m::GPU_SCLK]), "MHz"),
                     "gpu_power" => (n1(v[m::GPU_W]), "W"),
@@ -636,6 +689,20 @@ fn paint(p: &Painter, hud: &Hud, at: Pos2, o: &Overlay, s: f32) {
     }
 }
 
+/// The overlay drawn at its real size at the top-left of `ctx`'s screen, for Windows' overlay window. Returns its size.
+pub fn draw(ctx: &egui::Context, o: &Overlay, data: &Shared, f: bool, screen: Vec2) -> Vec2 {
+    let p = ctx.layer_painter(egui::LayerId::background());
+    let hud = layout(&p, &lines(o, data, f, screen), o, 1.0);
+    paint(&p, &hud, Pos2::ZERO, o, 1.0);
+    hud.size
+}
+
+/// Where an overlay of `size` pixels goes on the screen `area`, as MangoHud places it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn place_px(o: &Overlay, area: Rect, size: Vec2) -> Pos2 {
+    place(o, area, size, 10.0, vec2(o.offset[0] as f32, o.offset[1] as f32))
+}
+
 /// Where MangoHud puts an overlay of `size` inside `area` (all in points at scale `s`).
 fn place(o: &Overlay, area: Rect, size: Vec2, margin: f32, offset: Vec2) -> Pos2 {
     let i = POSITIONS.iter().position(|p| *p == o.position).unwrap_or(0);
@@ -743,7 +810,8 @@ fn preview_card(app: &mut App, ui: &mut Ui, data: &Shared) {
         }
         ui.add_space(10.0);
         let note = if wide { "Scroll sideways to see all of it. " } else { "" };
-        ui.label(RichText::new(format!("{note}FPS and frame times are examples; everything else is live from this PC.")).font(regular(SMALL)).color(pal().text3));
+        let live = if cfg!(windows) { "Everything is live from this PC." } else { "FPS and frame times are examples; everything else is live from this PC." };
+        ui.label(RichText::new(format!("{note}{live}")).font(regular(SMALL)).color(pal().text3));
     });
 }
 

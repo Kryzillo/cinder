@@ -52,7 +52,7 @@ pub fn section(page: Page) -> &'static str {
 }
 
 /// The shown pages' shortcuts but Settings', in order. Not Ctrl+0, which resets egui's zoom (Ctrl+Plus and Minus zoom).
-/// shortcut: Linux shows ten pages besides Settings, so the tenth (Game overlay) has no number key (Windows hides it);
+/// shortcut: with tuning shown there are ten pages besides Settings, so the tenth (Game overlay) has no number key;
 /// give it another key if people ask for one
 pub const PAGE_KEYS: [(egui::Key, &str); 9] = [
     (egui::Key::Num1, "Ctrl+1"),
@@ -84,11 +84,10 @@ pub static WIN_TUNING: AtomicBool = AtomicBool::new(false);
 /// Windows: the NVIDIA tuning (alpha) switch in Settings.
 pub static WIN_NVIDIA: AtomicBool = AtomicBool::new(false);
 
-/// The game overlay needs MangoHud, so it's Linux-only; tuning on Windows waits for the experimental switch.
+/// Tuning on Windows waits for its experimental switches.
 pub fn page_shown(page: Page) -> bool {
     match page {
         _ if cfg!(target_os = "linux") => true,
-        Page::Overlay => false,
         Page::Tuning => WIN_TUNING.load(Relaxed) || WIN_NVIDIA.load(Relaxed),
         _ => true,
     }
@@ -152,6 +151,8 @@ pub struct App {
     pub autostart: bool,
     pub tuning: pages::tuning::TuneUi,
     pub overlay: pages::overlay::OverlayUi,
+    /// Windows: what the game overlay's window shows (`sync_settings` keeps it current).
+    pub hud: Arc<Mutex<crate::hud::Cfg>>,
     pub procs: pages::processes::ProcsUi,
     pub net: crate::net::NetPage,
     pub displays: crate::display::Displays,
@@ -227,6 +228,11 @@ impl App {
         let ctl = Arc::new(Control::new(settings.interval_ms, settings.gpu.clone(), safe.is_some()));
         let show_request = Arc::new(AtomicBool::new(false));
         let jobs = channel();
+        let hud = Arc::new(Mutex::new(crate::hud::Cfg::default()));
+        #[cfg(windows)]
+        if live {
+            crate::hud::spawn(shared.clone(), hud.clone());
+        }
         if live {
             sys::listen(ctx.clone(), show_request.clone());
             sampler::spawn(ctx.clone(), shared.clone(), ctl.clone());
@@ -245,6 +251,7 @@ impl App {
             settings,
             tuning: Default::default(),
             overlay: Default::default(),
+            hud,
             procs: Default::default(),
             net: Default::default(),
             displays: Default::default(),
@@ -266,7 +273,18 @@ impl App {
             show_request,
         };
         app.ctl.interval_ms.store(app.settings.interval_ms, Relaxed);
+        app.sync_hud();
         app
+    }
+
+    /// Windows: hand the game overlay's window the layout, the temperature unit and whether it's on.
+    fn sync_hud(&self) {
+        let s = &self.settings;
+        let on = cfg!(windows) && s.overlay_on;
+        self.ctl.hud.store(on, Relaxed);
+        if let Ok(mut c) = self.hud.lock() {
+            *c = crate::hud::Cfg { on, overlay: s.overlay.clone(), fahrenheit: s.fahrenheit };
+        }
     }
 
     /// Persist preferences and push the update rate to the sampling thread.
@@ -274,6 +292,7 @@ impl App {
     pub fn sync_settings(&mut self) {
         let s = &self.settings;
         self.ctl.interval_ms.store(s.interval_ms, Relaxed);
+        self.sync_hud();
         if let Err(e) = s.save() {
             self.toast(format!("Couldn't save settings: {e}"), false);
         }
@@ -986,10 +1005,10 @@ mod tests {
 
     #[test]
     fn every_page_has_a_shortcut() {
-        // Settings has its own key and sits last; the others take Ctrl+1 onwards, all but Linux's tenth (Game overlay)
-        let content = |os_shows: fn(Page) -> bool| PAGES.iter().filter(|p| p.0 != Page::Settings && os_shows(p.0)).count();
+        // Settings has its own key and sits last; the others take Ctrl+1 onwards, all but the tenth (Game overlay)
+        let content = |shows: fn(Page) -> bool| PAGES.iter().filter(|p| p.0 != Page::Settings && shows(p.0)).count();
         assert!(content(|_| true) <= PAGE_KEYS.len() + 1, "add a shortcut key for the new page");
-        assert!(content(|p| p != Page::Overlay) <= PAGE_KEYS.len(), "every page Windows shows has a key");
+        assert!(content(|p| p != Page::Overlay) <= PAGE_KEYS.len(), "every page but Game overlay has a key");
         assert_eq!(PAGES.last().map(|p| p.0), Some(Page::Settings));
         // each sidebar section is one run of pages, so it gets one heading
         let mut runs: Vec<&str> = PAGES.iter().map(|p| section(p.0)).collect();

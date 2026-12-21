@@ -52,6 +52,16 @@ pub const PARTS: [(&str, &str, &str); 13] = [
     ("fps", "frametime", "Frame time"),
 ];
 
+/// Windows draws the overlay itself (src/hud.rs) from outside the game, so it has no FPS, frame times or game
+/// details, and Windows shares no processor power (or temperature, see `part_ok`).
+pub fn row_ok(id: &str) -> bool {
+    !cfg!(windows) || !["cpu_power", "total_power", "fps", "frame_timing", "engine_version", "wine"].contains(&id)
+}
+
+pub fn part_ok(part: &str) -> bool {
+    !cfg!(windows) || !["cpu_temp", "procmem", "frametime"].contains(&part)
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub id: String,
@@ -164,7 +174,8 @@ impl Overlay {
     pub fn normalized(mut self) -> Self {
         let mut seen = BTreeSet::new();
         self.rows.retain(|r| match &r.sensor {
-            Some(s) => r.id == "sensor" && safe_path(&s.path) && s.div.is_finite() && s.div > 0.0,
+            // Windows' sensors have no file: the overlay finds them by name
+            Some(s) => r.id == "sensor" && (safe_path(&s.path) || (cfg!(windows) && s.path.is_empty())) && s.div.is_finite() && s.div > 0.0,
             None => ROWS.iter().any(|c| c.0 == r.id) && seen.insert(r.id.clone()),
         });
         for (id, _) in ROWS {

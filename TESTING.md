@@ -50,7 +50,10 @@ Please check these and note anything strange:
       the edges, and use the minimize, maximize and close buttons at the top right?
 - [ ] **Settings**: turn on **Open at login**, restart your computer, and check that Cinder opens.
 - [ ] Does Cinder slow anything down or make a game stutter?
-- [ ] Linux only: **Game overlay** lets you show stats inside games. Does it appear?
+- [ ] **Game overlay** lets you show stats on top of games. Does it appear? On Windows (new in Beta 0.19.1): turn on
+      **Show the overlay** at the top of the page and set the game to borderless or windowed mode. Does it show over
+      the game, in the place and colours you picked? Does Alt+Shift+F9 hide and show it? Does the game still get all
+      your clicks and keys?
 - [ ] **Network**: does it show your connection (wired or Wi-Fi), your address and your router? Click **Start**
       to run a speed test. Is the result close to your internet plan or another speed test? (It runs for a few
       seconds each way and uses up to about 800 MB on a gigabit connection.)

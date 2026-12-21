@@ -87,6 +87,8 @@ pub struct Settings {
     pub fan_names: std::collections::BTreeMap<String, String>,
     /// The in-game overlay as last applied.
     pub overlay: crate::overlay::Overlay,
+    /// Windows: the overlay is switched on (Cinder draws it there; on Linux, Steam and MangoHud decide).
+    pub overlay_on: bool,
     /// The graphics card the app shows (its PCI address), when there's more than one. None = the fastest.
     pub gpu: Option<String>,
     /// Windows: the experimental AMD graphics tuning (off until the user turns it on).
@@ -111,6 +113,7 @@ impl Default for Settings {
             presets: Vec::new(),
             fan_names: Default::default(),
             overlay: Default::default(),
+            overlay_on: false,
             gpu: None,
             amd_tuning: false,
             nvidia_tuning: false,

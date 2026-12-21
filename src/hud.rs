@@ -1,0 +1,296 @@
+//! Windows' in-game overlay. MangoHud draws Linux's; Windows has nothing like it, so Cinder draws the same layout
+//! itself: egui lays it out and tessellates it without a window, a small software rasterizer turns that into a
+//! picture, and a click-through window above everything else shows it.
+//!
+//! Nothing is injected into the game, so anti-cheat has nothing to object to. The price: no FPS or frame times (only
+//! code inside the game, or an administrator's event trace, can count frames), and a game in exclusive fullscreen
+//! covers the overlay (borderless and windowed games don't).
+
+use crate::overlay::Overlay;
+use crate::sampler::Shared;
+use egui::epaint::{Primitive, Vertex};
+use egui::{Color32, Pos2, Rect, Vec2};
+
+/// What the overlay window shows: the Game overlay page's layout as last applied, and whether it's switched on.
+#[derive(Clone, Default)]
+pub struct Cfg {
+    pub on: bool,
+    pub overlay: Overlay,
+    pub fahrenheit: bool,
+}
+
+/// A picture with premultiplied alpha, RGBA.
+pub struct Canvas {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<[u8; 4]>,
+}
+
+/// Draws the overlay without a window.
+pub struct Soft {
+    ctx: egui::Context,
+    /// egui's font texture: size and texels.
+    tex: ([usize; 2], Vec<Color32>),
+}
+
+impl Soft {
+    pub fn new() -> Self {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx); // the app's fonts
+        Soft { ctx, tex: ([0, 0], Vec::new()) }
+    }
+
+    /// The overlay for a screen of `screen` pixels, at its real size (one point is one pixel).
+    pub fn frame(&mut self, o: &Overlay, data: &Shared, fahrenheit: bool, screen: Vec2) -> Canvas {
+        let laid = self.lay(o, data, fahrenheit, screen);
+        self.raster(laid)
+    }
+
+    /// Lays the overlay out from the current readings: quick, so the caller can hold the readings' lock just for this.
+    fn lay(&mut self, o: &Overlay, data: &Shared, fahrenheit: bool, screen: Vec2) -> (Vec2, egui::FullOutput) {
+        let mut size = Vec2::ZERO;
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen.max(Vec2::splat(64.0)))), ..Default::default() };
+        let mut out = self.ctx.run_ui(input, |ui| size = crate::pages::overlay::draw(ui.ctx(), o, data, fahrenheit, screen));
+        // egui's only texture here is its font atlas: whole at first, then patches of new glyphs
+        for delta in out.textures_delta.set.values().flatten() {
+            let egui::ImageData::Color(img) = &delta.image;
+            match delta.pos {
+                None => self.tex = (img.resolution(), img.pixels().to_vec()),
+                Some([x, y]) => {
+                    for (row, line) in img.pixels().chunks(img.width().max(1)).enumerate() {
+                        let at = (y + row) * self.tex.0[0] + x;
+                        if let Some(dst) = self.tex.1.get_mut(at..at + line.len()) {
+                            dst.copy_from_slice(line);
+                        }
+                    }
+                }
+            }
+        }
+        out.textures_delta.clear(); // applied above
+        (size, out)
+    }
+
+    fn raster(&mut self, (size, out): (Vec2, egui::FullOutput)) -> Canvas {
+        // shortcut: a picture as large as the overlay, capped at 4096 px a side; nothing sensible is larger
+        let (w, h) = ((size.x.ceil() as usize).clamp(1, 4096), (size.y.ceil() as usize).clamp(1, 4096));
+        let mut c = Canvas { w, h, px: vec![[0; 4]; w * h] };
+        for p in self.ctx.tessellate(out.shapes, out.pixels_per_point) {
+            if let Primitive::Mesh(mesh) = &p.primitive {
+                for t in mesh.indices.chunks_exact(3) {
+                    let v = [t[0], t[1], t[2]].map(|i| mesh.vertices[i as usize]);
+                    triangle(&mut c, p.clip_rect, &v, &self.tex);
+                }
+            }
+        }
+        c
+    }
+}
+
+/// Fills one triangle: vertex colours times the texture, blended over what's there.
+fn triangle(c: &mut Canvas, clip: Rect, v: &[Vertex; 3], tex: &([usize; 2], Vec<Color32>)) {
+    // The edge from a to b as seen from p, always computed from the same end: two triangles that share an edge get
+    // the same number with opposite signs, so a pixel near it lands in exactly one of them.
+    let edge = |a: Pos2, b: Pos2, p: Pos2| {
+        let cross = |a: Pos2, b: Pos2| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        if (a.x, a.y) <= (b.x, b.y) { cross(a, b) } else { -cross(b, a) }
+    };
+    let area = edge(v[0].pos, v[1].pos, v[2].pos);
+    if area.abs() < 1e-6 {
+        return;
+    }
+    // a pixel exactly on an edge belongs to the triangle that walks the edge in one direction only
+    let owns = |a: Pos2, b: Pos2| ((a.x, a.y) <= (b.x, b.y)) != (area < 0.0);
+    let sides = [(v[1].pos, v[2].pos), (v[2].pos, v[0].pos), (v[0].pos, v[1].pos)];
+    let lo = |f: fn(&Vertex) -> f32, clip: f32| v.iter().map(f).fold(f32::INFINITY, f32::min).max(clip).max(0.0).floor() as usize;
+    let hi = |f: fn(&Vertex) -> f32, clip: f32, max: usize| (v.iter().map(f).fold(f32::NEG_INFINITY, f32::max).min(clip).max(0.0).ceil() as usize).min(max);
+    let (x0, x1) = (lo(|v| v.pos.x, clip.left()), hi(|v| v.pos.x, clip.right(), c.w));
+    let (y0, y1) = (lo(|v| v.pos.y, clip.top()), hi(|v| v.pos.y, clip.bottom(), c.h));
+    let col = v.map(|v| v.color.to_array().map(f32::from));
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
+            let e = sides.map(|(a, b)| edge(a, b, p) * area.signum());
+            if (0..3).any(|i| e[i] < 0.0 || (e[i] == 0.0 && !owns(sides[i].0, sides[i].1))) {
+                continue;
+            }
+            let w = e.map(|e| e / area.abs());
+            let mix = |f: &dyn Fn(usize) -> f32| w[0] * f(0) + w[1] * f(1) + w[2] * f(2);
+            let (tx, ty) = (mix(&|i| v[i].uv.x) * tex.0[0] as f32, mix(&|i| v[i].uv.y) * tex.0[1] as f32);
+            let texel = tex.1.get((ty.max(0.0) as usize).min(tex.0[1].saturating_sub(1)) * tex.0[0] + (tx.max(0.0) as usize).min(tex.0[0].saturating_sub(1))).map_or([255; 4], |t| t.to_array());
+            let src: [f32; 4] = std::array::from_fn(|k| mix(&|i| col[i][k]) * texel[k] as f32 / 255.0);
+            let dst = &mut c.px[y * c.w + x];
+            for k in 0..4 {
+                dst[k] = (src[k] + dst[k] as f32 * (1.0 - src[3] / 255.0)).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use win::{screen_px, spawn};
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::ptr::{null, null_mut};
+    use std::sync::{Arc, Mutex};
+    use windows_sys::Win32::Foundation::{POINT, RECT, SIZE};
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VK_F9};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    /// The main screen's size in pixels, for the page's preview.
+    pub fn screen_px() -> Vec2 {
+        // SAFETY: plain calls
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        if w > 0 && h > 0 { Vec2::new(w as f32, h as f32) } else { Vec2::new(1920.0, 1080.0) }
+    }
+
+    /// Starts the overlay's thread. It owns the window; `cfg` tells it what to show, and Alt+Shift+F9 hides and
+    /// shows it while it's switched on.
+    pub fn spawn(shared: Arc<Mutex<Shared>>, cfg: Arc<Mutex<Cfg>>) {
+        let run = move || {
+            let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+            let (class, title) = (wide("CinderOverlay"), wide("Cinder overlay"));
+            // SAFETY: plain window calls on this thread; the strings outlive them
+            let hwnd = unsafe {
+                let inst = GetModuleHandleW(null());
+                let wc = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: inst, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+                RegisterClassW(&wc);
+                // layered: per-pixel see-through; transparent: clicks fall through to the game; no-activate and
+                // tool window: it never takes the keyboard or shows in the taskbar
+                let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                CreateWindowExW(style, class.as_ptr(), title.as_ptr(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), inst, null())
+            };
+            if hwnd.is_null() {
+                crate::diag::log("game overlay: Windows refused its window");
+                return;
+            }
+            let mut soft = Soft::new();
+            let (mut hotkey, mut hidden) = (false, false);
+            loop {
+                let c = cfg.lock().map(|c| c.clone()).unwrap_or_default();
+                // SAFETY: plain calls; the message struct is filled by Windows
+                unsafe {
+                    if c.on != hotkey {
+                        // the key belongs to Cinder only while the overlay is on
+                        if c.on {
+                            RegisterHotKey(null_mut(), 1, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_F9 as u32);
+                        } else {
+                            UnregisterHotKey(null_mut(), 1);
+                        }
+                        (hotkey, hidden) = (c.on, false);
+                    }
+                    let mut msg: MSG = std::mem::zeroed();
+                    while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        if msg.message == WM_HOTKEY {
+                            hidden = !hidden;
+                        }
+                        DispatchMessageW(&msg);
+                    }
+                    if c.on && !hidden {
+                        show(hwnd, &mut soft, &shared, &c);
+                    } else {
+                        ShowWindow(hwnd, SW_HIDE);
+                    }
+                    // a second, or sooner when the key is pressed
+                    MsgWaitForMultipleObjects(0, null(), 0, 1000, QS_ALLINPUT);
+                }
+            }
+        };
+        if std::thread::Builder::new().name("overlay".into()).spawn(run).is_err() {
+            crate::diag::log("game overlay: its thread didn't start");
+        }
+    }
+
+    /// Draws the overlay and puts it on the screen the game (the window in front) is on.
+    ///
+    /// SAFETY: `hwnd` is this thread's window.
+    unsafe fn show(hwnd: windows_sys::Win32::Foundation::HWND, soft: &mut Soft, shared: &Mutex<Shared>, c: &Cfg) {
+        unsafe {
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY), &mut mi) == 0 {
+                mi.rcMonitor = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
+            }
+            let r = mi.rcMonitor;
+            let screen = Rect::from_min_max(Pos2::new(r.left as f32, r.top as f32), Pos2::new(r.right as f32, r.bottom as f32));
+            let Ok(data) = shared.lock() else { return };
+            let laid = soft.lay(&c.overlay, &data, c.fahrenheit, screen.size());
+            drop(data); // the sampler and the window don't wait for the drawing
+            let pic = soft.raster(laid);
+            let at = crate::pages::overlay::place_px(&c.overlay, screen, Vec2::new(pic.w as f32, pic.h as f32));
+
+            // a top-down 32-bit picture, blue first, as UpdateLayeredWindow wants it
+            let mut bi: BITMAPINFO = std::mem::zeroed();
+            bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: pic.w as i32, biHeight: -(pic.h as i32), biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
+            let screen_dc = GetDC(null_mut());
+            let mem = CreateCompatibleDC(screen_dc);
+            let mut bits: *mut core::ffi::c_void = null_mut();
+            let bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if !bmp.is_null() && !bits.is_null() {
+                let dst = std::slice::from_raw_parts_mut(bits.cast::<[u8; 4]>(), pic.w * pic.h);
+                for (d, s) in dst.iter_mut().zip(&pic.px) {
+                    *d = [s[2], s[1], s[0], s[3]];
+                }
+                let old = SelectObject(mem, bmp);
+                let (pos, size, zero) = (POINT { x: at.x.round() as i32, y: at.y.round() as i32 }, SIZE { cx: pic.w as i32, cy: pic.h as i32 }, POINT { x: 0, y: 0 });
+                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+                UpdateLayeredWindow(hwnd, screen_dc, &pos, &size, mem, &zero, 0, &blend, ULW_ALPHA);
+                SelectObject(mem, old);
+                // above the game again, without taking the keyboard from it
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            if !bmp.is_null() {
+                DeleteObject(bmp);
+            }
+            DeleteDC(mem);
+            ReleaseDC(null_mut(), screen_dc);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_overlay_is_drawn_into_a_picture() {
+        let mut data = Shared::default();
+        data.info.gpu_name = "Test card".into();
+        let o = Overlay { background: 100, ..Overlay::default() };
+        let pic = Soft::new().frame(&o, &data, false, Vec2::new(1920.0, 1080.0));
+        assert!(pic.w > 100 && pic.h > 40, "{}x{}", pic.w, pic.h);
+        let at = |x: usize, y: usize| pic.px[y * pic.w + x];
+        assert_eq!(at(0, 0)[3], 0, "outside the rounded corner: see-through");
+        // the background: fully opaque at 100%, in the layout's colour, with no seam where its triangles meet
+        let bg = o.colors.background;
+        assert_eq!(at(pic.w / 2, 3), [bg[0], bg[1], bg[2], 255]);
+        assert!((0..pic.h.min(pic.w)).all(|i| at(i, i)[3] == 255 || i < 12 || i + 12 > pic.h.min(pic.w)), "a line along the diagonal");
+        // text was drawn: some pixel is much brighter than the background
+        assert!(pic.px.iter().any(|p| p[0] > 200 && p[1] > 200 && p[2] > 200), "no text");
+        // half see-through background: alpha about half, colours premultiplied
+        let half = Soft::new().frame(&Overlay { background: 50, outline: false, ..Overlay::default() }, &data, false, Vec2::new(1920.0, 1080.0));
+        let p = half.px[3 * half.w + half.w / 2];
+        assert!((120..=135).contains(&p[3]) && p[0] <= p[3], "{p:?}");
+    }
+
+    #[test]
+    fn triangles_that_share_an_edge_fill_every_pixel_once() {
+        // a fan like the one egui makes for the background, with corners off the pixel grid, covering the whole picture
+        let pts: Vec<Pos2> = (0..34).map(|k| (k as f32 * std::f32::consts::TAU / 34.0).sin_cos()).map(|(s, c)| Pos2::new(150.37 + 400.0 * c, 99.61 + 400.0 * s)).collect();
+        let v = |pos| Vertex { pos, uv: Pos2::ZERO, color: Color32::from_rgba_premultiplied(0, 0, 0, 127) };
+        let tex = ([1, 1], vec![Color32::WHITE]);
+        for reversed in [false, true] {
+            let mut c = Canvas { w: 300, h: 200, px: vec![[0; 4]; 300 * 200] };
+            for k in 1..pts.len() - 1 {
+                let t = if reversed { [v(pts[0]), v(pts[k + 1]), v(pts[k])] } else { [v(pts[0]), v(pts[k]), v(pts[k + 1])] };
+                triangle(&mut c, Rect::EVERYTHING, &t, &tex);
+            }
+            let bad = c.px.iter().filter(|p| p[3] != 127).count();
+            assert_eq!(bad, 0, "pixels drawn twice or not at all (reversed: {reversed})");
+        }
+    }
+}

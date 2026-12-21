@@ -1,6 +1,6 @@
 //! Cinder: hardware monitor and tuner for Linux and Windows.
 #![cfg_attr(windows, windows_subsystem = "windows")] // no console window; --self-test attaches to the caller's
-// The overlay, the root helper and most of the tuning code are Linux-only but compiled everywhere (Windows tunes through sys/adlx.rs)
+// MangoHud's overlay files, the root helper and most of the tuning code are Linux-only but compiled everywhere (Windows tunes through sys/adlx.rs)
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 mod app;
@@ -9,6 +9,8 @@ mod diag;
 mod display;
 mod edid;
 mod format;
+#[cfg_attr(not(windows), allow(dead_code))] // Windows' game overlay; its drawing is tested everywhere
+mod hud;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows only; compiled and tested everywhere
 mod igcl;
 mod net;

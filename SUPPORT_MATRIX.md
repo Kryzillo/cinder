@@ -158,5 +158,7 @@ These have code paths but have never been run on the real thing:
 
 - 32-bit and ARM computers, macOS.
 - Tuning Intel graphics cards, on Linux and Windows.
-- On Windows: processor tuning, case-fan control and the in-game overlay.
+- On Windows: processor tuning and case-fan control.
+- On Windows: FPS and frame times in the game overlay, and the overlay over games in exclusive fullscreen (Cinder
+  draws it from outside the game).
 - CPU temperature and power on Windows (needs a kernel driver; see RELEASE_PLAN.md).

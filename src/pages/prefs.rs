@@ -189,8 +189,12 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
                     crate::pages::tuning::nvidia_switched(app, &ctx, data);
                 }
             });
-            let off = if cfg!(windows) { "Turning it off stops Cinder changing the card and removes its background task (Windows asks for permission)." } else { "Turning it off stops Cinder changing the card." };
-            ui.label(RichText::new(format!("{off} What it already set stays until the PC restarts: click Stock settings, then Apply, to undo it first.")).font(regular(SMALL)).color(pal().text3));
+            let off = if cfg!(windows) {
+                "Turning it off stops Cinder changing the card, sets its power limit and clock offsets back to stock and removes the background task (Windows asks for permission; if you say no, click Stock settings, then Apply, first)."
+            } else {
+                "Turning it off stops Cinder changing the card. What it already set stays until the PC restarts: click Stock settings, then Apply, to undo it first."
+            };
+            ui.label(RichText::new(off).font(regular(SMALL)).color(pal().text3));
         });
     }
     ui.add_space(GAP);

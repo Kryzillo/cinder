@@ -3,6 +3,19 @@
 Version numbers: while Cinder is in beta they read **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before this one were numbered 3.0.0-beta.N.
 
+## Beta 0.19.1
+
+- Windows: a **Game overlay**. Design it on the new Game overlay page with a live preview, as on Linux: which lines and
+  readings it shows and in what order, any sensor Cinder reads, where it sits, vertical or horizontal, text size,
+  background, rounded corners, text outline and colours. Turn it on at the top of the page; Alt+Shift+F9 hides and
+  shows it while you play. Cinder draws it in a window above the game and puts nothing inside the game, so:
+  - it shows over games in borderless or windowed mode, not over a game in exclusive fullscreen;
+  - it has no FPS or frame-time lines (the Linux overlay keeps them);
+  - Cinder has to be running (it can be minimized).
+  Only tried on a virtual machine without a graphics card so far, over the desktop, not over a real game.
+- Windows: Settings now says what turning NVIDIA tuning off really does there (it sets the card back to stock).
+- Published as a full release instead of a pre-release. Cinder is still in beta.
+
 ## Beta 0.19.0
 
 Fixes from checking Intel, AMD and NVIDIA hardware support on Linux and Windows. Not yet run on a real Intel graphics

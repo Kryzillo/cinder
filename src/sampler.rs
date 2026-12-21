@@ -268,6 +268,8 @@ pub struct Control {
     pub want_procs: AtomicBool,
     pub want_tune: AtomicBool,
     pub want_sensors: AtomicBool,
+    /// Windows: the game overlay is on, and may show sensors while Cinder's window is hidden.
+    pub hud: AtomicBool,
     pub refresh_tune: AtomicBool,
     /// Set after setup loads drivers or the user picks another GPU, so hardware is discovered again.
     pub rediscover: AtomicBool,
@@ -287,6 +289,7 @@ impl Control {
             want_procs: AtomicBool::new(false),
             want_tune: AtomicBool::new(false),
             want_sensors: AtomicBool::new(false),
+            hud: AtomicBool::new(false),
             refresh_tune: AtomicBool::new(false),
             rediscover: AtomicBool::new(false),
             gpu_pref: Mutex::new(gpu_pref),
@@ -655,7 +658,7 @@ impl Feeder {
         let tune = (refresh || tick % 60 == 0 || (visible && ctl.want_tune.load(Relaxed) && tick % 5 == 0))
             // Windows with tuning off: only the NVIDIA card's controls, so they're there when its switch goes on
             .then(|| ((!cfg!(windows) || win_tuning).then(gpu_tune_state).flatten(), if !cfg!(windows) || win_tuning || win_nvidia { tune::load_config(&self.cfg_path, Some(tune::my_uid())) } else { Ok(tune::Cfg::new()) }, if cfg!(target_os = "linux") { tune::read_cpu(Path::new("/")) } else { Default::default() }, self.sampler.nv_tune()));
-        let sensors = tick % 30 == 0 || (visible && ctl.want_sensors.load(Relaxed) && tick % 2 == 0);
+        let sensors = tick % 30 == 0 || (((visible && ctl.want_sensors.load(Relaxed)) || ctl.hud.load(Relaxed)) && tick % 2 == 0);
         if sensors {
             self.sampler.refresh_sensors(&mut self.sensors);
         }

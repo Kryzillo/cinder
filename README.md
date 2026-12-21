@@ -4,7 +4,9 @@ A fast, lightweight hardware monitor and tuner for Linux and Windows 11. It's bu
 
 It tracks temperatures, power, clocks, fans, memory, drives, network, and per-program CPU and GPU use, with history graphs, alerts, recordings and a network speed test, in light or dark.
 
-**On Linux**, it can also tune your graphics card and processor, control case fans by temperature, and show an in-game overlay.
+It can show an in-game overlay you design yourself: through MangoHud on Linux, and in a window above the game on Windows (borderless or windowed games; no FPS counter there).
+
+**On Linux**, it can also tune your graphics card and processor, and control case fans by temperature.
 
 **On Windows**, it can tune AMD Radeon graphics cards. This is experimental and off by default. NVIDIA tuning (alpha, Linux and Windows) is off by default too and has not run on a real card yet.
 
