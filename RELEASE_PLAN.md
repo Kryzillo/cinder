@@ -44,12 +44,12 @@ needs nothing more from this list.
   LibreHardwareMonitor) is the current safe option. It needs an administrator install, so it would be an
   optional extra like the Linux background service.
 - **Fan control and tuning.** AMD graphics tuning through ADLX is in beta.8 (experimental; one tester's
-  RX 7800 XT took a tune, see SUPPORT_MATRIX.md). NVIDIA would go through NVAPI/NVML and Intel through its IGCL
-  library. Motherboard fans need the same kernel driver as CPU temperatures.
+  RX 7800 XT took a tune, see SUPPORT_MATRIX.md). NVIDIA tuning is in beta.18 (alpha, through NVML and a
+  background task; no card has run it yet). Intel would go through its IGCL library. Motherboard fans need the same kernel driver as CPU temperatures.
 - **In-game overlay.** Needs a Direct3D/Vulkan hook (like RTSS) or a desktop overlay window. Large job.
 - **Hybrid CPU cores** (P-cores and E-cores) aren't told apart on Windows yet.
 
 ## Linux extras
 
-- NVIDIA and Intel graphics card tuning (power limit, clock offsets, fans) through NVML and the xe/i915 driver.
-  Unused NVML setters were removed from `src/nvml.rs` (audit W31); git history keeps them.
+- Intel graphics card tuning (power limit, clock offsets, fans) through the xe/i915 driver. NVIDIA tuning is in
+  beta.18 (alpha, through NVML; no card has run it yet).

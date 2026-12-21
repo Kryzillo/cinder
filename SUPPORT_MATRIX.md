@@ -57,6 +57,8 @@ These have code paths but have never been run on the real thing:
 
 - **NVIDIA graphics cards** on Linux and Windows (NVML: temperature, power, clocks, fan, usage, VRAM, limit
   reasons). Only a stand-in library was used.
+- **NVIDIA tuning (alpha)** on Linux and Windows (beta.18, off by default): power limit, core and memory clock offsets
+  and the fan curve, through NVML. No NVIDIA card has run it yet. Its limits are checked by unit tests only.
 - **AMD graphics cards' own sensors on Windows** (ADL sensor log: temperatures, clocks, fan, power, voltage and
   memory-controller load; usage and VRAM stay with Windows' counters). Up to beta.12 Cinder never read them, most
   likely because its check for AMD's ID didn't match the form the library uses (1002, not hex 0x1002); a tester's
@@ -145,6 +147,6 @@ These have code paths but have never been run on the real thing:
 ## Not supported
 
 - 32-bit and ARM computers, macOS.
-- Tuning on Windows for NVIDIA and Intel graphics cards and for processors; case-fan control and the in-game
+- Tuning on Windows for Intel graphics cards and for processors; case-fan control and the in-game
   overlay on Windows.
 - CPU temperature and power on Windows (needs a kernel driver; see RELEASE_PLAN.md).

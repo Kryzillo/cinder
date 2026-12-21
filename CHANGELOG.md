@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.0.0-beta.18
+
+- Drives page and System page: each NVMe drive shows its PCIe link, such as "PCIe 4.0 ×4", and says so when it runs
+  slower than it can ("PCIe 4.0 ×4 · running at 3.0 ×4 now"), usually because of the slot it's in. SATA and USB
+  drives have no line.
+- System page: Motherboard, Memory and Storage are now separate cards. Memory lists how many slots are used and, for
+  each module, its name, slot, size, type, speed now (and rated speed when it runs slower), ranks and, where the PC
+  reports them, voltage and temperature. On Linux temperature needs modules with a sensor the kernel can read
+  (spd5118 on DDR5, jc42 on some DDR4), and common voltages like 1.2 V and 1.1 V are left out because Linux rounds
+  them to "1". Windows doesn't show memory temperature. Serial numbers are never read.
+- NVIDIA tuning (alpha, Linux and Windows): power limit, core and memory clock offsets and a fan curve. It's off until
+  you turn on NVIDIA tuning (alpha) in Settings. **It's new and hasn't been tried on a real NVIDIA card yet: it may
+  have bugs, and a bad setting can crash or freeze your PC, so start with small changes.** After a crash the clock
+  offsets stay at stock until you apply the tune again. On Windows the Tuning page asks for permission once to set up a
+  small background task; turning the switch off removes it.
+- Linux: the background service changed, so Cinder asks you to click Set up… (your password) once more.
+
 ## 3.0.0-beta.17
 
 - Tuning (Linux): opening the Tuning page no longer changes the GPU fan curve by itself. Some RDNA3 cards without a
