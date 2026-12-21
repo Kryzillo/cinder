@@ -5,15 +5,18 @@
 - Tuning (Linux): opening the Tuning page no longer changes the GPU fan curve by itself. Some RDNA3 cards without a
   custom curve report every point as 0 °C 0 %; Cinder turned that into a flat curve at about 15% that the next Apply
   saved, so the fan stayed slow under load. The editor now starts from Cinder's default curve and nothing is saved
-  until you change it. If you applied a GPU tune with an earlier beta, check the GPU fan curve on the Tuning page: if
-  it's a flat line near the bottom, drag its points back up and Apply.
+  until you change it. If you clicked Apply on the Tuning page in an earlier beta, for anything (even only CPU or case
+  fans), check the GPU fan curve on Tuning → Graphics: if it's a flat line near the bottom, click Stock settings and
+  Apply (this also resets the GPU's clocks and power), or drag the right-most point up first, then the others from
+  right to left, and Apply.
 - Tune guard (Linux): after a GPU reset, which an unstable clock or voltage setting usually causes, the guard no
   longer puts those settings straight back. Clocks and voltage stay at stock until you apply the tune again; fans,
   power limit and the rest are still restored.
 - After a crash or power cut with a GPU tune, clocks and voltage now stay at stock until you apply the tune again
-  (Apply full tune on the banner, or Apply on the Tuning page), on Linux and Windows. Before, they came back by
+  (Apply full tune at the top of the Overview page), on Linux and Windows. Before, they came back by
   themselves after the next normal shutdown, so a tune that crashed the PC could keep crashing it.
-- Linux: the background service changed, so Cinder asks you to click Set up… (your password) once more.
+- Linux: the background service changed, so Cinder asks you to click Set up… (your password) once more; the crash and
+  GPU-reset fixes only work after that.
 
 ## 3.0.0-beta.16
 
