@@ -259,6 +259,18 @@ pub fn hold_at_start(marker: Option<&str>, held: Option<&str>, boot: &str) -> bo
     marker.is_some_and(|m| m != boot) || held.is_some_and(|h| h != boot || marker.is_some())
 }
 
+/// Writes a crash marker and waits until it's on the disk: the settings applied next may freeze the PC within seconds.
+pub fn write_synced(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut f = fs::File::create(path)?;
+    std::io::Write::write_all(&mut f, text.as_bytes())?;
+    f.sync_all()?;
+    #[cfg(unix)] // a new file's name is only safe once its folder is synced too
+    if let Some(dir) = path.parent() {
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
 /// A plain JSON integer (not a bool, float or string).
 pub fn int_of(v: &Value) -> Option<i64> {
     if v.is_boolean() { None } else { v.as_i64() }
@@ -830,6 +842,18 @@ pub fn has_gpu(cfg: &Cfg) -> bool {
     GPU_KEYS.iter().any(|k| cfg.contains_key(*k)) || (nv_on(cfg) && NV_KEYS.iter().any(|k| cfg.contains_key(*k)))
 }
 
+/// The tune was saved with an NVIDIA card and has nothing for an AMD one.
+pub fn nv_only(cfg: &Cfg) -> bool {
+    cfg.contains_key("nv_pci") && !GPU_KEYS.iter().any(|k| cfg.contains_key(*k))
+}
+
+/// Whether the helper waits for an AMD card's driver at start: when the tune or a case fan uses that card, or there is
+/// one (`present`) and the tune isn't for an NVIDIA card alone.
+pub fn wait_for_amd(cfg: &Cfg, present: bool) -> bool {
+    let fans = fan_rules(cfg, &mut Vec::new()).values().any(|r| matches!(r, FanRule::Curve(Src::Gpu | Src::Both, _)));
+    GPU_KEYS.iter().any(|k| cfg.contains_key(*k)) || (present && (fans || !nv_only(cfg)))
+}
+
 /// An NVIDIA card's controls now and their ranges (None = the driver doesn't offer it). Watts, MHz, %.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NvState {
@@ -1250,6 +1274,13 @@ mod tests {
         assert!(nv_on(&cfg) && has_gpu(&cfg));
         assert!(has_gpu(&obj(json!({"power_w": 300}))));
         assert!(!nv_on(&obj(json!({"nvidia_alpha": "true"}))));
+        // the tune is for an NVIDIA card alone, switched on or off
+        assert!(nv_only(&obj(json!({"nv_pci": "0000:01:00.0", "nvidia_alpha": true}))) && nv_only(&obj(json!({"nv_pci": "0000:01:00.0"}))));
+        assert!(!nv_only(&obj(json!({"nv_pci": "0000:01:00.0", "power_w": 300}))) && !nv_only(&Cfg::new()));
+        // the 30 s wait for an AMD card: not without one, nor for an NVIDIA tune unless a case fan follows the GPU
+        let (nv, both) = (obj(json!({"nv_pci": "0000:01:00.0"})), obj(json!({"nv_pci": "0000:01:00.0", "case_fans": {"2": {"mode": "curve", "source": Src::Both.key(), "points": [[30, 30], [80, 100]]}}})));
+        assert!(!wait_for_amd(&Cfg::new(), false) && wait_for_amd(&Cfg::new(), true) && wait_for_amd(&obj(json!({"power_w": 300})), false));
+        assert!(!wait_for_amd(&nv, true) && wait_for_amd(&both, true) && !wait_for_amd(&both, false));
     }
 
     #[test]

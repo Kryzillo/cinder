@@ -225,7 +225,8 @@ impl Nvml {
         let w = |mw: u32| (mw as i64 + 500) / 1000;
         // whole watts inside the driver's range: it refuses a limit even a fraction outside
         let (lo, hi) = ((lo as i64 + 999) / 1000, hi as i64 / 1000);
-        (lo <= hi).then_some((w(now), (lo, hi), w(def)))
+        // now and stock round into that range too, so an untouched limit never looks like one to change
+        (lo <= hi).then(|| (w(now).clamp(lo, hi), (lo, hi), w(def).clamp(lo, hi)))
     }
 
     pub fn set_power_limit(&self, d: Device, watts: i64) -> Result<(), String> {

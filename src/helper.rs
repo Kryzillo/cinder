@@ -232,6 +232,14 @@ fn report(what: &str, errs: &[String]) {
     }
 }
 
+/// An AMD display device on the PCI bus (known before its driver loads).
+fn amd_card() -> bool {
+    fs::read_dir("/sys/bus/pci/devices").into_iter().flatten().flatten().any(|e| {
+        let rd = |n: &str| tune::rd(e.path().join(n));
+        rd("vendor").trim() == "0x1002" && rd("class").starts_with("0x03")
+    })
+}
+
 fn daemon(cfg_path: &Path, uid: u32) -> i32 {
     unsafe {
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
@@ -239,24 +247,29 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
     }
     let root = Path::new("/");
     let mut st = Status::default();
-    let mut dev = None;
-    for _ in 0..30 {
-        dev = tune::find_gpu(); // at boot the GPU may still be initialising
-        if dev.is_some() || nap(TICK) {
-            break;
-        }
-    }
     // A marker from an earlier boot means that boot ended without stopping us: a crash, hang or power cut. Like
     // AMD's own driver after a crash, leave out the settings that can make the GPU unstable, here until the tune is
     // applied again.
     let boot = tune::rd("/proc/sys/kernel/random/boot_id").trim().to_string();
     let (marker, held) = (fs::read_to_string(MARKER).ok(), fs::read_to_string(HELD).ok());
     let held_back = tune::hold_at_start(marker.as_deref().map(str::trim), held.as_deref().map(str::trim), &boot);
-    if fs::write(MARKER, &boot).is_err() {
+    if held_back {
+        hold(&boot); // before the marker names this boot, so being killed here can't end the hold
+    }
+    if tune::write_synced(Path::new(MARKER), &boot).is_err() {
         eprintln!("can't write {MARKER}");
     }
     let stock = cpu_stock(&boot);
     let mut cfg = tune::load_config(cfg_path, Some(uid));
+    let nv_only = cfg.as_ref().is_ok_and(tune::nv_only);
+    let mut dev = None;
+    let wait = cfg.as_ref().map_or(true, |c| tune::wait_for_amd(c, amd_card()));
+    for _ in 0..30 {
+        dev = tune::find_gpu(); // at boot the GPU may still be initialising
+        if dev.is_some() || !wait || nap(TICK) {
+            break;
+        }
+    }
     // NVIDIA tuning is opt-in (alpha): without the switch its settings don't exist here
     if let Ok(c) = &mut cfg
         && !tune::nv_on(c)
@@ -280,7 +293,7 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
     let nv_pci = cfg.as_ref().ok().filter(|c| tune::nv_on(c)).and_then(|c| c.get("nv_pci")?.as_str().filter(|p| !p.is_empty()).map(String::from));
     match (&dev, &cfg) {
         (_, Err(e)) => st.errors.push(format!("{e}; nothing changed")), // keep whatever the hardware has
-        (None, Ok(_)) if nv_pci.is_some() => {} // NVIDIA tuning: its own errors say if the card is missing
+        (None, Ok(_)) if nv_only || nv_pci.is_some() => {} // NVIDIA tuning: its own errors say if the card is missing
         (None, Ok(_)) => st.errors.push("no AMD GPU with overdrive found".into()),
         (Some(d), Ok(c)) => {
             st.errors = tune::apply(d, c);

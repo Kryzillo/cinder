@@ -71,8 +71,13 @@ control. It asks for your password once, in a box that shows a long technical co
 If you do, change one thing at a time by small amounts. **Stock settings** followed by **Apply** undoes a
 tune. If the computer freezes or crashes after a tune, Cinder leaves out the risky settings (clocks and voltage) until you apply them again.
 
-On Windows, tuning is for AMD Radeon cards only and is experimental; so far one tester has tried it, on a Radeon
-RX 7800 XT. It's off until you turn on **Settings → Graphics tuning**. If you have an AMD card and want to help:
+**NVIDIA tuning (alpha, Windows and Linux)** has never run on a real NVIDIA card. It may have bugs, and a bad setting
+can crash or freeze your PC. It's off until you turn on **Settings → NVIDIA tuning (alpha)**; then use the Tuning page.
+Try a small power-limit change first, then the fan curve, then small clock offsets, and send a test report either way.
+Don't use it at the same time as MSI Afterburner or another tuning program.
+
+On Windows, AMD tuning is experimental; so far one tester has tried it, on a Radeon RX 7800 XT. It's off until you
+turn on **Settings → AMD graphics tuning**. If you have an AMD card and want to help:
 first make a test report (it lists what your card offers, without changing anything). Then try the fan curve or a
 small power-limit change, and check that AMD Software's own Tuning page shows the same values. Don't use AMD
 Software's tuning and Cinder's at the same time.

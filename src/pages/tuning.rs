@@ -1210,6 +1210,9 @@ pub fn nvidia_switched(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
     }
     crate::app::WIN_NVIDIA.store(cfg!(windows) && on && app.safe.is_none(), std::sync::atomic::Ordering::Relaxed);
     let pci = data.nv.as_ref().map(|nv| nv.pci.clone());
+    app.ctl.refresh_tune.store(true, std::sync::atomic::Ordering::Release);
+    // from the file: on Windows `data` doesn't have it while tuning is off or in safe mode
+    data.tune_saved = tune::load_config(&settings::tune_path(), Some(tune::my_uid()));
     if let Ok(mut cfg) = data.tune_saved.clone()
         && (!on || tune::NV_KEYS.iter().any(|k| cfg.contains_key(*k)))
         && nv_gate(&mut cfg, pci.as_deref(), on)

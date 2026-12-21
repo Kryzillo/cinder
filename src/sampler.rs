@@ -594,8 +594,8 @@ impl Feeder {
             self.sensors = self.sampler.sensors();
             info
         });
-        let win_tuning = cfg!(windows) && crate::app::WIN_TUNING.load(Relaxed);
-        let win_nvidia = cfg!(windows) && crate::app::WIN_NVIDIA.load(Relaxed);
+        #[cfg(windows)]
+        let (win_tuning, win_nvidia) = (crate::app::WIN_TUNING.load(Relaxed), crate::app::WIN_NVIDIA.load(Relaxed));
         // Windows has no boot-time service: Cinder puts the saved AMD tune back when it starts at sign-in
         #[cfg(windows)]
         if self.tick == 1 && win_tuning && let Ok(cfg) = tune::load_config(&self.cfg_path, None) {
@@ -612,9 +612,13 @@ impl Feeder {
         // Page-only work runs while that page is on screen, so a hidden window leaves the drives (SMART queries)
         // and the GPU's power-management lock (overdrive tables) alone.
         let plist = (visible && ctl.want_procs.load(Relaxed) && tick % 2 == 0).then(|| self.procs.sample());
-        let refresh = ctl.refresh_tune.swap(false, Relaxed);
-        let tune = ((cfg!(target_os = "linux") || win_tuning || win_nvidia) && (refresh || tick % 60 == 0 || (visible && ctl.want_tune.load(Relaxed) && tick % 5 == 0)))
-            .then(|| ((!cfg!(windows) || win_tuning).then(gpu_tune_state).flatten(), tune::load_config(&self.cfg_path, Some(tune::my_uid())), if cfg!(target_os = "linux") { tune::read_cpu(Path::new("/")) } else { Default::default() }, self.sampler.nv_tune()));
+        let refresh = ctl.refresh_tune.swap(false, std::sync::atomic::Ordering::Acquire);
+        // read again after the refresh request, which the Settings switch sends just after changing these
+        let win_tuning = cfg!(windows) && crate::app::WIN_TUNING.load(Relaxed);
+        let win_nvidia = cfg!(windows) && crate::app::WIN_NVIDIA.load(Relaxed);
+        let tune = (refresh || tick % 60 == 0 || (visible && ctl.want_tune.load(Relaxed) && tick % 5 == 0))
+            // Windows with tuning off: only the NVIDIA card's controls, so they're there when its switch goes on
+            .then(|| ((!cfg!(windows) || win_tuning).then(gpu_tune_state).flatten(), if !cfg!(windows) || win_tuning || win_nvidia { tune::load_config(&self.cfg_path, Some(tune::my_uid())) } else { Ok(tune::Cfg::new()) }, if cfg!(target_os = "linux") { tune::read_cpu(Path::new("/")) } else { Default::default() }, self.sampler.nv_tune()));
         let sensors = tick % 30 == 0 || (visible && ctl.want_sensors.load(Relaxed) && tick % 2 == 0);
         if sensors {
             self.sampler.refresh_sensors(&mut self.sensors);

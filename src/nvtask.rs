@@ -323,21 +323,33 @@ mod win {
             write(&["the driver's library (nvml.dll) didn't load".into()], false, 0);
             return 1;
         };
-        let applied = fs::read_to_string(dir.join("applied")).ok().and_then(|s| s.trim().parse().ok());
+        let raw = fs::read_to_string(dir.join("applied")).ok();
+        let applied = raw.as_ref().and_then(|s| s.trim().parse().ok());
+        // there but unreadable: a crash cut its write short
+        let cut_short = applied.is_none() && dir.join("applied").exists();
         let boot = tune::unix_now().saturating_sub(crate::sys::uptime_s());
         // Leave (the task restarted in the boot it last applied in) applies in full too: only what differs is set
-        let mut held = tune::start_mode(applied, boot, crate::sys::adlx::shutdown_time(), dir.join("held").exists()) == tune::Start::Safe;
+        let mut held = tune::start_mode(applied, boot, crate::sys::adlx::shutdown_time(), cut_short || dir.join("held").exists()) == tune::Start::Safe;
         let (mut seen, mut curve, mut pct, mut errors, mut applied_ms) = (None, None::<Curve>, None, Vec::new(), 0);
-        let mut tick = 0u64;
+        let (mut tick, mut last_ms, mut retries) = (0u64, now_ms(), 0);
         loop {
-            if tick.is_multiple_of(2) {
+            // the clock jumped: the PC slept, or was shut down with Fast Startup, which keeps this task. The driver may
+            // have dropped the tune, and the crash check needs a time after that shutdown, so apply again.
+            let woke = now_ms().abs_diff(last_ms) > 5_000;
+            if woke || retries > 0 || tick.is_multiple_of(2) {
                 let mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
-                if tick == 0 || mtime != seen {
-                    seen = mtime;
+                if tick == 0 || woke || retries > 0 || mtime != seen {
+                    // a driver that's still starting (after sleep, say) gets half a minute to show the card
+                    retries = if tick == 0 || woke || mtime != seen { 30 } else { retries - 1 };
                     // a change after the start is the user's Apply (or the switch going off), which ends a hold
-                    held &= tick == 0;
+                    held &= tick == 0 || mtime == seen;
+                    seen = mtime;
                     pct = None;
-                    errors = apply(&nv, path, &dir, &mut held, &mut curve);
+                    let ready;
+                    (errors, ready) = apply(&nv, path, &dir, &mut held, &mut curve);
+                    if ready {
+                        retries = 0;
+                    }
                     applied_ms = now_ms();
                     write(&errors, held, applied_ms);
                 }
@@ -357,12 +369,14 @@ mod win {
                 write(&errors, held, applied_ms);
             }
             tick += 1;
+            last_ms = now_ms();
             std::thread::sleep(Duration::from_secs(1));
         }
     }
 
-    /// Applies the NVIDIA settings in the tune file (only with the alpha switch on). Returns the problems.
-    fn apply(nv: &Nvml, path: &Path, dir: &Path, held: &mut bool, curve: &mut Option<Curve>) -> Vec<String> {
+    /// Applies the NVIDIA settings in the tune file (only with the alpha switch on). Returns the problems, and
+    /// false when the card isn't answering, which may pass.
+    fn apply(nv: &Nvml, path: &Path, dir: &Path, held: &mut bool, curve: &mut Option<Curve>) -> (Vec<String>, bool) {
         let cfg = tune::load_config(path, None);
         let pci = cfg.as_ref().ok().filter(|c| tune::nv_on(c)).and_then(|c| Some(c.get("nv_pci")?.as_str()?.to_string()));
         let dev = pci.as_deref().and_then(|p| nv.by_pci(p));
@@ -372,10 +386,14 @@ mod win {
         }
         let mut cfg = match cfg {
             Ok(c) if tune::nv_on(&c) => c,
-            Ok(_) => return Vec::new(), // opt-in: without the switch nothing changes
-            Err(e) => return vec![format!("{e}; nothing changed")],
+            Ok(_) => return (Vec::new(), true), // opt-in: without the switch nothing changes
+            Err(e) => return (vec![format!("{e}; nothing changed")], true),
         };
-        let Some(d) = dev else { return vec![format!("no card at {}", pci.unwrap_or_default().chars().take(16).collect::<String>())] };
+        let Some(d) = dev else { return (vec![format!("no card at {}", pci.unwrap_or_default().chars().take(16).collect::<String>())], false) };
+        let st = tune::nv_state(nv, d, "");
+        if st.power_range.is_none() && st.core_range.is_none() && st.fan_range.is_none() {
+            return (vec!["the card's driver doesn't offer any controls".into()], false);
+        }
         let (held_file, applied) = (dir.join("held"), dir.join("applied"));
         if *held && tune::RISKY.iter().any(|k| cfg.contains_key(*k)) {
             let _ = fs::write(&held_file, tune::unix_now().to_string());
@@ -384,12 +402,11 @@ mod win {
             *held = false;
             let _ = fs::remove_file(&held_file);
             // when the full tune went on, for the next start's crash check
-            let _ = if tune::NV_KEYS.iter().any(|k| cfg.contains_key(*k)) { fs::write(&applied, tune::unix_now().to_string()) } else { fs::remove_file(&applied) };
+            let _ = if tune::NV_KEYS.iter().any(|k| cfg.contains_key(*k)) { tune::write_synced(&applied, &tune::unix_now().to_string()) } else { fs::remove_file(&applied) };
         }
         let mut errs = tune::nv_apply(nv, d, &cfg);
-        let st = tune::nv_state(nv, d, "");
         *curve = tune::nv_fan_curve(&cfg, &st, &mut errs).map(|c| (d, c, st));
-        errs
+        (errs, true)
     }
 }
 
