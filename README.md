@@ -6,22 +6,22 @@ It tracks temperatures, power, clocks, fans, memory, drives, network, and per-pr
 
 **On Linux**, it can also tune your graphics card and processor, control case fans by temperature, and show an in-game overlay.
 
-**On Windows**, it can tune AMD Radeon graphics cards. This is experimental and off by default.
+**On Windows**, it can tune AMD Radeon graphics cards. This is experimental and off by default. NVIDIA tuning (alpha, Linux and Windows) is off by default too and has not run on a real card yet.
 
 **Status: beta.** See [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md) for what has actually been tested.
 Friends testing it: see [TESTING.md](TESTING.md).
 
 ## Download
 
-**Latest: 3.0.0-beta.18** (beta)
+**Latest: Beta 0.19.0**
 
 | | |
 |---|---|
-| **Windows 10/11** (x64) | [Installer](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.18/Cinder-3.0.0-beta.18-Setup-x64.exe) · [Portable zip](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.18/Cinder-3.0.0-beta.18-windows-x64-portable.zip) |
-| **Linux** (x86-64) | [Cinder-3.0.0-beta.18-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.18/Cinder-3.0.0-beta.18-linux-x86_64.tar.gz): extract it, open `cinder` and click Install (or run `./install.sh`) |
+| **Windows 10/11** (x64) | [Installer](https://github.com/Kryzillo/cinder/releases/download/v0.19.0/Cinder-0.19.0-Setup-x64.exe) · [Portable zip](https://github.com/Kryzillo/cinder/releases/download/v0.19.0/Cinder-0.19.0-windows-x64-portable.zip) |
+| **Linux** (x86-64) | [Cinder-0.19.0-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v0.19.0/Cinder-0.19.0-linux-x86_64.tar.gz): extract it, open `cinder` and click Install (or run `./install.sh`) |
 
 Linux needs glibc 2.34 or newer: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9, SteamOS 3.5 and later.
-[Checksums](https://github.com/Kryzillo/cinder/releases/download/v3.0.0-beta.18/SHA256SUMS.txt) ·
+[Checksums](https://github.com/Kryzillo/cinder/releases/download/v0.19.0/SHA256SUMS.txt) ·
 [What's new](CHANGELOG.md) · [All releases](https://github.com/Kryzillo/cinder/releases)
 
 ## Command line
