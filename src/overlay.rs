@@ -52,14 +52,14 @@ pub const PARTS: [(&str, &str, &str); 13] = [
     ("fps", "frametime", "Frame time"),
 ];
 
-/// Windows draws the overlay itself (src/hud.rs) from outside the game, so it has no FPS, frame times or game
-/// details, and Windows shares no processor power (or temperature, see `part_ok`).
+/// Windows draws the overlay itself (src/hud.rs) from outside the game, so it has no game details (FPS comes from
+/// Windows' own records, src/fps.rs), and Windows shares no processor power (or temperature, see `part_ok`).
 pub fn row_ok(id: &str) -> bool {
-    !cfg!(windows) || !["cpu_power", "total_power", "fps", "frame_timing", "engine_version", "wine"].contains(&id)
+    !cfg!(windows) || !["cpu_power", "total_power", "engine_version", "wine"].contains(&id)
 }
 
 pub fn part_ok(part: &str) -> bool {
-    !cfg!(windows) || !["cpu_temp", "procmem", "frametime"].contains(&part)
+    !cfg!(windows) || !["cpu_temp", "procmem"].contains(&part)
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

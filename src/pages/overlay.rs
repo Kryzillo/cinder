@@ -5,6 +5,7 @@
 use super::prefs::divider;
 use super::tuning::{setting_row, slider_row};
 use crate::app::App;
+use crate::fps::Frames;
 use crate::overlay::{self, Overlay, PARTS, POSITIONS, ROWS, Row, SensorRef};
 use crate::sampler::{Shared, m};
 use crate::settings::Settings;
@@ -23,6 +24,9 @@ pub struct OverlayUi {
     screen: Option<Vec2>,
     /// The window is too narrow for the side-by-side preview: show() puts it above the editor.
     stacked: bool,
+    /// Windows: the FPS permission was given in this run; it counts from the next sign-in.
+    #[cfg(windows)]
+    pub fps_allowed: bool,
 }
 
 fn draft(app: &mut App) -> &mut Overlay {
@@ -135,7 +139,8 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
 /// Windows: the switch, and what to expect. Cinder draws the overlay in a window above the game, so nothing is
 /// added to the game itself.
 fn windows_card(app: &mut App, ui: &mut Ui) {
-    let mut switched = false;
+    #[cfg_attr(not(windows), allow(unused_mut, unused_variables))]
+    let (mut switched, mut allow) = (false, false);
     card(ui, |ui| {
         card_title(ui, icon::GAME_CONTROLLER, "Show it", "");
         ui.add_space(12.0);
@@ -143,9 +148,31 @@ fn windows_card(app: &mut App, ui: &mut Ui) {
             switched = toggle(ui, &mut app.settings.overlay_on, "Show the overlay").changed();
         });
         divider(ui);
-        let notes = "Cinder has to be running (it can be minimized). The overlay shows over games in borderless or windowed mode; a game in exclusive fullscreen covers it, so switch that game to borderless. It can't show FPS or frame times: Cinder doesn't put anything inside the game, which also keeps it clear of anti-cheat.";
+        let notes = "Cinder has to be running (it can be minimized). The overlay shows over games in borderless or windowed mode; a game in exclusive fullscreen covers it, so switch that game to borderless. Cinder doesn't put anything inside the game, which keeps it clear of anti-cheat: FPS is counted from Windows' own record of the frames the program in front shows.";
         ui.label(RichText::new(notes).font(regular(SMALL)).color(pal().text3));
+        #[cfg(windows)]
+        match crate::fps::STATE.load(std::sync::atomic::Ordering::Relaxed) {
+            0 | crate::fps::RUNNING => {}
+            crate::fps::DENIED if app.overlay.fps_allowed => {
+                divider(ui);
+                ui.label(RichText::new("FPS is allowed. Sign out of Windows and back in to start it; until then it shows a dash.").font(regular(SMALL)).color(pal().text2));
+            }
+            crate::fps::DENIED => {
+                divider(ui);
+                let why = "Windows only lets accounts in its Performance Log Users group count a game's frames. Cinder can add your account (Windows asks for permission). Programs you run can then read Windows' performance records too, and your account stays in the group until you take it out, also after uninstalling Cinder. It takes effect when you next sign in to Windows (if you already allowed it, sign out and back in); until then FPS shows a dash.";
+                setting_row(ui, "FPS needs a one-time permission", why, |ui| allow = button(ui, None, "Allow FPS…", Kind::Primary).clicked());
+            }
+            code => {
+                divider(ui);
+                ui.label(RichText::new(format!("Windows refused to count frames (code {code}), so FPS shows a dash.")).font(regular(SMALL)).color(pal().warn));
+            }
+        }
     });
+    #[cfg(windows)]
+    if allow {
+        let ctx = ui.ctx().clone();
+        app.allow_fps(&ctx);
+    }
     if switched {
         app.sync_settings();
     }
@@ -383,8 +410,7 @@ fn look_card(ui: &mut Ui, o: &mut Overlay) {
             ("Frame time graph", &mut c.frametime),
         ];
         egui::Grid::new("ov-colors").num_columns(4).spacing([18.0, 10.0]).min_col_width(60.0).show(ui, |ui| {
-            // the last two colour a game's FPS and frame times, which Windows' overlay doesn't have
-            for (i, (name, rgb)) in list.into_iter().take(if cfg!(windows) { 6 } else { 8 }).enumerate() {
+            for (i, (name, rgb)) in list.into_iter().enumerate() {
                 ui.label(RichText::new(name).font(regular(BODY)).color(pal().text2));
                 ui.color_edit_button_srgb(rgb);
                 if i % 2 == 1 {
@@ -427,15 +453,22 @@ struct Line {
     color: Color32,
     cells: Vec<(String, &'static str)>,
     graph: bool,
+    /// The graph's frame times, ms.
+    ms: Vec<f32>,
     small: bool,
 }
 
 fn line(label: impl Into<String>, color: [u8; 3], cells: Vec<(String, &'static str)>) -> Line {
-    Line { label: label.into(), color: Color32::from_rgb(color[0], color[1], color[2]), cells, graph: false, small: false }
+    Line { label: label.into(), color: Color32::from_rgb(color[0], color[1], color[2]), cells, graph: false, ms: Vec::new(), small: false }
 }
 
-/// The overlay's lines with this PC's live readings. A game's FPS and frame times are stand-ins.
-fn lines(o: &Overlay, data: &Shared, f: bool, screen: Vec2) -> Vec<Line> {
+/// What the previews show for a game's frames: no game is running in Cinder's own window.
+fn example_frames() -> Frames {
+    Frames { fps: 144.0, ms: frametimes().to_vec() }
+}
+
+/// The overlay's lines with this PC's live readings and the game's `frames`.
+fn lines(o: &Overlay, data: &Shared, f: bool, screen: Vec2, frames: &Frames) -> Vec<Line> {
     let (v, c) = (&data.now.v, &o.colors);
     let n0 = |x: f32| if x.is_finite() { format!("{x:.0}") } else { "–".into() };
     let n1 = |x: f32| if x.is_finite() { format!("{x:.1}") } else { "–".into() };
@@ -480,11 +513,12 @@ fn lines(o: &Overlay, data: &Shared, f: bool, screen: Vec2) -> Vec<Line> {
                 line("RAM", c.ram, cells)
             }
             "fps" => {
-                let mut cells = vec![("144".to_string(), "FPS")];
-                cells.extend(parts("fps").map(|_| ("6.9".to_string(), "ms")));
-                line("DXVK", c.fps, cells)
+                let mut cells = vec![(n0(frames.fps), "FPS")];
+                cells.extend(parts("fps").map(|_| (n1(1000.0 / frames.fps), "ms")));
+                // MangoHud names the game's graphics layer here; Windows' overlay doesn't know it
+                line(if cfg!(windows) { "FPS" } else { "DXVK" }, c.fps, cells)
             }
-            "frame_timing" => Line { graph: true, ..line("Frametime", c.fps, vec![]) },
+            "frame_timing" => Line { graph: true, ms: frames.ms.clone(), ..line("Frametime", c.fps, vec![]) },
             "core_load" => {
                 for (i, core) in data.now.cores.iter().enumerate() {
                     out.push(line(format!("CPU{i}"), c.cpu, vec![pct(core.usage)]));
@@ -516,7 +550,8 @@ fn lines(o: &Overlay, data: &Shared, f: bool, screen: Vec2) -> Vec<Line> {
 
 enum Item {
     Text(Pos2, Arc<Galley>),
-    Graph(Rect),
+    /// The frame-time graph and its frame times, ms.
+    Graph(Rect, Vec<f32>),
 }
 
 /// The overlay laid out at scale `s` (screen pixels → points), relative to its top-left corner.
@@ -535,7 +570,11 @@ fn layout(p: &Painter, lines: &[Line], o: &Overlay, s: f32) -> Hud {
     let (pad, gap, gh) = (fs * 0.35, fs * 0.5, fs * 2.4);
     let lh = |l: &Line| if l.small { fs * 0.62 } else { fs * 1.2 };
     let cell = |l: &Line, (v, u): &(String, &str)| (g(v, if l.small { &small } else { &font }, text), (!u.is_empty()).then(|| g(u, &small, text)));
-    let caption = |l: &Line| (g(&l.label, &small, l.color), g("min 5.9ms · max 11.4ms", &small, text));
+    let caption = |l: &Line| {
+        let (lo, hi) = l.ms.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+        let range = if l.ms.is_empty() { "min – · max –".to_string() } else { format!("min {lo:.1}ms · max {hi:.1}ms") };
+        (g(&l.label, &small, l.color), g(&range, &small, text))
+    };
     let mut items = Vec::new();
 
     if o.horizontal {
@@ -549,7 +588,7 @@ fn layout(p: &Painter, lines: &[Line], o: &Overlay, s: f32) -> Hud {
             if l.graph {
                 let (cap, _) = caption(l);
                 items.push(Item::Text(pos2(x, pad), cap));
-                items.push(Item::Graph(Rect::from_min_size(pos2(x, pad + fs * 0.7), vec2(fs * 6.0, h - fs * 0.9))));
+                items.push(Item::Graph(Rect::from_min_size(pos2(x, pad + fs * 0.7), vec2(fs * 6.0, h - fs * 0.9)), l.ms.clone()));
                 x += fs * 6.0;
                 continue;
             }
@@ -577,13 +616,13 @@ fn layout(p: &Painter, lines: &[Line], o: &Overlay, s: f32) -> Hud {
     enum V {
         Cells(Option<Arc<Galley>>, Vec<Cell>, f32),
         Text(Arc<Galley>),
-        Graph(Arc<Galley>, Arc<Galley>),
+        Graph(Arc<Galley>, Arc<Galley>, Vec<f32>),
     }
     let mut rows = Vec::new();
     for l in lines {
         if l.graph {
             let (cap, range) = caption(l);
-            rows.push(V::Graph(cap, range));
+            rows.push(V::Graph(cap, range, l.ms.clone()));
         } else if l.cells.is_empty() {
             rows.push(V::Text(g(&l.label, &font, l.color)));
         } else {
@@ -618,10 +657,10 @@ fn layout(p: &Painter, lines: &[Line], o: &Overlay, s: f32) -> Hud {
     let mut y = pad;
     for r in rows {
         match r {
-            V::Graph(cap, range) => {
+            V::Graph(cap, range, ms) => {
                 items.push(Item::Text(pos2(pad + content_w - range.size().x, y), range));
                 items.push(Item::Text(pos2(pad, y), cap));
-                items.push(Item::Graph(Rect::from_min_size(pos2(pad, y + fs * 0.8), vec2(content_w, gh - fs * 1.0))));
+                items.push(Item::Graph(Rect::from_min_size(pos2(pad, y + fs * 0.8), vec2(content_w, gh - fs * 1.0)), ms));
                 y += gh;
             }
             V::Text(t) => {
@@ -678,21 +717,23 @@ fn paint(p: &Painter, hud: &Hud, at: Pos2, o: &Overlay, s: f32) {
                 }
                 p.galley(pos, g.clone(), Color32::WHITE);
             }
-            Item::Graph(r) => {
+            Item::Graph(r, ms) if ms.len() > 1 => {
                 let r = r.translate(at.to_vec2());
-                let ft = frametimes();
-                let (lo, hi) = (5.0, 13.0);
-                let pts: Vec<Pos2> = ft.iter().enumerate().map(|(i, v)| pos2(r.left() + r.width() * i as f32 / 63.0, r.bottom() - r.height() * ((v - lo) / (hi - lo)).clamp(0.0, 1.0))).collect();
+                // a little room under the fastest frame and over the slowest
+                let (lo, hi) = ms.iter().fold((f32::INFINITY, 0.0f32), |(lo, hi), v| (lo.min(*v * 0.8), hi.max(*v * 1.1)));
+                let n = (ms.len() - 1) as f32;
+                let pts: Vec<Pos2> = ms.iter().enumerate().map(|(i, v)| pos2(r.left() + r.width() * i as f32 / n, r.bottom() - r.height() * ((v - lo) / (hi - lo).max(0.001)).clamp(0.0, 1.0))).collect();
                 p.add(Shape::line(pts, Stroke::new((1.5 * s).max(0.6), c(o.colors.frametime))));
             }
+            Item::Graph(..) => {} // no frames yet
         }
     }
 }
 
 /// The overlay drawn at its real size at the top-left of `ctx`'s screen, for Windows' overlay window. Returns its size.
-pub fn draw(ctx: &egui::Context, o: &Overlay, data: &Shared, f: bool, screen: Vec2) -> Vec2 {
+pub fn draw(ctx: &egui::Context, o: &Overlay, data: &Shared, f: bool, screen: Vec2, frames: &Frames) -> Vec2 {
     let p = ctx.layer_painter(egui::LayerId::background());
-    let hud = layout(&p, &lines(o, data, f, screen), o, 1.0);
+    let hud = layout(&p, &lines(o, data, f, screen, frames), o, 1.0);
     paint(&p, &hud, Pos2::ZERO, o, 1.0);
     hud.size
 }
@@ -768,7 +809,7 @@ fn preview_card(app: &mut App, ui: &mut Ui, data: &Shared) {
     card(ui, |ui| {
         card_title(ui, icon::EYE, "Preview", &format!("{}×{} screen", screen.x, screen.y));
         ui.add_space(14.0);
-        let lines = lines(&o, data, f, screen);
+        let lines = lines(&o, data, f, screen, &example_frames());
         let full = ui.available_width();
 
         // the whole screen, to judge position and size
@@ -810,8 +851,7 @@ fn preview_card(app: &mut App, ui: &mut Ui, data: &Shared) {
         }
         ui.add_space(10.0);
         let note = if wide { "Scroll sideways to see all of it. " } else { "" };
-        let live = if cfg!(windows) { "Everything is live from this PC." } else { "FPS and frame times are examples; everything else is live from this PC." };
-        ui.label(RichText::new(format!("{note}{live}")).font(regular(SMALL)).color(pal().text3));
+        ui.label(RichText::new(format!("{note}FPS and frame times are examples; everything else is live from this PC.")).font(regular(SMALL)).color(pal().text3));
     });
 }
 

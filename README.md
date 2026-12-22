@@ -4,7 +4,7 @@ A fast, lightweight hardware monitor and tuner for Linux and Windows 11. It's bu
 
 It tracks temperatures, power, clocks, fans, memory, drives, network, and per-program CPU and GPU use, with history graphs, alerts, recordings and a network speed test, in light or dark.
 
-It can show an in-game overlay you design yourself: through MangoHud on Linux, and in a window above the game on Windows (borderless or windowed games; no FPS counter there).
+It can show an in-game overlay you design yourself: through MangoHud on Linux, and in a window above the game on Windows (borderless or windowed games; FPS after a one-time permission).
 
 **On Linux**, it can also tune your graphics card and processor, and control case fans by temperature.
 

@@ -101,9 +101,14 @@ pub enum Job {
     Install(Result<PathBuf, String>),
     Uninstall(Result<(), String>),
     Format(Result<String, String>),
+    /// The newest release on GitHub, if it's newer than this build: its version and page.
+    Update(Result<Option<(String, String)>, String>),
     /// Windows: NVIDIA tuning's background task set up (true) or removed.
     #[cfg(windows)]
     Nvidia(bool, Result<(), String>),
+    /// Windows: the overlay's frame counter was allowed (this account joined Performance Log Users).
+    #[cfg(windows)]
+    Fps(Result<(), String>),
 }
 
 /// A question that needs a yes before Cinder acts.
@@ -151,6 +156,8 @@ pub struct App {
     pub autostart: bool,
     pub tuning: pages::tuning::TuneUi,
     pub overlay: pages::overlay::OverlayUi,
+    /// A newer release that "Check for updates" found: its version and page.
+    pub update: Option<(String, String)>,
     /// Windows: what the game overlay's window shows (`sync_settings` keeps it current).
     pub hud: Arc<Mutex<crate::hud::Cfg>>,
     pub procs: pages::processes::ProcsUi,
@@ -251,6 +258,7 @@ impl App {
             settings,
             tuning: Default::default(),
             overlay: Default::default(),
+            update: None,
             hud,
             procs: Default::default(),
             net: Default::default(),
@@ -326,6 +334,29 @@ impl App {
         }
     }
 
+    /// "Check for updates": asks GitHub only when clicked. Once a newer release is found it opens that release's page.
+    pub fn update_button(&mut self, ui: &mut egui::Ui) {
+        if let Some((version, page)) = &self.update {
+            if button(ui, Some(icon::DOWNLOAD_SIMPLE), &format!("Get Beta {version}"), Kind::Primary).on_hover_text(page).clicked() {
+                sys::open(std::path::Path::new(page));
+            }
+        } else if button(ui, Some(icon::ARROWS_CLOCKWISE), "Check for updates", Kind::Secondary)
+            .on_hover_text("Asks GitHub for Cinder's newest release. Nothing about this PC is sent.")
+            .clicked()
+            && self.busy.is_none()
+        {
+            let ctx = ui.ctx().clone();
+            self.spawn_job(&ctx, "Checking for updates…", || Job::Update(crate::net::check_update()));
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn allow_fps(&mut self, ctx: &egui::Context) {
+        if self.busy.is_none() {
+            self.spawn_job(ctx, WAITING_PERMISSION, || Job::Fps(crate::fps::allow()));
+        }
+    }
+
     /// `applying`: Apply's restart was refused, so this setup stands in for it.
     pub fn run_setup(&mut self, ctx: &egui::Context, applying: bool) {
         if self.busy.is_none() {
@@ -376,6 +407,14 @@ impl App {
                 }
                 Job::Setup(Err(e)) => self.toast(e, false),
                 #[cfg(windows)]
+                Job::Fps(r) => match r {
+                    Ok(()) => {
+                        self.overlay.fps_allowed = true;
+                        self.toast("Done. Sign out of Windows and back in, and the overlay shows FPS.", true);
+                    }
+                    Err(e) => self.toast(e, false),
+                },
+                #[cfg(windows)]
                 Job::Nvidia(on, r) => match r {
                     Ok(()) => self.toast(if on { "NVIDIA tuning is set up" } else { "NVIDIA tuning is off" }, true),
                     Err(e) => self.toast(e, false),
@@ -393,6 +432,12 @@ impl App {
                     self.toast(format!("Installed to {}. Cinder is in your app menu and opens at login.", dir.display()), true);
                 }
                 Job::Uninstall(Ok(())) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Job::Update(Ok(Some(found))) => {
+                    self.toast(format!("Cinder Beta {} is out. Click Get Beta {} for its download page.", found.0, found.0), true);
+                    self.update = Some(found);
+                }
+                Job::Update(Ok(None)) => self.toast(format!("Cinder Beta {} is the newest release.", env!("CARGO_PKG_VERSION")), true),
+                Job::Update(Err(e)) => self.toast(e, false),
                 Job::Format(r) => {
                     self.format.forget(); // which drives may be formatted can change with it
                     let ok = r.is_ok();

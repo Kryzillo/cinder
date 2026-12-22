@@ -1,0 +1,322 @@
+//! Windows: frames per second for the game overlay, without putting anything inside the game. Windows records
+//! every frame a program presents in its event trace (the way Intel's PresentMon reads them); Cinder listens for
+//! those records and counts them for the program in front.
+//!
+//! Windows only lets administrators and members of its "Performance Log Users" group listen, so a one-time setup
+//! (one Windows permission prompt) adds the user's account to that group; it counts from the next sign-in.
+
+/// What the overlay shows about the game's frames: a rate, and the last frame times in ms for the graph.
+pub struct Frames {
+    pub fps: f32,
+    pub ms: Vec<f32>,
+}
+
+impl Frames {
+    pub fn none() -> Self {
+        Frames { fps: f32::NAN, ms: Vec::new() }
+    }
+}
+
+/// The frames in the last second of `stamps` (frame times in ticks, oldest first, `freq` ticks a second) and the
+/// last 64 frame times. Nothing if the last frame is over two seconds old: the program stopped drawing (Windows
+/// hands the records over about once a second, so the newest is often nearly that old).
+pub fn frames(stamps: &[i64], now: i64, freq: i64) -> Frames {
+    let Some(&last) = stamps.last() else { return Frames::none() };
+    if freq <= 0 || now - last > 2 * freq {
+        return Frames::none();
+    }
+    // counted, not worked out from the gaps: two frames a millisecond apart in an idle window aren't 1000 FPS
+    let fps = (stamps.len() - stamps.partition_point(|t| *t <= last - freq)) as f32;
+    let tail = &stamps[stamps.len().saturating_sub(65)..];
+    Frames { fps, ms: tail.windows(2).map(|w| (w[1] - w[0]) as f32 * 1000.0 / freq as f32).collect() }
+}
+
+/// A Windows account's SID as the elevated setup accepts it: S-1-5-21-… (a local or domain account) or S-1-12-1-…
+/// (a Microsoft Entra account), digits and dashes only.
+pub fn sid_ok(s: &str) -> bool {
+    (s.starts_with("S-1-5-21-") || s.starts_with("S-1-12-1-")) && s.len() < 128 && s[2..].split('-').all(|p| !p.is_empty() && p.len() <= 10 && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(windows)]
+pub use win::*;
+
+#[cfg(windows)]
+mod win {
+    use super::{Frames, frames, sid_ok};
+    use std::collections::{BTreeMap, VecDeque};
+    use std::ptr::{null, null_mut};
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU32;
+    use windows_sys::Win32::System::Diagnostics::Etw::*;
+    use windows_sys::core::GUID;
+
+    /// The frame counter for the Game overlay page: 0 not running, `RUNNING`, or the Windows error that stopped it
+    /// (5: this account may not listen yet).
+    pub static STATE: AtomicU32 = AtomicU32::new(0);
+    pub const RUNNING: u32 = u32::MAX;
+    pub const DENIED: u32 = windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    // Windows' providers and the event each writes once a frame.
+    /// Microsoft-Windows-DXGI, Present start: Direct3D 10, 11 and 12.
+    const DXGI: (GUID, u16) = (GUID::from_u128(0xca11c036_0102_4a2d_a6ad_f03cfed5d3c9), 42);
+    /// Microsoft-Windows-D3D9, Present start.
+    const D3D9: (GUID, u16) = (GUID::from_u128(0x783aca0a_790e_4d7f_8451_aa850511c6b9), 1);
+    /// Microsoft-Windows-DxgKrnl, Present: every frame that reaches the graphics kernel, so Vulkan and OpenGL too.
+    const KRNL: (GUID, u16) = (GUID::from_u128(0x802ec45a_1e99_4b83_9920_87c98277ba9d), 184);
+
+    /// One program's recent frames, as the graphics library it calls reported them and as the kernel did.
+    #[derive(Default)]
+    struct Seen {
+        api: VecDeque<i64>,
+        kernel: VecDeque<i64>,
+    }
+
+    static SEEN: Mutex<BTreeMap<u32, Seen>> = Mutex::new(BTreeMap::new());
+
+    /// Called by Windows on the trace's thread for every record.
+    unsafe extern "system" fn on_event(rec: *mut EVENT_RECORD) {
+        // SAFETY: Windows passes a valid record for the length of the call
+        let h = unsafe { &(*rec).EventHeader };
+        let is = |p: &(GUID, u16)| p.0.data1 == h.ProviderId.data1 && p.1 == h.EventDescriptor.Id;
+        let api = is(&DXGI) || is(&D3D9);
+        if !api && !is(&KRNL) {
+            return;
+        }
+        if let Ok(mut seen) = SEEN.lock() {
+            let s = seen.entry(h.ProcessId).or_default();
+            let q = if api { &mut s.api } else { &mut s.kernel };
+            if q.len() == 512 {
+                q.pop_front();
+            }
+            q.push_back(h.TimeStamp);
+        }
+    }
+
+    fn ticks() -> (i64, i64) {
+        let (mut now, mut freq) = (0, 0);
+        // SAFETY: both fill an integer
+        unsafe {
+            windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut now);
+            windows_sys::Win32::System::Performance::QueryPerformanceFrequency(&mut freq);
+        }
+        (now, freq)
+    }
+
+    /// The frames of the program with this process id.
+    pub fn of(pid: u32) -> Frames {
+        let (now, freq) = ticks();
+        let Ok(mut seen) = SEEN.lock() else { return Frames::none() };
+        // programs that stopped drawing (or closed) ten seconds ago
+        seen.retain(|_, s| s.api.back().max(s.kernel.back()).is_some_and(|t| now - *t < freq * 10));
+        let Some(s) = seen.get_mut(&pid) else { return Frames::none() };
+        // the library's count is the game's own; the kernel's covers Vulkan and OpenGL, which have no such record
+        let f = frames(s.api.make_contiguous(), now, freq);
+        if f.fps.is_finite() { f } else { frames(s.kernel.make_contiguous(), now, freq) }
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    /// The session's name: one per Windows sign-in session, so two signed-in accounts don't end each other's, and a
+    /// Cinder that was killed leaves a name the next one finds.
+    fn session() -> Vec<u16> {
+        let mut id = 0;
+        // SAFETY: fills an integer
+        unsafe { windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut id) };
+        wide(&format!("Cinder FPS {id}"))
+    }
+
+    /// The session's settings: Windows' struct with the name behind it, as StartTrace and ControlTrace want it.
+    fn props() -> Vec<u64> {
+        let size = size_of::<EVENT_TRACE_PROPERTIES>() + session().len() * 2;
+        let mut buf = vec![0u64; size.div_ceil(8)];
+        // SAFETY: the buffer is zeroed, aligned and larger than the struct
+        let p = unsafe { &mut *buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>() };
+        p.Wnode.BufferSize = size as u32;
+        p.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        p.Wnode.ClientContext = 1; // times from the performance counter
+        p.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+        p.LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+        buf
+    }
+
+    /// Ends the session by name: Windows keeps one alive after its program is gone, so this runs when Cinder opens
+    /// and closes and before a start (a Cinder that was killed leaves one behind).
+    pub fn stop() {
+        let name = session();
+        // SAFETY: the name and the settings outlive the call
+        unsafe { ControlTraceW(CONTROLTRACE_HANDLE { Value: 0 }, name.as_ptr(), props().as_mut_ptr().cast(), EVENT_TRACE_CONTROL_STOP) };
+    }
+
+    /// The running trace. Dropping it ends it.
+    pub struct Trace {
+        session: CONTROLTRACE_HANDLE,
+        consumer: PROCESSTRACE_HANDLE,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Trace {
+        /// Err: the Windows error code (5 when this account may not listen).
+        pub fn start() -> Result<Trace, u32> {
+            let mut name = session();
+            // SAFETY: every pointer is to a local that outlives its call; the callback is a plain function
+            unsafe {
+                let mut session = CONTROLTRACE_HANDLE { Value: 0 };
+                let mut err = StartTraceW(&mut session, name.as_ptr(), props().as_mut_ptr().cast());
+                if err == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS {
+                    stop();
+                    err = StartTraceW(&mut session, name.as_ptr(), props().as_mut_ptr().cast());
+                }
+                if err != 0 {
+                    return Err(err);
+                }
+                let mut enabled = 0;
+                for (guid, id) in [DXGI, D3D9, KRNL] {
+                    // only the one event of each provider: the graphics kernel writes thousands of others a second
+                    let mut ids = EVENT_FILTER_EVENT_ID { FilterIn: true, Reserved: 0, Count: 1, Events: [id] };
+                    let mut filter = EVENT_FILTER_DESCRIPTOR { Ptr: (&raw mut ids) as u64, Size: size_of::<EVENT_FILTER_EVENT_ID>() as u32, Type: EVENT_FILTER_TYPE_EVENT_ID };
+                    let params = ENABLE_TRACE_PARAMETERS { Version: ENABLE_TRACE_PARAMETERS_VERSION_2, EnableFilterDesc: &mut filter, FilterDescCount: 1, ..Default::default() };
+                    err = EnableTraceEx2(session, &guid, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE as u8, 0, 0, 0, &params);
+                    enabled += (err == 0) as u32;
+                }
+                if enabled == 0 {
+                    stop();
+                    return Err(err);
+                }
+                let mut log = EVENT_TRACE_LOGFILEW { LoggerName: name.as_mut_ptr(), ..Default::default() };
+                log.Anonymous1.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
+                log.Anonymous2.EventRecordCallback = Some(on_event);
+                let consumer = OpenTraceW(&mut log);
+                if consumer.Value == u64::MAX {
+                    let err = windows_sys::Win32::Foundation::GetLastError();
+                    stop();
+                    return Err(err.max(1));
+                }
+                let handle = consumer.Value;
+                // ProcessTrace returns when the session ends
+                let thread = std::thread::Builder::new().name("fps".into()).spawn(move || {
+                    ProcessTrace(&PROCESSTRACE_HANDLE { Value: handle }, 1, null(), null());
+                });
+                Ok(Trace { session, consumer, thread: thread.ok() })
+            }
+        }
+
+        /// The session was ended from outside (another tool, or a Cinder that was restarting): start a new one.
+        pub fn ended(&self) -> bool {
+            self.thread.as_ref().is_none_or(|t| t.is_finished())
+        }
+    }
+
+    impl Drop for Trace {
+        fn drop(&mut self) {
+            // SAFETY: the handles are this trace's. Ended by handle, not name: if this one was already ended, a
+            // newer session of the same name is left alone
+            unsafe {
+                ControlTraceW(self.session, null(), props().as_mut_ptr().cast(), EVENT_TRACE_CONTROL_STOP);
+                CloseTrace(self.consumer);
+            }
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+            if let Ok(mut seen) = SEEN.lock() {
+                seen.clear();
+            }
+        }
+    }
+
+    /// This account's SID, from Windows' own `whoami`.
+    fn my_sid() -> Option<String> {
+        let out = crate::sys::quiet(r"System32\whoami.exe").args(["/user", "/fo", "csv", "/nh"]).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let sid = text.trim().rsplit(',').next()?.trim_matches('"').to_string();
+        sid_ok(&sid).then_some(sid)
+    }
+
+    /// The one-time setup: Windows asks for permission, then this account may listen from its next sign-in.
+    pub fn allow() -> Result<(), String> {
+        let sid = my_sid().ok_or("Cinder couldn't read this Windows account's id, so FPS isn't set up.")?;
+        crate::nvtask::run_elevated(&format!("--fps-setup {sid}")).map_err(|code| match code {
+            windows_sys::Win32::Foundation::ERROR_CANCELLED => "Windows didn't get permission, so FPS isn't set up.".into(),
+            c => format!("Windows refused to set up FPS (code {c})."),
+        })
+    }
+
+    /// The elevated mode `--fps-setup <account SID>`. None for any other start.
+    pub fn run_mode(args: &[String]) -> Option<i32> {
+        if args.first()? != "--fps-setup" {
+            return None;
+        }
+        Some(match args.get(1).filter(|s| args.len() == 2 && sid_ok(s)) {
+            Some(sid) => join_group(sid) as i32,
+            None => 10,
+        })
+    }
+
+    /// Elevated: add the account to Performance Log Users (found by its SID; its name differs by language).
+    /// Returns 0, or Windows' error code.
+    fn join_group(sid: &str) -> u32 {
+        use windows_sys::Win32::Foundation::{ERROR_MEMBER_IN_ALIAS, GetLastError, LocalFree};
+        use windows_sys::Win32::NetworkManagement::NetManagement::{LOCALGROUP_MEMBERS_INFO_0, NetLocalGroupAddMembers};
+        use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+        use windows_sys::Win32::Security::LookupAccountSidW;
+        // SAFETY: Windows allocates the two SIDs, which are freed below; the name buffers are larger than any group name
+        unsafe {
+            let (mut group, mut member) = (null_mut(), null_mut());
+            if ConvertStringSidToSidW(wide("S-1-5-32-559").as_ptr(), &mut group) == 0 || ConvertStringSidToSidW(wide(sid).as_ptr(), &mut member) == 0 {
+                let err = GetLastError().max(1);
+                LocalFree(group);
+                return err;
+            }
+            let (mut name, mut domain) = ([0u16; 512], [0u16; 512]);
+            let (mut n, mut d, mut kind) = (512, 512, 0);
+            let err = if LookupAccountSidW(null(), group, name.as_mut_ptr(), &mut n, domain.as_mut_ptr(), &mut d, &mut kind) == 0 {
+                GetLastError().max(1)
+            } else {
+                let info = LOCALGROUP_MEMBERS_INFO_0 { lgrmi0_sid: member };
+                match NetLocalGroupAddMembers(null(), name.as_ptr(), 0, (&raw const info).cast(), 1) {
+                    ERROR_MEMBER_IN_ALIAS => 0, // already a member
+                    e => e,
+                }
+            };
+            LocalFree(group);
+            LocalFree(member);
+            err
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_are_counted_over_the_last_second() {
+        // 60 frames a second for three seconds, at 1000 ticks a second
+        let stamps: Vec<i64> = (0..180).map(|i| i * 1000 / 60).collect();
+        let now = *stamps.last().unwrap() + 5;
+        let f = frames(&stamps, now, 1000);
+        assert!((f.fps - 60.0).abs() < 1.0, "{}", f.fps);
+        assert_eq!(f.ms.len(), 64);
+        assert!(f.ms.iter().all(|ms| (16.0..=17.0).contains(ms)), "{:?}", f.ms);
+        // records arrive up to a second late; a program that stopped drawing over two seconds ago, one frame, and none
+        assert!((frames(&stamps, now + 1500, 1000).fps - 60.0).abs() < 1.0);
+        assert!(frames(&stamps, now + 2001, 1000).fps.is_nan());
+        assert_eq!(frames(&[10], 20, 1000).fps, 1.0);
+        // an idle window that draws twice in a millisecond once a second: 2, not 1000
+        assert_eq!(frames(&[0, 1, 1000, 1001], 1001, 1000).fps, 2.0);
+        assert!(frames(&[], 20, 1000).fps.is_nan() && frames(&[], 20, 1000).ms.is_empty());
+        // five frames a second still reads
+        assert!((frames(&[0, 200, 400, 600, 800, 1000], 1000, 1000).fps - 5.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn account_ids_the_setup_accepts() {
+        for ok in ["S-1-5-21-1004336348-1177238915-682003330-1001", "S-1-12-1-123-456-789-1011"] {
+            assert!(sid_ok(ok), "{ok}");
+        }
+        for bad in ["", "S-1-5-18", "S-1-5-32-544", "S-1-5-21-", "S-1-5-21-12 --x", "S-1-5-21-1-2-3-\"", "S-1-5-21--5", "S-1-5-21-12345678901"] {
+            assert!(!sid_ok(bad), "{bad}");
+        }
+    }
+}

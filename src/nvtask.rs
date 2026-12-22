@@ -149,7 +149,7 @@ mod win {
 
     /// Runs this cinder.exe with `args` through Windows' permission prompt and waits for it. Err: its exit code, or
     /// ERROR_CANCELLED when the user said no.
-    fn run_elevated(args: &str) -> Result<(), u32> {
+    pub(crate) fn run_elevated(args: &str) -> Result<(), u32> {
         use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
         use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
         use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};

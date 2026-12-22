@@ -53,7 +53,8 @@ Please check these and note anything strange:
 - [ ] **Game overlay** lets you show stats on top of games. Does it appear? On Windows (new in Beta 0.19.1): turn on
       **Show the overlay** at the top of the page and set the game to borderless or windowed mode. Does it show over
       the game, in the place and colours you picked? Does Alt+Shift+F9 hide and show it? Does the game still get all
-      your clicks and keys?
+      your clicks and keys? For FPS (new in Beta 0.19.2), click **Allow FPS…** on the page, say yes to Windows, then
+      sign out and back in. Does the FPS line match the game's own counter or another tool's?
 - [ ] **Network**: does it show your connection (wired or Wi-Fi), your address and your router? Click **Start**
       to run a speed test. Is the result close to your internet plan or another speed test? (It runs for a few
       seconds each way and uses up to about 800 MB on a gigabit connection.)
@@ -76,6 +77,8 @@ tune. If the computer freezes or crashes after a tune, Cinder leaves out the ris
 
 **NVIDIA tuning (alpha, Windows and Linux)** has never run on a real NVIDIA card. It may have bugs, and a bad setting
 can crash or freeze your PC. It's off until you turn on **Settings → NVIDIA tuning (alpha)**; then use the Tuning page.
+On Windows, after updating Cinder, open Tuning and click **Update NVIDIA tuning…** once, so its background task is the
+new version too.
 Try a small power-limit change first, then the fan curve, then small clock offsets, and send a test report either way.
 Don't use it at the same time as MSI Afterburner or another tuning program.
 

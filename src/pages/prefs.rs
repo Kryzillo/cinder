@@ -267,6 +267,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
+            app.update_button(ui);
             for (label, url) in [("GitHub", REPO.to_string()), ("Releases", format!("{REPO}/releases")), ("Issues", format!("{REPO}/issues"))] {
                 if button(ui, Some(icon::ARROW_SQUARE_OUT), label, Kind::Secondary).on_hover_text(&url).clicked() {
                     sys::open(std::path::Path::new(&url));

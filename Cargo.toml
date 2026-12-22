@@ -1,6 +1,6 @@
 [package]
 name = "cinder"
-version = "0.19.1"
+version = "0.19.2"
 edition = "2024"
 rust-version = "1.88"
 description = "Hardware monitor and tuner for Linux and Windows"
@@ -45,7 +45,9 @@ windows-sys = { version = "0.61", features = [
     "Wdk_Graphics_Direct3D",
     "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Display", "Win32_Devices_Properties",
     "Win32_Foundation",
-    "Win32_Graphics_Gdi", "Win32_Security",
+    "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_System_Diagnostics_Etw", "Win32_System_Time", "Win32_System_RemoteDesktop",
     "Win32_System_Com",
     "Win32_System_Console", "Win32_System_LibraryLoader",
     "Win32_System_Performance",

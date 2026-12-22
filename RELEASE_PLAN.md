@@ -46,8 +46,8 @@ needs nothing more from this list.
 - **Fan control and tuning.** AMD graphics tuning through ADLX is in beta.8 (experimental; one tester's
   RX 7800 XT took a tune, see SUPPORT_MATRIX.md). NVIDIA tuning is in beta.18 (alpha, through NVML and a
   background task; no card has run it yet). Intel would go through its IGCL library. Motherboard fans need the same kernel driver as CPU temperatures.
-- **In-game overlay.** Beta 0.19.1 has a desktop overlay window (src/hud.rs). FPS, frame times and exclusive
-  fullscreen would need a Direct3D/Vulkan hook (like RTSS) or an administrator's event trace. Large job.
+- **In-game overlay.** Beta 0.19.1 has a desktop overlay window (src/hud.rs); Beta 0.19.2 counts FPS from
+  Windows' event trace (src/fps.rs). Exclusive fullscreen would need a Direct3D/Vulkan hook (like RTSS). Large job.
 - **Hybrid CPU cores** (P-cores and E-cores) aren't told apart on Windows yet.
 
 ## Linux extras

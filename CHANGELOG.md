@@ -3,6 +3,21 @@
 Version numbers: while Cinder is in beta they read **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before this one were numbered 3.0.0-beta.N.
 
+## Beta 0.19.2
+
+- Windows: the game overlay now shows **FPS**, the frame time and the frame-time graph, for the program in front.
+  Cinder still puts nothing inside the game: it counts the frames Windows itself records (the way Intel's PresentMon
+  does). Windows only shares those records with accounts in its Performance Log Users group, so the Game overlay page
+  has an **Allow FPS…** button: one Windows permission prompt, then sign out and back in once. Programs you run can
+  then read Windows' performance records too, and the account stays in that group until you take it out (uninstalling
+  Cinder doesn't).
+  - Web browsers show a dash: they draw from a helper program, not the one that owns the window.
+  - Tried on a virtual machine without a graphics card, counting Cinder's own window (Direct3D 12). Not yet tried
+    with a real game, or with Vulkan and OpenGL games.
+- **Check for updates**: a button in Settings → About asks GitHub for the newest release when
+  you click it, and then opens that release's download page. Cinder never checks by itself, and nothing about your PC
+  is sent.
+
 ## Beta 0.19.1
 
 - Windows: a **Game overlay**. Design it on the new Game overlay page with a live preview, as on Linux: which lines and

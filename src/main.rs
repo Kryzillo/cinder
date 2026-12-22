@@ -9,6 +9,8 @@ mod diag;
 mod display;
 mod edid;
 mod format;
+#[cfg_attr(not(windows), allow(dead_code))] // Windows' frame counter; its counting is tested everywhere
+mod fps;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows' game overlay; its drawing is tested everywhere
 mod hud;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows only; compiled and tested everywhere
@@ -63,7 +65,7 @@ fn main() -> eframe::Result {
     let has = |f: &str| args.iter().any(|a| a == f);
     // NVIDIA tuning's elevated setup and its scheduled task: no window, nothing else of the app
     #[cfg(windows)]
-    if let Some(code) = nvtask::run_mode(&args) {
+    if let Some(code) = nvtask::run_mode(&args).or_else(|| fps::run_mode(&args)) {
         std::process::exit(code);
     }
     let known = ["--safe-mode", "--self-test", "--install", "--uninstall", "--version", "--help", "-h", "--restart"];
@@ -180,7 +182,16 @@ fn run(safe: Option<&'static str>) -> eframe::Result {
         wgpu_options: wgpu_options(safe.is_some()),
         ..Default::default()
     };
-    eframe::run_native("Cinder", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, safe)))))
+    // a Cinder that was killed (or a sign-out) leaves the overlay's frame counter listening
+    #[cfg(windows)]
+    fps::stop();
+    let run = eframe::run_native("Cinder", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, safe)))));
+    // Windows keeps the overlay's frame counter listening after Cinder is gone unless it's told to stop
+    #[cfg(windows)]
+    if fps::STATE.load(std::sync::atomic::Ordering::Relaxed) == fps::RUNNING {
+        fps::stop();
+    }
+    run
 }
 
 /// Direct3D 12 on the power-saving GPU (a monitor shouldn't keep a laptop's fast GPU awake); safe mode draws with

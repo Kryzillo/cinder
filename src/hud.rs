@@ -2,10 +2,11 @@
 //! itself: egui lays it out and tessellates it without a window, a small software rasterizer turns that into a
 //! picture, and a click-through window above everything else shows it.
 //!
-//! Nothing is injected into the game, so anti-cheat has nothing to object to. The price: no FPS or frame times (only
-//! code inside the game, or an administrator's event trace, can count frames), and a game in exclusive fullscreen
-//! covers the overlay (borderless and windowed games don't).
+//! Nothing is injected into the game, so anti-cheat has nothing to object to. The price: a game in exclusive
+//! fullscreen covers the overlay (borderless and windowed games don't), and FPS and frame times come from Windows'
+//! event trace (src/fps.rs), which needs a one-time permission.
 
+use crate::fps::Frames;
 use crate::overlay::Overlay;
 use crate::sampler::Shared;
 use egui::epaint::{Primitive, Vertex};
@@ -41,16 +42,16 @@ impl Soft {
     }
 
     /// The overlay for a screen of `screen` pixels, at its real size (one point is one pixel).
-    pub fn frame(&mut self, o: &Overlay, data: &Shared, fahrenheit: bool, screen: Vec2) -> Canvas {
-        let laid = self.lay(o, data, fahrenheit, screen);
+    pub fn frame(&mut self, o: &Overlay, data: &Shared, fahrenheit: bool, screen: Vec2, frames: &Frames) -> Canvas {
+        let laid = self.lay(o, data, fahrenheit, screen, frames);
         self.raster(laid)
     }
 
     /// Lays the overlay out from the current readings: quick, so the caller can hold the readings' lock just for this.
-    fn lay(&mut self, o: &Overlay, data: &Shared, fahrenheit: bool, screen: Vec2) -> (Vec2, egui::FullOutput) {
+    fn lay(&mut self, o: &Overlay, data: &Shared, fahrenheit: bool, screen: Vec2, frames: &Frames) -> (Vec2, egui::FullOutput) {
         let mut size = Vec2::ZERO;
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen.max(Vec2::splat(64.0)))), ..Default::default() };
-        let mut out = self.ctx.run_ui(input, |ui| size = crate::pages::overlay::draw(ui.ctx(), o, data, fahrenheit, screen));
+        let mut out = self.ctx.run_ui(input, |ui| size = crate::pages::overlay::draw(ui.ctx(), o, data, fahrenheit, screen, frames));
         // egui's only texture here is its font atlas: whole at first, then patches of new glyphs
         for delta in out.textures_delta.set.values().flatten() {
             let egui::ImageData::Color(img) = &delta.image;
@@ -169,6 +170,8 @@ mod win {
             }
             let mut soft = Soft::new();
             let (mut hotkey, mut hidden) = (false, false);
+            // the frame counter, while the overlay shows FPS; after a refusal it's tried again every ten seconds
+            let (mut trace, mut wait) = (None::<crate::fps::Trace>, 0u32);
             loop {
                 let c = cfg.lock().map(|c| c.clone()).unwrap_or_default();
                 // SAFETY: plain calls; the message struct is filled by Windows
@@ -189,8 +192,22 @@ mod win {
                         }
                         DispatchMessageW(&msg);
                     }
+                    let fps = c.on && (c.overlay.shows("fps") || c.overlay.shows("frame_timing"));
+                    if !fps {
+                        trace = None;
+                        crate::fps::STATE.store(0, std::sync::atomic::Ordering::Relaxed);
+                        wait = 0;
+                    } else if trace.as_ref().is_none_or(|t| t.ended()) {
+                        trace = None;
+                        if wait == 0 {
+                            let started = crate::fps::Trace::start();
+                            crate::fps::STATE.store(*started.as_ref().err().unwrap_or(&crate::fps::RUNNING), std::sync::atomic::Ordering::Relaxed);
+                            trace = started.ok();
+                        }
+                        wait = (wait + 1) % 10;
+                    }
                     if c.on && !hidden {
-                        show(hwnd, &mut soft, &shared, &c);
+                        show(hwnd, &mut soft, &shared, &c, trace.is_some());
                     } else {
                         ShowWindow(hwnd, SW_HIDE);
                     }
@@ -207,17 +224,32 @@ mod win {
     /// Draws the overlay and puts it on the screen the game (the window in front) is on.
     ///
     /// SAFETY: `hwnd` is this thread's window.
-    unsafe fn show(hwnd: windows_sys::Win32::Foundation::HWND, soft: &mut Soft, shared: &Mutex<Shared>, c: &Cfg) {
+    unsafe fn show(hwnd: windows_sys::Win32::Foundation::HWND, soft: &mut Soft, shared: &Mutex<Shared>, c: &Cfg, counting: bool) {
         unsafe {
+            let front = GetForegroundWindow();
+            // the frames of the program in front: the game
+            let mut pid = 0;
+            GetWindowThreadProcessId(front, &mut pid);
+            // a Microsoft Store (UWP) game's window belongs to Windows' frame host; the game owns the window inside it
+            let mut class = [0u16; 32];
+            let n = GetClassNameW(front, class.as_mut_ptr(), 32).max(0) as usize;
+            if String::from_utf16_lossy(&class[..n]) == "ApplicationFrameWindow" {
+                let core: Vec<u16> = "Windows.UI.Core.CoreWindow\0".encode_utf16().collect();
+                let inner = FindWindowExW(front, null_mut(), core.as_ptr(), null());
+                if !inner.is_null() {
+                    GetWindowThreadProcessId(inner, &mut pid);
+                }
+            }
+            let frames = if counting { crate::fps::of(pid) } else { Frames::none() };
             let mut mi: MONITORINFO = std::mem::zeroed();
             mi.cbSize = size_of::<MONITORINFO>() as u32;
-            if GetMonitorInfoW(MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY), &mut mi) == 0 {
+            if GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTOPRIMARY), &mut mi) == 0 {
                 mi.rcMonitor = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
             }
             let r = mi.rcMonitor;
             let screen = Rect::from_min_max(Pos2::new(r.left as f32, r.top as f32), Pos2::new(r.right as f32, r.bottom as f32));
             let Ok(data) = shared.lock() else { return };
-            let laid = soft.lay(&c.overlay, &data, c.fahrenheit, screen.size());
+            let laid = soft.lay(&c.overlay, &data, c.fahrenheit, screen.size(), &frames);
             drop(data); // the sampler and the window don't wait for the drawing
             let pic = soft.raster(laid);
             let at = crate::pages::overlay::place_px(&c.overlay, screen, Vec2::new(pic.w as f32, pic.h as f32));
@@ -261,7 +293,7 @@ mod tests {
         let mut data = Shared::default();
         data.info.gpu_name = "Test card".into();
         let o = Overlay { background: 100, ..Overlay::default() };
-        let pic = Soft::new().frame(&o, &data, false, Vec2::new(1920.0, 1080.0));
+        let pic = Soft::new().frame(&o, &data, false, Vec2::new(1920.0, 1080.0), &Frames::none());
         assert!(pic.w > 100 && pic.h > 40, "{}x{}", pic.w, pic.h);
         let at = |x: usize, y: usize| pic.px[y * pic.w + x];
         assert_eq!(at(0, 0)[3], 0, "outside the rounded corner: see-through");
@@ -272,7 +304,7 @@ mod tests {
         // text was drawn: some pixel is much brighter than the background
         assert!(pic.px.iter().any(|p| p[0] > 200 && p[1] > 200 && p[2] > 200), "no text");
         // half see-through background: alpha about half, colours premultiplied
-        let half = Soft::new().frame(&Overlay { background: 50, outline: false, ..Overlay::default() }, &data, false, Vec2::new(1920.0, 1080.0));
+        let half = Soft::new().frame(&Overlay { background: 50, outline: false, ..Overlay::default() }, &data, false, Vec2::new(1920.0, 1080.0), &Frames { fps: 60.0, ms: vec![16.0, 17.0, 16.5] });
         let p = half.px[3 * half.w + half.w / 2];
         assert!((120..=135).contains(&p[3]) && p[0] <= p[3], "{p:?}");
     }
