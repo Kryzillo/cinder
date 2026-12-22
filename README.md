@@ -15,15 +15,15 @@ Friends testing it: see [TESTING.md](TESTING.md).
 
 ## Download
 
-**Latest: Beta 0.19.1**
+**Latest: Beta 0.19.2**
 
 | | |
 |---|---|
-| **Windows 10/11** (x64) | [Installer](https://github.com/Kryzillo/cinder/releases/download/v0.19.1/Cinder-0.19.1-Setup-x64.exe) · [Portable zip](https://github.com/Kryzillo/cinder/releases/download/v0.19.1/Cinder-0.19.1-windows-x64-portable.zip) |
-| **Linux** (x86-64) | [Cinder-0.19.1-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v0.19.1/Cinder-0.19.1-linux-x86_64.tar.gz): extract it, open `cinder` and click Install (or run `./install.sh`) |
+| **Windows 10/11** (x64) | [Installer](https://github.com/Kryzillo/cinder/releases/download/v0.19.2/Cinder-0.19.2-Setup-x64.exe) · [Portable zip](https://github.com/Kryzillo/cinder/releases/download/v0.19.2/Cinder-0.19.2-windows-x64-portable.zip) |
+| **Linux** (x86-64) | [Cinder-0.19.2-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v0.19.2/Cinder-0.19.2-linux-x86_64.tar.gz): extract it, open `cinder` and click Install (or run `./install.sh`) |
 
 Linux needs glibc 2.34 or newer: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9, SteamOS 3.5 and later.
-[Checksums](https://github.com/Kryzillo/cinder/releases/download/v0.19.1/SHA256SUMS.txt) ·
+[Checksums](https://github.com/Kryzillo/cinder/releases/download/v0.19.2/SHA256SUMS.txt) ·
 [What's new](CHANGELOG.md) · [All releases](https://github.com/Kryzillo/cinder/releases)
 
 ## Command line

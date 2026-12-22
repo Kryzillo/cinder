@@ -15,7 +15,7 @@ counts changes made between releases. The betas before this one were numbered 3.
   - Tried on a virtual machine without a graphics card, counting Cinder's own window (Direct3D 12). Not yet tried
     with a real game, or with Vulkan and OpenGL games.
 - **Check for updates**: a button in Settings → About asks GitHub for the newest release when
-  you click it, and then opens that release's download page. Cinder never checks by itself, and nothing about your PC
+  you click it. If there is a newer one, the button becomes **Get Beta …** and opens its download page. Cinder never checks by itself, and nothing about your PC
   is sent.
 
 ## Beta 0.19.1
