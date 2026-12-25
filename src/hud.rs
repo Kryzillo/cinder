@@ -170,7 +170,9 @@ mod win {
             }
             let mut soft = Soft::new();
             let (mut hotkey, mut hidden) = (false, false);
-            // the frame counter, while the overlay shows FPS; after a refusal it's tried again every ten seconds
+            use std::sync::atomic::Ordering::Relaxed;
+            // the frame counter, while the overlay shows FPS or a game session wants it; after a refusal it's tried
+            // again every ten seconds
             let (mut trace, mut wait) = (None::<crate::fps::Trace>, 0u32);
             loop {
                 let c = cfg.lock().map(|c| c.clone()).unwrap_or_default();
@@ -192,16 +194,21 @@ mod win {
                         }
                         DispatchMessageW(&msg);
                     }
-                    let fps = c.on && (c.overlay.shows("fps") || c.overlay.shows("frame_timing"));
-                    if !fps {
+                    // counted for the overlay, and for a game session that keeps its frame rates (with the overlay
+                    // off too); the Games page may ask for one try, to learn whether Windows allows it
+                    let probe = crate::fps::PROBE.swap(false, Relaxed);
+                    let fps = (c.on && (c.overlay.shows("fps") || c.overlay.shows("frame_timing"))) || crate::fps::WANTED.load(Relaxed);
+                    if !fps && !probe {
                         trace = None;
-                        crate::fps::STATE.store(0, std::sync::atomic::Ordering::Relaxed);
+                        crate::fps::STATE.store(0, Relaxed);
                         wait = 0;
                     } else if trace.as_ref().is_none_or(|t| t.ended()) {
                         trace = None;
-                        if wait == 0 {
+                        if wait == 0 || probe {
                             let started = crate::fps::Trace::start();
-                            crate::fps::STATE.store(*started.as_ref().err().unwrap_or(&crate::fps::RUNNING), std::sync::atomic::Ordering::Relaxed);
+                            let state = *started.as_ref().err().unwrap_or(&crate::fps::RUNNING);
+                            crate::fps::STATE.store(state, Relaxed);
+                            crate::fps::TRIED.store(state, Relaxed);
                             trace = started.ok();
                         }
                         wait = (wait + 1) % 10;

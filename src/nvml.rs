@@ -211,11 +211,12 @@ impl Nvml {
         }
     }
 
-    /// Why clocks are held back (nvmlClocksEventReason bits).
-    pub fn limit_reasons(&self, d: Device) -> u64 {
+    /// Why clocks are held back (nvmlClocksEventReason bits); `None` when the driver doesn't say, which is not the
+    /// same as nothing holding them back.
+    pub fn limit_reasons(&self, d: Device) -> Option<u64> {
         let mut v: c_ulonglong = 0;
         let f = self.f.nvmlDeviceGetCurrentClocksEventReasons.or(self.f.nvmlDeviceGetCurrentClocksThrottleReasons);
-        if self.call(f, |f| unsafe { f(d.0, &mut v) }) { v } else { 0 }
+        self.call(f, |f| unsafe { f(d.0, &mut v) }).then_some(v)
     }
 
     // ---- tuning (setters need root on Linux, an administrator on Windows) ----

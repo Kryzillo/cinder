@@ -4,7 +4,7 @@
 use super::cols;
 use crate::app::{App, TuneStatus, tune_status};
 use crate::net::{self, Adapter};
-use crate::sampler::{Level, Shared, m};
+use crate::sampler::{Level, Shared, m, why};
 use crate::theme::*;
 use crate::widgets::*;
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
@@ -27,7 +27,8 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     app.net.refresh();
     let adapters = app.net.adapters.lock().unwrap().clone();
     if io_row(ui, data, &app.settings, net::main_adapter(&adapters), f).1 {
-        app.page = crate::app::Page::Drives;
+        // the drives themselves, whichever of the page's tabs was open last
+        (app.page, app.drives_tab) = (crate::app::Page::Drives, 0);
     }
 }
 
@@ -35,6 +36,8 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
 const THIRD: f32 = 300.0;
 
 // what the (i) beside a red temperature says
+/// How the words begin for a processor at its limit on a PC that doesn't say whether it throttles: `why_title` goes by it.
+const AT_LIMIT: &str = "The processor is at its temperature limit";
 const WHY_CPU: &str = "The processor reached its temperature limit and is lowering its clock speed to cool down. Common causes: a cooler that isn't seated well, a slow pump or fans, dried-out thermal paste, or a high power limit with little airflow. Some processors, like recent Ryzens, sit at their limit under heavy load by design.";
 const WHY_GPU_HOTSPOT: &str = "The hottest spot on the graphics chip reached its limit, so the card is lowering its clocks. Usually that means dust in the heatsink, a fan curve that's too gentle, or worn thermal paste. A steeper fan curve in Tuning can help.";
 const WHY_GPU_CHIP: &str = "The graphics chip reached its temperature limit, so the card is lowering its clocks. Check that its fans spin up, that the case gets fresh air, and that the heatsink isn't clogged with dust.";
@@ -57,17 +60,29 @@ fn gpu_hot_for(limit: &str, has_hotspot: bool) -> Option<(usize, &'static str)> 
     })
 }
 
-/// Why this temperature is red: its part is thermal throttling right now. None keeps the normal colour.
-fn hot(data: &Shared, idx: usize) -> Option<&'static str> {
+/// What the (i) says for a processor reading at its limit where nothing reports whether it throttles: only that, and
+/// that the limit is typical for its kind where it wasn't read from the processor.
+fn at_limit(limit: f32, assumed: bool, f: bool) -> String {
+    let limit = if assumed { format!(", about {} (typical for this kind of processor)", temp(limit, f)) } else { format!(" ({})", temp(limit, f)) };
+    format!("{AT_LIMIT}{limit}. This PC doesn't report whether the processor is slowing down because of it, so Cinder can't tell. Some processors, like recent Ryzens, sit at their limit under heavy load by design.")
+}
+
+/// Why this temperature is red: its part says it's thermal throttling right now, or (the processor, where it can't
+/// say) reads at its limit, which is worded as only that. None keeps the normal colour.
+fn hot(data: &Shared, idx: usize, f: bool) -> Option<String> {
     // the package reading; "hottest core" stays as it is so one cause doesn't paint two rows
     if idx == m::CPU_TEMP {
-        return data.now.cpu_hot.then_some(WHY_CPU);
+        let (info, thr) = (&data.info, data.now.cpu_thr);
+        if data.now.cpu_hot {
+            return Some(WHY_CPU.into());
+        }
+        return (thr.can & why::THERMAL == 0 && data.now.v[m::CPU_TEMP] >= info.cpu_limit_c - 0.5).then(|| at_limit(info.cpu_limit_c, info.cpu_limit_est, f));
     }
     if idx == m::CPU_HOT {
         return None;
     }
     let (_, limit) = data.now.gpu_limit?;
-    gpu_hot_for(limit, data.now.v[m::GPU_HOT].is_finite()).filter(|(i, _)| *i == idx).map(|(_, why)| why)
+    gpu_hot_for(limit, data.now.v[m::GPU_HOT].is_finite()).filter(|(i, _)| *i == idx).map(|(_, why)| why.into())
 }
 
 pub fn disk_hot(d: &crate::sampler::Disk, t: f32, f: bool) -> Option<String> {
@@ -76,14 +91,19 @@ pub fn disk_hot(d: &crate::sampler::Disk, t: f32, f: bool) -> Option<String> {
     })
 }
 
+/// The heading over what the (i) says: a reading at its limit that nothing reports as throttling isn't called that.
+fn why_title(why: &str) -> &'static str {
+    if why.starts_with(AT_LIMIT) { "At its temperature limit" } else { "Thermal throttling" }
+}
+
 /// The red (i) beside a throttling temperature, centred on `at`; hovering it explains.
 pub fn why_icon(ui: &Ui, at: Pos2, align: Align2, id: impl std::hash::Hash + std::fmt::Debug, why: &str) {
     let r = ui.painter().text(at, align, icon::INFO, regular(15.0), pal().crit);
     let resp = ui.interact(r.expand(4.0), ui.scope_id().with(("why", id)), Sense::hover());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, format!("Thermal throttling. {why}")));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, format!("{}. {why}", why_title(why))));
     resp.on_hover_ui(|ui| {
         ui.set_max_width(300.0);
-        ui.label(RichText::new("Thermal throttling").font(semibold(BODY)).color(pal().crit));
+        ui.label(RichText::new(why_title(why)).font(semibold(BODY)).color(pal().crit));
         ui.label(RichText::new(why).font(regular(BODY)).color(pal().text2));
     });
 }
@@ -197,7 +217,7 @@ fn power_card(ui: &mut Ui, data: &Shared) {
     p.text(pos2(rect.left(), rect.bottom()), Align2::LEFT_BOTTOM, "Last 3 minutes", regular(SMALL), pal().text3);
 }
 
-/// Four labelled figures in a row; a throttling temperature (its `why` set) turns red with an (i).
+/// Four labelled figures in a row; a temperature with something to say (its `why` set) turns red with an (i).
 fn grid4(ui: &Ui, rect: Rect, y: f32, cells: [(&str, String, &str, String, Option<&str>); 4]) {
     let w = rect.width() / 4.0;
     for (i, (label, value, unit, sub, why)) in cells.into_iter().enumerate() {
@@ -219,7 +239,7 @@ fn cpu_card(ui: &mut Ui, data: &Shared, f: bool) {
     let max = |i: usize| data.stats[i].max;
     let power_sub = if s.cpu_locked { "Needs setup".to_string() } else { format!("Max {} W", num(max(m::CPU_W), 0)) };
     grid4(ui, rect, rect.top() + 40.0, [
-        ("Temperature", num(temp_val(v[m::CPU_TEMP], f), 0), temp_unit(f), format!("Max {}", temp(max(m::CPU_TEMP), f)), hot(data, m::CPU_TEMP)),
+        ("Temperature", num(temp_val(v[m::CPU_TEMP], f), 0), temp_unit(f), format!("Max {}", temp(max(m::CPU_TEMP), f)), hot(data, m::CPU_TEMP, f).as_deref()),
         ("Usage", num(v[m::CPU_USE], 0), "%", format!("Top thread {}%", num(busiest, 0)), None),
         ("Power", num(v[m::CPU_W], 0), "W", power_sub, None),
         ("Clock", ck, cu, format!("Fastest {}", { let (a, b) = clock(v[m::CPU_MHZ_MAX]); format!("{a} {b}") }), None),
@@ -291,7 +311,7 @@ fn gpu_card(ui: &mut Ui, data: &Shared, f: bool) {
     // NVIDIA and Intel report one temperature, no hotspot
     let ti = if v[m::GPU_HOT].is_finite() || !v[m::GPU_EDGE].is_finite() { m::GPU_HOT } else { m::GPU_EDGE };
     grid4(ui, rect, rect.top() + 40.0, [
-        (if ti == m::GPU_HOT { "Hotspot" } else { "Temperature" }, num(temp_val(v[ti], f), 0), temp_unit(f), format!("Max {}", temp(max(ti), f)), hot(data, ti)),
+        (if ti == m::GPU_HOT { "Hotspot" } else { "Temperature" }, num(temp_val(v[ti], f), 0), temp_unit(f), format!("Max {}", temp(max(ti), f)), hot(data, ti, f).as_deref()),
         // NVIDIA and Intel don't report the memory bus
         ("Usage", num(v[m::GPU_USE], 0), "%", if v[m::GPU_MEM_BUSY].is_finite() { format!("Memory bus {}%", num(v[m::GPU_MEM_BUSY], 0)) } else { String::new() }, None),
         ("Power", num(v[m::GPU_W], 0), "W", format!("Max {} of {} W", num(max(m::GPU_W), 0), num(s.gpu_cap_w, 0)), None),
@@ -520,7 +540,7 @@ fn temps_card(ui: &mut Ui, data: &Shared, f: bool) {
         ("GPU memory", m::GPU_MEMT),
     ]
     .into_iter()
-    .map(|(n, i)| (n.to_string(), v[i], st[i].max, hot(data, i).map(str::to_owned)))
+    .map(|(n, i)| (n.to_string(), v[i], st[i].max, hot(data, i, f)))
     .collect();
     rows.retain(|r| r.1.is_finite());
     // as many rows as stay readable
@@ -557,7 +577,7 @@ pub fn installed_gb(total: f32) -> f32 {
 fn fan_columns_fit_the_card() {
     let ctx = egui::Context::default();
     crate::theme::install(&ctx);
-    let _ = ctx.run_pass(Default::default(), |ctx| {
+    let mut out = ctx.run_pass(Default::default(), |ctx| {
         let p = ctx.layer_painter(egui::LayerId::background());
         let fans: Vec<Part> = (1..=5).map(|i| (format!("Fan {i}"), ": 1,234 RPM".to_string())).collect();
         let widest: Vec<String> = fans.iter().map(|(a, b)| format!("{a}{b}")).collect();
@@ -569,6 +589,7 @@ fn fan_columns_fit_the_card() {
             assert!(n as f32 * col - COL_GAP <= w && (n == fans.len() || (n + 1) as f32 * col - COL_GAP > w), "{n} columns of {col} in {w}");
         }
     });
+    out.textures_delta.clear(); // nothing draws them here
 }
 
 #[test]
@@ -576,7 +597,7 @@ fn io_cards_fit_their_content() {
     let ctx = egui::Context::default();
     crate::theme::install(&ctx);
     let mut data = Shared::default();
-    let disk = |model: &str| crate::sampler::Disk { name: "nvme0n1".into(), model: model.into(), size_gb: 2000.0, warn_c: Some(80.0), kind: "" };
+    let disk = |model: &str| crate::sampler::Disk { name: "nvme0n1".into(), model: model.into(), size_gb: 2000.0, warn_c: Some(80.0), kind: "", key: String::new() };
     data.info.disks = vec![disk("Samsung SSD 980 PRO 2TB"), disk("CT2000P5PSSD8"), disk("WDC WD40EFRX-68N32N0 4 TB with a long model name")];
     // the third drive has no rates yet, the second is past its warning temperature
     (data.now.disk_io, data.now.disk_temps) = (vec![[1450.0, 35.0], [0.1, 1234.5]], vec![54.9, 85.0, f32::NAN]);
@@ -593,10 +614,13 @@ fn io_cards_fit_their_content() {
     for width in [1024.0, 910.0, 624.0] {
         let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 1400.0))), ..Default::default() };
         let mut cards = Vec::new();
-        let _ = ctx.run_ui(input(), |ui| {
+        ctx.run_ui(input(), |ui| {
             io_row(ui, &data, &names, Some(&wifi), false);
-        });
-        let out = ctx.run_ui(input(), |ui| cards = io_row(ui, &data, &names, Some(&wifi), false).0);
+        })
+        .textures_delta
+        .clear();
+        let mut out = ctx.run_ui(input(), |ui| cards = io_row(ui, &data, &names, Some(&wifi), false).0);
+        out.textures_delta.clear();
         // side by side on the row above's grid, stacked when narrow
         assert_eq!(cards.len(), 3);
         assert_eq!(cards[0].top() == cards[2].top(), width >= 3.0 * THIRD);
@@ -615,7 +639,7 @@ fn io_cards_fit_their_content() {
 #[test]
 fn long_fan_names_are_cut_to_fit() {
     let ctx = egui::Context::default();
-    let _ = ctx.run_pass(Default::default(), |ctx| {
+    let mut out = ctx.run_pass(Default::default(), |ctx| {
         let p = ctx.layer_painter(egui::LayerId::background());
         let long: Part = ("Front intake bottom (Noctua NF-A14 PWM)".into(), ": 1,234 RPM (45%)".into());
         let (name, reading) = part_galleys(&p, &long, 200.0);
@@ -624,6 +648,7 @@ fn long_fan_names_are_cut_to_fit() {
         let (name, _) = part_galleys(&p, &("Fan 1".into(), ": 858 RPM".into()), 200.0);
         assert!(!name.elided);
     });
+    out.textures_delta.clear(); // nothing draws them here
 }
 
 #[test]
@@ -637,14 +662,48 @@ fn throttle_reasons_pick_their_reading() {
     let mut v = [f32::NAN; m::N];
     (v[m::GPU_USE], v[m::GPU_HOT], v[m::GPU_EDGE], v[m::GPU_MEMT]) = (99.0, 108.0, 99.0, 106.0);
     // every thermal string the sampler can produce lands on a reading; power limits don't
-    let amd = |bits: u64| amd_limit(bits, &v).map(|l| l.1).unwrap();
+    let amd = |bits: u64| amd_limit(bits, &v).1.unwrap().1;
     assert_eq!(gpu_hot_for(amd(1 << 36), true).unwrap().0, m::GPU_HOT);
     assert_eq!(gpu_hot_for(amd(1 << 35), true).unwrap().0, m::GPU_EDGE);
     assert_eq!(gpu_hot_for(amd(1 << 34), true).unwrap().0, m::GPU_MEMT);
     assert_eq!(gpu_hot_for(amd(1 << 38), true).unwrap().0, m::GPU_HOT); // VRM: shown on the main reading
     assert_eq!(gpu_hot_for(amd(1 << 47), false).unwrap().0, m::GPU_EDGE);
+    assert_eq!(gpu_hot_for(amd(1 << 37), true).unwrap().0, m::GPU_HOT); // the chip's own or the liquid's temperature
     assert_eq!(gpu_hot_for(amd(1), true), None);
-    assert_eq!(gpu_hot_for(nvidia_limit(0x40, 99.0).unwrap().1, false).unwrap().0, m::GPU_EDGE);
-    assert_eq!(gpu_hot_for(nvidia_limit(0x20, 99.0).unwrap().1, false).unwrap().0, m::GPU_EDGE);
-    assert_eq!(gpu_hot_for(nvidia_limit(0x4, 99.0).unwrap().1, false), None);
+    assert_eq!(gpu_hot_for(nvidia_limit(0x40, 99.0).1.unwrap().1, false).unwrap().0, m::GPU_EDGE);
+    assert_eq!(gpu_hot_for(nvidia_limit(0x20, 99.0).1.unwrap().1, false).unwrap().0, m::GPU_EDGE);
+    assert_eq!(gpu_hot_for(nvidia_limit(0x4, 99.0).1.unwrap().1, false), None);
+}
+
+#[test]
+fn a_processor_at_its_limit_is_only_called_throttling_when_it_says_so() {
+    use crate::sampler::Throttle;
+    let cpu = |data: &Shared| hot(data, m::CPU_TEMP, false);
+    // a desktop Ryzen on Linux: nothing reports its throttling, and its limit is what's typical, not read from it
+    let mut data = Shared::default();
+    (data.info.cpu_limit_c, data.info.cpu_limit_est, data.now.v[m::CPU_TEMP]) = (95.0, true, 95.0);
+    let text = cpu(&data).unwrap();
+    assert!(text.starts_with("The processor is at its temperature limit, about 95 °C (typical for this kind of processor). This PC doesn't report whether the processor is slowing down"), "{text}");
+    assert!(!text.contains("lowering") && !text.to_lowercase().contains("throttl"), "{text}");
+    assert_eq!((why_title(&text), why_title(WHY_CPU), why_title(WHY_GPU_CHIP)), ("At its temperature limit", "Thermal throttling", "Thermal throttling"));
+    // a limit read from the processor is given as its own, in the unit chosen
+    data.info.cpu_limit_est = false;
+    assert!(cpu(&data).unwrap().starts_with("The processor is at its temperature limit (95 °C). "));
+    assert!(hot(&data, m::CPU_TEMP, true).unwrap().contains("(203 °F)"));
+    data.now.v[m::CPU_TEMP] = 94.0;
+    assert_eq!(cpu(&data), None, "below its limit");
+    (data.info.cpu_limit_c, data.now.v[m::CPU_TEMP]) = (f32::NAN, 100.0);
+    assert_eq!(cpu(&data), None, "no limit known");
+    // a processor that reports its thermal throttling (Intel's counters): at its limit with nothing reported it isn't
+    // throttling, and nothing is said; when it reports it, that is
+    (data.info.cpu_limit_c, data.now.cpu_thr) = (100.0, Throttle { can: why::THERMAL, now: 0 });
+    assert_eq!(cpu(&data), None);
+    (data.now.cpu_thr.now, data.now.cpu_hot) = (why::THERMAL, true);
+    assert_eq!(cpu(&data).as_deref(), Some(WHY_CPU));
+    // one that only reports its power limits says nothing about heat: at its limit is still only that
+    (data.now.cpu_thr, data.now.cpu_hot) = (Throttle { can: why::POWER, now: why::POWER }, false);
+    assert_eq!(why_title(&cpu(&data).unwrap()), "At its temperature limit");
+    // Windows: no processor temperature, and a thermal zone limiting isn't the processor's own word
+    (data.now.v[m::CPU_TEMP], data.now.cpu_thr) = (f32::NAN, Throttle { can: why::THERMAL, now: why::THERMAL });
+    assert_eq!(cpu(&data), None);
 }

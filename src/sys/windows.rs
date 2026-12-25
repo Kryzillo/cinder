@@ -4,11 +4,11 @@
 
 use crate::nvml::{self, Nvml};
 use crate::procs::Proc;
-use crate::sampler::{Core, Disk, Info, Level, Sample, Sensor, m, nvidia_limit};
+use crate::sampler::{Core, Disk, Info, NVIDIA_CAN, Sample, Sensor, Throttle, adl_throttle, amd_limit, m, nvidia_limit, why_chip, zone_throttle};
 use std::collections::HashMap;
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 use windows_sys::Wdk::Graphics::Direct3D::*;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0};
@@ -16,7 +16,10 @@ use windows_sys::Win32::System::Performance::*;
 use windows_sys::Win32::System::Registry::*;
 
 mod display;
-pub use display::displays;
+pub use display::{displays, displays_with_vrr};
+pub mod gameprocs;
+pub mod health;
+pub mod volumes;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -302,6 +305,8 @@ mod adl {
     pub const ASIC_POWER: usize = 23;
     pub const HOTSPOT: usize = 27;
     pub const BOARD_POWER: usize = 73;
+    /// The first of six: how hard chip, memory and regulator temperature, power, current and voltage are throttling, %.
+    pub const THROTTLE_PCT: usize = 52;
 
     /// ADL asks the caller for memory in calls that return lists; the ones used here don't.
     /// shortcut: never freed; fine while only the sensor and adapter-info calls are used
@@ -448,7 +453,9 @@ impl Gpu {
         vendor.unwrap_or(Vendor::Basic)
     }
 
-    fn sample(&self, s: &mut Sample) {
+    /// Fills the card's readings. An AMD card's throttle sensors come back as the reasons it can give and its
+    /// throttle bits, for the caller to weigh once the card's load is known (that comes from Windows' counters).
+    fn sample(&self, s: &mut Sample) -> Option<(u8, u64)> {
         let v = &mut s.v;
         match &self.vendor {
             Vendor::Nvidia(nv, d) => {
@@ -460,12 +467,15 @@ impl Gpu {
                 v[m::GPU_FAN_PCT] = nv.fan_pct(*d);
                 v[m::VRAM] = nv.memory_gb(*d).0;
                 s.gpu_cap_w = nv.power_cap_w(*d);
-                s.gpu_limit = nvidia_limit(nv.limit_reasons(*d), v[m::GPU_USE]);
+                if let Some(bits) = nv.limit_reasons(*d) {
+                    let (now, chip) = nvidia_limit(bits, v[m::GPU_USE]);
+                    (s.gpu_thr, s.gpu_limit) = (Throttle { can: NVIDIA_CAN, now }, chip);
+                }
             }
             Vendor::Amd(l, i) => {
                 // Windows' own readings first: ADL replaces what it reports, and they stay if it stops answering
                 self.d3d(v);
-                let Some(x) = l.sensors(*i) else { return };
+                let x = l.sensors(*i)?;
                 for (idx, k) in [(m::GPU_SCLK, adl::GFXCLK), (m::GPU_MCLK, adl::MEMCLK), (m::GPU_EDGE, adl::EDGE), (m::GPU_HOT, adl::HOTSPOT), (m::GPU_MEMT, adl::MEM_TEMP)] {
                     if let Some(n) = x[k] {
                         v[idx] = n as f32;
@@ -480,24 +490,22 @@ impl Gpu {
                 }
                 // RDNA3 and newer report the whole board; older cards the chip
                 v[m::GPU_W] = x[adl::BOARD_POWER].or(x[adl::ASIC_POWER]).map_or(f32::NAN, |n| n as f32);
+                return Some(adl_throttle(std::array::from_fn(|k| x[adl::THROTTLE_PCT + k]))).filter(|t| t.0 != 0);
             }
             Vendor::Intel(g) => {
                 // Windows' own readings first: Intel's replace what they cover, and usage and VRAM stay with Windows' counters
                 self.d3d(v);
-                let Some(r) = g.read() else { return };
+                let r = g.read()?;
                 for (idx, x) in [(m::GPU_EDGE, r.temp), (m::GPU_MEMT, r.vram_temp), (m::GPU_W, r.power_w), (m::GPU_MV, r.voltage_mv), (m::GPU_SCLK, r.clock_mhz), (m::GPU_MCLK, r.vram_mhz), (m::GPU_FAN, r.fan_rpm)] {
                     if x.is_finite() {
                         v[idx] = x;
                     }
                 }
-                s.gpu_limit = if r.temp_limited {
-                    Some((Level::Warn, "Limited by temperature"))
-                } else {
-                    r.power_limited.then_some((Level::Info, "Limited by power"))
-                };
+                (s.gpu_thr, s.gpu_limit) = (Throttle { can: crate::igcl::LIMITS, now: r.limits }, why_chip(r.limits));
             }
             Vendor::Basic => self.d3d(v),
         }
+        None
     }
 
     /// What Windows' Direct3D kernel interface reports for any card: temperature, fan speed and clocks.
@@ -525,7 +533,6 @@ impl Drop for adl::Adl {
 // ---- the sampler ----
 
 pub struct Sampler {
-    start: Instant,
     sys: sysinfo::System,
     nets: sysinfo::Networks,
     pdh: Option<Pdh>,
@@ -535,6 +542,15 @@ pub struct Sampler {
     /// Every physical drive's read and write rate (PDH instances "0 C:", "1 D: E:"… and "_Total").
     disk_r: Option<Counter>,
     disk_w: Option<Counter>,
+    /// The same instances' operations a second, seconds per operation, idle time and queue: `DISK_COUNTERS`.
+    disk_more: [Option<Counter>; 6],
+    /// The drive numbers the counters listed when this sampler first looked, and for how many looks in a row they
+    /// have been others since: a drive was plugged in or pulled out.
+    disk_seen: Option<Vec<u32>>,
+    disk_moved: u8,
+    /// The same for the drives' keys: another drive under an old number.
+    key_seen: Option<Vec<String>>,
+    key_moved: u8,
     /// The drive number behind each `Info::disks` entry (\\.\PhysicalDriveN), and whether it's a spinning hard drive.
     drives: Vec<(u32, bool)>,
     disk_temps: Vec<f32>,
@@ -544,12 +560,17 @@ pub struct Sampler {
     tick: u64,
     gpu_busy: Option<Counter>,
     gpu_mem: Option<Counter>,
+    /// Windows' thermal zones (the PC's firmware): why each is throttling and how far, where the PC has any.
+    zone_reasons: Option<Counter>,
+    zone_limit: Option<Counter>,
     gpu: Option<Gpu>,
     others: Vec<Adapter>,
     /// Metric index behind each entry of `sensors()`.
     sensor_idx: Vec<usize>,
     last: [f32; m::N],
     prev_net: Option<Instant>,
+    /// P-core (1), E-core (2) or neither (0) for each logical processor, from Windows' efficiency classes.
+    kinds: Vec<u8>,
 }
 
 impl Sampler {
@@ -560,7 +581,9 @@ impl Sampler {
         let add = |p: &str| pdh.as_ref().and_then(|q| q.add(p));
         let (perf, freq, core_perf) = (add(r"\Processor Information(_Total)\% Processor Performance"), add(r"\Processor Information(_Total)\Processor Frequency"), add(r"\Processor Information(*)\% Processor Performance"));
         let (disk_r, disk_w) = (add(r"\PhysicalDisk(*)\Disk Read Bytes/sec"), add(r"\PhysicalDisk(*)\Disk Write Bytes/sec"));
+        let disk_more = DISK_COUNTERS.map(|name| add(&format!(r"\PhysicalDisk(*)\{name}")));
         let (gpu_busy, gpu_mem) = (add(r"\GPU Engine(*)\Utilization Percentage"), add(r"\GPU Adapter Memory(*)\Dedicated Usage"));
+        let (zone_reasons, zone_limit) = (add(r"\Thermal Zone Information(*)\Throttle Reasons"), add(r"\Thermal Zone Information(*)\% Passive Limit"));
         if let Some(q) = &pdh {
             q.collect();
         }
@@ -577,8 +600,9 @@ impl Sampler {
                 _ => {}
             }
         }
-        // Windows has experimental AMD graphics tuning; processor tuning and case fans are Linux-only
-        missing.push("Case fans and processor tuning: Linux only for now".into());
+        // Windows tunes the processor through its power plan and has experimental graphics tuning; case fans are Linux-only
+        missing.push("Case fans: Linux only for now".into());
+        missing.push("Processor power limits and core voltage: Windows only shares them with a kernel driver, which this version doesn't install".into());
 
         let cpus = sys.cpus();
         let threads = cpus.len();
@@ -605,9 +629,11 @@ impl Sampler {
             None => ("No graphics card found".into(), String::new()),
         };
         let all: Vec<&Adapter> = g.map(|g| &g.a).into_iter().chain(&found).collect();
-        let info = Info {
+        let mut info = Info {
             cpu_name: cpus.first().map(|c| crate::sampler::cpu_name(c.brand())).unwrap_or_else(|| "CPU".into()),
             cpu_cores: format!("{cores} cores · {threads} threads"),
+            cpu_limit_c: f32::NAN,
+            cpu_limit_est: false,
             cpu_max_mhz: f32::NAN,
             gpu_name,
             gpu_vendor: g.map_or("", |g| board_vendor(g.a.ids.2)).to_string(),
@@ -624,15 +650,19 @@ impl Sampler {
             bios: format!("{} ({})", breg("BIOSVersion"), breg("BIOSReleaseDate")),
             os: format!("{product} {}", reg_str(hklm, nt, "DisplayVersion").unwrap_or_default()).trim().to_string(),
             kernel: format!("build {build}.{}", reg_dword(hklm, nt, "UBR").unwrap_or(0)),
-            disks: drives.iter().zip(&buses).map(|(d, &b)| Disk { kind: crate::format::bus_kind(b), ..d.1.clone() }).collect(),
+            disks: {
+                let mut list: Vec<Disk> = drives.iter().zip(&buses).map(|(d, &b)| Disk { kind: crate::format::bus_kind(b), ..d.1.clone() }).collect();
+                crate::drivekey::dedup(list.iter_mut().map(|d| &mut d.key));
+                list
+            },
             dimms,
             dimm_slots,
             nics: nets.iter().filter(|(_, n)| n.mac_address().0 != [0; 6]).map(|(name, _)| name.clone()).collect(),
             fan_headers: Vec::new(),
             missing,
+            throttle_notes: Default::default(),
         };
         let mut s = Sampler {
-            start: Instant::now(),
             sys,
             nets,
             pdh,
@@ -641,6 +671,11 @@ impl Sampler {
             core_perf,
             disk_r,
             disk_w,
+            disk_more,
+            disk_seen: None,
+            disk_moved: 0,
+            key_seen: None,
+            key_moved: 0,
             drives: drives.iter().map(|d| (d.0, d.2)).collect(),
             disk_temps: Vec::new(),
             links,
@@ -648,17 +683,39 @@ impl Sampler {
             tick: 0,
             gpu_busy,
             gpu_mem,
+            zone_reasons,
+            zone_limit,
             gpu,
             others: found,
             sensor_idx: Vec::new(),
             last: [f32::NAN; m::N],
             prev_net: None,
+            kinds: crate::powerplan::kinds(),
         };
         // the Sensors page lists what this PC actually reports
         let probe = s.sample(false, None);
         // Intel's power is the difference of two energy readings: none yet, but it has its row
         let intel_w = matches!(&s.gpu, Some(Gpu { vendor: Vendor::Intel(g), .. }) if g.has_power());
         s.sensor_idx = SENSORS.iter().map(|x| x.2).filter(|i| probe.v[*i].is_finite() || (intel_w && *i == m::GPU_W)).collect();
+        // where throttle reasons come from on this PC, or why there are none, going by what the first reading gave.
+        // Zones are the PC's, not the processor's: having them is no word on the processor either way
+        let zones = s.pdh.as_ref().is_some_and(|q| !q.array(s.zone_reasons).is_empty() || !q.array(s.zone_limit).is_empty());
+        let cpu_note = if zones {
+            "Windows doesn't pass on the processor's own throttling, only when a thermal zone of this PC (heat control by its firmware) is limiting the devices it controls. When a zone does limit, that is shown and recorded here as the zone's, not as the processor's own throttling."
+        } else {
+            "Windows only passes on throttling that the PC's firmware reports as a thermal zone, and this PC has none. Anything more needs a kernel driver, which Cinder doesn't install."
+        };
+        let gpu_note = match (s.gpu.as_ref().map(|g| &g.vendor), probe.gpu_thr.can != 0) {
+            (None, _) => "No graphics card found.",
+            (Some(Vendor::Nvidia(..)), true) => "Read from NVIDIA's driver (its clock event reasons).",
+            (Some(Vendor::Nvidia(..)), false) => "NVIDIA's driver doesn't say what limits this card.",
+            (Some(Vendor::Amd(..)), true) => "Read from AMD's driver (its throttling sensors).",
+            (Some(Vendor::Amd(..)), false) => "AMD's driver has no throttling sensors for this card.",
+            (Some(Vendor::Intel(_)), true) => "Read from Intel's graphics driver (its limit flags).",
+            (Some(Vendor::Intel(_)), false) => "Intel's graphics driver didn't say what limits this card.",
+            (Some(Vendor::Basic), _) => "The card's own driver library isn't loaded, and Windows itself doesn't say what limits a graphics card.",
+        };
+        info.throttle_notes = [cpu_note.into(), gpu_note.into()];
         (s, info)
     }
 
@@ -671,6 +728,13 @@ impl Sampler {
         }
     }
 
+    /// shortcut: nothing is carried from `_old` when the hardware is found again in the middle of a run. The new
+    /// sampler's counter query starts on its own (`new`), so its first sample's drive rates, operations and response
+    /// times are of the short time since the query was made (or not reported), not of the whole second; the bytes
+    /// are exact wherever the drive has byte counters. Hand the old query and its counters over if that second ever
+    /// shows.
+    pub fn carry(&mut self, _old: &Sampler) {}
+
     /// The NVIDIA card's tuning controls (reading them needs no administrator; NVIDIA tuning's task applies them).
     pub fn nv_tune(&self) -> Option<crate::tune::NvState> {
         let Some(Gpu { a, vendor: Vendor::Nvidia(nv, d) }) = &self.gpu else { return None };
@@ -680,7 +744,7 @@ impl Sampler {
 
     pub fn sample(&mut self, _read_fans: bool, _helper_cpu_w: Option<f32>) -> Sample {
         let now = Instant::now();
-        let mut s = Sample { t: now.duration_since(self.start).as_secs_f64(), ..Sample::default() };
+        let mut s = Sample { t: crate::sampler::clock(now), ..Sample::default() };
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
         if let Some(q) = &self.pdh {
@@ -696,10 +760,11 @@ impl Sampler {
         }).collect();
         core_perf.sort_by_key(|c| c.0);
         s.cores = self.sys.cpus().iter().enumerate().map(|(i, c)| Core {
+            mv: f32::NAN,
             usage: c.cpu_usage(),
             mhz: core_perf.get(i).map_or(f32::NAN, |p| p.1 as f32 * base / 100.0),
             temp: f32::NAN,
-            kind: 0, // shortcut: hybrid P/E cores not told apart on Windows; read EfficiencyClass via GetLogicalProcessorInformationEx
+            kind: self.kinds.get(i).copied().unwrap_or(0),
         }).collect();
         let v = &mut s.v;
         v[m::CPU_USE] = self.sys.global_cpu_usage();
@@ -716,10 +781,32 @@ impl Sampler {
         v[m::DISK_R] = mbs(&dr, &|n| n == "_Total");
         v[m::DISK_W] = mbs(&dw, &|n| n == "_Total");
         s.disk_io = self.drives.iter().map(|&(d, _)| [&dr, &dw].map(|rows| mbs(rows, &|n| drive_number(n) == Some(d)))).collect();
+        let more = self.disk_more.map(rows);
+        s.disk_stat = self.drives.iter().map(|&(d, spins)| {
+            let [reads, writes, read_s, write_s, idle, queue] = [0, 1, 2, 3, 4, 5].map(|k: usize| more[k].iter().find(|r| drive_number(&r.0) == Some(d)).map_or(f64::NAN, |r| r.1));
+            // shortcut: no byte counters for a spinning hard drive. Nothing says that opening one to ask leaves a
+            // sleeping drive asleep, and Cinder has never been run against one to see; ask them too once it has.
+            let bytes = if spins { None } else { with_drive(d, disk_bytes).flatten() };
+            crate::storage::pdh_stat(reads, writes, read_s, write_s, idle, queue, bytes)
+        }).collect();
         // a temperature is a SMART query: every 10 s is plenty, as on Linux, and never a hard drive's (see spins)
         if self.tick % 10 == 0 {
             self.disk_temps = self.drives.iter().map(|&(d, spins)| if spins { f32::NAN } else { with_drive(d, |h| drive_temp(h).0).unwrap_or(f32::NAN) }).collect();
             self.disk_links = self.links.iter().map(|l| l.map_or_else(String::new, pci_link)).collect();
+            // a drive plugged in or pulled out changes the counters' instances: the hardware is found again
+            // (procio.rs passes this on). Two looks in a row, so one failed read of the counters isn't a new drive.
+            let mut listed: Vec<u32> = dr.iter().filter_map(|r| drive_number(&r.0)).collect();
+            listed.sort_unstable();
+            (self.disk_seen, self.disk_moved) = drives_moved(self.disk_seen.take(), self.disk_moved, listed);
+            // Windows hands an unplugged drive's number to the next one plugged in, and between two looks the
+            // counters never list other numbers: the key says whether it is still the same drive.
+            // shortcut: a spinning hard drive isn't asked (see `spins`), so one swapped for another under its number
+            // goes unnoticed until Cinder restarts; ask them too once opening one is known to leave it asleep
+            let keys: Vec<String> = self.drives.iter().filter(|d| !d.1).map(|&(d, _)| physical_drive(d).map_or_else(String::new, |(disk, _)| disk.key)).collect();
+            (self.key_seen, self.key_moved) = drives_moved(self.key_seen.take(), self.key_moved, keys);
+            if self.disk_moved >= 2 || self.key_moved >= 2 {
+                DRIVES_CHANGED.store(true, Relaxed);
+            }
         }
         self.tick += 1;
         s.disk_temps = self.disk_temps.clone();
@@ -732,16 +819,26 @@ impl Sampler {
         }
         self.prev_net = Some(now);
 
+        let values = |c: Option<Counter>| -> Vec<f64> { pdh.map_or_else(Vec::new, |q| q.array(c)).into_iter().map(|z| z.1).collect() };
+        (s.cpu_thr, s.cpu_limit) = zone_throttle(&values(self.zone_reasons), &values(self.zone_limit));
         if let Some(g) = &self.gpu {
-            g.sample(&mut s);
+            let amd = g.sample(&mut s);
             let luid = g.a.luid.as_str();
             let v = &mut s.v;
             if v[m::GPU_USE].is_nan() {
                 v[m::GPU_USE] = engine_busy(&pdh.map_or_else(Vec::new, |q| q.array(self.gpu_busy)), false).get(luid).map_or(f32::NAN, |x| *x as f32);
+                // NVIDIA's reasons were weighed before this load was known: an idle card's hold nothing back
+                if matches!(g.vendor, Vendor::Nvidia(..)) && v[m::GPU_USE] < 15.0 {
+                    (s.gpu_thr.now, s.gpu_limit) = (0, None);
+                }
             }
             if v[m::VRAM].is_nan() {
                 let mem = pdh.map_or_else(Vec::new, |q| q.array(self.gpu_mem));
                 v[m::VRAM] = mem.iter().filter(|(n, _)| luid_of(n).as_deref() == Some(luid)).map(|(_, b)| *b as f32).sum::<f32>() / gib;
+            }
+            if let Some((can, bits)) = amd {
+                let (now, chip) = amd_limit(bits, &s.v);
+                (s.gpu_thr, s.gpu_limit) = (Throttle { can, now }, chip);
             }
         }
         let v = &mut s.v;
@@ -827,6 +924,36 @@ fn ioctl(h: HANDLE, code: u32, input: &[u8], out: &mut [u8]) -> bool {
     unsafe { windows_sys::Win32::System::IO::DeviceIoControl(h, code, input.as_ptr().cast(), input.len() as u32, out.as_mut_ptr().cast(), out.len() as u32, &mut got, null_mut()) != 0 }
 }
 
+/// The PhysicalDisk counters read beside the two byte rates, in the order `storage::pdh_stat` takes them. The names
+/// are the English ones, which `PdhAddEnglishCounterW` takes on every display language.
+const DISK_COUNTERS: [&str; 6] = ["Disk Reads/sec", "Disk Writes/sec", "Avg. Disk sec/Read", "Avg. Disk sec/Write", "% Idle Time", "Avg. Disk Queue Length"];
+
+/// Bytes read and written on an open drive so far (IOCTL_DISK_PERFORMANCE, which needs no access rights and asks
+/// Windows, not the drive). Never IOCTL_DISK_PERFORMANCE_OFF: other programs' counters depend on them staying on.
+fn disk_bytes(h: HANDLE) -> Option<[u64; 2]> {
+    let mut b = [0u8; 96];
+    ioctl(h, windows_sys::Win32::System::Ioctl::IOCTL_DISK_PERFORMANCE, &[], &mut b).then(|| crate::storage::disk_performance(&b)).flatten()
+}
+
+/// Set when the drives the counters list are no longer the ones this sampler started with.
+static DRIVES_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a drive was plugged in or pulled out since this was last asked: the caller has the hardware found again.
+pub fn drives_changed() -> bool {
+    DRIVES_CHANGED.swap(false, Relaxed)
+}
+
+/// The drives first listed (their numbers, or their keys) and how many looks in a row have listed others, after one
+/// more look. An empty list is a failed read, not a PC without drives.
+fn drives_moved<T: PartialEq>(first: Option<Vec<T>>, looks: u8, listed: Vec<T>) -> (Option<Vec<T>>, u8) {
+    match first {
+        _ if listed.is_empty() => (first, looks),
+        None => (Some(listed), 0),
+        Some(f) if f == listed => (Some(f), 0),
+        Some(f) => (Some(f), looks.saturating_add(1)),
+    }
+}
+
 /// IOCTL_STORAGE_QUERY_PROPERTY for one standard property: STORAGE_PROPERTY_QUERY's 12 bytes.
 fn storage_query(h: HANDLE, property: i32, out: &mut [u8]) -> bool {
     let mut q = [0u8; 12]; // QueryType 0 = PropertyStandardQuery
@@ -840,18 +967,22 @@ fn physical_drives() -> Vec<(u32, Disk, bool)> {
     (0..32).filter_map(|n| physical_drive(n).map(|(d, spins)| (n, d, spins))).collect()
 }
 
-/// \\.\PhysicalDriveN as it is now, and whether it's a spinning hard drive. An empty card reader reports no size: None.
+/// \\.\PhysicalDriveN as it is now, and whether it's left alone as a spinning hard drive is: it says it spins, or
+/// won't say (`health::may_spin`). An empty card reader reports no size: None.
 pub fn physical_drive(n: u32) -> Option<(Disk, bool)> {
-    use windows_sys::Win32::System::Ioctl::{IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, StorageDeviceProperty};
+    use windows_sys::Win32::System::Ioctl::{IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, StorageDeviceProperty, StorageDeviceSeekPenaltyProperty};
     with_drive(n, |h| {
         // DISK_GEOMETRY_EX: the size follows the 24-byte DISK_GEOMETRY
         let mut geo = [0u8; 256];
         let size = if ioctl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], &mut geo) { i64::from_le_bytes(geo[24..32].try_into().unwrap_or_default()) } else { 0 };
         let mut desc = [0u8; 1024];
         let model = if storage_query(h, StorageDeviceProperty, &mut desc) { drive_model(&desc) } else { String::new() };
-        let spins = spins(h);
+        // STORAGE_DEVICE_DESCRIPTOR's BusType, and the question `spins` asks, again, to tell "no" from no answer
+        let bus = u32::from_le_bytes(desc[28..32].try_into().unwrap_or_default());
+        let spins = spins(h) || crate::health::may_spin(false, storage_query(h, StorageDeviceSeekPenaltyProperty, &mut [0u8; 12]), bus);
         let warn_c = if spins { None } else { drive_temp(h).1 };
-        (size > 0).then(|| (Disk { name: format!("Drive {n}"), model, size_gb: size as f32 / 1e9, warn_c, kind: "" }, spins))
+        let key = crate::drivekey::windows_key(crate::drivekey::salt(), &desc, &model, size.max(0) as u64);
+        (size > 0).then(|| (Disk { name: format!("Drive {n}"), model, size_gb: size as f32 / 1e9, warn_c, kind: "", key }, spins))
     })
     .flatten()
 }
@@ -922,7 +1053,8 @@ fn on_drive(b: &[u8], n: u32) -> bool {
 }
 
 /// "Samsung SSD 980 PRO 2TB" from a STORAGE_DEVICE_DESCRIPTOR. NVMe and SATA drives put the whole name in the
-/// product; USB enclosures split it. The serial number beside them is never read.
+/// product; USB enclosures split it. The serial number beside them is read only by `drivekey::windows_key`, which
+/// hashes it into the drive's key and drops it.
 fn drive_model(b: &[u8]) -> String {
     let at = |o: usize| b.get(o..o + 4).map_or(0, |x| u32::from_le_bytes(x.try_into().unwrap_or_default())) as usize;
     let text = |off: usize| {
@@ -1291,6 +1423,26 @@ pub fn set_autostart(on: bool) -> std::io::Result<()> {
     if r == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(r as i32)) }
 }
 
+/// Where the setup program put Cinder for this account (its own note in the registry; the id is cinder.iss's AppId).
+pub fn installed_dir() -> Option<std::path::PathBuf> {
+    reg_str(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E2D7C3A-58B1-4B7E-9C0F-3A1D2B4C5E6F}_is1", "InstallLocation").map(Into::into)
+}
+
+/// Waits for a program to end; false if it's still running after `ms`.
+pub fn wait_exit(pid: u32, ms: u32) -> bool {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    // SAFETY: the handle is ours and closed once
+    unsafe {
+        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if h.is_null() {
+            return true; // it has already ended
+        }
+        let r = WaitForSingleObject(h, ms);
+        CloseHandle(h);
+        r == WAIT_OBJECT_0
+    }
+}
+
 // ---- single instance ----
 
 /// The running copy's "show yourself" event, kept for `listen`.
@@ -1364,6 +1516,18 @@ mod tests {
         assert_eq!([offset_of!(STORAGE_TEMPERATURE_DATA_DESCRIPTOR, WarningTemperature), offset_of!(STORAGE_TEMPERATURE_DATA_DESCRIPTOR, InfoCount)], [10, 12]);
         assert_eq!(offset_of!(STORAGE_TEMPERATURE_DATA_DESCRIPTOR, TemperatureInfo) + offset_of!(STORAGE_TEMPERATURE_INFO, Temperature), 26);
         assert_eq!(offset_of!(DISK_GEOMETRY_EX, DiskSize), 24);
+        assert_eq!([offset_of!(DISK_PERFORMANCE, BytesRead), offset_of!(DISK_PERFORMANCE, BytesWritten), size_of::<DISK_PERFORMANCE>()], [0, 8, 88]);
+        // a drive plugged in or pulled out: the counters list other numbers twice in a row
+        let first = drives_moved(None, 0, vec![0, 1]);
+        assert_eq!(first, (Some(vec![0, 1]), 0));
+        assert_eq!(drives_moved(first.0.clone(), 0, vec![0, 1]), first);
+        assert_eq!(drives_moved(first.0.clone(), 0, Vec::new()), first, "a failed read isn't a change");
+        let moved = drives_moved(first.0.clone(), 0, vec![0, 1, 2]);
+        assert_eq!((moved.1, drives_moved(moved.0.clone(), moved.1, vec![0, 1, 2]).1, drives_moved(moved.0, moved.1, vec![0, 1]).1), (1, 2, 0));
+        // another drive under an old number: the same numbers, another key, twice in a row
+        let keys = drives_moved(None, 0, vec!["key-a".to_string(), "key-b".to_string()]);
+        let swapped = drives_moved(keys.0.clone(), 0, vec!["key-a".to_string(), "key-c".to_string()]);
+        assert_eq!((drives_moved(keys.0.clone(), 0, vec!["key-a".to_string(), "key-b".to_string()]).1, swapped.1, drives_moved(swapped.0, swapped.1, vec!["key-a".to_string(), "key-c".to_string()]).1), (0, 1, 2));
         assert_eq!([offset_of!(VOLUME_DISK_EXTENTS, Extents), size_of::<DISK_EXTENT>()], [8, 24]);
         assert_eq!(offset_of!(DEVICE_SEEK_PENALTY_DESCRIPTOR, IncursSeekPenalty), 8);
         assert_eq!([offset_of!(STORAGE_DEVICE_NUMBER, DeviceNumber), size_of::<STORAGE_DEVICE_NUMBER>()], [4, 12]);

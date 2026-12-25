@@ -35,7 +35,8 @@ mod other {
     pub fn run(_applying: bool) -> Result<(), String> {
         Err(NO.into())
     }
-    /// Windows has no service: the AMD tune is applied right here, the NVIDIA one by its own task.
+    /// Windows has no service: the AMD tune and the processor's power-plan settings are applied right here, the
+    /// NVIDIA tune by its own task.
     pub fn restart_service() -> Restart {
         #[cfg(windows)]
         return apply_windows();
@@ -48,10 +49,15 @@ mod other {
         let nv = crate::app::WIN_NVIDIA.load(Relaxed).then(crate::nvtask::apply_saved);
         let amd = crate::app::WIN_TUNING.load(Relaxed).then(crate::sys::adlx::apply_saved);
         // a PC with one kind of card: the other switch's "nothing to tune" isn't news
-        match (nv, amd) {
+        let graphics = match (nv, amd) {
             (Some(Restart::Failed(_)), Some(Restart::Ok)) if !crate::tune::load_config(&crate::settings::tune_path(), None).is_ok_and(|c| crate::tune::nv_on(&c)) => Restart::Ok,
             (Some(r), _) | (None, Some(r)) => r,
-            (None, None) => Restart::Failed("graphics tuning is off in Settings".into()),
+            (None, None) => Restart::Ok, // graphics tuning is off in Settings: only the processor's settings apply
+        };
+        // the processor's settings go on the power plan either way; the first problem is the one shown
+        match (graphics, crate::powerplan::apply_saved()) {
+            (Restart::Ok, Err(e)) => Restart::Failed(e),
+            (r, _) => r,
         }
     }
     pub fn install() -> Result<PathBuf, String> {
@@ -116,6 +122,12 @@ if grep -qs '^nct67' /sys/class/hwmon/hwmon*/name; then
     printf 'nct6775\n' > /etc/modules-load.d/cinder-nct6775.conf
     chmod 644 /etc/modules-load.d/cinder-nct6775.conf
 fi
+# core voltage and limit reasons are read (never written) through the kernel's msr driver, on Intel processors
+if grep -qs GenuineIntel /proc/cpuinfo && modprobe msr 2>/dev/null; then
+    install -d -m 755 /etc/modules-load.d
+    printf 'msr\n' > /etc/modules-load.d/cinder-msr.conf
+    chmod 644 /etc/modules-load.d/cinder-msr.conf
+fi
 # HW Stats: stop its service (which puts the fans back), keep its CPU stock values, remove its files
 systemctl disable --now gpu-fan.service gpu-fanlink.service 2>/dev/null || true
 if [ -f /var/lib/hwstats/cpu-stock.json ] && [ ! -f /var/lib/cinder/cpu-stock.json ]; then
@@ -165,14 +177,14 @@ fi
 if grep -qs '^ID=steamos' /etc/os-release; then
     install -d -m 755 /etc/atomic-update.conf.d
     printf '%s\n' /etc/cinder/cinder-helper /etc/polkit-1/rules.d/49-cinder.rules \
-        /etc/modules-load.d/cinder-nct6775.conf /etc/default/grub.d/cinder-overdrive.cfg > /etc/atomic-update.conf.d/cinder.conf
+        /etc/modules-load.d/cinder-nct6775.conf /etc/modules-load.d/cinder-msr.conf /etc/default/grub.d/cinder-overdrive.cfg > /etc/atomic-update.conf.d/cinder.conf
     chmod 644 /etc/atomic-update.conf.d/cinder.conf
 fi"#;
 
     /// Runs as root via pkexec: stops the service (which hands the fans back) and removes everything Setup added.
     const UNINSTALL: &str = r#"systemctl disable --now cinder.service 2>/dev/null
 rm -f /etc/systemd/system/cinder.service /etc/polkit-1/rules.d/49-cinder.rules /etc/modules-load.d/cinder-nct6775.conf \
-    /etc/atomic-update.conf.d/cinder.conf /etc/cinder/cinder-helper
+    /etc/modules-load.d/cinder-msr.conf /etc/atomic-update.conf.d/cinder.conf /etc/cinder/cinder-helper
 rmdir /etc/cinder 2>/dev/null
 set -- $(cat /var/lib/cinder/boot-option 2>/dev/null)
 case "$1" in
@@ -347,7 +359,8 @@ exit 0"#;
     // ---- per-user install ----
 
     fn data_dir() -> PathBuf {
-        dirs::data_dir().unwrap_or_else(|| settings::home().join(".local/share"))
+        // (tests never see the Cinder that's really installed)
+        dirs::data_dir().filter(|_| !cfg!(test)).unwrap_or_else(|| settings::home().join(".local/share"))
     }
 
     pub fn install_dir() -> PathBuf {
@@ -394,19 +407,38 @@ exit 0"#;
         // Set up refuses a helper in a folder others can write to; a umask of 002 would make this one group-writable
         fs::set_permissions(&dir, mode.clone()).map_err(err)?;
         let helper = exe.with_file_name("cinder-helper");
+        // an update keeps "Open at login" as the user has it; a first install turns it on
+        let autostart = !dir.join("cinder").exists() || crate::sys::autostart_enabled();
+        // copy then rename, so a running copy keeps working until it restarts; both copies are made before either is
+        // put in place, so a full disk can't leave a new app beside an old helper (nor half a copy)
+        let mut ready = Vec::new();
         for (from, name) in [(exe.clone(), "cinder"), (helper, "cinder-helper")] {
             let to = dir.join(name);
             if !from.exists() || from.canonicalize().ok() == to.canonicalize().ok() {
                 continue;
             }
-            // copy then rename, so a running copy keeps working until it restarts
             let tmp = dir.join(format!("{name}.new"));
-            fs::copy(&from, &tmp).and_then(|_| fs::set_permissions(&tmp, mode.clone())).and_then(|_| fs::rename(&tmp, &to)).map_err(err)?;
+            ready.push((tmp.clone(), to));
+            if let Err(e) = fs::copy(&from, &tmp).and_then(|_| fs::set_permissions(&tmp, mode.clone())) {
+                ready.iter().for_each(|r| _ = fs::remove_file(&r.0));
+                return Err(err(e));
+            }
         }
+        // the programs last: whatever fails before them leaves the version that was there
         let entry = settings::desktop_entry(&dir.join("cinder"));
-        settings::save_atomic(&icon_path(), include_bytes!("../assets/cinder.svg")).map_err(err)?;
-        settings::save_atomic(&menu_entry(), entry.as_bytes()).map_err(err)?;
-        settings::save_atomic(&crate::sys::autostart_path(), entry.as_bytes()).map_err(err)?;
+        let menus = settings::save_atomic(&icon_path(), include_bytes!("../assets/cinder.svg"))
+            .and_then(|()| settings::save_atomic(&menu_entry(), entry.as_bytes()));
+        if let Err(e) = menus {
+            ready.iter().for_each(|r| _ = fs::remove_file(&r.0));
+            return Err(err(e));
+        }
+        for (tmp, to) in ready {
+            fs::rename(&tmp, &to).map_err(err)?;
+        }
+        // an extra: a login folder that can't be written is no reason to do without Cinder, or without an update
+        if autostart && let Err(e) = settings::save_atomic(&crate::sys::autostart_path(), entry.as_bytes()) {
+            crate::diag::log(&format!("couldn't set Open at login: {e}"));
+        }
         // HW Stats, the old name
         let old = data_dir().join("hwstats");
         let apps = data_dir().join("applications/io.github.hwstats.desktop");

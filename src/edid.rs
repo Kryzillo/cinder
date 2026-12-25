@@ -1,6 +1,6 @@
 //! EDID, the bytes a monitor describes itself with: maker, name, size, native mode and refresh range, plus HDR, HDMI
-//! link and variable refresh support from its CTA-861 extensions. Serial numbers (the ID serial and the 0xFF
-//! descriptor) are never read, so they can't reach the screen, a report or the clipboard.
+//! link and variable refresh support from its CTA-861 and DisplayID extensions. Serial numbers (the ID serial and
+//! the 0xFF descriptor) are never read, so they can't reach the screen, a report or the clipboard.
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Edid {
@@ -31,8 +31,16 @@ pub struct Edid {
     /// HDMI auto low latency mode, and Display Stream Compression 1.2.
     pub allm: bool,
     pub dsc: bool,
-    /// AMD FreeSync range in Hz.
+    /// AMD FreeSync range in Hz, and the version of the block that states it (0: no block).
     pub freesync: Option<(u16, u16)>,
+    pub freesync_version: u8,
+    /// The monitor takes any rate inside `v_range` ("continuous frequency", EDID 1.4), and its range descriptor is
+    /// the plain "range limits only" kind. Linux's drivers want both before they use a DisplayPort monitor's range
+    /// for variable refresh (drm_get_monitor_range in drm_edid.c).
+    pub continuous: bool,
+    pub range_only: bool,
+    /// VESA Adaptive-Sync range in Hz (DisplayID 2.x Adaptive-Sync block).
+    pub adaptive_sync: Option<(u16, u16)>,
 }
 
 /// CTA-861 HDR static metadata: the HDR transfer functions taken, and brightness in nits.
@@ -67,6 +75,8 @@ pub fn parse(b: &[u8]) -> Option<Edid> {
         size_cm: (base[21] > 0 && base[22] > 0).then_some((base[21], base[22])),
         native: timing(&base[54..72]),
         version: (base[18], base[19]),
+        // before EDID 1.4 this bit meant something else (default GTF)
+        continuous: (base[18], base[19]) >= (1, 4) && base[24] & 1 != 0,
         ..Default::default()
     };
     if base[20] & 0x80 != 0 && e.version >= (1, 4) {
@@ -88,16 +98,19 @@ pub fn parse(b: &[u8]) -> Option<Edid> {
                 let hi = d[6] as u16 + if d[4] & 2 != 0 { 255 } else { 0 };
                 e.v_range = (lo > 0 && hi >= lo).then_some((lo, hi));
                 e.max_pclk_mhz = (d[9] > 0).then(|| d[9] as u32 * 10);
+                e.range_only = d[10] == 0x01;
             }
             _ => {} // 0xFF is the serial number: left alone
         }
     }
     e.name = e.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
-    // shortcut: DisplayID extensions (tag 0x70) are skipped, so a mode listed only there (some 240 Hz and faster
-    // monitors) doesn't show; read their timing blocks if testers miss them
-    for block in b[128..].chunks_exact(128).take(base[126] as usize) {
-        if block[0] == 0x02 && sums_to_zero(block) {
-            cta(&mut e, block);
+    // shortcut: a DisplayID extension's timing blocks are skipped, so a mode listed only there (some 240 Hz and
+    // faster monitors) doesn't show; read them if testers miss them
+    for block in b[128..].chunks_exact(128).take(base[126] as usize).filter(|block| sums_to_zero(block)) {
+        match block[0] {
+            0x02 => cta(&mut e, block),
+            0x70 => displayid(&mut e, block),
+            _ => {}
         }
     }
     Some(e)
@@ -138,9 +151,7 @@ fn cta(e: &mut Edid, b: &[u8]) {
             (3, _) if len >= 3 => match u32::from_le_bytes([d[1], d[2], d[3], 0]) {
                 HDMI_LLC => tmds(e, byte(7)),
                 HDMI_FORUM => forum(e, d),
-                // shortcut: FreeSync's layout is reverse-engineered (as edid-decode reads it) and its max is one byte;
-                // check a 360 Hz monitor's EDID if one reports a wrong range
-                AMD if byte(6) > 0 && byte(7) > byte(6) => e.freesync = Some((byte(6) as u16, byte(7) as u16)),
+                AMD => amd(e, d),
                 _ => {}
             },
             (7, 5) => e.bt2020 |= byte(2) & 0xE0 != 0, // BT.2020 cYCC, YCC or RGB
@@ -149,6 +160,41 @@ fn cta(e: &mut Edid, b: &[u8]) {
             _ => {}
         }
         i += len + 1;
+    }
+}
+
+/// AMD's FreeSync block, laid out as Linux reads it (struct amd_vsdb_v1/v2/v3_payload in drm_edid.c): version,
+/// feature flags, lowest rate, highest rate. Version 3 states the highest rate again in ten bits (twelve in its
+/// longest form), since one byte stops at 255 Hz.
+fn amd(e: &mut Edid, d: &[u8]) {
+    let byte = |n: usize| d.get(n).copied().unwrap_or(0) as u16;
+    let wide = byte(14) | (byte(15) & 3) << 8 | (byte(21) & 3) << 10;
+    let (lo, hi) = (byte(6), if byte(4) >= 3 && wide > 0 { wide } else { byte(7) });
+    if lo > 0 && hi > lo {
+        (e.freesync, e.freesync_version) = (Some((lo, hi)), byte(4) as u8);
+    }
+}
+
+/// A DisplayID extension: [0x70, version, section length, product type, extension count], then data blocks of
+/// [tag, revision, length, payload…]. Only DisplayID 2.x's Adaptive-Sync block (tag 0x2B) is read, as edid-decode
+/// reads it: descriptors of 6 bytes or more, each [flags, .., lowest rate, highest rate − 1 in ten bits, ..].
+/// shortcut: the first descriptor is taken as the range; a monitor with several (rare) may list a narrower one first
+fn displayid(e: &mut Edid, b: &[u8]) {
+    let end = (5 + b[2] as usize).min(126);
+    let mut i = 5;
+    while i + 3 <= end {
+        let len = b[i + 2] as usize;
+        if i + 3 + len > end {
+            break;
+        }
+        let d = &b[i..i + 3 + len];
+        if b[1] >> 4 == 2 && d[0] == 0x2B && len >= 6 {
+            let (lo, hi) = (d[5] as u16, 1 + (d[6] as u16 | (d[7] as u16 & 3) << 8));
+            if lo > 0 && hi > lo {
+                e.adaptive_sync = Some((lo, hi));
+            }
+        }
+        i += 3 + len;
     }
 }
 
@@ -302,7 +348,85 @@ pub mod tests {
     #[test]
     fn freesync_range() {
         let amd: &[u8] = &[0x68, 0x1A, 0x00, 0x00, 0x01, 0x01, 48, 144, 0x00];
-        assert_eq!(parse(&sample("Example 24F", &[amd])).unwrap().freesync, Some((48, 144)));
+        let e = parse(&sample("Example 24F", &[amd])).unwrap();
+        assert_eq!((e.freesync, e.freesync_version), (Some((48, 144)), 1));
+        // version 3: the top rate moves to ten bits at bytes 14-15 (360 Hz here), and to twelve with byte 21
+        let v3: &[u8] = &[0x6F, 0x1A, 0x00, 0x00, 0x03, 0x01, 48, 255, 0x00, 0x00, 0, 0, 0, 0, 0x68, 0x01];
+        let e = parse(&sample("Example 25X", &[v3])).unwrap();
+        assert_eq!((e.freesync, e.freesync_version), (Some((48, 360)), 3));
+        let mut long = v3.to_vec();
+        long.extend([0, 0, 0, 0, 0, 0x01]);
+        long[0] = 0x60 | 21;
+        assert_eq!(parse(&sample("Example 25X", &[&long])).unwrap().freesync, Some((48, 360 + 1024)));
+        // a version 3 block that leaves the wide field empty still has the old byte; hostile ranges are dropped
+        let narrow: &[u8] = &[0x6F, 0x1A, 0x00, 0x00, 0x03, 0x01, 40, 144, 0x00, 0x00, 0, 0, 0, 0, 0, 0];
+        assert_eq!(parse(&sample("Example", &[narrow])).unwrap().freesync, Some((40, 144)));
+        for bad in [&[0x68, 0x1A, 0x00, 0x00, 0x01, 0x01, 0, 144, 0x00][..], &[0x68, 0x1A, 0x00, 0x00, 0x01, 0x01, 144, 48, 0x00], &[0x63, 0x1A, 0x00, 0x00]] {
+            let e = parse(&sample("Example", &[bad])).unwrap();
+            assert_eq!((e.freesync, e.freesync_version), (None, 0), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn continuous_range_flags() {
+        // the sample's range descriptor is the "range limits only" kind; its base block doesn't claim continuous frequency
+        let mut b = sample("Example 27Q", &[]);
+        let e = parse(&b).unwrap();
+        assert_eq!((e.continuous, e.range_only), (false, true));
+        (b[24], b[72 + 10]) = (b[24] | 1, 0x04); // continuous, but a CVT range descriptor
+        seal(&mut b);
+        let e = parse(&b).unwrap();
+        assert_eq!((e.continuous, e.range_only), (true, false));
+        // EDID 1.3 uses the same bit for something else
+        b[19] = 3;
+        seal(&mut b);
+        assert!(!parse(&b).unwrap().continuous);
+    }
+
+    /// A DisplayID 2.0 extension block holding `blocks` (each [tag, revision, length, payload…]).
+    pub fn displayid_block(blocks: &[&[u8]]) -> Vec<u8> {
+        let mut x = vec![0u8; 128];
+        (x[0], x[1]) = (0x70, 0x20);
+        let mut i = 5;
+        for d in blocks {
+            x[i..i + d.len()].copy_from_slice(d);
+            i += d.len();
+        }
+        x[2] = (i - 5) as u8;
+        x
+    }
+
+    #[test]
+    fn displayid_adaptive_sync_block() {
+        // a product ID block first, then Adaptive-Sync: native range, 48 Hz to 240 Hz (stored as 239)
+        let product: &[u8] = &[0x20, 0x00, 4, 1, 2, 3, 4];
+        let sync: &[u8] = &[0x2B, 0x00, 6, 0x01, 0, 48, 239, 0, 0];
+        let with = |ext: Vec<u8>| {
+            let mut b = sample("Example 27A", &[]);
+            b[126] = 1;
+            b.extend(ext);
+            seal(&mut b);
+            b
+        };
+        assert_eq!(parse(&with(displayid_block(&[product, sync]))).unwrap().adaptive_sync, Some((48, 240)));
+        // above 256 Hz the top two bits are in the next byte: 360 Hz is stored as 359 = 0x167
+        let fast: &[u8] = &[0x2B, 0x00, 6, 0x01, 0, 48, 0x67, 0x01, 0];
+        assert_eq!(parse(&with(displayid_block(&[fast]))).unwrap().adaptive_sync, Some((48, 360)));
+        // DisplayID 1.x has no such tag; a block that claims more bytes than the section holds, a short one and
+        // an empty range are all left alone
+        let mut v1 = displayid_block(&[sync]);
+        v1[1] = 0x13;
+        let mut overrun = displayid_block(&[sync]);
+        overrun[5 + 2] = 200;
+        let short: &[u8] = &[0x2B, 0x00, 3, 0x01, 0, 48];
+        let empty: &[u8] = &[0x2B, 0x00, 6, 0x01, 0, 0, 239, 0, 0];
+        for bad in [v1, overrun, displayid_block(&[short]), displayid_block(&[empty]), displayid_block(&[])] {
+            assert_eq!(parse(&with(bad)).unwrap().adaptive_sync, None);
+        }
+        // a section length past the block's end can't read outside it
+        let mut wild = displayid_block(&[sync]);
+        wild[2] = 255;
+        assert_eq!(parse(&with(wild)).unwrap().adaptive_sync, Some((48, 240)));
     }
 
     #[test]

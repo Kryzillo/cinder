@@ -172,12 +172,16 @@ fn shots() {
         (Page::Performance, "performance"),
         (Page::Processes, "processes"),
         (Page::Network, "network"),
+        (Page::History, "history"),
+        (Page::Games, "games"),
+        (Page::Stress, "stress"),
         (Page::Tuning, "tuning"),
         (Page::Overlay, "overlay"),
         (Page::Sensors, "sensors"),
         (Page::System, "system"),
         (Page::Display, "display"),
         (Page::Drives, "drives"),
+        (Page::Health, "health"),
         (Page::Settings, "settings"),
     ];
     h.state_mut().setup_needed = false;
@@ -360,7 +364,7 @@ fn frame_cost() {
     seed_session(h.state_mut());
     h.state_mut().setup_needed = false;
     h.state_mut().settings.chart_range_s = 3600;
-    for page in [Page::Overview, Page::Performance, Page::Processes, Page::Network, Page::Tuning, Page::Overlay, Page::Sensors, Page::System, Page::Display, Page::Drives, Page::Settings] {
+    for page in [Page::Overview, Page::Performance, Page::Processes, Page::Network, Page::History, Page::Games, Page::Stress, Page::Tuning, Page::Overlay, Page::Sensors, Page::System, Page::Display, Page::Drives, Page::Health, Page::Settings] {
         h.state_mut().page = page;
         h.run_steps(3);
         let t = std::time::Instant::now();
@@ -384,4 +388,199 @@ fn frame_cost() {
     ctl.want_procs.store(false, Relaxed);
     cold_tick(&mut feeder, true, "sampler tick, window visible");
     cold_tick(&mut feeder, false, "sampler tick, window hidden");
+}
+
+/// The Beta 0.20 pages drawn from their made-up fixtures (no hardware is read): the Stress test page in each state,
+/// its warning, the Processor tab, the variable refresh rate cards, then Health, the Drives page's Benchmark and
+/// Activity tabs, the Games page's library and sessions, and Settings. Thermal history has its own
+/// `history_shots`. `SHOTS_DIR=/some/dir cargo test --release feature_shots -- --ignored`
+/// Settings → Updates in each of its states, and the notice above other pages.
+fn update_shots(h: &mut egui_kittest::Harness<App>, shoot: impl Fn(&mut egui_kittest::Harness<App>, &str)) {
+    use crate::{pages::update::demo, update::Stage};
+    h.state_mut().settings.appearance = 2;
+    h.set_size(vec2(1000.0, 760.0));
+    let failed = Stage::Failed("The download didn't finish. The connection to GitHub dropped.".into());
+    for (stage, file, name) in [(Stage::UpToDate, true, "none"), (Stage::Checking, true, "checking"), (Stage::Available, true, "available"), (Stage::Available, false, "nofile"), (Stage::Downloading(3_100_000), true, "downloading"), (Stage::Ready, true, "ready"), (Stage::Installing, true, "installing"), (failed, true, "failed")] {
+        demo(h.state_mut(), stage, file);
+        h.state_mut().show_update = 4;
+        shoot(h, &format!("update-{name}"));
+    }
+    h.state_mut().settings.appearance = 1;
+    h.set_size(vec2(760.0, 760.0));
+    demo(h.state_mut(), Stage::Available, true);
+    h.state_mut().show_update = 4;
+    shoot(h, "update-available-light-narrow");
+    h.state_mut().page = Page::Overview;
+    shoot(h, "update-notice-light-narrow");
+    h.state_mut().settings.appearance = 2;
+    h.set_size(vec2(1320.0, 860.0));
+    shoot(h, "update-notice");
+}
+
+#[test]
+#[ignore]
+fn update_pictures() {
+    let dir = std::path::PathBuf::from(std::env::var("SHOTS_DIR").unwrap_or_else(|_| "shots".into()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 760.0)).with_pixels_per_point(1.5).build_eframe(|cc| App::build(&cc.egui_ctx, false, None));
+    h.state_mut().setup_needed = false;
+    update_shots(&mut h, |h, name| {
+        h.run_steps(6);
+        h.render().expect("render").save(dir.join(format!("{name}.png"))).unwrap();
+    });
+}
+
+#[test]
+#[ignore]
+fn feature_shots() {
+    use crate::stress::Demo;
+    let dir = std::path::PathBuf::from(std::env::var("SHOTS_DIR").unwrap_or_else(|_| "shots".into()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1320.0, 1500.0)).with_pixels_per_point(1.5).build_eframe(|cc| App::build(&cc.egui_ctx, false, None));
+    let shared = h.state().shared.clone();
+    (h.state_mut().setup_needed, h.state_mut().settings.appearance) = (false, 2);
+    let shoot = |h: &mut egui_kittest::Harness<App>, name: &str| {
+        h.run_steps(4);
+        h.render().expect("render").save(dir.join(format!("{name}.png"))).unwrap();
+    };
+    for (phase, tab, name) in [(Demo::Idle, 0, "stress-idle"), (Demo::Idle, 1, "stress-gpu-idle"), (Demo::Running, 0, "stress-running"), (Demo::Finished, 0, "stress-finished")] {
+        crate::pages::stress::demo(h.state_mut(), &mut shared.lock().unwrap(), phase);
+        h.state_mut().stress_ui.tab = tab;
+        shoot(&mut h, name);
+    }
+    h.set_size(vec2(760.0, 1700.0));
+    shoot(&mut h, "stress-finished-narrow");
+    h.set_size(vec2(1320.0, 860.0));
+    let plan = h.state().stress_ui.cpu.clone();
+    h.state_mut().confirm = Some(crate::app::Confirm::Stress(plan));
+    shoot(&mut h, "stress-confirm");
+    h.state_mut().confirm = None;
+
+    crate::pages::cputune::demo(h.state_mut(), &mut shared.lock().unwrap());
+    h.state_mut().page = Page::Tuning;
+    h.set_size(vec2(1320.0, 2400.0));
+    shoot(&mut h, "cputune");
+    h.state_mut().settings.appearance = 1;
+    h.set_size(vec2(760.0, 3200.0));
+    shoot(&mut h, "cputune-light-narrow");
+    h.state_mut().settings.appearance = 2;
+
+    *h.state().displays.list.lock().unwrap() = crate::vrr::demo();
+    h.state_mut().displays.asked = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+    h.state_mut().page = Page::Display;
+    h.set_size(vec2(1320.0, 3600.0));
+    shoot(&mut h, "display-vrr");
+    h.set_size(vec2(760.0, 4600.0));
+    shoot(&mut h, "display-vrr-narrow");
+
+    *h.state().displays.list.lock().unwrap() = Vec::new();
+
+    // Health: every drive and the memory, then the worn drive's details with each kind of temperature graph. From
+    // here on the sidebar's Health entry carries its mark: the demo has a failing drive
+    h.state_mut().page = Page::Health;
+    crate::pages::health::demo(h.state_mut(), &mut shared.lock().unwrap(), false);
+    h.set_size(vec2(1320.0, 1000.0));
+    shoot(&mut h, "health");
+    crate::pages::health::demo(h.state_mut(), &mut shared.lock().unwrap(), true);
+    h.set_size(vec2(1320.0, 1500.0));
+    shoot(&mut h, "health-details");
+    crate::pages::health::demo_saved(h.state_mut(), 2, true);
+    shoot(&mut h, "health-details-7-days");
+    crate::pages::health::demo_saved(h.state_mut(), 3, false);
+    shoot(&mut h, "health-details-nothing-saved");
+    h.state_mut().settings.appearance = 1;
+    h.set_size(vec2(760.0, 2600.0));
+    crate::pages::health::demo_saved(h.state_mut(), 1, true);
+    shoot(&mut h, "health-details-light-narrow");
+    crate::pages::health::demo(h.state_mut(), &mut shared.lock().unwrap(), false);
+    h.set_size(vec2(760.0, 1300.0));
+    shoot(&mut h, "health-light-narrow");
+    h.state_mut().settings.appearance = 2;
+
+    // Drives, Benchmark: each state of the tab
+    use crate::bench::Demo as Bench;
+    for (phase, name, height) in [(Bench::Idle, "bench-idle", 1300.0), (Bench::Confirm, "bench-confirm", 1300.0), (Bench::Running, "bench-running", 1300.0), (Bench::Finished, "bench-finished", 2400.0), (Bench::Compare, "bench-compare", 2100.0)] {
+        crate::pages::bench::demo(h.state_mut(), &mut shared.lock().unwrap(), phase);
+        h.set_size(vec2(1320.0, height));
+        shoot(&mut h, name);
+    }
+    h.state_mut().settings.appearance = 1;
+    h.set_size(vec2(760.0, 3200.0));
+    for (phase, name) in [(Bench::Idle, "bench-idle-light-narrow"), (Bench::Finished, "bench-finished-light-narrow")] {
+        crate::pages::bench::demo(h.state_mut(), &mut shared.lock().unwrap(), phase);
+        shoot(&mut h, name);
+    }
+    h.state_mut().settings.appearance = 2;
+    // the drives' own tab while a benchmark runs: a drive that could be formatted says why it can't be now
+    crate::format::sample(&h.state().format, &mut shared.lock().unwrap());
+    crate::pages::bench::demo(h.state_mut(), &mut shared.lock().unwrap(), Bench::Running);
+    h.state_mut().drives_tab = 0;
+    h.set_size(vec2(1320.0, 1500.0));
+    shoot(&mut h, "drives-while-benchmarking");
+    crate::pages::bench::demo(h.state_mut(), &mut shared.lock().unwrap(), Bench::Idle);
+
+    // Drives, Activity: the live hour, a saved week, and recording switched off with nothing sampled
+    h.state_mut().drives_tab = 1;
+    h.set_size(vec2(1320.0, 1750.0));
+    crate::pages::storage::demo(&mut h.state_mut().storage_ui, &mut shared.lock().unwrap(), 0);
+    shoot(&mut h, "storage-live");
+    h.state_mut().settings.appearance = 1;
+    h.set_size(vec2(760.0, 3000.0));
+    shoot(&mut h, "storage-live-light-narrow");
+    crate::pages::storage::demo(&mut h.state_mut().storage_ui, &mut shared.lock().unwrap(), 7);
+    shoot(&mut h, "storage-7-days-light-narrow");
+    h.state_mut().settings.appearance = 2;
+    h.set_size(vec2(1320.0, 2300.0));
+    shoot(&mut h, "storage-7-days");
+    crate::pages::storage::demo(&mut h.state_mut().storage_ui, &mut shared.lock().unwrap(), 0);
+    shared.lock().unwrap().storage = Default::default();
+    h.set_size(vec2(1320.0, 1700.0));
+    shoot(&mut h, "storage-off");
+
+    // Games, Library: the sessions' play time on the tiles, then each state of the tab
+    h.state_mut().page = Page::Games;
+    let ctx = h.ctx.clone();
+    crate::pages::sessions::demo(h.state_mut(), &mut shared.lock().unwrap(), false);
+    for (phase, name, size, appearance) in [(0, "library", vec2(1320.0, 1200.0), 2), (0, "library-light-narrow", vec2(760.0, 1500.0), 1), (1, "library-empty", vec2(1320.0, 700.0), 2), (2, "library-loading", vec2(1320.0, 700.0), 2), (3, "library-problems", vec2(1320.0, 1100.0), 2), (4, "library-add", vec2(1320.0, 1000.0), 2), (5, "library-hidden", vec2(1320.0, 800.0), 2), (6, "library-game", vec2(760.0, 1000.0), 1)] {
+        crate::pages::games::demo(h.state_mut(), &ctx, phase);
+        (h.state_mut().games.open, h.state_mut().games.tab, h.state_mut().settings.appearance) = (None, 0, appearance);
+        h.set_size(size);
+        shoot(&mut h, name);
+    }
+    // one game's history, two of its sessions side by side, and the Sessions tab
+    crate::pages::games::demo(h.state_mut(), &ctx, 0);
+    h.state_mut().settings.appearance = 2;
+    crate::pages::sessions::demo(h.state_mut(), &mut shared.lock().unwrap(), false);
+    h.set_size(vec2(1320.0, 3900.0));
+    shoot(&mut h, "sessions-game");
+    crate::pages::sessions::demo(h.state_mut(), &mut shared.lock().unwrap(), true);
+    h.set_size(vec2(1320.0, 3600.0));
+    shoot(&mut h, "sessions-compare");
+    h.state_mut().settings.appearance = 1;
+    h.set_size(vec2(760.0, 4200.0));
+    shoot(&mut h, "sessions-compare-light-narrow");
+    (h.state_mut().games.open, h.state_mut().games.tab) = (None, 1);
+    h.set_size(vec2(760.0, 1500.0));
+    shoot(&mut h, "sessions-tab-light-narrow");
+    h.state_mut().settings.appearance = 2;
+    h.set_size(vec2(1320.0, 1300.0));
+    shoot(&mut h, "sessions-tab");
+    crate::pages::sessions::demo_clear(h.state_mut());
+    shoot(&mut h, "sessions-clear");
+
+    // Settings, down to "History and recording"
+    h.state_mut().page = Page::Settings;
+    h.set_size(vec2(1320.0, 1900.0));
+    shoot(&mut h, "settings-recording");
+    h.state_mut().settings.appearance = 1;
+    h.set_size(vec2(760.0, 2100.0));
+    shoot(&mut h, "settings-recording-light-narrow");
+
+    // the graphics test's own window
+    let mut w = egui_kittest::Harness::builder().with_size(vec2(480.0, 330.0)).with_pixels_per_point(1.5).build_ui(|ui| {
+        crate::theme::install(ui.ctx());
+        crate::stress::gpu::demo(ui);
+    });
+    w.run_steps(3);
+    w.render().expect("render").save(dir.join("stress-gpu-window.png")).unwrap();
 }

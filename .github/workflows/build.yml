@@ -1,6 +1,9 @@
 # Builds, tests and packages Cinder on Linux and Windows. Third-party actions are pinned to commits (the Linux
 # package includes a helper testers install as root); Dependabot proposes updates. A tag like v0.19.0 also makes a draft release
 # with the installers attached (it stays a draft until you publish it on GitHub).
+# Once published, Cinder's updater (src/update.rs) offers it to everyone, with the release's text as "What's new", unless
+# it's marked as a pre-release or its tag isn't a plain vX.Y.Z. It tells the files apart by the words in their names
+# (linux/setup/windows-portable, x86_64/x64) and needs SHA256SUMS.txt or GitHub's own checksum.
 name: build
 
 on:
@@ -93,7 +96,7 @@ jobs:
           merge-multiple: true
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - name: Draft pre-release
+      - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "Cinder $GITHUB_REF_NAME" --notes "Test build. See TESTING.md for how to try it and report problems."
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "Cinder $GITHUB_REF_NAME" --notes "What changed: https://github.com/Kryzillo/cinder/blob/main/CHANGELOG.md"

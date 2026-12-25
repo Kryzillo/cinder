@@ -439,7 +439,7 @@ pub fn chart(ui: &mut Ui, c: &Chart, hist: &VecDeque<Frame>, now: f64, range: f6
         bx = bx.translate(vec2(-(w + 32.0), 0.0));
     }
     let bx = bx.translate(vec2(0.0, (rect.top() - bx.top()).max(0.0) + (rect.bottom() - bx.bottom()).min(0.0)));
-    tp.add(egui::epaint::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(pal().shadow * 3 / 4) }.as_shape(bx, 10));
+    tp.add(egui::epaint::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha((pal().shadow as u16 * 3 / 4) as u8) }.as_shape(bx, 10));
     tp.rect(bx, 10, pal().popup, Stroke::new(1.0, pal().border_hi), StrokeKind::Inside);
     tp.galley(bx.min + vec2(12.0, 10.0), head, pal().text2);
     let mut yy = bx.top() + 12.0 + 16.0 + 8.0;
@@ -834,5 +834,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_charts_tooltip_shadow_is_three_quarters_of_the_themes() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let hist: VecDeque<Frame> = (0..60).map(|i| Frame { t: i as f64, v: [1.0; crate::sampler::m::N] }).collect();
+        let label = |v: f32| format!("{v}");
+        let frame = |events| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 300.0))), events, ..Default::default() };
+            let c = Chart { id: "test", series: vec![Series { name: "A".into(), color: Color32::RED, idx: 0 }], height: 200.0, floor: Some(0.0), ceil: None, conv: |v| v, axis: &label, value: &label };
+            let mut out = ctx.run_ui(input, |ui| chart(ui, &c, &hist, 59.0, 60.0));
+            out.textures_delta.clear(); // dropping an output with its font upload unapplied asserts in debug builds
+            out.shapes
+        };
+        // the pointer over the plot: the tooltip comes up with its shadow
+        frame(vec![egui::Event::PointerMoved(pos2(200.0, 100.0))]);
+        let alpha = frame(Vec::new()).iter().find_map(|s| if let Shape::Rect(r) = &s.shape { (r.blur_width > 0.0).then_some(r.fill.a()) } else { None });
+        // the dark theme's 120 or, when another test has the light theme on, its 40
+        assert!(matches!(alpha, Some(90 | 30)), "{alpha:?}");
     }
 }

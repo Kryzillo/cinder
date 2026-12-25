@@ -1,7 +1,9 @@
 //! The Display page's data: each connected monitor, from its EDID and from what the OS says about the link. Read by
-//! the platform layer on a thread every 5 s while the Display or System page is open.
+//! the platform layer on a thread every 5 s while the Display or System page is open; only the Display page's read
+//! asks the graphics driver about variable refresh.
 
 use crate::edid::Edid;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -22,8 +24,10 @@ pub struct Monitor {
     pub mode: Option<(u32, u32, f64)>,
     pub scale: Option<f64>,
     pub hdr_on: Option<bool>,
-    /// Variable refresh: "On", "Off" or "Automatic".
+    /// The variable refresh setting, never whether it's in use: "On", "Off" or "Automatic".
     pub vrr: Option<&'static str>,
+    /// What the OS and the graphics driver said about variable refresh, for the Display page's diagnosis.
+    pub vrr_seen: crate::vrr::Seen,
     /// Bits per colour and colour format sent now ("RGB", "YCbCr 4:2:0").
     pub bpc: Option<u32>,
     pub encoding: Option<&'static str>,
@@ -59,27 +63,65 @@ pub struct Displays {
     pub list: Arc<Mutex<Vec<Monitor>>>,
     /// When the monitors were last asked for (tests set it to keep their own list).
     pub asked: Option<Instant>,
+    /// A read has finished, so an empty list means "none found", not "still looking".
+    pub read: Arc<AtomicBool>,
+    /// The list is from the System page's read, which doesn't ask the graphics driver about variable refresh.
+    pub plain: Arc<AtomicBool>,
 }
 
 impl Displays {
-    pub fn refresh(&mut self, ctx: &egui::Context) {
-        // a read still running holds the other reference (a stuck compositor): don't pile threads up behind it
-        if self.asked.is_some_and(|t| t.elapsed().as_secs() < 5) || Arc::strong_count(&self.list) > 1 {
+    /// `safe`: safe mode, where no graphics vendor's library is loaded and the graphics device is left alone.
+    /// `vrr`: also ask the graphics driver about variable refresh, which on Linux opens /dev/dri: the Display page only.
+    pub fn refresh(&mut self, ctx: &egui::Context, safe: bool, vrr: bool) {
+        if !self.due(vrr) {
             return;
         }
         self.asked = Some(Instant::now());
-        let (list, ctx) = (self.list.clone(), ctx.clone());
+        let (list, read, plain, ctx) = (self.list.clone(), self.read.clone(), self.plain.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let found = crate::sys::displays();
+            let found = if vrr { crate::sys::displays_with_vrr(safe) } else { crate::sys::displays() };
+            // marked before a plain list lands and unmarked only after a full one has, so neither is taken for the other
+            if !vrr {
+                plain.store(true, Relaxed);
+            }
             *list.lock().unwrap() = found;
+            if vrr {
+                plain.store(false, Relaxed);
+            }
+            read.store(true, Relaxed);
             ctx.request_repaint();
         });
+    }
+
+    /// Whether to read now: every 5 s, and at once when the Display page finds only the System page's plain list.
+    fn due(&self, vrr: bool) -> bool {
+        let recent = self.asked.is_some_and(|t| t.elapsed().as_secs() < 5) && !(vrr && self.plain.load(Relaxed));
+        // a read still running holds the other reference (a stuck compositor): don't pile threads up behind it
+        !recent && Arc::strong_count(&self.list) == 1
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The System page's read never opens /dev/dri, so it can't stand in for the Display page's.
+    #[test]
+    fn the_display_page_does_not_wait_behind_the_system_pages_read() {
+        let mut d = Displays::default();
+        assert!(d.due(false) && d.due(true), "nothing read yet");
+        d.asked = Some(Instant::now());
+        assert!(!d.due(false) && !d.due(true), "read less than 5 s ago");
+        d.plain.store(true, Relaxed);
+        assert!(!d.due(false) && d.due(true), "the last read was the System page's");
+        // a list set by hand with a time in the future (tests, screenshots) is never replaced
+        (d.asked, d.plain) = (Some(Instant::now() + std::time::Duration::from_secs(3600)), Default::default());
+        assert!(!d.due(false) && !d.due(true));
+        // one read at a time, however much it's wanted
+        d.plain.store(true, Relaxed);
+        let _running = d.list.clone();
+        assert!(!d.due(true));
+    }
 
     #[test]
     fn summary_lines() {

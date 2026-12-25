@@ -1,12 +1,13 @@
 //! Tuning: the GPU (power, clocks, voltage, profile, fan curve, presets; NVIDIA's power, clock offsets and fan curve
-//! in alpha), the CPU (power limits, clocks, turbo, energy preference) and the case fans (motherboard, fixed, or a
-//! curve on CPU or GPU temperature), plus the tune guard. Everything lands in one settings file that the root helper applies.
+//! in alpha), the CPU (its tab is in `cputune`) and the case fans (motherboard, fixed, or a curve on CPU or GPU
+//! temperature), plus the tune guard. Everything lands in one settings file that the root helper applies; on Windows
+//! the app applies it itself.
 
 use crate::app::App;
 use crate::sampler::{Shared, m};
 use crate::settings::{self, Preset};
 use crate::theme::*;
-use crate::tune::{self, Cfg, CpuState, FanRule, NvState, Src, State};
+use crate::tune::{self, Cfg, FanRule, NvState, Src, State};
 use crate::widgets::*;
 use egui::epaint::{Mesh, PathStroke};
 use egui::{Align, Align2, CursorIcon, Layout, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
@@ -155,8 +156,18 @@ impl Tune {
         self.with_gpu(&Tune::default())
     }
 
-    fn stock_cpu(&self) -> Tune {
-        Tune { cpu_pl1_w: None, cpu_pl2_w: None, cpu_p_max: None, cpu_e_max: None, cpu_turbo: None, cpu_epp: None, ..self.clone() }
+    pub(super) fn stock_cpu(&self) -> Tune {
+        self.with_cpu(&Tune::default())
+    }
+
+    /// The processor's settings alone: what a saved profile holds.
+    pub(super) fn cpu_only(&self) -> Cfg {
+        tune::cpu_only(&self.to_cfg(&Cfg::new()))
+    }
+
+    /// This tune with `c`'s processor settings (a profile only holds those).
+    pub(super) fn with_cpu(&self, c: &Tune) -> Tune {
+        Tune { cpu_pl1_w: c.cpu_pl1_w, cpu_pl2_w: c.cpu_pl2_w, cpu_p_max: c.cpu_p_max, cpu_e_max: c.cpu_e_max, cpu_turbo: c.cpu_turbo, cpu_epp: c.cpu_epp.clone(), ..self.clone() }
     }
 
     /// This tune with `g`'s GPU settings (a preset only holds those).
@@ -193,6 +204,21 @@ pub struct TuneUi {
     pub renaming: Option<(u8, String)>,
     /// (curve editor, point) being dragged: editor 0 is the GPU fan, n is case-fan header n.
     drag: Option<(u8, usize)>,
+    /// The Processor tab's before/after comparison.
+    pub cpu: super::cputune::CpuUi,
+}
+
+#[allow(unused_imports)] // for the Stress test page, which labels its results with it
+pub use super::cputune::cpu_label;
+
+/// A short name for the graphics part of a tune, for what's filed with it: "Stock", the saved preset it matches (the
+/// one the Presets card marks), or "Tuned" for settings that were never saved under a name.
+pub fn gpu_label(saved: &Cfg, presets: &[Preset]) -> String {
+    if !tune::has_gpu(saved) {
+        return "Stock".into();
+    }
+    let gpu = Tune::from_cfg(saved).gpu_only();
+    presets.iter().find(|p| p.cfg == gpu).map_or_else(|| "Tuned".into(), |p| p.name.clone())
 }
 
 fn profile_label(name: &str) -> &str {
@@ -208,7 +234,7 @@ fn profile_label(name: &str) -> &str {
     }
 }
 
-fn epp_label(key: Option<&str>) -> &'static str {
+pub(super) fn epp_label(key: Option<&str>) -> &'static str {
     match key {
         None => "Default",
         Some("performance") => "Performance",
@@ -245,6 +271,10 @@ pub fn header_actions(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             if button(ui, Some(icon::ARROW_COUNTER_CLOCKWISE), "Stock settings", Kind::Secondary).on_hover_text("Load the CPU's stock settings into the editor").clicked() {
                 app.tuning.draft = Some(draft.stock_cpu());
             }
+            if button(ui, Some(icon::BOOKMARK_SIMPLE), "Save as profile", Kind::Ghost).clicked() {
+                app.tuning.naming = true;
+                app.tuning.preset_name = format!("Profile {}", app.settings.cpu_presets.len() + 1);
+            }
         }
         _ => {
             if button(ui, Some(icon::ARROW_COUNTER_CLOCKWISE), "All on motherboard", Kind::Secondary).on_hover_text("Give every case fan back to the motherboard's own curve").clicked() {
@@ -269,8 +299,14 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     load(app, data);
     let Some(mut t) = app.tuning.draft.clone() else { return };
     if cfg!(windows) {
-        app.tuning.tab = 0; // Windows tunes the graphics card only
-        if data.nv.is_none() && app.settings.amd_tuning {
+        // Windows: the processor's power-plan settings always, graphics only with its experimental switches
+        if crate::app::gpu_tuning() {
+            app.tuning.tab = app.tuning.tab.min(1);
+            segmented(ui, "tune-tab", &mut app.tuning.tab, &["Graphics", "Processor"]);
+        } else {
+            app.tuning.tab = 1;
+        }
+        if app.tuning.tab == 0 && data.nv.is_none() && app.settings.amd_tuning {
             let note = "Experimental on Windows: tried on one card so far. If games crash or the screen flickers, click Stock settings, then Apply.";
             ui.label(RichText::new(format!("{} {note}", icon::WARNING)).font(regular(BODY)).color(pal().warn));
         }
@@ -284,7 +320,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     }
     match app.tuning.tab {
         0 => gpu_tab(app, ui, data, &mut t),
-        1 => cpu_tab(ui, data, &mut t),
+        1 => super::cputune::tab(app, ui, data, &mut t),
         _ => fans_tab(app, ui, data, &mut t),
     }
     // None: "Tune this card instead" dropped the draft, to be loaded again from the new file
@@ -296,7 +332,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
 }
 
 /// Two columns when there's room, otherwise one after the other.
-fn split(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
+pub(super) fn split(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
     if ui.available_width() >= 900.0 {
         ui.spacing_mut().item_spacing.x = GAP;
         ui.columns(2, |c| {
@@ -310,7 +346,7 @@ fn split(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
     }
 }
 
-fn empty(ui: &mut Ui, title: &str, body: &str) {
+pub(super) fn empty(ui: &mut Ui, title: &str, body: &str) {
     card(ui, |ui| {
         ui.label(RichText::new(title).font(semibold(TITLE)).color(pal().text));
         ui.label(RichText::new(body).font(regular(BODY)).color(pal().text2));
@@ -568,7 +604,7 @@ fn presets(app: &mut App, ui: &mut Ui, t: &mut Tune) {
 }
 
 /// Preset chip; returns the response and whether its delete button was clicked.
-fn chip(ui: &mut Ui, label: &str, selected: bool, deletable: bool) -> (egui::Response, bool) {
+pub(super) fn chip(ui: &mut Ui, label: &str, selected: bool, deletable: bool) -> (egui::Response, bool) {
     let g = galley(ui.painter(), label, medium(BODY), pal().text);
     let extra = if deletable { 22.0 } else { 0.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 28.0 + extra, 32.0), Sense::click());
@@ -762,99 +798,6 @@ pub fn setting_row(ui: &mut Ui, label: &str, hint: &str, control: impl FnOnce(&m
     if !hint.is_empty() {
         ui.label(RichText::new(hint).font(regular(SMALL)).color(pal().text3));
     }
-}
-
-fn cpu_tab(ui: &mut Ui, data: &Shared, t: &mut Tune) {
-    let Some(cs) = data.cpu.clone() else {
-        return empty(ui, "Nothing to tune on this processor", "Linux doesn't offer adjustable power or clock limits for it. It can still be monitored on the other pages.");
-    };
-    let t = std::cell::RefCell::new(t);
-    split(ui, |ui| cpu_power_card(ui, &mut t.borrow_mut(), &cs, data), |ui| cpu_clock_card(ui, &mut t.borrow_mut(), &cs, data));
-}
-
-fn cpu_power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, data: &Shared) {
-    card(ui, |ui| {
-        let ty = card_title(ui, icon::LIGHTNING, "Power limits", "");
-        let r = ui.max_rect();
-        ui.painter().text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("Drawing {} W", num(data.now.v[m::CPU_W], 0)), medium(BODY), pal().text2);
-        ui.add_space(10.0);
-        // AMD's limits (PPT) aren't open to Linux; a saved limit still shows its switch, to turn it off
-        if cs.pl1_uw.is_none() && t.cpu_pl1_w.is_none() && t.cpu_pl2_w.is_none() {
-            ui.label(RichText::new("Linux can't change this processor's power limits. Set them in the BIOS (AMD calls them PPT).").font(regular(SMALL)).color(pal().text3));
-            return;
-        }
-        let tdp = cs.tdp_w.unwrap_or(125);
-        let mut on = t.cpu_pl1_w.is_some() || t.cpu_pl2_w.is_some();
-        let hint = if on { "" } else { "Off: the motherboard's own limits apply. Many boards ship with them effectively unlimited." };
-        setting_row(ui, "Limit CPU power", hint, |ui| {
-            if toggle(ui, &mut on, "Limit CPU power").changed() {
-                // Intel's own pair for this CPU's rating: PL2 about 1.5× PL1
-                (t.cpu_pl1_w, t.cpu_pl2_w) = if on { (Some(tdp), Some(((tdp as f32 * 1.52 / 5.0).round() * 5.0) as i64)) } else { (None, None) };
-            }
-        });
-        if on {
-            let (lo, hi) = tune::CPU_POWER;
-            ui.add_space(14.0);
-            let mut pl1 = t.cpu_pl1_w.unwrap_or(tdp).clamp(lo, hi);
-            if slider_row(ui, "Sustained power (PL1)", &mut pl1, (lo, hi), 5, Some(tdp), "W", &format!("What the CPU may draw indefinitely. Rated {tdp} W.")) {
-                t.cpu_pl1_w = Some(pl1);
-                t.cpu_pl2_w = Some(t.cpu_pl2_w.unwrap_or(pl1).max(pl1));
-            }
-            ui.add_space(14.0);
-            let mut pl2 = t.cpu_pl2_w.unwrap_or(pl1).clamp(lo, hi);
-            if slider_row(ui, "Boost power (PL2)", &mut pl2, (lo, hi), 5, None, "W", "Allowed in bursts of up to about a minute, then the CPU settles to PL1.") {
-                t.cpu_pl2_w = Some(pl2);
-                t.cpu_pl1_w = Some(t.cpu_pl1_w.unwrap_or(pl2).min(pl2));
-            }
-        }
-    });
-}
-
-fn cpu_clock_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, data: &Shared) {
-    card(ui, |ui| {
-        let ty = card_title(ui, icon::CPU, "Clocks", "");
-        let r = ui.max_rect();
-        let (v, u) = clock(data.now.v[m::CPU_MHZ_MAX]);
-        ui.painter().text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("Fastest core {v} {u}"), medium(BODY), pal().text2);
-        ui.add_space(10.0);
-        if let Some(stock) = cs.turbo {
-            let mut on = t.cpu_turbo.unwrap_or(stock);
-            let name = if data.info.cpu_name.contains("Intel") { "Turbo Boost" } else { "Core boost" };
-            setting_row(ui, name, "Lets cores run above their base clock when there's power and thermal headroom.", |ui| {
-                if toggle(ui, &mut on, name).changed() {
-                    t.cpu_turbo = (on != stock || t.cpu_turbo.is_some()).then_some(on);
-                }
-            });
-            ui.add_space(14.0);
-        }
-        let names: &[&str] = if cs.groups.len() > 1 { &["P-core max clock", "E-core max clock"] } else { &["Max clock"] };
-        for (i, g) in cs.groups.iter().enumerate().take(2) {
-            let field = if i == 0 { &mut t.cpu_p_max } else { &mut t.cpu_e_max };
-            let (lo, hi) = g.range;
-            let mut v = field.or(g.max).unwrap_or(hi).clamp(lo, hi);
-            let base = g.base.map_or(String::new(), |b| format!(" · base {b} MHz"));
-            if slider_row(ui, names[i], &mut v, (lo, hi), 100, Some(hi), "MHz", &format!("Stock {hi} MHz{base}")) {
-                *field = (v != hi).then_some(v); // the top clock is stock
-            }
-            ui.add_space(14.0);
-        }
-        if !cs.epps.is_empty() {
-            setting_row(ui, "Energy preference", "How eagerly cores clock up. Performance is the snappiest; Power saver runs cooler and quieter.", |ui| {
-                egui::ComboBox::from_id_salt("epp").width(210.0).icon(caret).selected_text(epp_label(t.cpu_epp.as_deref())).show_ui(ui, |ui| {
-                    if ui.selectable_label(t.cpu_epp.is_none(), "Default").clicked() {
-                        t.cpu_epp = None;
-                    }
-                    for e in &cs.epps {
-                        if ui.selectable_label(t.cpu_epp.as_ref() == Some(e), epp_label(Some(e.as_str()))).clicked() {
-                            t.cpu_epp = Some(e.clone());
-                        }
-                    }
-                });
-            });
-            ui.add_space(10.0);
-        }
-        ui.label(RichText::new("Voltage (undervolting) is set in the BIOS.").font(regular(SMALL)).color(pal().text3));
-    });
 }
 
 fn fans_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
@@ -1226,14 +1169,24 @@ fn apply(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
     let base = data.tune_saved.clone().unwrap_or_default();
     let mut cfg = draft.to_cfg(&base);
     nv_gate(&mut cfg, data.nv.as_ref(), app.settings.nvidia_tuning);
-    match settings::save_atomic(&settings::tune_path(), serde_json::to_string_pretty(&Value::Object(cfg.clone())).unwrap_or_default().as_bytes()) {
+    // Windows with graphics tuning off: the editor holds only the processor's settings, so the file's graphics tune is kept
+    let file = if cfg!(windows) && !crate::app::gpu_tuning() { with_cpu_of(tune::load_config(&settings::tune_path(), None).unwrap_or_default(), &cfg) } else { cfg.clone() };
+    match settings::save_atomic(&settings::tune_path(), serde_json::to_string_pretty(&Value::Object(file)).unwrap_or_default().as_bytes()) {
         Ok(()) => {
+            app.tuning.cpu.applying(&base, &cfg, &app.settings.cpu_presets);
             app.tuning.base = Some(draft);
             data.tune_saved = Ok(cfg); // the sampler re-reads the file later; don't let the editor snap back meanwhile
             app.apply_tune(ctx);
         }
         Err(e) => app.toast(format!("Couldn't save the tune: {e}"), false),
     }
+}
+
+/// `file` with its processor settings replaced by `cfg`'s and everything else left alone.
+fn with_cpu_of(mut file: Cfg, cfg: &Cfg) -> Cfg {
+    file.retain(|k, _| !tune::CPU_KEYS.contains(&k.as_str()));
+    file.extend(tune::cpu_only(cfg));
+    file
 }
 
 /// The root helper (and the Windows task) ignores NVIDIA settings unless the alpha switch was on when the tune was
@@ -1302,11 +1255,14 @@ fn preset_dialog(app: &mut App, ui: &mut Ui) {
     if !app.tuning.naming {
         return;
     }
+    // the Processor tab saves a profile of the processor's settings, the Graphics tab a preset of the card's
+    let cpu = app.tuning.tab == 1;
     let resp = modal("preset-name").show(ui.ctx(), |ui| {
         ui.set_width(360.0);
-        ui.label(RichText::new("Save as preset").font(semibold(TITLE)).color(pal().text));
+        ui.label(RichText::new(if cpu { "Save as profile" } else { "Save as preset" }).font(semibold(TITLE)).color(pal().text));
         ui.add_space(4.0);
-        ui.label(RichText::new("Saves the power, clock, voltage and fan settings in the editor.").font(regular(BODY)).color(pal().text2));
+        let what = if cpu { "Saves the processor's power limits, clock limits, boost and energy preference in the editor." } else { "Saves the power, clock, voltage and fan settings in the editor." };
+        ui.label(RichText::new(what).font(regular(BODY)).color(pal().text2));
         ui.add_space(14.0);
         let edit = ui.add(egui::TextEdit::singleline(&mut app.tuning.preset_name).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)).font(regular(BODY)));
         edit.request_focus();
@@ -1314,7 +1270,8 @@ fn preset_dialog(app: &mut App, ui: &mut Ui) {
         ui.add_space(18.0);
         let mut done = None;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let name_ok = !app.tuning.preset_name.trim().is_empty();
+            // "Stock" is what test results call the processor with no profile
+            let name_ok = !app.tuning.preset_name.trim().is_empty() && !(cpu && app.tuning.preset_name.trim().eq_ignore_ascii_case("stock"));
             if ui.add_enabled_ui(name_ok, |ui| button(ui, None, "Save", Kind::Primary)).inner.clicked() || (enter && name_ok) {
                 done = Some(true);
             }
@@ -1326,12 +1283,12 @@ fn preset_dialog(app: &mut App, ui: &mut Ui) {
     });
     let save = resp.inner == Some(true);
     if save && let Some(d) = &app.tuning.draft {
-        let name = app.tuning.preset_name.trim().to_string();
-        let cfg = d.gpu_only();
-        app.settings.presets.retain(|p| p.name != name);
-        app.settings.presets.push(Preset { name: name.clone(), cfg });
+        let name: String = app.tuning.preset_name.trim().chars().take(if cpu { 40 } else { usize::MAX }).collect();
+        let (list, cfg, what) = if cpu { (&mut app.settings.cpu_presets, d.cpu_only(), "profile") } else { (&mut app.settings.presets, d.gpu_only(), "preset") };
+        list.retain(|p| p.name != name);
+        list.push(Preset { name: name.clone(), cfg });
         app.sync_settings();
-        app.toast(format!("Saved preset “{name}”"), true);
+        app.toast(format!("Saved {what} “{name}”"), true);
     }
     if resp.inner.is_some() || resp.should_close() {
         app.tuning.naming = false;
@@ -1381,6 +1338,27 @@ mod tests {
         // a curve the helper would refuse isn't loaded into the editor
         let bad: Cfg = serde_json::from_value(json!({"nv_fan_curve": [[60, 35], [30, 55]]})).unwrap();
         assert_eq!(Tune::from_cfg(&bad).nv_fan_curve, None);
+    }
+
+    #[test]
+    fn processor_profiles_hold_only_the_processors_settings() {
+        let saved: Cfg = serde_json::from_value(json!({"power_w": 300, "cpu_pl1_w": 125, "cpu_pl2_w": 190, "cpu_p_max_mhz": 4700, "cpu_e_max_mhz": 3600, "cpu_turbo": false, "cpu_epp": "power", "guard": false})).unwrap();
+        let t = Tune::from_cfg(&saved);
+        let profile = t.cpu_only();
+        assert_eq!(profile.len(), 6);
+        assert!(profile.keys().all(|k| tune::CPU_KEYS.contains(&k.as_str())));
+        // loading a profile over another tune changes the processor's settings and nothing else
+        let other = Tune { power_w: Some(250), cpu_pl1_w: Some(65), cpu_epp: Some("performance".into()), ..Default::default() };
+        let loaded = other.with_cpu(&Tune::from_cfg(&profile));
+        assert_eq!((loaded.power_w, loaded.cpu_only()), (Some(250), profile));
+        assert_eq!(loaded.stock_cpu(), Tune { power_w: Some(250), ..Default::default() });
+        assert_eq!(t.stock_cpu().cpu_only(), Cfg::new());
+        // Windows with graphics tuning off saves the processor's settings into the file without touching the rest
+        let file: Cfg = serde_json::from_value(json!({"power_w": 300, "nvidia_alpha": true, "nv_pci": "0000:01:00.0", "cpu_turbo": true, "cpu_p_max_mhz": 5000})).unwrap();
+        let edited: Cfg = serde_json::from_value(json!({"cpu_p_max_mhz": 4200, "power_w": 1})).unwrap();
+        assert_eq!(Value::Object(with_cpu_of(file.clone(), &edited)), json!({"power_w": 300, "nvidia_alpha": true, "nv_pci": "0000:01:00.0", "cpu_p_max_mhz": 4200}));
+        assert_eq!(with_cpu_of(file.clone(), &Cfg::new()).len(), 3, "stock removes the processor's settings only");
+        assert_eq!(with_cpu_of(Cfg::new(), &edited).len(), 1);
     }
 
     #[test]

@@ -1,17 +1,72 @@
 //! Monitors on Linux: DRM's sysfs files for what's plugged in and its EDID, and the Wayland compositor for the mode
-//! in use, scale, HDR and variable refresh. Cinder never opens /dev/dri: with no compositor holding it (a VT switch,
-//! a compositor restart) that would make Cinder the display master and could leave the screen dark.
+//! in use, scale, HDR and the variable refresh setting. `displays` never opens /dev/dri: with no compositor holding it
+//! (a VT switch, a compositor restart) that would make Cinder the display master and could leave the screen dark.
+//! Only `displays_with_vrr`, which the Display page's background refresh calls while Cinder's window is on screen,
+//! reads the kernel's variable refresh properties from it, under the rule drm.rs states.
 
 use super::{rd, sys};
 use crate::display::Monitor;
+use crate::vrr::{Desktop, Gpu, Source};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+
+#[path = "drm.rs"]
+mod drm;
 
 pub fn displays() -> Vec<Monitor> {
     let pnp = String::from_utf8_lossy(&fs::read(sys("/usr/share/hwdata/pnp.ids")).unwrap_or_default()).into_owned();
     let mut list = connectors(&sys("/sys/class/drm"), &pnp);
     merge(&mut list, wayland::outputs());
     list
+}
+
+/// The monitors, with what the kernel says about variable refresh on each. For the Display page's background
+/// refresh only (drm.rs says why); safe mode leaves the graphics device alone.
+pub fn displays_with_vrr(safe: bool) -> Vec<Monitor> {
+    let mut list = displays();
+    let env = |key: &str| std::env::var(key).unwrap_or_default();
+    let desktop = crate::vrr::desktop(&env("XDG_SESSION_TYPE"), &env("XDG_CURRENT_DESKTOP"));
+    for m in &mut list {
+        // KWin answered for this output, whatever the environment says
+        m.vrr_seen.desktop = if m.vrr_seen.kwin.is_some() { Desktop::Kde } else { desktop };
+    }
+    for (card, connected) in cards(&sys("/sys/class/drm")) {
+        let vendor = rd(sys(&format!("/sys/class/drm/{card}/device/vendor"))).and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok());
+        let outs = if safe { Err("Cinder is in safe mode, which leaves the graphics device alone") } else { drm::outputs(&sys(&format!("/dev/dri/{card}"))) };
+        kernel_facts(&mut list, &connected, vendor.and_then(Gpu::from_pci), outs);
+    }
+    list
+}
+
+/// Each graphics card under `drm` with a monitor plugged in ("card0"), and those monitors' connectors.
+fn cards(drm: &Path) -> BTreeMap<String, Vec<String>> {
+    let mut cards: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for ent in fs::read_dir(drm).into_iter().flatten().flatten() {
+        let file = ent.file_name().to_string_lossy().into_owned();
+        if let Some((card, connector)) = file.split_once('-').filter(|(card, _)| card.starts_with("card") && rd(ent.path().join("status")).as_deref() == Some("connected")) {
+            cards.entry(card.to_string()).or_default().push(connector.to_string());
+        }
+    }
+    cards
+}
+
+/// Adds what one card's kernel driver said (or why it couldn't be asked) to that card's monitors.
+fn kernel_facts(list: &mut [Monitor], connected: &[String], gpu: Option<Gpu>, outs: Result<Vec<drm::Output>, &'static str>) {
+    for m in list.iter_mut().filter(|m| connected.contains(&m.connector) && m.vrr_seen.source == Source::None && m.vrr_seen.blind.is_none()) {
+        let s = &mut m.vrr_seen;
+        s.gpu = gpu;
+        match outs.as_ref().map(|outs| outs.iter().find(|o| o.name == m.connector)) {
+            Err(why) => s.blind = Some(why),
+            Ok(None) => s.blind = Some("the kernel's graphics device gave no answer for this output"),
+            Ok(Some(o)) => {
+                (s.source, s.offered, s.capable, s.engaged) = (Source::Drm, Some(o.capable.is_some()), o.capable, o.engaged);
+                if o.engaged.is_none() {
+                    s.blind = Some(if o.lit { "the graphics driver has no VRR_ENABLED property for this output" } else { "this output is switched off, so nothing is driving it" });
+                }
+            }
+        }
+    }
 }
 
 /// Connected monitors under `drm` (/sys/class/drm): "card0-HDMI-A-1" and so on. `pnp` is pnp.ids, for makers' names.
@@ -65,7 +120,7 @@ fn same_port(a: &str, b: &str) -> bool {
 fn merge(list: &mut Vec<Monitor>, outputs: Vec<Monitor>) {
     for o in outputs {
         if let Some(m) = list.iter_mut().find(|m| same_port(&m.connector, &o.connector)) {
-            (m.mode, m.scale, m.hdr_on, m.vrr) = (o.mode, o.scale, o.hdr_on, o.vrr);
+            (m.mode, m.scale, m.hdr_on, m.vrr, m.vrr_seen) = (o.mode, o.scale, o.hdr_on, o.vrr, o.vrr_seen);
             // with an EDID of Cinder's own, its name is the one to show: KWin's model is the serial when it has none
             if m.os_name.is_empty() && m.edid.is_none() {
                 m.os_name = o.os_name;
@@ -88,6 +143,7 @@ fn model_name(model: String, serial: &str) -> String {
 /// property needs /dev/dri; read it when a newer wayland-protocols-plasma has it
 mod wayland {
     use crate::display::Monitor;
+    use crate::vrr::{Seen, Setting};
     use std::collections::HashMap;
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
@@ -199,18 +255,25 @@ mod wayland {
         }
         queue.roundtrip(&mut s).ok()?;
         let outs = s.outs.into_iter().map(|o| {
+            // capability and setting stay apart: a capable output whose policy KWin didn't send is "setting unknown"
+            let setting = match o.vrr_policy.filter(|_| o.vrr_capable) {
+                Some(kdev::VrrPolicy::Never) => Some(Setting::Off),
+                Some(kdev::VrrPolicy::Always) => Some(Setting::On),
+                Some(kdev::VrrPolicy::Automatic) => Some(Setting::Auto),
+                _ => None,
+            };
             let mode = o.current.and_then(|id| s.modes.get(&id).copied()).or(o.mode).filter(|m| m.0 > 0 && m.1 > 0 && m.2 > 0);
             Monitor {
                 port: super::port(&o.name),
                 mode: mode.map(|(w, h, mhz)| (w as u32, h as u32, mhz as f64 / 1000.0)),
                 scale: o.scale,
                 hdr_on: o.hdr,
-                vrr: match o.vrr_policy.filter(|_| o.vrr_capable) {
-                    Some(kdev::VrrPolicy::Never) => Some("Off"),
-                    Some(kdev::VrrPolicy::Always) => Some("On"),
-                    Some(kdev::VrrPolicy::Automatic) => Some("Automatic (full-screen apps)"),
-                    _ => None,
-                },
+                vrr: setting.map(|s| match s {
+                    Setting::Off => "Off",
+                    Setting::On => "On",
+                    Setting::Auto => "Automatic (full-screen apps)",
+                }),
+                vrr_seen: Seen { kwin: use_kde.then_some(o.vrr_capable), setting, ..Default::default() },
                 connector: o.name,
                 os_name: super::model_name(o.model, &o.serial),
                 ..Default::default()
@@ -246,6 +309,28 @@ mod tests {
         assert_eq!(found, [("HDMI-A-1", "Example TV", Some(3840), Some(true)), ("DP-1", "", None, None), ("WL-1", "", Some(1280), None)]);
     }
 
+    #[test]
+    fn kernel_facts_join_their_cards_monitors() {
+        let m = |c: &str| Monitor { connector: c.into(), ..Default::default() };
+        let out = |name: &str, capable, lit, engaged| drm::Output { name: name.into(), capable, lit, engaged };
+        let mut list = vec![m("DP-1"), m("HDMI-A-1"), m("DP-2"), m("DP-3"), m("eDP-1"), m("WL-1")];
+        let connected: Vec<String> = ["DP-1", "HDMI-A-1", "DP-2", "DP-3"].map(String::from).to_vec();
+        let outs = vec![out("DP-1", Some(true), true, Some(true)), out("HDMI-A-1", None, true, None), out("DP-2", Some(false), false, None)];
+        kernel_facts(&mut list, &connected, Some(Gpu::Amd), Ok(outs));
+        let got: Vec<_> = list.iter().map(|m| (m.vrr_seen.source, m.vrr_seen.offered, m.vrr_seen.capable, m.vrr_seen.engaged, m.vrr_seen.blind.is_some(), m.vrr_seen.gpu)).collect();
+        let amd = Some(Gpu::Amd);
+        assert_eq!(got[0], (Source::Drm, Some(true), Some(true), Some(true), false, amd));
+        // no vrr_capable property, and a pipeline without VRR_ENABLED: both stay unknown, with a reason
+        assert_eq!(got[1], (Source::Drm, Some(false), None, None, true, amd));
+        assert!(list[1].vrr_seen.blind.unwrap().contains("VRR_ENABLED") && list[2].vrr_seen.blind.unwrap().contains("switched off"));
+        // an output the kernel didn't list; another card's monitor and a compositor-only output are left alone
+        assert_eq!(got[3], (Source::None, None, None, None, true, amd));
+        assert_eq!((&got[4], &got[5]), (&(Source::None, None, None, None, false, None), &(Source::None, None, None, None, false, None)));
+        // the second card can't be opened: its monitor says why, the first card's stay as they were
+        kernel_facts(&mut list, &["eDP-1".to_string(), "DP-1".to_string()], Some(Gpu::Intel), Err("Cinder isn't allowed to open the graphics device (/dev/dri)"));
+        assert_eq!((list[4].vrr_seen.gpu, list[4].vrr_seen.blind.map(|b| b.contains("/dev/dri")), list[0].vrr_seen.gpu, list[0].vrr_seen.blind), (Some(Gpu::Intel), Some(true), amd, None));
+    }
+
     /// KWin's model for an EDID without a name is its serial number, which must never be shown.
     #[test]
     fn serials_are_never_names() {
@@ -275,9 +360,11 @@ mod tests {
         plug("card0-Writeback-1", "unknown", "disabled", &[]);
         fs::create_dir_all(dir.join("card0/device")).unwrap();
         let list = connectors(&dir, "XYY\tSomeone Else\nXYZ\tExample Displays Ltd\n");
+        let by_card = cards(&dir);
         let _ = fs::remove_dir_all(&dir);
         let found: Vec<_> = list.iter().map(|m| (m.connector.as_str(), m.port, m.maker.as_deref(), m.off, m.edid.is_some())).collect();
         assert_eq!(found, [("DP-1", Some("DisplayPort"), Some("Example Displays Ltd"), true, true), ("HDMI-A-1", Some("HDMI"), None, false, false)]);
         assert_eq!(list[0].name(), "Example 27Q");
+        assert_eq!(by_card.into_iter().map(|(card, mut c)| (card, { c.sort(); c })).collect::<Vec<_>>(), [("card0".to_string(), vec!["DP-1".to_string(), "HDMI-A-1".to_string()])]);
     }
 }

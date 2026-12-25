@@ -1,8 +1,9 @@
 //! AMD graphics tuning on Windows through ADLX, the library AMD's driver installs (amdadlx64.dll). Experimental:
-//! only used once the user turns it on in Settings, and by the self-test (read-only).
+//! only used once the user turns it on in Settings, and by the self-test (read-only). The Display page also asks
+//! it, read-only, whether FreeSync is supported and switched on for each monitor (`freesync`; not in safe mode).
 //!
 //! ADLX is a C interface of objects with function tables. The tables below follow ADLX SDK v2.0's C headers
-//! (SDK/Include/ISystem.h, IGPUTuning.h, IGPUManual*.h) and AMD's own Rust declarations (Samples/rust/amd-adlx,
+//! (SDK/Include/ISystem.h, IGPUTuning.h, IGPUManual*.h, IDisplays.h, IDisplaySettings.h) and AMD's own Rust declarations (Samples/rust/amd-adlx,
 //! MIT); tools/check_adlx_vtables.py compares their slot order with the headers. A slot Cinder doesn't call is a
 //! `usize`, which keeps every later slot at its offset. A wrong slot would call the wrong driver function, so
 //! re-run that check after touching a table.
@@ -14,7 +15,7 @@ use crate::tune::{self, Cfg, State};
 use serde_json::{Value, json};
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::null_mut;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 type Res = i32;
 /// ADLX_OK, ADLX_ALREADY_ENABLED and ADLX_ALREADY_INITIALIZED.
@@ -89,7 +90,7 @@ struct SystemVtbl {
     GetHybridGraphicsType: usize,
     GetGPUs: unsafe extern "system" fn(*mut System, *mut *mut GpuList) -> Res,
     QueryInterface: usize,
-    GetDisplaysServices: usize,
+    GetDisplaysServices: unsafe extern "system" fn(*mut System, *mut *mut DisplayServices) -> Res,
     GetDesktopsServices: usize,
     GetGPUsChangedHandling: usize,
     EnableLog: usize,
@@ -239,6 +240,55 @@ struct FanStateVtbl {
 }
 type FanState = Obj<FanStateVtbl>;
 
+// The Display page's read of FreeSync: the display services, their list of monitors, and each monitor's FreeSync
+// interface. Only its two "is it" questions are declared; SetEnabled, the slot after them, is never called.
+
+#[repr(C)]
+struct DisplayServicesVtbl {
+    b: Base,
+    GetNumberOfDisplays: usize,
+    GetDisplays: unsafe extern "system" fn(*mut DisplayServices, *mut *mut DisplayList) -> Res,
+    Get3DLUT: usize,
+    GetGamut: usize,
+    GetGamma: usize,
+    GetDisplayChangedHandling: usize,
+    GetFreeSync: unsafe extern "system" fn(*mut DisplayServices, *mut Display, *mut *mut FreeSync) -> Res,
+}
+type DisplayServices = Obj<DisplayServicesVtbl>;
+
+#[repr(C)]
+struct DisplayListVtbl {
+    b: Base,
+    Size: usize,
+    Empty: usize,
+    Begin: unsafe extern "system" fn(*mut DisplayList) -> u32,
+    End: unsafe extern "system" fn(*mut DisplayList) -> u32,
+    At: usize,
+    Clear: usize,
+    Remove_Back: usize,
+    Add_Back: usize,
+    At_DisplayList: unsafe extern "system" fn(*mut DisplayList, u32, *mut *mut Display) -> Res,
+}
+type DisplayList = Obj<DisplayListVtbl>;
+
+#[repr(C)]
+struct DisplayVtbl {
+    b: Base,
+    ManufacturerID: usize,
+    DisplayType: usize,
+    ConnectorType: usize,
+    Name: unsafe extern "system" fn(*mut Display, *mut *const c_char) -> Res,
+}
+type Display = Obj<DisplayVtbl>;
+
+#[repr(C)]
+struct FreeSyncVtbl {
+    b: Base,
+    IsSupported: unsafe extern "system" fn(*mut FreeSync, *mut u8) -> Res,
+    IsEnabled: unsafe extern "system" fn(*mut FreeSync, *mut u8) -> Res,
+}
+type FreeSync = Obj<FreeSyncVtbl>;
+
 /// ADLX with the graphics card it tunes. Lives until Cinder exits (ADLX is never terminated).
 struct Lib {
     svc: Com<ServicesVtbl>,
@@ -260,7 +310,48 @@ fn with<T>(f: impl FnOnce(&Lib) -> T) -> Result<T, String> {
     }
 }
 
-unsafe fn start() -> Result<Lib, String> {
+/// ADLX's system object (its address), loaded and started on first use and never terminated, or why not.
+static SYSTEM: OnceLock<Result<usize, String>> = OnceLock::new();
+
+fn system() -> Result<*mut System, String> {
+    // SAFETY: `load` only calls ADLX's documented start-up
+    SYSTEM.get_or_init(|| unsafe { load() }.map(|sys| sys as usize)).clone().map(|sys| sys as *mut System)
+}
+
+/// Each monitor AMD's driver lists: its name, whether the driver supports FreeSync on it, and whether FreeSync is
+/// switched on for it (None for an answer the driver didn't give). Read-only. None without AMD's driver.
+pub fn freesync() -> Option<Vec<crate::vrr::AmdDisplay>> {
+    // one ADLX call at a time: tuning runs under the same lock
+    let _one = LIB.lock().unwrap_or_else(|e| e.into_inner());
+    let sys = system().ok()?;
+    // SAFETY: every pointer comes from ADLX and is checked for null before use; each table's slots were compared
+    // with AMD's headers by tools/check_adlx_vtables.py; out-pointers are to live locals
+    unsafe {
+        let mut svc = null_mut();
+        let svc = ok(((*(*sys).v).GetDisplaysServices)(sys, &mut svc)).then(|| Com::new(svc)).flatten()?;
+        let mut list = null_mut();
+        let list = ok((svc.t().GetDisplays)(svc.0, &mut list)).then(|| Com::new(list)).flatten()?;
+        let (lt, mut found) = (list.t(), Vec::new());
+        // 64: more than any driver lists, in case the list's ends come back as nonsense
+        for i in ((lt.Begin)(list.0)..(lt.End)(list.0)).take(64) {
+            let mut d = null_mut();
+            let Some(display) = ok((lt.At_DisplayList)(list.0, i, &mut d)).then(|| Com::new(d)).flatten() else { continue };
+            let mut n: *const c_char = std::ptr::null();
+            // a NUL-terminated string owned by the display object
+            let name = if ok((display.t().Name)(display.0, &mut n)) && !n.is_null() { CStr::from_ptr(n).to_string_lossy().trim().to_string() } else { String::new() };
+            let mut fs = null_mut();
+            let fs = ok((svc.t().GetFreeSync)(svc.0, display.0, &mut fs)).then(|| Com::new(fs)).flatten();
+            let ask = |f: fn(&FreeSyncVtbl) -> unsafe extern "system" fn(*mut FreeSync, *mut u8) -> Res| {
+                let (fs, mut yes) = (fs.as_ref()?, 0u8);
+                ok(f(fs.t())(fs.0, &mut yes)).then_some(yes != 0)
+            };
+            found.push((name, ask(|t| t.IsSupported), ask(|t| t.IsEnabled)));
+        }
+        Some(found)
+    }
+}
+
+unsafe fn load() -> Result<*mut System, String> {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     let name: Vec<u16> = "amdadlx64.dll".encode_utf16().chain(Some(0)).collect();
     // System32 only (system_dlls_only); the AMD driver installs it there
@@ -278,6 +369,11 @@ unsafe fn start() -> Result<Lib, String> {
     if !ok(r) || sys.is_null() {
         return Err(format!("AMD's tuning library didn't start ({}). Updating the AMD driver may help.", res_name(r)));
     }
+    Ok(sys)
+}
+
+unsafe fn start() -> Result<Lib, String> {
+    let sys = system()?;
     let st = unsafe { &*(*sys).v };
     let mut svc = null_mut();
     let svc = (ok(unsafe { (st.GetGPUTuningServices)(sys, &mut svc) })).then(|| Com::new(svc)).flatten().ok_or("This AMD driver doesn't offer GPU tuning to apps.")?;

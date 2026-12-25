@@ -59,6 +59,25 @@ pub fn memory(t: &[u8]) -> (Vec<Dimm>, u32) {
     (dimms, slots)
 }
 
+/// The error-correction code of the system memory array (type 16, byte 6: see `health::ECC_KINDS`); None when the
+/// table has no such array.
+pub fn ecc(t: &[u8]) -> Option<u8> {
+    let mut i = 0;
+    while i + 4 <= t.len() {
+        let (ty, len) = (t[i], t[i + 1] as usize);
+        if len < 4 || i + len > t.len() || ty == 127 {
+            break;
+        }
+        // an array used for system memory (not flash or video memory), as `memory` counts them
+        if ty == 16 && len > 6 && t[i + 5] == 3 {
+            return Some(t[i + 6]);
+        }
+        let rest = &t[i + len..];
+        i += len + rest.windows(2).position(|w| w == [0, 0]).map_or(rest.len(), |p| p + 2);
+    }
+    None
+}
+
 /// SMBIOS memory type, by the names Linux's udev uses.
 fn kind(code: u8) -> &'static str {
     match code {
@@ -151,6 +170,23 @@ mod tests {
         };
         let ddr5 = Dimm { size_gb: 64.0, kind: "DDR5".into(), mts: 6400, rated_mts: 8000, form: "SODIMM".into(), ..Default::default() };
         assert_eq!(dimms, [want, ddr5]);
+    }
+
+    #[test]
+    fn error_correction_of_the_system_memory_array() {
+        let bios = structure(0, &[], 0x18, &["Example Firmware Inc."]);
+        let array = |usage: u8, ec: u8| structure(16, &[(0x05, &[usage]), (0x06, &[ec]), (0x0D, &4u16.to_le_bytes())], 0x17, &[]);
+        // video memory's array comes first and isn't the answer; the system memory's is
+        let table = |ec: u8| [bios.clone(), array(4, 6), array(3, ec), structure(127, &[], 4, &[])].concat();
+        assert_eq!([ecc(&table(3)), ecc(&table(6)), ecc(&table(5)), ecc(&table(2))], [Some(3), Some(6), Some(5), Some(2)]);
+        assert_eq!(crate::health::ECC_KINDS[ecc(&table(6)).unwrap() as usize], "Multi-bit ECC");
+        // no system memory array, an array after the end marker, a broken table: not known
+        assert_eq!(ecc(&[bios.clone(), array(4, 6)].concat()), None);
+        assert_eq!(ecc(&[structure(127, &[], 4, &[]), array(3, 6)].concat()), None);
+        assert_eq!(ecc(&[]), None);
+        assert_eq!(ecc(&[16, 2, 0, 0, 0, 3, 6]), None);
+        assert_eq!(ecc(&[16, 0x17, 0, 0, 0, 3, 6]), None);
+        assert_eq!(ecc(&structure(16, &[(0x05, &[3])], 6, &[])), None, "an array too short to say");
     }
 
     #[test]

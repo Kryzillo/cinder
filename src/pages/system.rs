@@ -168,7 +168,8 @@ pub fn summary(data: &Shared, displays: &[Monitor], f: bool) -> String {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
-    app.displays.refresh(ui.ctx());
+    // false: this page shows names and modes only, and never has the graphics driver asked about variable refresh
+    app.displays.refresh(ui.ctx(), app.safe.is_some(), false);
     let displays = app.displays.list.lock().unwrap().clone();
     let secs = sections(data, &displays, app.settings.fahrenheit);
     for pair in secs.chunks(2) {

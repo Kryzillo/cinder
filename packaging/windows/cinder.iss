@@ -80,6 +80,7 @@ begin
   Result := '';
 end;
 
+// puts the power plan's processor settings back as Cinder found them (the Processor tab's limits), and
 // also removes "Open at login", which may have been turned on from inside the app, and NVIDIA tuning's background
 // task, which lives in Program Files (so Windows asks for permission; saying no leaves it, see TESTING.md)
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -89,6 +90,7 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     StopCinder;
+    Exec(ExpandConstant('{app}\cinder.exe'), '--cpu-restore', '', SW_HIDE, ewWaitUntilTerminated, Code);
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Cinder');
     if FileExists(ExpandConstant('{commonpf64}\Cinder\NVIDIA\cinder.exe')) then
       ShellExec('runas', ExpandConstant('{app}\cinder.exe'), '--nvidia-remove', '', SW_HIDE, ewWaitUntilTerminated, Code);

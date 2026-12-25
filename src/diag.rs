@@ -160,7 +160,7 @@ pub fn self_test(safe: bool) -> (bool, String) {
     c.info(format!("{} sensors, {} with a reading", sensors.len(), sensors.iter().filter(|x| x.value.is_finite()).count()));
     // the Overview's Disk and Network cards: models and rates only (no serials, names or addresses)
     for (i, d) in info.disks.iter().enumerate() {
-        let io = s.disk_io.get(i).map_or("no rates".into(), |[r, w]| format!("{r:.1} / {w:.1} MB/s"));
+        let io = s.disk_io.get(i).filter(|io| io.iter().all(|x| x.is_finite())).map_or("no rates".into(), |[r, w]| format!("{r:.1} / {w:.1} MB/s"));
         let t = s.disk_temps.get(i).copied().filter(|t| t.is_finite()).map_or("no temperature".into(), |t| format!("{t:.0} °C"));
         c.info(format!("drive {}: {} · {:.0} GB · {io} · {t}", d.name, d.model, d.size_gb));
     }
@@ -199,12 +199,62 @@ pub struct ReportInput {
     pub safe: Option<String>,
     /// What the user wrote in Report a bug.
     pub description: Option<String>,
+    /// What the Health page and the benchmark hold, in counts (`counts`).
+    pub counts: String,
+}
+
+/// The drives' and the memory's health and the saved benchmark runs as the report's text has them: counts only, no
+/// drive is named.
+pub fn counts(health: &crate::health::Health, bench_runs: usize) -> String {
+    use crate::health::Verdict::{Attention, Critical, Good, Unknown};
+    if health.read_at == 0 {
+        return format!("  drive and memory health: not read yet\n  saved benchmark runs: {bench_runs}\n");
+    }
+    let n = |v| health.drives.iter().filter(|d| d.verdict == v).count();
+    let read = health.drives.iter().filter(|d| d.reading.at != 0).count();
+    let drives = format!("{read} of {} drives read · {} good, {} attention, {} critical, {} unknown", health.drives.len(), n(Good), n(Attention), n(Critical), n(Unknown));
+    format!("  drive health: {drives}\n  memory health: {}\n  saved benchmark runs: {bench_runs}\n", format!("{:?}", health.memory.verdict()).to_lowercase())
+}
+
+/// The drive activity history in counts: how many monthly files and how big they are together. The files stay out.
+fn storage_counts(dir: &Path) -> String {
+    let sizes: Vec<u64> = fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("storage-")).filter_map(|e| e.metadata().ok()).map(|m| m.len()).collect();
+    format!("  drive activity history: {} monthly files, {} KB\n", sizes.len(), sizes.iter().sum::<u64>().div_ceil(1024))
+}
+
+/// The files Cinder keeps that go in the report, under the name each has there. Nothing else it keeps does: the
+/// drive activity history (storage/), the game library (games.json) and the game sessions (game-sessions*.json,
+/// sessions/) name programs, games and folders, and the drive keys' salt and the benchmark's marker are no one's to
+/// read.
+fn kept() -> [(&'static str, PathBuf); 7] {
+    [
+        ("settings.json", settings::Settings::path()),
+        ("tune.json", settings::tune_path()),
+        ("helper-status.json", PathBuf::from(crate::tune::STATUS_FILE)),
+        ("thermal-history.json", settings::history_path()),
+        ("stress-results.json", settings::stress_path()),
+        ("drive-health.json", settings::health_path()),
+        ("benchmark-results.json", settings::bench_path()),
+    ]
+}
+
+/// A kept file as it goes in the report.
+fn cleaned(name: &str, b: Vec<u8>) -> Vec<u8> {
+    match name {
+        "settings.json" => without_names(&b),
+        "thermal-history.json" => without_key(&b, "activity"), // the games that were running
+        "stress-results.json" => without_key(&b, "label"),     // profile names the user typed
+        // the drives' keys, and the piece of the boot's id the memory's error tally is filed under
+        "drive-health.json" => without_key(&without_key(&b, "drive"), "epoch"),
+        "benchmark-results.json" => without_key(&b, "drive"),
+        _ => b,
+    }
 }
 
 /// Builds Cinder-test-report-<time>.zip on the Desktop (or in the home folder) and returns its path. Names, the
 /// home folder, e-mail and network addresses are removed from everything in it.
 pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
-    let ReportInput { info, now, sensors, renderer, safe, description } = input;
+    let ReportInput { info, now, sensors, renderer, safe, description, counts } = input;
     let (_, selftest) = self_test(safe.is_some());
     let mut r = format!("Cinder Beta {} test report, {}\n\n", env!("CARGO_PKG_VERSION"), stamp(false));
     r += &format!("System: {} · {}\nProcessor: {} · {}\nBoard: {} · BIOS {}\n", info.os, info.kernel, info.cpu_name, info.cpu_cores, info.board, info.bios);
@@ -213,6 +263,8 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
         r += &format!("  card {key}: {name}{}\n", if *key == info.gpu_key { " (shown)" } else { "" });
     }
     r += &format!("Drawing with: {renderer}\nSafe mode: {}\n\n", safe.as_deref().unwrap_or("off"));
+    r += &format!("Kept on this PC, in counts only:\n{counts}{}", storage_counts(&settings::storage_dir()));
+    r += "  (not in this report: the drive activity history, the game library and the game sessions; drives are not identified in drive-health.json and benchmark-results.json)\n\n";
     r += "Missing:\n";
     for why in &info.missing {
         r += &format!("  {why}\n");
@@ -221,7 +273,12 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     for (name, v) in m::NAMES.iter().zip(now.v) {
         r += &format!("  {name}: {}\n", if v.is_finite() { format!("{v:.1}") } else { "-".into() });
     }
-    r += &format!("  power parts: {:?}\n  GPU limit: {:?} · asleep: {}\n\nSensors ({}):\n", now.power_parts, now.gpu_limit, now.gpu_asleep, sensors.len());
+    r += &format!("  power parts: {:?}\n  GPU limit: {:?} · asleep: {}\n", now.power_parts, now.gpu_limit, now.gpu_asleep);
+    // what each part can report about being held back (nothing = this PC doesn't say), and what it reports now
+    for (part, thr, note) in [("CPU", now.cpu_thr, &info.throttle_notes[0]), ("GPU", now.gpu_thr, &info.throttle_notes[1])] {
+        r += &format!("  {part} throttle: can report [{}] · now [{}] · {note}\n", crate::sampler::why::text(thr.can), crate::sampler::why::text(thr.now));
+    }
+    r += &format!("  CPU thermal throttle count: {:?} ms\n\nSensors ({}):\n", now.cpu_throttle_ms, sensors.len());
     for s in &sensors {
         r += &format!("  {} · {}: {:.2} {} (low {:.2}, high {:.2})\n", s.chip, s.label, s.value, s.unit, s.min, s.max);
     }
@@ -244,10 +301,9 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
             files.push((n.to_string_lossy().into_owned(), b));
         }
     }
-    let extra = [("settings.json", settings::Settings::path()), ("tune.json", settings::tune_path()), ("helper-status.json", PathBuf::from(crate::tune::STATUS_FILE))];
-    for (name, p) in extra {
+    for (name, p) in kept() {
         if let Ok(b) = fs::read(p) {
-            files.push((name.into(), if name == "settings.json" { without_names(&b) } else { b }));
+            files.push((name.into(), cleaned(name, b)));
         }
     }
     #[cfg(windows)]
@@ -270,14 +326,30 @@ fn without_names(json: &[u8]) -> Vec<u8> {
     if let Some(f) = v.get_mut("fan_names").and_then(|f| f.as_object_mut()) {
         f.values_mut().for_each(|n| *n = "<name>".into());
     }
-    for p in v.get_mut("presets").and_then(|p| p.as_array_mut()).into_iter().flatten().filter_map(|p| p.as_object_mut()) {
-        p.insert("name".into(), "<name>".into());
+    for key in ["presets", "cpu_presets"] {
+        for p in v.get_mut(key).and_then(|p| p.as_array_mut()).into_iter().flatten().filter_map(|p| p.as_object_mut()) {
+            p.insert("name".into(), "<name>".into());
+        }
     }
     let rows = v.pointer_mut("/overlay/rows").and_then(|r| r.as_array_mut());
     for s in rows.into_iter().flatten().filter_map(|r| r.get_mut("sensor")).filter_map(|s| s.as_object_mut()) {
         s.insert("label".into(), "<name>".into());
     }
     serde_json::to_vec_pretty(&v).unwrap_or_default()
+}
+
+/// A saved file with every string under `key` replaced, at any depth.
+fn without_key(json: &[u8], key: &str) -> Vec<u8> {
+    fn walk(v: &mut serde_json::Value, key: &str) {
+        match v {
+            serde_json::Value::Object(o) => o.iter_mut().for_each(|(k, x)| if k == key && x.is_string() { *x = "<name>".into() } else { walk(x, key) }),
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| walk(x, key)),
+            _ => {}
+        }
+    }
+    let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(json) else { return Vec::new() };
+    walk(&mut v, key);
+    serde_json::to_vec(&v).unwrap_or_default()
 }
 
 fn write_zip(path: &Path, files: &[(String, Vec<u8>)]) -> zip::result::ZipResult<()> {
@@ -315,8 +387,8 @@ fn scrub_with(text: &str, home: &str, user: &str, host: &str, ci: bool) -> Strin
     let profile = home.rsplit(['/', '\\']).next().unwrap_or("");
     for (word, with) in [(user, "<user>"), (profile, "<user>"), (host, "<computer>")] {
         // default account and computer names identify nobody and are everyday words in a description ("my Steam
-        // Deck's fan", "the owner")
-        let generic = ["deck", "steamdeck", "user", "owner", "admin", "administrator", "guest", "default", "public", "root"];
+        // Deck's fan", "the owner"); a PC with SteamOS on it is named "steamos", which is also the system's name
+        let generic = ["deck", "steamdeck", "steamos", "user", "owner", "admin", "administrator", "guest", "default", "public", "root"];
         if word.len() >= 3 && !generic.iter().any(|g| g.eq_ignore_ascii_case(word)) {
             s = replace_word(&s, word, with, ci);
         }
@@ -443,6 +515,8 @@ mod tests {
         let deck = scrub_with("my deck's fan at 5800X3D@4.7GHz and 2600MHz@1.05V, logs in /home/deck/x", "/home/deck", "deck", "steamdeck", false);
         assert_eq!(deck, "my deck's fan at 5800X3D@4.7GHz and 2600MHz@1.05V, logs in ~/x");
         assert_eq!(scrub_with("the user and owner", "C:\\Users\\User", "User", "DESKTOP-7QK2M", true), "the user and owner");
+        // a PC named after its system keeps the system's name in the report's first line
+        assert_eq!(scrub_with("System: SteamOS 3.10.3", "/home/deck", "deck", "SteamOS", false), "System: SteamOS 3.10.3");
     }
 
     #[test]
@@ -451,5 +525,54 @@ mod tests {
             "overlay":{"rows":[{"id":"cpu","sensor":null},{"id":"s","sensor":{"chip":"nct6798","label":"Alex's pump"}}]}}"#;
         let out = String::from_utf8(without_names(s)).unwrap();
         assert!(!out.contains("Alex") && out.contains("dark") && out.contains("\"x\": 1"), "{out}");
+        let out = String::from_utf8(without_names(br#"{"cpu_presets":[{"name":"Alex's quiet","cfg":{"cpu_pl1_w":80}}]}"#)).unwrap();
+        assert!(!out.contains("Alex") && out.contains("80"), "{out}");
+        let out = String::from_utf8(without_key(br#"{"events":[{"activity":"Some Game","secs":3}],"open":[{"activity":null}]}"#, "activity")).unwrap();
+        assert_eq!(out, r#"{"events":[{"activity":"<name>","secs":3}],"open":[{"activity":null}]}"#);
+    }
+
+    #[test]
+    fn the_report_holds_these_saved_files_and_no_drive_can_be_told_from_them() {
+        // exactly these, each from its own place: a file added to the report is added here on purpose
+        let kept = kept();
+        assert_eq!(kept.iter().map(|k| k.0).collect::<Vec<_>>(), ["settings.json", "tune.json", "helper-status.json", "thermal-history.json", "stress-results.json", "drive-health.json", "benchmark-results.json"]);
+        assert_eq!(kept[5].1, settings::health_path());
+        assert_eq!(kept[6].1, settings::bench_path());
+        // never the drive activity history, the game library, the game sessions, the keys' salt or the benchmark's marker
+        let (storage, sessions) = (settings::storage_dir(), settings::sessions_dir());
+        let out = [settings::games_path(), settings::games_path().with_extension("bad.json"), settings::sessions_path(), settings::sessions_path().with_extension("bad.json"), settings::sessions_open_path(), settings::sessions_open_path().with_extension("bad.json"), settings::drive_salt_path(), settings::bench_marker_path()];
+        for (name, path) in &kept {
+            assert!(!out.contains(path) && !path.starts_with(&storage) && !path.starts_with(&sessions), "{name}");
+            assert!(!["games", "game-sessions", "sessions", "storage", "drive-salt", "benchmark-running"].iter().any(|stem| name.starts_with(stem)), "{name}");
+        }
+        // the drive keys go, and the piece of the boot's id; the figures stay
+        let health = br#"{"version":1,"drives":[{"drive":"3f9c2a7e11d04b6a","critical":false,"days":[{"day":20800,"used":3}]},{"drive":"77aa01bc93e2f4d5#2","critical":true,"days":[]}],"memory":{"epoch":"a1b2c3d4","last":[2,0],"total":[5,0],"since":1800000000}}"#;
+        let out = String::from_utf8(cleaned("drive-health.json", health.to_vec())).unwrap();
+        assert_eq!(out, r#"{"drives":[{"critical":false,"days":[{"day":20800,"used":3}],"drive":"<name>"},{"critical":true,"days":[],"drive":"<name>"}],"memory":{"epoch":"<name>","last":[2,0],"since":1800000000,"total":[5,0]},"version":1}"#);
+        let bench = br#"{"version":1,"records":[{"at":1800000000,"drive":"3f9c2a7e11d04b6a","model":"Example SSD 1TB","fs":"ext4","size_mib":1024,"tests":[{"mbs":3400.5}]}]}"#;
+        let out = String::from_utf8(cleaned("benchmark-results.json", bench.to_vec())).unwrap();
+        assert!(!out.contains("3f9c2a7e") && out.contains(r#""drive":"<name>""#) && out.contains("Example SSD 1TB") && out.contains("3400.5"), "{out}");
+        // a file that isn't what Cinder writes goes in empty rather than as it is
+        assert!(cleaned("drive-health.json", b"3f9c2a7e11d04b6a".to_vec()).is_empty());
+    }
+
+    #[test]
+    fn the_reports_text_counts_without_naming() {
+        let mut health = crate::health::Health::default();
+        assert_eq!(counts(&health, 0), "  drive and memory health: not read yet\n  saved benchmark runs: 0\n");
+        health = crate::health::demo(1_800_000_000);
+        let text = counts(&health, 3);
+        assert_eq!(text, "  drive health: 3 of 4 drives read · 1 good, 1 attention, 1 critical, 1 unknown\n  memory health: attention\n  saved benchmark runs: 3\n");
+        assert!(!text.contains("Example") && !text.contains("example-"), "{text}");
+        // the history's files are counted, never read or named
+        let dir = std::env::temp_dir().join(format!("cinder-diag-counts-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(storage_counts(&dir), "  drive activity history: 0 monthly files, 0 KB\n");
+        fs::write(dir.join("storage-2026-11.jsonl"), vec![b'x'; 3000]).unwrap();
+        fs::write(dir.join("storage-2026-12.jsonl"), vec![b'x'; 100]).unwrap();
+        fs::write(dir.join("notes.txt"), b"not the history's").unwrap();
+        assert_eq!(storage_counts(&dir), "  drive activity history: 2 monthly files, 4 KB\n");
+        assert_eq!(storage_counts(&dir.join("missing")), "  drive activity history: 0 monthly files, 0 KB\n");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -3,36 +3,53 @@
 // MangoHud's overlay files, the root helper and most of the tuning code are Linux-only but compiled everywhere (Windows tunes through sys/adlx.rs)
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
+mod activity;
 mod app;
+mod bench;
 mod chrome;
 mod diag;
 mod display;
+mod drivekey;
 mod edid;
 mod format;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows' frame counter; its counting is tested everywhere
 mod fps;
+mod games;
+mod health;
+mod history;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows' game overlay; its drawing is tested everywhere
 mod hud;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows only; compiled and tested everywhere
 mod igcl;
 mod net;
 mod nvml;
+#[cfg_attr(not(windows), allow(dead_code))] // Windows' NVIDIA display state; compiled and tested everywhere
+mod nvapi;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows' NVIDIA tuning task; its pure parts are tested everywhere
 mod nvtask;
 mod overlay;
 mod pages;
+mod powerplan;
+mod procio;
 mod procs;
 mod sampler;
+mod sessions;
 mod settings;
 mod setup;
+mod storage;
+mod stress;
 #[cfg(any(windows, test))]
 mod smbios;
 mod sys;
 mod theme;
 #[allow(dead_code)] // also compiled into the root helper, which uses the rest
 mod tune;
+mod update;
+mod vrr;
 mod widgets;
 
+#[cfg(all(test, target_os = "linux"))]
+mod live;
 #[cfg(test)]
 mod shots;
 
@@ -63,9 +80,18 @@ fn main() -> eframe::Result {
     sys::system_dlls_only();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |f: &str| args.iter().any(|a| a == f);
-    // NVIDIA tuning's elevated setup and its scheduled task: no window, nothing else of the app
+    // NVIDIA tuning's elevated setup and its scheduled task, and the updater: no window, nothing else of the app
     #[cfg(windows)]
-    if let Some(code) = nvtask::run_mode(&args).or_else(|| fps::run_mode(&args)) {
+    if let Some(code) = nvtask::run_mode(&args).or_else(|| fps::run_mode(&args)).or_else(|| update::run_mode(&args)) {
+        std::process::exit(code);
+    }
+    // the uninstaller: the power plan's processor settings go back to what they were before Cinder changed them
+    #[cfg(windows)]
+    if has("--cpu-restore") {
+        std::process::exit(powerplan::restore().is_err() as i32);
+    }
+    // the GPU stress test's own window: a separate program, so a driver fault there can't take Cinder down
+    if let Some(code) = stress::gpu::run_mode(&args) {
         std::process::exit(code);
     }
     let known = ["--safe-mode", "--self-test", "--install", "--uninstall", "--version", "--help", "-h", "--restart"];

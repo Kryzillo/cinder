@@ -291,7 +291,7 @@ pub fn job(t: &Target) -> impl FnOnce() -> Result<String, String> + Send + 'stat
 /// drive's Format dialog.
 #[cfg(test)]
 pub fn sample(drives: &Drives, data: &mut crate::sampler::Shared) -> Target {
-    let disk = |name: &str, model: &str, size_gb, warn_c| Disk { name: name.into(), model: model.into(), size_gb, warn_c, kind: "" };
+    let disk = |name: &str, model: &str, size_gb, warn_c| Disk { name: name.into(), model: model.into(), size_gb, warn_c, kind: "", key: format!("test-{name}") };
     let part = |label: &str, line: &str| (label.to_string(), line.to_string());
     let details = |kind, parts, steam_games, format| Details { kind, parts, steam_games, format };
     let games = vec![part("Games", "ext4 · /run/media/alex/Games · 960 of 1,968 GB used")];
@@ -311,6 +311,9 @@ pub fn sample(drives: &Drives, data: &mut crate::sampler::Shared) -> Target {
 
 #[cfg(target_os = "linux")]
 pub use linux::drive_kind;
+// (the benchmark reads the mount table the same way: sys/linux/volumes.rs)
+#[cfg(target_os = "linux")]
+pub(crate) use linux::{kernel_names, unescape};
 #[cfg(windows)]
 pub use win::bus_kind;
 
@@ -359,7 +362,7 @@ mod linux {
 
     /// The kernel names a source names: "/dev/sda1", a link to one (/dev/disk/by-uuid/…, /dev/root where it exists),
     /// or bcachefs's members joined by ':'.
-    fn kernel_names(source: &str) -> Vec<String> {
+    pub(crate) fn kernel_names(source: &str) -> Vec<String> {
         source
             .split(':')
             .filter(|s| s.starts_with("/dev/"))
@@ -368,7 +371,7 @@ mod linux {
     }
 
     /// The kernel writes a space, tab, newline or backslash in a path as \040, \011, \012 or \134.
-    fn unescape(s: &str) -> String {
+    pub(crate) fn unescape(s: &str) -> String {
         let (b, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
         while i < b.len() {
             match b.get(i + 1..i + 4).filter(|d| b[i] == b'\\' && d.iter().all(|c| (b'0'..=b'7').contains(c))) {

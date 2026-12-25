@@ -18,25 +18,33 @@ pub enum Page {
     Performance,
     Processes,
     Network,
+    History,
+    Games,
     Tuning,
+    Stress,
     Overlay,
     Sensors,
     System,
     Display,
     Drives,
+    Health,
     Settings,
 }
 
-pub const PAGES: [(Page, &str, &str); 11] = [
+pub const PAGES: [(Page, &str, &str); 15] = [
     (Page::Overview, icon::SQUARES_FOUR, "Overview"),
     (Page::Performance, icon::CHART_LINE, "Performance"),
     (Page::Processes, icon::LIST_BULLETS, "Processes"),
     (Page::Sensors, icon::THERMOMETER, "Sensors"),
     (Page::Network, icon::WIFI_HIGH, "Network"),
+    (Page::History, icon::FIRE, "Thermal history"),
+    (Page::Games, icon::JOYSTICK, "Games"),
     (Page::System, icon::DESKTOP_TOWER, "System"),
     (Page::Display, icon::MONITOR, "Display"),
     (Page::Drives, icon::HARD_DRIVES, "Drives"),
+    (Page::Health, icon::HEARTBEAT, "Health"),
     (Page::Tuning, icon::SLIDERS_HORIZONTAL, "Tuning"),
+    (Page::Stress, icon::GAUGE, "Stress test"),
     (Page::Overlay, icon::GAME_CONTROLLER, "Game overlay"),
     (Page::Settings, icon::GEAR_SIX, "Settings"),
 ];
@@ -44,38 +52,46 @@ pub const PAGES: [(Page, &str, &str); 11] = [
 /// The sidebar section a page is listed under (each section's pages sit together in PAGES).
 pub fn section(page: Page) -> &'static str {
     match page {
-        Page::Overview | Page::Performance | Page::Processes | Page::Sensors | Page::Network => "Monitor",
-        Page::System | Page::Display | Page::Drives => "Hardware",
-        Page::Tuning | Page::Overlay => "Tools",
+        Page::Overview | Page::Performance | Page::Processes | Page::Sensors | Page::Network | Page::History | Page::Games => "Monitor",
+        Page::System | Page::Display | Page::Drives | Page::Health => "Hardware",
+        Page::Tuning | Page::Stress | Page::Overlay => "Tools",
         Page::Settings => "",
     }
 }
 
-/// The shown pages' shortcuts but Settings', in order. Not Ctrl+0, which resets egui's zoom (Ctrl+Plus and Minus zoom).
-/// shortcut: with tuning shown there are ten pages besides Settings, so the tenth (Game overlay) has no number key;
-/// give it another key if people ask for one
-pub const PAGE_KEYS: [(egui::Key, &str); 9] = [
-    (egui::Key::Num1, "Ctrl+1"),
-    (egui::Key::Num2, "Ctrl+2"),
-    (egui::Key::Num3, "Ctrl+3"),
-    (egui::Key::Num4, "Ctrl+4"),
-    (egui::Key::Num5, "Ctrl+5"),
-    (egui::Key::Num6, "Ctrl+6"),
-    (egui::Key::Num7, "Ctrl+7"),
-    (egui::Key::Num8, "Ctrl+8"),
-    (egui::Key::Num9, "Ctrl+9"),
+/// The pages' shortcuts but Settings'. Not Ctrl+0, which resets egui's zoom (Ctrl+Plus and Minus zoom). Each key
+/// names its page, so a page added to the sidebar never moves the keys people know.
+/// shortcut: there are fourteen pages besides Settings and nine number keys, so Games, Health and the Tools pages
+/// have none; give them other keys if people ask
+pub const PAGE_KEYS: [(Page, egui::Key, &str); 9] = [
+    (Page::Overview, egui::Key::Num1, "Ctrl+1"),
+    (Page::Performance, egui::Key::Num2, "Ctrl+2"),
+    (Page::Processes, egui::Key::Num3, "Ctrl+3"),
+    (Page::Sensors, egui::Key::Num4, "Ctrl+4"),
+    (Page::Network, egui::Key::Num5, "Ctrl+5"),
+    (Page::History, egui::Key::Num6, "Ctrl+6"),
+    (Page::System, egui::Key::Num7, "Ctrl+7"),
+    (Page::Display, egui::Key::Num8, "Ctrl+8"),
+    (Page::Drives, egui::Key::Num9, "Ctrl+9"),
 ];
+
+/// A page's shortcut as its sidebar entry shows it; empty when it has none.
+fn page_key(page: Page) -> &'static str {
+    PAGE_KEYS.iter().find(|k| k.0 == page).map_or("", |k| k.2)
+}
 
 /// Settings' shortcut, Ctrl+, as in many apps (spelled out: "Ctrl+, Settings" reads like punctuation).
 pub const SETTINGS_KEY: (egui::Key, &str) = (egui::Key::Comma, "Ctrl+Comma");
 
-/// How Settings → About sums up the page shortcuts for `n` pages besides Settings.
-pub fn page_keys_text(n: usize) -> String {
-    format!("Ctrl+1–{} switch pages · {} Settings", n.min(PAGE_KEYS.len()), SETTINGS_KEY.1)
+/// How Settings → About sums up the page shortcuts.
+pub fn page_keys_text() -> String {
+    format!("Ctrl+1–{} switch pages · {} Settings", PAGE_KEYS.len(), SETTINGS_KEY.1)
 }
 
 const WAITING_PASSWORD: &str = "Waiting for your password…";
 const INSTALLING: &str = "Installing…";
+/// A drive is being formatted. (Windows: its Format window is open, maybe still waiting for Start.)
+const FORMATTING: &str = if cfg!(windows) { "Windows' Format is open" } else { "Formatting…" };
 #[cfg(windows)]
 const WAITING_PERMISSION: &str = "Waiting for permission…";
 
@@ -84,13 +100,14 @@ pub static WIN_TUNING: AtomicBool = AtomicBool::new(false);
 /// Windows: the NVIDIA tuning (alpha) switch in Settings.
 pub static WIN_NVIDIA: AtomicBool = AtomicBool::new(false);
 
-/// Tuning on Windows waits for its experimental switches.
+/// Tuning is shown wherever Cinder tunes something: Linux, and Windows for the processor's power-plan settings.
 pub fn page_shown(page: Page) -> bool {
-    match page {
-        _ if cfg!(target_os = "linux") => true,
-        Page::Tuning => WIN_TUNING.load(Relaxed) || WIN_NVIDIA.load(Relaxed),
-        _ => true,
-    }
+    page != Page::Tuning || cfg!(any(target_os = "linux", windows))
+}
+
+/// Graphics tuning is there to show: always on Linux, on Windows once one of its experimental switches is on.
+pub fn gpu_tuning() -> bool {
+    cfg!(target_os = "linux") || WIN_TUNING.load(Relaxed) || WIN_NVIDIA.load(Relaxed)
 }
 
 pub enum Job {
@@ -101,8 +118,8 @@ pub enum Job {
     Install(Result<PathBuf, String>),
     Uninstall(Result<(), String>),
     Format(Result<String, String>),
-    /// The newest release on GitHub, if it's newer than this build: its version and page.
-    Update(Result<Option<(String, String)>, String>),
+    /// How an update went that the last Cinder closed for.
+    Updated(String, bool),
     /// Windows: NVIDIA tuning's background task set up (true) or removed.
     #[cfg(windows)]
     Nvidia(bool, Result<(), String>),
@@ -117,6 +134,8 @@ pub enum Confirm {
     EndProcess(u32, String),
     Uninstall,
     Format(crate::format::Target),
+    /// Start a stress test: the warning every test opens with.
+    Stress(crate::stress::Plan),
 }
 
 pub struct Toast {
@@ -148,6 +167,16 @@ pub fn tune_status(data: &Shared) -> TuneStatus {
     }
 }
 
+/// The saved tune in a few words, for what's filed with it (`Shared::labels`): the processor profile's name and the
+/// graphics preset's (`cpu_label`, `gpu_label`). An unreadable tune file leaves both empty: nothing can be said.
+/// (Whether the tune is in force is `tune_status`'s business.)
+fn tune_labels(saved: &Result<tune::Cfg, String>, cpu_presets: &[settings::Preset], gpu_presets: &[settings::Preset]) -> [String; 2] {
+    match saved {
+        Ok(cfg) => [pages::tuning::cpu_label(cfg, cpu_presets), pages::tuning::gpu_label(cfg, gpu_presets)],
+        Err(_) => Default::default(),
+    }
+}
+
 pub struct App {
     pub shared: Arc<Mutex<Shared>>,
     pub ctl: Arc<Control>,
@@ -156,14 +185,38 @@ pub struct App {
     pub autostart: bool,
     pub tuning: pages::tuning::TuneUi,
     pub overlay: pages::overlay::OverlayUi,
-    /// A newer release that "Check for updates" found: its version and page.
-    pub update: Option<(String, String)>,
+    /// Looking for, downloading and installing a newer Cinder (in the background).
+    pub update: crate::update::Updater,
+    /// "Later" on the update notice: it stays away until the next start.
+    pub update_later: bool,
+    pub closing_for_update: bool,
+    /// Why the update that Cinder last closed for didn't happen.
+    pub update_failed: Option<String>,
+    /// The Settings page scrolls to its Updates card for this many more frames.
+    pub show_update: u8,
     /// Windows: what the game overlay's window shows (`sync_settings` keeps it current).
     pub hud: Arc<Mutex<crate::hud::Cfg>>,
     pub procs: pages::processes::ProcsUi,
     pub net: crate::net::NetPage,
     pub displays: crate::display::Displays,
     pub format: crate::format::Drives,
+    pub history: pages::history::HistoryUi,
+    /// The stress tests (running in the background) and the page's own state.
+    pub stress: crate::stress::Stress,
+    pub stress_ui: pages::stress::StressUi,
+    /// The Drives page's tab (Drives, Activity, Benchmark), and the state of the last two.
+    pub drives_tab: usize,
+    pub storage_ui: pages::storage::StorageUi,
+    /// The drive benchmark (running in the background) and its tab's own state.
+    pub bench: crate::bench::Bench,
+    pub bench_ui: pages::bench::BenchUi,
+    pub health_ui: pages::health::HealthUi,
+    /// The game library, shared with the session detector (`Control::lib`).
+    pub lib: crate::games::Lib,
+    /// The Games page: its tab and the game that's open, then the state of its Library and Sessions tabs.
+    pub games: pages::GamesUi,
+    pub library_ui: pages::games::LibraryUi,
+    pub sessions_ui: pages::sessions::SessionsUi,
     /// Report a bug: the description while its dialog is open.
     pub bug: Option<String>,
     pub query: String,
@@ -196,6 +249,8 @@ pub fn restart() -> eframe::Result {
     }
     Ok(())
 }
+
+const VIEW_UPDATE: &str = "View update";
 
 /// The GPU and API the window is drawn with.
 fn renderer(cc: &eframe::CreationContext) -> String {
@@ -233,6 +288,8 @@ impl App {
         WIN_NVIDIA.store(cfg!(windows) && settings.nvidia_tuning && safe.is_none(), Relaxed);
         let shared = Arc::new(Mutex::new(Shared::default()));
         let ctl = Arc::new(Control::new(settings.interval_ms, settings.gpu.clone(), safe.is_some()));
+        // before any thread that reads them is started: a first pass must not run as if everything were switched off
+        Self::sync_recording(&settings, &ctl);
         let show_request = Arc::new(AtomicBool::new(false));
         let jobs = channel();
         let hud = Arc::new(Mutex::new(crate::hud::Cfg::default()));
@@ -243,6 +300,8 @@ impl App {
         if live {
             sys::listen(ctx.clone(), show_request.clone());
             sampler::spawn(ctx.clone(), shared.clone(), ctl.clone());
+            crate::health::spawn(shared.clone(), ctl.clone());
+            crate::games::spawn(ctl.lib.clone());
             // compares two binaries on disk: keep it off the first frame
             let (tx, ctx) = (jobs.0.clone(), ctx.clone());
             std::thread::spawn(move || {
@@ -250,7 +309,21 @@ impl App {
                 ctx.request_repaint();
             });
         }
+        let update = crate::update::Updater::default();
+        if live {
+            let (tx, ctx2, update, check) = (jobs.0.clone(), ctx.clone(), update.clone(), settings.update_check);
+            std::thread::spawn(move || {
+                if let Some((text, ok)) = update.after_restart() {
+                    let _ = tx.send(Job::Updated(text, ok));
+                    ctx2.request_repaint();
+                }
+                if check {
+                    update.check_at_start(&ctx2);
+                }
+            });
+        }
         let app = App {
+            lib: ctl.lib.clone(),
             shared,
             ctl,
             page: Page::Overview,
@@ -258,12 +331,27 @@ impl App {
             settings,
             tuning: Default::default(),
             overlay: Default::default(),
-            update: None,
+            update,
+            update_later: false,
+            closing_for_update: false,
+            update_failed: None,
+            show_update: 0,
             hud,
             procs: Default::default(),
             net: Default::default(),
             displays: Default::default(),
             format: Default::default(),
+            history: Default::default(),
+            stress: Default::default(),
+            stress_ui: Default::default(),
+            drives_tab: 0,
+            storage_ui: Default::default(),
+            bench: Default::default(),
+            bench_ui: Default::default(),
+            health_ui: Default::default(),
+            games: Default::default(),
+            library_ui: Default::default(),
+            sessions_ui: Default::default(),
             bug: None,
             query: String::new(),
             busy: None,
@@ -285,6 +373,15 @@ impl App {
         app
     }
 
+    /// Hand the code that runs off the window's thread (sampler, health thread) what Settings lets Cinder keep.
+    fn sync_recording(s: &Settings, c: &Control) {
+        c.storage_days.store(s.storage_days, Relaxed);
+        c.storage_procs.store(s.storage_procs, Relaxed);
+        c.games_record.store(s.games_record, Relaxed);
+        c.games_fps.store(s.games_fps, Relaxed);
+        c.health_alerts.store(s.health_alerts, Relaxed);
+    }
+
     /// Windows: hand the game overlay's window the layout, the temperature unit and whether it's on.
     fn sync_hud(&self) {
         let s = &self.settings;
@@ -300,6 +397,7 @@ impl App {
     pub fn sync_settings(&mut self) {
         let s = &self.settings;
         self.ctl.interval_ms.store(s.interval_ms, Relaxed);
+        Self::sync_recording(s, &self.ctl);
         self.sync_hud();
         if let Err(e) = s.save() {
             self.toast(format!("Couldn't save settings: {e}"), false);
@@ -334,19 +432,16 @@ impl App {
         }
     }
 
-    /// "Check for updates": asks GitHub only when clicked. Once a newer release is found it opens that release's page.
-    pub fn update_button(&mut self, ui: &mut egui::Ui) {
-        if let Some((version, page)) = &self.update {
-            if button(ui, Some(icon::DOWNLOAD_SIMPLE), &format!("Get Beta {version}"), Kind::Primary).on_hover_text(page).clicked() {
-                sys::open(std::path::Path::new(page));
-            }
-        } else if button(ui, Some(icon::ARROWS_CLOCKWISE), "Check for updates", Kind::Secondary)
-            .on_hover_text("Asks GitHub for Cinder's newest release. Nothing about this PC is sent.")
-            .clicked()
-            && self.busy.is_none()
-        {
-            let ctx = ui.ctx().clone();
-            self.spawn_job(&ctx, "Checking for updates…", || Job::Update(crate::net::check_update()));
+    /// Why Cinder shouldn't close for an update right now.
+    pub fn update_blocked(&self) -> Option<&'static str> {
+        if self.busy.is_some() {
+            Some("Wait for what Cinder is doing now to finish, then restart.")
+        } else if self.stress.status().is_some() {
+            Some("A stress test is running. Stop it or let it finish, then restart.")
+        } else if self.bench.status().is_some() {
+            Some("A drive benchmark is running. Stop it or let it finish, then restart.")
+        } else {
+            None
         }
     }
 
@@ -364,11 +459,50 @@ impl App {
         }
     }
 
+    /// Starts a stress test, unless a drive is being formatted: one heavy job at a time (`stress::start` itself
+    /// refuses beside a drive benchmark).
+    fn start_stress(&self, plan: &crate::stress::Plan, ctx: &egui::Context) -> Result<(), String> {
+        if self.busy == Some(FORMATTING) {
+            return Err("A drive is being formatted. Wait for that to finish before starting a stress test.".into());
+        }
+        crate::stress::start(&self.stress, plan.clone(), self.shared.clone(), ctx.clone())
+    }
+
+    /// The window has closed: what the recorders still hold in memory is written before the process ends. The minute
+    /// of drive activity in the making, and a game that is still running (the next start files it as cut short).
+    pub fn closing(&self) {
+        let (storage, sessions) = {
+            let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            (g.storage.closing(), g.sessions.closing())
+        };
+        // with the lock released, and waited for: the sampler's writer threads die with the process
+        // shortcut: only a closed window gets here; a killed process or a logout that ends it loses up to five
+        // minutes of drive activity and a minute of the session, catch the signal if that turns out to matter
+        if let Some(due) = sessions {
+            crate::sessions::write(due);
+        }
+        crate::sessions::flush();
+        if let Some(due) = storage {
+            crate::storage::write_and_wait(due);
+        }
+    }
+
     fn poll_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(job) = self.jobs.1.try_recv() {
-            if !matches!(job, Job::SetupNeeded(_)) {
+            if !matches!(job, Job::SetupNeeded(_) | Job::Updated(..)) {
                 self.busy = None;
                 self.ctl.refresh_tune.store(true, Relaxed);
+            }
+            // the Processor tab's before/after comparison starts when an apply has worked, and not after one that failed
+            let applied = match &job {
+                Job::Apply(setup::Restart::Ok) | Job::Setup(Ok(())) => Some(true),
+                // Windows applies the processor's settings apart from the graphics card's tune: that one failing leaves them in force
+                Job::Apply(setup::Restart::Failed(_)) => Some(crate::powerplan::APPLIED.load(Relaxed)),
+                Job::Setup(Err(_)) => Some(false),
+                _ => None,
+            };
+            if let Some(ok) = applied {
+                self.tuning.cpu.applied(&self.shared.lock().unwrap(), ok);
             }
             match job {
                 Job::SetupNeeded(n) => self.setup_needed = n,
@@ -381,7 +515,7 @@ impl App {
                         .and_then(|v| v["errors"].as_array().map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect()))
                         .unwrap_or_default();
                     match errors.first() {
-                        None => self.toast("GPU tune applied", true),
+                        None => self.toast("Tune applied", true),
                         Some(e) => self.toast(format!("Applied with a problem: {e}"), false),
                     }
                 }
@@ -429,15 +563,12 @@ impl App {
                 Job::Install(Ok(dir)) => {
                     self.offer_install = false;
                     self.autostart = sys::autostart_enabled();
-                    self.toast(format!("Installed to {}. Cinder is in your app menu and opens at login.", dir.display()), true);
+                    self.toast(format!("Installed to {}. Cinder is in your app menu{}.", dir.display(), if self.autostart { " and opens at login" } else { "" }), true);
                 }
                 Job::Uninstall(Ok(())) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                Job::Update(Ok(Some(found))) => {
-                    self.toast(format!("Cinder Beta {} is out. Click Get Beta {} for its download page.", found.0, found.0), true);
-                    self.update = Some(found);
-                }
-                Job::Update(Ok(None)) => self.toast(format!("Cinder Beta {} is the newest release.", env!("CARGO_PKG_VERSION")), true),
-                Job::Update(Err(e)) => self.toast(e, false),
+                Job::Updated(text, true) => self.toast(text, true),
+                // stays until it's been read
+                Job::Updated(text, false) => self.update_failed = Some(text),
                 Job::Format(r) => {
                     self.format.forget(); // which drives may be formatted can change with it
                     let ok = r.is_ok();
@@ -459,6 +590,7 @@ impl App {
             renderer: self.renderer.clone(),
             safe: self.safe.map(String::from),
             description,
+            counts: diag::counts(&data.health, self.bench.view().records.len()),
         };
         self.spawn_job(ctx, "Creating test report…", move || Job::Report(diag::test_report(input)));
     }
@@ -512,8 +644,7 @@ impl App {
 
     fn shortcuts(&mut self, ctx: &egui::Context, data: &mut Shared) {
         use egui::{Key, Modifiers};
-        let pages = PAGES.iter().filter(|p| page_shown(p.0) && p.0 != Page::Settings).map(|p| p.0);
-        for (k, page) in PAGE_KEYS.iter().map(|k| k.0).zip(pages).chain([(SETTINGS_KEY.0, Page::Settings)]) {
+        for (k, page) in PAGE_KEYS.iter().filter(|k| page_shown(k.0)).map(|k| (k.1, k.0)).chain([(SETTINGS_KEY.0, Page::Settings)]) {
             if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, k)) {
                 self.page = page;
                 self.query.clear();
@@ -556,7 +687,18 @@ impl App {
         let room = ui.available_height() - 46.0 - items.count() as f32 * 40.0 - if status > 0.0 { 26.0 + 24.0 * status } else { 0.0 };
         let (named, lines) = (!compact && room >= sections * 30.0, room >= (sections - 1.0) * 13.0);
         let mut last = "";
-        for (i, (page, ic, name)) in shown.iter().enumerate().filter(|(_, p)| p.0 != Page::Settings) {
+        // a drive or the memory with a problem marks the Health entry, with the Health page's own mark and colour
+        let alarm = data.health.alarm().map(|v| match v {
+            crate::health::Verdict::Critical => (icon::WARNING_CIRCLE, pal().crit, "A drive or the memory reports a critical problem"),
+            _ => (icon::WARNING, pal().warn, "A drive or the memory needs attention"),
+        });
+        // a short window scrolls the list, so the pages never run under Settings, nor under the status block: what
+        // is running (a stress test, a benchmark, a recording) stays in sight on every page
+        // (while that leaves the list five pages high: shorter still, the block gives way as before)
+        let (list_h, block) = (ui.available_height() - 46.0, if status > 0.0 { 30.0 + 24.0 * status } else { 0.0 });
+        let list_h = if list_h - block >= 200.0 { list_h - block } else { list_h.max(40.0) };
+        egui::ScrollArea::vertical().id_salt("nav-list").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+        for (page, ic, name) in shown.iter().filter(|p| p.0 != Page::Settings) {
             if section(*page) != last {
                 let w = ui.available_width();
                 if named {
@@ -577,10 +719,18 @@ impl App {
                 }
                 last = section(*page);
             }
-            if nav_item(ui, ic, name, self.page == *page, PAGE_KEYS.get(i).map_or("", |k| k.1), compact).clicked() {
+            let mut item = nav_item(ui, ic, name, self.page == *page, page_key(*page), compact);
+            if let Some((mark, color, what)) = alarm.filter(|_| *page == Page::Health) {
+                // at the row's right end, where a page with a shortcut shows its key; beside the icon when there are no labels
+                let (at, size) = if compact { (item.rect.center() + vec2(13.0, -9.0), 13.0) } else { (pos2(item.rect.right() - 20.0, item.rect.center().y), 16.0) };
+                ui.painter().text(at, Align2::CENTER_CENTER, mark, regular(size), color);
+                item = item.on_hover_text(what);
+            }
+            if item.clicked() {
                 go = Some(*page);
             }
         }
+        });
 
         // Settings pinned to the bottom, with the status block above it
         let avail = ui.available_rect_before_wrap();
@@ -624,10 +774,21 @@ impl App {
         if let Some(b) = self.busy {
             out.push((pal().text2, icon::CIRCLE_NOTCH, b.to_string()));
         }
+        if let crate::update::Stage::Downloading(_) = self.update.view().stage {
+            out.push((pal().text2, icon::DOWNLOAD_SIMPLE, "Downloading update".into()));
+        }
+        // a stress test in progress, with its time left, on whatever page the user is
+        if let Some(test) = self.stress.status() {
+            out.push((pal().warn, icon::GAUGE, test));
+        }
+        // and a drive benchmark
+        if let Some(bench) = self.bench.status() {
+            out.push((pal().warn, icon::HARD_DRIVES, bench));
+        }
         if self.safe.is_some() {
             out.push((pal().warn, icon::LIFEBUOY, "Safe mode".into()));
         }
-        if !page_shown(Page::Tuning) {
+        if !gpu_tuning() {
             return out;
         }
         out.push(match tune_status(data) {
@@ -685,6 +846,8 @@ impl App {
                         widgets::search(ui, &mut self.query, if self.page == Page::Processes { "Search processes" } else { "Search sensors" }, 240.0);
                     }
                     Page::Tuning => pages::tuning::header_actions(self, ui, data),
+                    Page::History => pages::history::header_actions(self, ui, data),
+                    Page::Stress => pages::stress::header_actions(self, ui, data),
                     Page::Overlay => pages::overlay::header_actions(self, ui),
                     Page::System => {
                         if button(ui, Some(icon::FILE_ZIP), "Create test report", Kind::Secondary)
@@ -699,7 +862,10 @@ impl App {
                             self.toast("System info copied to the clipboard", true);
                         }
                     }
-                    Page::Network | Page::Display | Page::Drives | Page::Settings => {}
+                    Page::Drives => pages::drives::header_actions(self, ui, data),
+                    Page::Health => pages::health::header_actions(self, ui, data),
+                    Page::Games => pages::games_header(self, ui, data),
+                    Page::Network | Page::Display | Page::Settings => {}
                 }
             });
         });
@@ -725,15 +891,49 @@ impl App {
         let ctx = ui.ctx().clone();
         if let Some(why) = self.safe {
             let body = format!("{why} Cinder draws in software and leaves out graphics driver add-ons, so some GPU readings may be missing.");
-            if notice(ui, icon::LIFEBUOY, "Safe mode", &body, "Try normal mode", self.busy.is_none()) {
+            if notice(ui, icon::LIFEBUOY, "Safe mode", &body, &["Try normal mode"], self.busy.is_none()).is_some() {
                 self.restart_with_safe_mode(&ctx, false);
             }
         }
         if self.offer_install {
             let label = if self.busy == Some(INSTALLING) { INSTALLING } else { "Install" };
-            if notice(ui, icon::DOWNLOAD_SIMPLE, "Install Cinder for this account?", "Adds it to your app menu and opens it at login. No password needed.", label, self.busy.is_none()) {
+            if notice(ui, icon::DOWNLOAD_SIMPLE, "Install Cinder for this account?", "Adds it to your app menu. No password needed.", &[label], self.busy.is_none()).is_some() {
                 self.install(&ctx);
             }
+        }
+        if let Some(why) = &self.update_failed
+            && notice(ui, icon::WARNING_CIRCLE, "Update failed", why, &["OK"], true).is_some()
+        {
+            self.update_failed = None;
+        }
+        // the Settings page has the whole card
+        if self.page != Page::Settings {
+            self.update_notice(ui);
+        }
+    }
+
+    fn update_notice(&mut self, ui: &mut egui::Ui) {
+        use crate::update::Stage;
+        let v = self.update.view();
+        let Some(new) = v.found.map(|r| r.version) else { return };
+        let mine = env!("CARGO_PKG_VERSION");
+        let clicked = match v.stage {
+            Stage::Available if !self.update_later => {
+                notice(ui, icon::DOWNLOAD_SIMPLE, "Update available", &format!("Cinder {new} is out. You have {mine}."), &[VIEW_UPDATE, "Later"], true)
+            }
+            // (a check that failed has no release to it, and stays silent)
+            Stage::Failed(why) if !self.update_later => notice(ui, icon::WARNING_CIRCLE, "Update failed", &why, &[VIEW_UPDATE, "Later"], true),
+            Stage::Ready => notice(ui, icon::ARROW_CLOCKWISE, "Restart to finish updating", &format!("Cinder {new} is downloaded. You're still running {mine}."), &[VIEW_UPDATE], true),
+            _ => None,
+        };
+        match clicked {
+            Some(0) => {
+                self.page = Page::Settings;
+                self.query.clear();
+                self.show_update = 4;
+            }
+            Some(_) => self.update_later = true,
+            None => {}
         }
     }
 
@@ -817,6 +1017,7 @@ impl App {
         if wait > 0.0 {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
+        let stress_body;
         let (title, body, action) = match &what {
             Confirm::EndProcess(_, name) => (format!("End “{name}”?"), "The app is asked to quit right away. Anything unsaved in it may be lost.", "End process".to_string()),
             Confirm::Uninstall => (
@@ -827,6 +1028,12 @@ impl App {
             Confirm::Format(t) => {
                 let (title, action) = crate::format::words(t);
                 (title, "", action)
+            }
+            Confirm::Stress(plan) => {
+                // (the page's lock on the readings was dropped before the dialogs are drawn)
+                stress_body = stress_warning(plan, crate::stress::blind(plan.kind, &self.shared.lock().unwrap().now));
+                let part = if plan.kind == crate::stress::Kind::Cpu { "processor" } else { "graphics" };
+                (format!("Start the {part} stress test?"), stress_body.as_str(), "Start test".to_string())
             }
         };
         let filesystems = self.format.filesystems();
@@ -846,7 +1053,8 @@ impl App {
                     // Name and ERASE fields below a small window's fold can be found; its handle in the text colour,
                     // as the floating one's, since a button's fill (solid's) is the dialog's own in dark mode
                     ui.spacing_mut().scroll = egui::style::ScrollStyle { foreground_color: true, ..egui::style::ScrollStyle::solid() };
-                    egui::ScrollArea::vertical().id_salt("format-body").max_height(h).show(ui, |ui| crate::format::body(ui, t, &filesystems)).inner && self.busy.is_none()
+                    // one heavy job at a time: not while anything else runs, a benchmark or a stress test included
+                    egui::ScrollArea::vertical().id_salt("format-body").max_height(h).show(ui, |ui| crate::format::body(ui, t, &filesystems)).inner && self.busy.is_none() && self.bench.status().is_none() && self.stress.status().is_none()
                 }
                 _ => true,
             };
@@ -875,11 +1083,13 @@ impl App {
                                 _ => None,
                             };
                             if let Some(work) = work {
-                                // Windows: its Format window is open, maybe still waiting for Start
-                                let label = if cfg!(windows) { "Windows' Format is open" } else { "Formatting…" };
-                                self.spawn_job(ctx, label, move || Job::Format(work()));
+                                self.spawn_job(ctx, FORMATTING, move || Job::Format(work()));
                             }
                         }
+                        Confirm::Stress(plan) => match self.start_stress(plan, ctx) {
+                            Ok(()) => self.page = Page::Stress,
+                            Err(e) => self.toast(e, false),
+                        },
                     }
                     close = true;
                 }
@@ -893,6 +1103,25 @@ impl App {
             self.confirm = None;
         }
     }
+}
+
+/// What a stress test does to the PC, said before every one starts. `blind`: this PC reports none of the
+/// temperatures the test would stop at, so the promise to stop for heat can't be made.
+fn stress_warning(plan: &crate::stress::Plan, blind: bool) -> String {
+    let (part, extra) = match plan.kind {
+        crate::stress::Kind::Cpu => ("processor", ""),
+        crate::stress::Kind::Gpu => ("graphics card", " A window with the test's picture opens while it runs."),
+    };
+    let watch = if blind {
+        format!("This PC doesn't report the {part}'s temperature to Cinder, so Cinder can't stop the test for heat: only the {part}'s own protection will. A")
+    } else {
+        "Cinder watches the temperatures and stops the test at the limits you set, but a".to_string()
+    };
+    format!(
+        "This runs the {part} at full load for {}. It gets as hot as it ever will, the fans speed up and the PC draws its full power.{extra}\n\n\
+         {watch} PC with weak cooling, a weak power supply or an unstable overclock can still freeze, restart or switch off. Save your work first.",
+        crate::stress::duration_text(plan.secs)
+    )
 }
 
 /// Seconds until a confirm dialog opened at `opened` may be confirmed. Its red button opens where the button that
@@ -917,8 +1146,9 @@ fn mix_accent() -> Color32 {
 }
 
 /// A full-width notice with one action; true when the action was clicked.
-fn notice(ui: &mut egui::Ui, ic: &str, title: &str, body: &str, action: &str, enabled: bool) -> bool {
-    let mut clicked = false;
+/// Gives the number of the action that was clicked; the first one is the rightmost.
+fn notice(ui: &mut egui::Ui, ic: &str, title: &str, body: &str, actions: &[&str], enabled: bool) -> Option<usize> {
+    let mut clicked = None;
     egui::Frame::new()
         .fill(widgets::mix(pal().card, pal().warn, 0.10))
         .stroke(Stroke::new(1.0, pal().warn.gamma_multiply(0.5)))
@@ -930,13 +1160,18 @@ fn notice(ui: &mut egui::Ui, ic: &str, title: &str, body: &str, action: &str, en
                 ui.label(RichText::new(ic).font(regular(24.0)).color(pal().warn));
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
-                    ui.set_max_width(ui.available_width() - widgets::button_w(ui, None, action) - 24.0);
+                    ui.set_max_width(ui.available_width() - actions.iter().map(|a| widgets::button_w(ui, None, a) + 8.0).sum::<f32>() - 16.0);
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.label(RichText::new(title).font(semibold(TITLE)).color(pal().text));
                     ui.add(egui::Label::new(RichText::new(body).font(regular(BODY)).color(pal().text2)).wrap());
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    clicked = ui.add_enabled_ui(enabled, |ui| button(ui, None, action, Kind::Secondary)).inner.clicked();
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for (i, action) in actions.iter().enumerate() {
+                        if ui.add_enabled_ui(enabled, |ui| button(ui, None, action, Kind::Secondary)).inner.clicked() {
+                            clicked = Some(i);
+                        }
+                    }
                 });
             });
         });
@@ -955,6 +1190,18 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        // an update is in place, or Windows' updater is waiting to put it there: close like any closed window, so
+        // everything is saved, and the new version takes over
+        if let crate::update::Stage::Restart(start) = self.update.view().stage
+            // work started since the click finishes first (Windows' updater is already waiting, but only for a minute)
+            && (start.is_none() || self.update_blocked().is_none())
+            && !std::mem::replace(&mut self.closing_for_update, true)
+        {
+            if let Some(exe) = start {
+                let _ = std::process::Command::new(exe).arg("--restart").spawn();
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if !self.fitted {
             self.fit_to_screen(ctx);
@@ -975,6 +1222,17 @@ impl eframe::App for App {
         }
     }
 
+    // (eframe's Linux build hands its drawing context over here; Windows' has none to hand)
+    #[cfg(target_os = "linux")]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.closing();
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn on_exit(&mut self) {
+        self.closing();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_jobs(&ctx);
@@ -987,6 +1245,7 @@ impl eframe::App for App {
         crate::theme::set_gpu_maker(&data.info.gpu_ids);
         let s = &self.settings;
         data.alerts = Alerts { enabled: s.alerts, gpu_c: s.alert_gpu_c, cpu_c: s.alert_cpu_c, tune: s.alert_tune, fahrenheit: s.fahrenheit };
+        data.labels = tune_labels(&data.tune_saved, &s.cpu_presets, &s.presets);
         self.shortcuts(&ctx, &mut data);
         if let Some(e) = data.rec_error.take() {
             self.toast(e, false);
@@ -1024,11 +1283,15 @@ impl eframe::App for App {
                         Page::Processes => pages::processes::show(self, ui, &data),
                         Page::Network => pages::network::show(self, ui, &data),
                         Page::Tuning => pages::tuning::show(self, ui, &mut data),
+                        Page::History => pages::history::show(self, ui, &mut data),
+                        Page::Stress => pages::stress::show(self, ui, &data),
                         Page::Overlay => pages::overlay::show(self, ui, &data),
                         Page::Sensors => pages::sensors::show(self, ui, &data),
                         Page::System => pages::system::show(self, ui, &data),
                         Page::Display => pages::display::show(self, ui),
-                        Page::Drives => pages::drives::show(self, ui, &data),
+                        Page::Drives => pages::drives::show(self, ui, &mut data),
+                        Page::Health => pages::health::show(self, ui, &mut data),
+                        Page::Games => pages::games_page(self, ui, &mut data),
                         Page::Settings => pages::prefs::show(self, ui, &mut data),
                     }
                 });
@@ -1050,19 +1313,153 @@ mod tests {
 
     #[test]
     fn every_page_has_a_shortcut() {
-        // Settings has its own key and sits last; the others take Ctrl+1 onwards, all but the tenth (Game overlay)
-        let content = |shows: fn(Page) -> bool| PAGES.iter().filter(|p| p.0 != Page::Settings && shows(p.0)).count();
-        assert!(content(|_| true) <= PAGE_KEYS.len() + 1, "add a shortcut key for the new page");
-        assert!(content(|p| p != Page::Overlay) <= PAGE_KEYS.len(), "every page but Game overlay has a key");
+        // Settings has its own key and sits last. Ctrl+1 to 9 open the pages they always have, in the sidebar's
+        // order: Games and Health, added since, have no key rather than moving everyone else's
+        let keyed: Vec<Page> = PAGE_KEYS.iter().map(|k| k.0).collect();
+        assert_eq!(keyed, [Page::Overview, Page::Performance, Page::Processes, Page::Sensors, Page::Network, Page::History, Page::System, Page::Display, Page::Drives]);
+        assert_eq!(PAGE_KEYS.map(|k| k.1), [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9]);
+        assert_eq!(PAGES.iter().map(|p| p.0).filter(|p| keyed.contains(p)).collect::<Vec<_>>(), keyed, "the keys run down the sidebar");
+        let unkeyed: Vec<Page> = PAGES.iter().map(|p| p.0).filter(|p| *p != Page::Settings && page_key(*p).is_empty()).collect();
+        assert_eq!(unkeyed, [Page::Games, Page::Health, Page::Tuning, Page::Stress, Page::Overlay]);
+        assert_eq!((page_key(Page::Drives), page_key(Page::Games), page_key(Page::Settings)), ("Ctrl+9", "", ""));
         assert_eq!(PAGES.last().map(|p| p.0), Some(Page::Settings));
+        // every page is listed once, under its own name
+        for (i, p) in PAGES.iter().enumerate() {
+            assert!(PAGES[..i].iter().all(|q| q.0 != p.0 && q.2 != p.2), "{p:?}");
+        }
         // each sidebar section is one run of pages, so it gets one heading
         let mut runs: Vec<&str> = PAGES.iter().map(|p| section(p.0)).collect();
         runs.dedup();
         assert_eq!(runs, ["Monitor", "Hardware", "Tools", ""]);
         // Ctrl+0 stays egui's zoom reset
-        assert!(PAGE_KEYS.iter().chain([&SETTINGS_KEY]).all(|k| k.0 != egui::Key::Num0));
-        assert_eq!(page_keys_text(9), "Ctrl+1–9 switch pages · Ctrl+Comma Settings");
-        assert_eq!(page_keys_text(10), page_keys_text(9));
+        assert!(PAGE_KEYS.iter().map(|k| k.1).chain([SETTINGS_KEY.0]).all(|k| k != egui::Key::Num0));
+        assert_eq!(page_keys_text(), "Ctrl+1–9 switch pages · Ctrl+Comma Settings");
+    }
+
+    #[test]
+    fn the_health_entry_is_marked_while_something_is_wrong() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        let mut marks = |data: &Shared, compact: bool| {
+            let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(if compact { 72.0 } else { 232.0 }, 1200.0))), ..Default::default() };
+            ctx.run_ui(input(), |ui| app.sidebar(ui, data, compact)).textures_delta.clear();
+            let mut out = ctx.run_ui(input(), |ui| app.sidebar(ui, data, compact));
+            out.textures_delta.clear();
+            let drawn = |mark: &str| out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == mark));
+            (drawn(icon::WARNING), drawn(icon::WARNING_CIRCLE))
+        };
+        let mut data = Shared::default();
+        // nothing read yet, and nothing wrong: no mark
+        assert_eq!(marks(&data, false), (false, false));
+        data.health = crate::health::demo(1_800_000_000);
+        data.health.drives.truncate(1);
+        data.health.memory = Default::default();
+        assert_eq!((data.health.alarm(), marks(&data, false)), (None, (false, false)));
+        // a worn drive is a warning, a failing one critical, with labels and without
+        data.health = crate::health::demo(1_800_000_000);
+        for compact in [false, true] {
+            assert_eq!(marks(&data, compact), (false, true), "compact {compact}");
+        }
+        data.health.drives.truncate(2);
+        assert_eq!((data.health.alarm(), marks(&data, true)), (Some(crate::health::Verdict::Attention), (true, false)));
+    }
+
+    #[test]
+    fn the_status_block_stays_in_a_window_too_short_for_the_whole_list() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, Some("test"));
+        let data = Shared::default();
+        // 640 is short of the 13 pages, Settings and one status line together; 300 has no room for the block at all
+        for (height, shown) in [(1200.0, true), (640.0, true), (300.0, false)] {
+            let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(232.0, height))), ..Default::default() };
+            ctx.run_ui(input(), |ui| app.sidebar(ui, &data, false)).textures_delta.clear();
+            let mut out = ctx.run_ui(input(), |ui| app.sidebar(ui, &data, false));
+            out.textures_delta.clear();
+            let drawn = |what: &str| out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == what));
+            assert_eq!((drawn("Safe mode"), drawn("Settings")), (shown, true), "at {height}");
+        }
+    }
+
+    #[test]
+    fn the_saved_tune_is_summed_up_for_what_is_filed_with_it() {
+        let cfg = |v: serde_json::Value| Ok::<tune::Cfg, String>(serde_json::from_value(v).unwrap());
+        let preset = |name: &str, v: serde_json::Value| settings::Preset { name: name.into(), cfg: serde_json::from_value(v).unwrap() };
+        let daily = [preset("Daily", serde_json::json!({"cpu_turbo": false}))];
+        let gpu = [preset("Quiet", serde_json::json!({"power_w": 250})), preset("Fast", serde_json::json!({"power_w": 300, "sclk_max": 2800}))];
+        assert_eq!(tune_labels(&cfg(serde_json::json!({})), &[], &[]), ["Stock", "Stock"]);
+        assert_eq!(tune_labels(&cfg(serde_json::json!({"cpu_turbo": false})), &daily, &gpu), ["Daily", "Stock"]);
+        // the graphics part goes by its preset's name, so sessions under two presets can be told apart
+        assert_eq!(tune_labels(&cfg(serde_json::json!({"cpu_turbo": false, "power_w": 250})), &daily, &gpu), ["Daily", "Quiet"]);
+        assert_eq!(tune_labels(&cfg(serde_json::json!({"power_w": 300, "sclk_max": 2800, "case_fans": {}})), &daily, &gpu), ["Stock", "Fast"]);
+        // settings saved under no name: all that can be said is that it's tuned
+        assert_eq!(tune_labels(&cfg(serde_json::json!({"cpu_turbo": false, "power_w": 300})), &daily, &gpu), ["Daily", "Tuned"]);
+        // NVIDIA's settings count only while NVIDIA tuning is on, as everywhere else
+        assert_eq!(tune_labels(&cfg(serde_json::json!({"nv_power_w": 250})), &[], &[preset("Cool", serde_json::json!({"nv_power_w": 250}))]), ["Stock", "Stock"]);
+        assert_eq!(tune_labels(&cfg(serde_json::json!({"nv_power_w": 250, "nvidia_alpha": true})), &[], &[preset("Cool", serde_json::json!({"nv_power_w": 250}))]), ["Stock", "Cool"]);
+        // a tune file that can't be read says nothing about either part
+        assert_eq!(tune_labels(&Err("it isn't JSON".into()), &[], &[]), ["", ""]);
+    }
+
+    #[test]
+    fn the_recording_settings_reach_the_threads_side() {
+        let c = Control::new(1000, None, false);
+        let read = |c: &Control| (c.storage_days.load(Relaxed), c.storage_procs.load(Relaxed), c.games_record.load(Relaxed), c.games_fps.load(Relaxed), c.health_alerts.load(Relaxed));
+        assert_eq!(read(&c), (0, false, false, false, false), "nothing is kept before a window says so");
+        App::sync_recording(&Settings { storage_days: 365, storage_procs: false, games_fps: false, ..Default::default() }, &c);
+        assert_eq!(read(&c), (365, false, true, false, true));
+        // and a window hands them over as it is built, before it could start a thread that reads them
+        let app = App::build(&egui::Context::default(), false, None);
+        let s = &app.settings;
+        assert_eq!(read(&app.ctl), (s.storage_days, s.storage_procs, s.games_record, s.games_fps, s.health_alerts));
+    }
+
+    #[test]
+    fn a_stress_test_waits_for_a_format_to_end() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        app.busy = Some(FORMATTING);
+        let refused = app.start_stress(&crate::stress::Plan::default(), &ctx).unwrap_err();
+        assert_eq!(refused, "A drive is being formatted. Wait for that to finish before starting a stress test.");
+        assert!(app.stress.status().is_none());
+    }
+
+    #[test]
+    fn the_stress_warning_never_promises_a_stop_it_cannot_make() {
+        use crate::stress::{Kind, Plan};
+        let plan = |kind| Plan { kind, secs: 600, ..Default::default() };
+        let watched = stress_warning(&plan(Kind::Cpu), false);
+        assert!(watched.starts_with("This runs the processor at full load for 10 minutes.") && watched.contains("stops the test at the limits you set") && watched.ends_with("Save your work first."), "{watched}");
+        // Windows without a kernel driver: no processor temperature to stop at, and the dialog says so
+        let blind = stress_warning(&plan(Kind::Cpu), true);
+        assert!(blind.contains("Cinder can't stop the test for heat") && !blind.contains("stops the test at the limits you set") && blind.contains("A PC with weak cooling"), "{blind}");
+        let gpu = stress_warning(&plan(Kind::Gpu), true);
+        assert!(gpu.contains("graphics card's temperature") && gpu.contains("A window with the test's picture opens"), "{gpu}");
+    }
+
+    #[test]
+    fn a_before_and_after_starts_only_once_the_apply_worked() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        crate::pages::cputune::demo_data(&mut app.shared.lock().unwrap());
+        let change: tune::Cfg = serde_json::from_value(serde_json::json!({"cpu_turbo": false})).unwrap();
+        // (how the apply ended) → a comparison is shown?
+        for (job, starts) in [(Job::Apply(setup::Restart::Failed("the service didn't restart".into())), false), (Job::Setup(Err("cancelled".into())), false), (Job::Apply(setup::Restart::Ok), true)] {
+            app.tuning.cpu = Default::default();
+            app.tuning.cpu.applying(&tune::Cfg::new(), &change, &[]);
+            assert!(!app.tuning.cpu.comparing(), "saved isn't applied yet");
+            app.jobs.0.send(job).unwrap();
+            app.poll_jobs(&ctx);
+            assert_eq!(app.tuning.cpu.comparing(), starts);
+        }
+        // Windows: the graphics card's tune failed but the processor's settings went on the power plan, so there is
+        // a change to compare. (Only this test touches the flag.)
+        crate::powerplan::APPLIED.store(true, Relaxed);
+        app.tuning.cpu = Default::default();
+        app.tuning.cpu.applying(&tune::Cfg::new(), &change, &[]);
+        app.jobs.0.send(Job::Apply(setup::Restart::Failed("the graphics driver refused the tune".into()))).unwrap();
+        app.poll_jobs(&ctx);
+        crate::powerplan::APPLIED.store(false, Relaxed);
+        assert!(app.tuning.cpu.comparing());
     }
 
     #[test]

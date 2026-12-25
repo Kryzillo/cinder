@@ -1,7 +1,7 @@
 # Release plan
 
-Where Cinder stands for a public release, and what's left. The beta (GitHub pre-releases shared with friends)
-needs nothing more from this list.
+Where Cinder stands for a public release, and what's left. The beta (full GitHub releases; Cinder's updater never
+offers one marked as a pre-release) needs nothing more from this list.
 
 ## Before a public release
 
@@ -12,6 +12,8 @@ needs nothing more from this list.
 2. **Windows code signing.** Unsigned installers get a SmartScreen warning ("Windows protected your PC") until
    enough people download them. Options: Azure Trusted Signing (about $10 a month, needs an identity check), or
    SignPath's free plan for open-source projects. Sign `cinder.exe` and the setup program in the `windows` CI job.
+   Beta 0.20.0's updater checks GitHub's checksums, which don't help if the GitHub account itself is taken over. Sign
+   the release files with a key kept off GitHub as well (minisign or similar) and have `src/update.rs` require it.
 3. **Third-party licenses.** The binaries include many Rust crates (MIT, Apache-2.0 and similar licenses that
    ask for their notices to ship with binaries). Generate a `THIRD-PARTY-LICENSES.html` with `cargo about` in
    CI and add it to both packages. The Geist font license is already included.
@@ -48,7 +50,10 @@ needs nothing more from this list.
   background task; no card has run it yet). Intel would go through its IGCL library. Motherboard fans need the same kernel driver as CPU temperatures.
 - **In-game overlay.** Beta 0.19.1 has a desktop overlay window (src/hud.rs); Beta 0.19.2 counts FPS from
   Windows' event trace (src/fps.rs). Exclusive fullscreen would need a Direct3D/Vulkan hook (like RTSS). Large job.
-- **Hybrid CPU cores** (P-cores and E-cores) aren't told apart on Windows yet.
+- **Processor tuning.** Beta 0.20.0 sets boost and a maximum clock through the power plan and tells P-cores from
+  E-cores (neither has run on a real hybrid Windows PC yet). Power limits, core voltage and what is holding the
+  processor back need the same kernel driver as CPU temperatures; with it, processor stress tests could also stop
+  for heat on Windows.
 
 ## Linux extras
 

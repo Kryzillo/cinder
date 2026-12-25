@@ -581,7 +581,7 @@ dependencies = [
 
 [[package]]
 name = "cinder"
-version = "0.19.2"
+version = "0.20.0-pre.1"
 dependencies = [
  "dirs",
  "eframe",
@@ -592,6 +592,7 @@ dependencies = [
  "image",
  "libc",
  "libloading",
+ "semver",
  "serde",
  "serde_json",
  "sysinfo",
@@ -1490,6 +1491,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

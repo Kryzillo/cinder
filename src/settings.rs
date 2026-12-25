@@ -33,9 +33,72 @@ pub fn log_dir() -> PathBuf {
     }
 }
 
+/// What can be made again: ~/.cache/cinder on Linux, %LOCALAPPDATA%\Cinder on Windows.
+pub fn cache_dir() -> PathBuf {
+    let base = dirs::cache_dir().filter(|_| TEST_HOME.is_none()).unwrap_or_else(|| home().join(".cache"));
+    base.join(if cfg!(windows) { "Cinder" } else { "cinder" })
+}
+
 /// The saved tune: the root helper applies it on Linux, sys/adlx.rs on Windows, and both check its values.
 pub fn tune_path() -> PathBuf {
     config_dir().join("tune.json")
+}
+
+/// Every throttling event Cinder has seen (the Thermal history page), kept across restarts.
+pub fn history_path() -> PathBuf {
+    config_dir().join("thermal-history.json")
+}
+
+/// Past stress test results (the Stress test page, and the Processor tab's comparison).
+pub fn stress_path() -> PathBuf {
+    config_dir().join("stress-results.json")
+}
+
+/// The salt of the drive keys (drivekey.rs): random, made once. Never in a report.
+pub fn drive_salt_path() -> PathBuf {
+    config_dir().join("drive-salt")
+}
+
+/// Each drive's daily health snapshot and the memory's running error tally (health.rs).
+pub fn health_path() -> PathBuf {
+    config_dir().join("drive-health.json")
+}
+
+/// Past drive benchmark results (bench.rs).
+pub fn bench_path() -> PathBuf {
+    config_dir().join("benchmark-results.json")
+}
+
+/// Down while a benchmark's temporary file exists, naming it: a file a power cut left behind is removed at the next
+/// start (bench.rs). Not written with `save_atomic` beside benchmark-results.json's: its stem is its own.
+pub fn bench_marker_path() -> PathBuf {
+    config_dir().join("benchmark-running")
+}
+
+/// The folder of the drive activity history's monthly files, storage-YYYY-MM.jsonl (storage.rs).
+pub fn storage_dir() -> PathBuf {
+    config_dir().join("storage")
+}
+
+/// What a rescan of the game library can't rebuild: added games, renames, hidden ones, merges (games.rs).
+pub fn games_path() -> PathBuf {
+    config_dir().join("games.json")
+}
+
+/// Finished game sessions' summaries (sessions.rs), rewritten when a session closes.
+pub fn sessions_path() -> PathBuf {
+    config_dir().join("game-sessions.json")
+}
+
+/// The session in progress, rewritten every minute while a game runs. (Its own stem: `save_atomic`'s temp file is
+/// named after it.)
+pub fn sessions_open_path() -> PathBuf {
+    config_dir().join("game-sessions-open.json")
+}
+
+/// The folder of the sessions' trace files, one small file each.
+pub fn sessions_dir() -> PathBuf {
+    config_dir().join("sessions")
 }
 
 pub fn recordings_dir() -> PathBuf {
@@ -83,6 +146,8 @@ pub struct Settings {
     pub alert_tune: bool,
     pub chart_range_s: u32,
     pub presets: Vec<Preset>,
+    /// Saved processor profiles: the CPU keys of a tune under a name the user chose.
+    pub cpu_presets: Vec<Preset>,
     /// Case-fan header number -> the name the user gave it.
     pub fan_names: std::collections::BTreeMap<String, String>,
     /// The in-game overlay as last applied.
@@ -98,6 +163,18 @@ pub struct Settings {
     pub nvidia_tuning: bool,
     /// 0 follows the desktop's light/dark setting, 1 light, 2 dark (a number, so an unknown value can't reset the file).
     pub appearance: u8,
+    /// How many days of drive activity history are kept: 30, 90 or 365; 0 = none is recorded.
+    pub storage_days: u32,
+    /// With the drive activity, the names of the busiest programs.
+    pub storage_procs: bool,
+    /// Game sessions are recorded while Cinder runs.
+    pub games_record: bool,
+    /// Windows: a session keeps its frame times, once the frame counter is allowed.
+    pub games_fps: bool,
+    /// Notify when a drive or the memory reports a problem.
+    pub health_alerts: bool,
+    /// Ask GitHub for a newer Cinder once when it starts.
+    pub update_check: bool,
 }
 
 impl Default for Settings {
@@ -111,6 +188,7 @@ impl Default for Settings {
             alert_tune: true,
             chart_range_s: 300,
             presets: Vec::new(),
+            cpu_presets: Vec::new(),
             fan_names: Default::default(),
             overlay: Default::default(),
             overlay_on: false,
@@ -118,6 +196,12 @@ impl Default for Settings {
             amd_tuning: false,
             nvidia_tuning: false,
             appearance: 0,
+            storage_days: 90,
+            storage_procs: true,
+            games_record: true,
+            games_fps: true,
+            health_alerts: true,
+            update_check: true,
         }
     }
 }
@@ -163,9 +247,25 @@ pub fn desktop_entry(exe: &Path) -> String {
 #[test]
 fn tests_keep_out_of_the_real_home() {
     let tmp = std::env::temp_dir();
-    for dir in [home(), config_dir(), log_dir(), recordings_dir(), tune_path(), Settings::path()] {
+    let new = [drive_salt_path(), health_path(), bench_path(), bench_marker_path(), storage_dir(), games_path(), sessions_path(), sessions_open_path(), sessions_dir()];
+    for dir in [home(), config_dir(), cache_dir(), log_dir(), recordings_dir(), tune_path(), history_path(), stress_path(), Settings::path()].iter().chain(&new) {
         assert!(dir.starts_with(&tmp), "{}", dir.display());
     }
+    // `save_atomic` names its temp file after the stem: no two saved files may share one
+    let mut stems: Vec<_> = [tune_path(), history_path(), stress_path(), Settings::path()].iter().chain(&new).map(|p| p.file_stem().unwrap().to_owned()).collect();
+    stems.sort();
+    assert!(stems.windows(2).all(|w| w[0] != w[1]), "{stems:?}");
     crate::diag::log("a test's line");
     assert!(log_dir().join("cinder.log").exists());
+}
+
+#[test]
+fn settings_from_before_a_setting_existed_get_its_default() {
+    let old: Settings = serde_json::from_str(r#"{"interval_ms": 500, "alerts": false}"#).unwrap();
+    assert_eq!((old.interval_ms, old.alerts), (500, false));
+    assert_eq!((old.storage_days, old.storage_procs, old.games_record, old.games_fps, old.health_alerts), (90, true, true, true, true));
+    // and what the user chose survives a save and a load
+    let chosen = Settings { storage_days: 0, games_record: false, health_alerts: false, ..Default::default() };
+    let back: Settings = serde_json::from_slice(&serde_json::to_vec(&chosen).unwrap()).unwrap();
+    assert!(back == chosen);
 }

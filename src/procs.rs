@@ -130,7 +130,7 @@ impl ProcSampler {
 
 #[cfg(target_os = "linux")]
 /// Executable name: argv[0]'s basename (Windows paths too, for Proton games), else the kernel's comm.
-fn name(cmd: &[u8], stat: &str) -> String {
+pub(crate) fn name(cmd: &[u8], stat: &str) -> String {
     let arg0 = String::from_utf8_lossy(cmd.split(|b| *b == 0).next().unwrap_or_default()).into_owned();
     let arg0 = arg0.split(" --").next().unwrap_or_default(); // Chromium-style rewritten argv
     let base = arg0.rsplit(['/', '\\']).next().unwrap_or_default().trim();

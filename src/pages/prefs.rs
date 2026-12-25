@@ -1,4 +1,4 @@
-//! Settings: start-up, appearance, units, update rate, alerts, recordings, setup, bug reports and about.
+//! Settings: start-up, appearance, units, update rate, alerts, recordings, setup, bug reports, updates and about.
 
 use crate::app::App;
 use crate::sampler::Shared;
@@ -11,7 +11,7 @@ use egui_phosphor::regular as icon;
 
 /// Title and description on the left, control on the right. The control is placed first, so the text wraps in
 /// the space it leaves instead of running underneath it.
-fn row(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
+pub fn row(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         // a fixed height before anything is placed, so a lone title centres on a taller control
         ui.set_min_height(34.0);
@@ -146,6 +146,40 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         ui.add_space(4.0);
         ui.label(RichText::new("Record (Ctrl+R) writes every sample to a CSV file you can open in a spreadsheet.").font(regular(SMALL)).color(pal().text3));
     });
+    ui.add_space(GAP);
+    card(ui, |ui| {
+        card_title(ui, icon::CLOCK_COUNTER_CLOCKWISE, "History and recording", "What Cinder keeps on this PC while it's open");
+        ui.add_space(12.0);
+        row(ui, "Drive activity", "Keeps what each drive read and wrote each minute, how quickly it answered and its temperature. Off keeps nothing new and deletes nothing; a shorter time removes older history when Cinder next starts. It stays on this PC.", |ui| {
+            let opts = [0, 30, 90, 365];
+            let mut i = opts.iter().position(|v| *v == s.storage_days).unwrap_or(2);
+            if segmented(ui, "storage-days", &mut i, &["Off", "30 days", "90 days", "1 year"]) {
+                s.storage_days = opts[i];
+                changed = true;
+            }
+        });
+        if s.storage_days != 0 {
+            divider(ui);
+            row(ui, "Programs using the drives", "Shows which programs are reading and writing on the Drives page, and keeps the names of the three busiest in each busy minute. They stay on this PC.", |ui| {
+                changed |= toggle(ui, &mut s.storage_procs, "Programs using the drives").changed();
+            });
+        }
+        divider(ui);
+        row(ui, "Game sessions", "Keeps when each game ran and how hot, loaded and fast the PC was while it did. It stays on this PC.", |ui| {
+            changed |= toggle(ui, &mut s.games_record, "Game sessions").changed();
+        });
+        // Linux has no frame counter Cinder can rely on, so there's nothing to switch there
+        if cfg!(windows) && s.games_record {
+            divider(ui);
+            row(ui, "Frame rates in game sessions", "Keeps each session's frame rates, once Windows lets Cinder count frames: the Games page's Sessions tab offers that one-time step. They stay on this PC.", |ui| {
+                changed |= toggle(ui, &mut s.games_fps, "Frame rates in game sessions").changed();
+            });
+        }
+        divider(ui);
+        row(ui, "Health alerts", "Notify me when a drive turns critical or the memory reports new errors. The Health page keeps one reading per drive a day either way, on this PC.", |ui| {
+            changed |= toggle(ui, &mut s.health_alerts, "Health alerts").changed();
+        });
+    });
     if crate::setup::bundled_helper_present() {
         ui.add_space(GAP);
         card(ui, |ui| {
@@ -259,6 +293,8 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         }
     });
     ui.add_space(GAP);
+    super::update::card_ui(app, ui);
+    ui.add_space(GAP);
     card(ui, |ui| {
         card_title(ui, icon::INFO, "About", "");
         ui.add_space(10.0);
@@ -267,7 +303,6 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            app.update_button(ui);
             for (label, url) in [("GitHub", REPO.to_string()), ("Releases", format!("{REPO}/releases")), ("Issues", format!("{REPO}/issues"))] {
                 if button(ui, Some(icon::ARROW_SQUARE_OUT), label, Kind::Secondary).on_hover_text(&url).clicked() {
                     sys::open(std::path::Path::new(&url));
@@ -276,8 +311,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         });
         ui.add_space(6.0);
         ui.label(RichText::new("Built with Rust and egui. Geist typeface (SIL Open Font License) and Phosphor icons (MIT).").font(regular(SMALL)).color(pal().text3));
-        let pages = crate::app::PAGES.iter().filter(|p| crate::app::page_shown(p.0) && p.0 != crate::app::Page::Settings).count();
-        ui.label(RichText::new(format!("Shortcuts: {} · Ctrl+R record · Ctrl+Q quit", crate::app::page_keys_text(pages))).font(regular(SMALL)).color(pal().text3));
+        ui.label(RichText::new(format!("Shortcuts: {} · Ctrl+R record · Ctrl+Q quit", crate::app::page_keys_text())).font(regular(SMALL)).color(pal().text3));
         if !app.renderer.is_empty() {
             ui.label(RichText::new(format!("Drawing with {}", app.renderer)).font(regular(SMALL)).color(pal().text3));
         }
@@ -375,4 +409,25 @@ fn url_encoding() {
     assert_eq!(encode("Fans stop & restart?"), "Fans%20stop%20%26%20restart%3F");
     assert_eq!(encode("°C ü"), "%C2%B0C%20%C3%BC");
     assert_eq!(encode("a-b_c.d~e"), "a-b_c.d~e");
+}
+
+#[test]
+fn the_history_and_recording_card_has_every_switch() {
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, false, None);
+    app.settings = settings::Settings::default();
+    let drawn = crate::pages::tests::texts(&ctx, &mut app, show);
+    let mut want = vec!["History and recording", "Drive activity", "90 days", "Programs using the drives", "Game sessions", "Health alerts"];
+    if cfg!(windows) {
+        want.push("Frame rates in game sessions");
+    }
+    for title in want {
+        assert!(drawn.iter().any(|t| t == title), "{title}: {drawn:?}");
+    }
+    // each says that what it keeps stays here
+    assert!(drawn.iter().filter(|t| t.contains("on this PC.")).count() >= 4, "{drawn:?}");
+    // a switch that's off takes the ones that depend on it away
+    (app.settings.storage_days, app.settings.games_record) = (0, false);
+    let drawn = crate::pages::tests::texts(&ctx, &mut app, show);
+    assert!(!drawn.iter().any(|t| t == "Programs using the drives" || t == "Frame rates in game sessions"), "{drawn:?}");
 }

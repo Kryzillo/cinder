@@ -3,16 +3,21 @@
 //! hardware simulations the tests and beta testers run.
 
 use crate::nvml::{self, Nvml};
-use crate::sampler::{Core, Dimm, Disk, Info, Sample, Sensor, amd_limit, m, nvidia_limit};
+use crate::sampler::{AMD_CPU_ONLY, Core, Dimm, Disk, DiskStat, Info, NVIDIA_CAN, Sample, Sensor, Throttle, amd_can, amd_cpu_why, amd_limit, m, nvidia_limit, why, why_chip};
 use crate::tune::{asleep, by_label, is_apu};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Instant;
 
 mod display;
-pub use display::displays;
+pub use display::{displays, displays_with_vrr};
+pub mod gameprocs;
+pub mod health;
+mod throttle;
+pub mod volumes;
 
 fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -230,6 +235,12 @@ struct Gpu {
     /// The last fan speed read. Intel's drivers count pulses since the previous read of the file, so a second
     /// reader in the same second would get next to nothing: the Sensors page shows this instead.
     fan: f32,
+    /// AMD: follows the firmware's throttle table from read to read, and what the last read of it gave (the bits in
+    /// force and the bits it can report), which an APU's processor shares.
+    amd: throttle::Amd,
+    amd_bits: Option<(u64, u64)>,
+    /// Intel: the driver's throttle reason files, where it makes them.
+    gt: Option<throttle::IntelGt>,
 }
 
 impl Gpu {
@@ -254,7 +265,30 @@ impl Gpu {
             },
             _ => Kind::Other,
         };
-        Gpu { f, hw, kind, energy: None, fan: f32::NAN }
+        let gt = if matches!(kind, Kind::Intel { .. }) { throttle::IntelGt::open(&f.card, &f.dev) } else { None };
+        Gpu { f, hw, kind, energy: None, fan: f32::NAN, amd: throttle::Amd::default(), amd_bits: None, gt }
+    }
+
+    /// Where this card's throttle reasons come from, or why it gives none (for the Thermal history page).
+    fn throttle_note(&self) -> String {
+        match &self.kind {
+            Kind::Amd { .. } if asleep(&self.f.dev) => "The graphics card was asleep when Cinder started. Its firmware's throttle reasons are read while it's awake.".into(),
+            Kind::Amd { .. } => {
+                let table = fs::read(self.f.dev.join("gpu_metrics")).ok();
+                // a throwaway reader: this look mustn't become the baseline the first real sample is compared with
+                match table.as_deref().and_then(|b| throttle::Amd::default().bits(b)) {
+                    Some(_) => "Read from the graphics card's own firmware (the driver's gpu_metrics table).".into(),
+                    None => throttle::amd_gap(table.as_deref(), "graphics card"),
+                }
+            }
+            Kind::Nvidia(Some(_)) if asleep(&self.f.dev) => "The graphics card was asleep when Cinder started. NVIDIA's driver is asked what limits it while it's awake.".into(),
+            Kind::Nvidia(Some((nv, d))) if nv.limit_reasons(*d).is_some() => "Read from NVIDIA's driver (its clock event reasons).".into(),
+            Kind::Nvidia(Some(_)) => "NVIDIA's driver doesn't say what limits this card.".into(),
+            Kind::Nvidia(None) => "NVIDIA's driver library (libnvidia-ml) isn't loaded, and only it says what limits the card.".into(),
+            Kind::Intel { .. } if self.gt.is_some() => "Read from Intel's graphics driver (its throttle reason files).".into(),
+            Kind::Intel { .. } => "Intel's graphics driver has no throttle reasons for this card.".into(),
+            Kind::Other => format!("The {} driver doesn't report throttling.", if self.f.driver.is_empty() { "graphics" } else { &self.f.driver }),
+        }
     }
 
     /// The NVIDIA card's tuning controls (reading them needs no root). Not while it sleeps: NVML would wake it.
@@ -268,6 +302,7 @@ impl Gpu {
 
     /// Fills the GPU metrics of `s`.
     fn sample(&mut self, s: &mut Sample) {
+        self.amd_bits = None;
         if asleep(&self.f.dev) {
             s.gpu_asleep = true;
             return;
@@ -291,13 +326,13 @@ impl Gpu {
                 v[m::VRAM] = num(dev.join("mem_info_vram_used")) / 1073741824.0;
                 v[m::GPU_MV] = num(hw.join("in0_input"));
                 s.gpu_cap_w = num(hw.join("power1_cap")) / 1e6;
-                // gpu_metrics v1.3+ (RDNA3): independent throttle status bits at byte 112
-                if let Ok(b) = fs::read(dev.join("gpu_metrics"))
-                    && b.len() >= 120
-                    && b[2] == 1
-                    && b[3] >= 3
-                {
-                    s.gpu_limit = amd_limit(u64::from_le_bytes(b[112..120].try_into().unwrap_or_default()), v);
+                // what the firmware says is holding it back; an APU's table also carries bits that are only about its
+                // processor cores
+                self.amd_bits = fs::read(dev.join("gpu_metrics")).ok().and_then(|b| self.amd.bits(&b));
+                if let Some((bits, known)) = self.amd_bits {
+                    let own = if self.f.integrated { !AMD_CPU_ONLY } else { u64::MAX };
+                    let (now, chip) = amd_limit(bits & own, v);
+                    (s.gpu_thr, s.gpu_limit) = (Throttle { can: amd_can(known & own), now }, chip);
                 }
             }
             Kind::Nvidia(Some((nv, d))) => {
@@ -309,7 +344,10 @@ impl Gpu {
                 v[m::GPU_FAN_PCT] = nv.fan_pct(*d);
                 v[m::VRAM] = nv.memory_gb(*d).0;
                 s.gpu_cap_w = nv.power_cap_w(*d);
-                s.gpu_limit = nvidia_limit(nv.limit_reasons(*d), v[m::GPU_USE]);
+                if let Some(bits) = nv.limit_reasons(*d) {
+                    let (now, chip) = nvidia_limit(bits, v[m::GPU_USE]);
+                    (s.gpu_thr, s.gpu_limit) = (Throttle { can: NVIDIA_CAN, now }, chip);
+                }
                 return; // the proprietary driver has no hwmon
             }
             Kind::Nvidia(None) => return,
@@ -318,6 +356,11 @@ impl Gpu {
                 v[m::GPU_EDGE] = t(temp);
                 v[m::GPU_MEMT] = t(vram_temp);
                 v[m::GPU_USE] = busy.percent(&self.f.key);
+                if let Some((gt, now)) = self.gt.as_ref().and_then(|gt| Some((gt, gt.now()?))) {
+                    // a limit on an idle card holds nothing back (load is only known for this user's programs)
+                    let now = if v[m::GPU_USE] < 15.0 { 0 } else { now };
+                    (s.gpu_thr, s.gpu_limit) = (Throttle { can: gt.can(), now }, why_chip(now));
+                }
                 // i915 numbers its readings from the start; xe puts the whole card first and the GPU package second, and
                 // which of them it has depends on the card. A limit of 0 means none is set
                 let first = |files: [&str; 2]| files.map(|f| num(hw.join(f))).into_iter().find(|x| *x > 0.0).unwrap_or(f32::NAN);
@@ -357,7 +400,6 @@ fn battery_w(bat: &Path) -> f32 {
 }
 
 pub struct Sampler {
-    start: Instant,
     pkg_temp: Option<PathBuf>,
     /// Where the CPU throttles (TjMax), NaN when unknown.
     cpu_limit: f32,
@@ -374,6 +416,9 @@ pub struct Sampler {
     fans: Vec<u8>,
     battery: Option<PathBuf>,
     disks: Vec<(String, Option<PathBuf>)>,
+    /// Each drive's name and key as found, and for how many looks in a row /sys/block has held others (`drives_look`).
+    disk_ids: Vec<(String, String)>,
+    disk_looks: u8,
     /// Each drive's NVMe controller (its PCI device), whose link files `disk_links` reads.
     links: Vec<Option<PathBuf>>,
     disk_links: Vec<String>,
@@ -383,11 +428,20 @@ pub struct Sampler {
     nics: Vec<String>,
     prev_stat: Vec<(u64, u64)>,
     prev_energy: Option<(f64, Instant)>,
-    /// Each drive's bytes read and written so far, for its rates.
-    prev_disk: Option<(Vec<[f64; 2]>, Instant)>,
+    /// Each drive's counters (its stat line) as last read, for its rates; None where they couldn't be read.
+    prev_disk: Option<(Vec<Option<[u64; 17]>>, Instant)>,
     prev_net: Option<(f64, f64, Instant)>,
     cpu_throttle: u64,
     cpu_throttling: bool,
+    /// Intel's thermal throttle counters: whether this PC has them, the per-core counts' last total, the time counted
+    /// so far, and where they stand.
+    heat_counted: bool,
+    core_throttles: u64,
+    cpu_throttle_ms: Option<u64>,
+    cpu_heat: throttle::CpuHeat,
+    /// An AMD APU's graphics device, whose firmware table also says what holds the processor back, with a reader of
+    /// its own for when another card is the one shown.
+    apu: Option<(PathBuf, throttle::Amd)>,
     disk_temps: Vec<f32>,
     fan_rpm: [f32; 8],
     tick: u64,
@@ -419,15 +473,9 @@ impl Sampler {
         // SMU's limit if testers see that
         let ryzen = chips.iter().any(|(_, n)| n == "k10temp" || n == "zenpower");
         let model = rd(sys("/proc/cpuinfo")).unwrap_or_default().lines().find_map(|l| l.strip_prefix("model name").and_then(|r| r.split_once(':')).map(|(_, v)| v.trim().to_string())).unwrap_or_else(|| "CPU".into());
-        let cpu_limit = pkg_temp.as_ref().map_or(f32::NAN, |t| {
+        let (cpu_limit, cpu_limit_est) = pkg_temp.as_ref().map_or((f32::NAN, false), |t| {
             let crit = num(t.with_file_name(t.file_name().unwrap_or_default().to_string_lossy().replace("_input", "_crit"))) / 1000.0;
-            if (60.0..=125.0).contains(&crit) {
-                crit
-            } else if ryzen {
-                if mobile_ryzen(&model) { 100.0 } else { 95.0 }
-            } else {
-                f32::NAN
-            }
+            cpu_limit_of(crit, ryzen, &model)
         });
         let ccd_temps: Vec<PathBuf> = cpu_hw.as_ref().map_or_else(Vec::new, |hw| (1..=12).filter_map(|i| by_label(hw, "temp", &format!("Tccd{i}"))).collect());
         let svi2: Vec<PathBuf> = cpu_hw.as_ref().map_or_else(Vec::new, |hw| ["SVI2_P_Core", "SVI2_P_SoC"].iter().filter_map(|l| by_label(hw, "power", l)).collect());
@@ -439,16 +487,29 @@ impl Sampler {
         let found = find_gpus();
         let chosen = pref.and_then(|k| found.iter().find(|f| f.key == k)).or(found.first()).cloned();
         let gpu = chosen.map(|f| Gpu::open(f, safe));
+        let heat_counted = ["package", "core"].iter().any(|k| sys(&format!("/sys/devices/system/cpu/cpu0/thermal_throttle/{k}_throttle_count")).exists());
+        let apu = found.iter().find(|f| f.driver == "amdgpu" && f.integrated).map(|f| f.dev.clone());
+        let apu_table = apu.as_ref().and_then(|dev| fs::read(dev.join("gpu_metrics")).ok());
+        let cpu_note = if heat_counted {
+            "Thermal throttling is counted by the processor itself (Linux's thermal_throttle counters).".to_string()
+        } else if apu_table.as_deref().is_some_and(|b| throttle::Amd::default().bits(b).is_some()) {
+            "Read from the processor's own firmware (the graphics driver's gpu_metrics table).".into()
+        } else if apu.is_some() {
+            throttle::amd_gap(apu_table.as_deref(), "processor")
+        } else if rd(sys("/proc/cpuinfo")).is_some_and(|c| c.contains(" hypervisor")) {
+            "Virtual machines don't pass the processor's throttling through.".into()
+        } else if chips.iter().any(|(_, n)| n == "k10temp" || n == "zenpower") {
+            "AMD desktop processors don't tell Linux when or why they throttle.".into()
+        } else {
+            "This processor doesn't tell Linux when it throttles.".into()
+        };
+        let throttle_notes = [cpu_note, gpu.as_ref().map_or_else(|| "No graphics card found.".into(), Gpu::throttle_note)];
         let fan_hw = chips.iter().find(|(_, n)| n.starts_with("nct67")).map(|c| c.0.clone());
         let fans: Vec<u8> = (1..=8).filter(|n| fan_hw.as_ref().is_some_and(|h| h.join(format!("fan{n}_input")).exists())).collect();
         let battery = fs::read_dir(sys("/sys/class/power_supply")).ok().and_then(|d| {
             d.flatten().map(|e| e.path()).find(|p| rd(p.join("type")).as_deref() == Some("Battery") && rd(p.join("scope")).as_deref() != Some("Device"))
         });
-        let mut blocks: Vec<String> = fs::read_dir(sys("/sys/block")).into_iter().flatten().flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| ["nvme", "sd", "mmcblk", "vd", "xvd"].iter().any(|p| n.starts_with(p)))
-            .collect();
-        blocks.sort();
+        let blocks = block_names(&sys("/sys/block"));
         let disk_temp = |b: &str| -> Option<PathBuf> {
             // not a spinning hard drive's: reading it (drivetemp) can restart some drives' spin-down timer, every 10 s
             if rd(sys("/sys/block").join(b).join("queue/rotational")).as_deref() == Some("1") {
@@ -511,6 +572,8 @@ impl Sampler {
         let info = Info {
             cpu_name: crate::sampler::cpu_name(&model),
             cpu_cores,
+            cpu_limit_c: cpu_limit,
+            cpu_limit_est,
             cpu_max_mhz: (0..threads).map(|c| num(sys(&format!("/sys/devices/system/cpu/cpu{c}/cpufreq/cpuinfo_max_freq"))) / 1000.0).fold(f32::NAN, f32::max),
             gpu_name,
             gpu_vendor,
@@ -531,20 +594,28 @@ impl Sampler {
                 if pretty.contains(ver) { pretty.to_string() } else { format!("{pretty} {ver}") }
             },
             kernel: rd(sys("/proc/sys/kernel/osrelease")).unwrap_or_default(),
-            disks: blocks.iter().map(|b| {
-                let dev = sys("/sys/block").join(b);
-                // a drive's warning temperature sits beside its reading; some report nonsense like 65535 °C
-                let warn_c = disks.iter().find(|d| &d.0 == b).and_then(|d| d.1.as_ref()).map(|t| num(t.with_file_name("temp1_max")) / 1000.0).filter(|w| (40.0..=110.0).contains(w));
-                Disk { name: b.clone(), model: rd(dev.join("device/model")).unwrap_or_default(), size_gb: num(dev.join("size")) * 512.0 / 1e9, warn_c, kind: crate::format::drive_kind(b) }
-            }).collect(),
+            disks: {
+                let mut list: Vec<Disk> = blocks.iter().map(|b| {
+                    let dev = sys("/sys/block").join(b);
+                    // a drive's warning temperature sits beside its reading; some report nonsense like 65535 °C
+                    let warn_c = disks.iter().find(|d| &d.0 == b).and_then(|d| d.1.as_ref()).map(|t| num(t.with_file_name("temp1_max")) / 1000.0).filter(|w| (40.0..=110.0).contains(w));
+                    let (model, key) = drive_id(root(), b);
+                    Disk { name: b.clone(), model, size_gb: num(dev.join("size")) * 512.0 / 1e9, warn_c, kind: crate::format::drive_kind(b), key }
+                }).collect();
+                crate::drivekey::dedup(list.iter_mut().map(|d| &mut d.key));
+                list
+            },
             dimms,
             dimm_slots,
             nics: nics.clone(),
             fan_headers: fans.clone(),
             missing,
+            throttle_notes,
         };
         let s = Sampler {
-            start: Instant::now(),
+            // identical drives end in "#2", "#3" in the list: the check compares each with its own key
+            disk_ids: info.disks.iter().map(|d| (d.name.clone(), d.key.split('#').next().unwrap_or_default().to_string())).collect(),
+            disk_looks: 0,
             pkg_temp,
             cpu_limit,
             core_temps,
@@ -569,11 +640,25 @@ impl Sampler {
             prev_net: None,
             cpu_throttle: 0,
             cpu_throttling: false,
+            heat_counted,
+            core_throttles: 0,
+            cpu_throttle_ms: None,
+            cpu_heat: throttle::CpuHeat::default(),
+            apu: apu.map(|dev| (dev, throttle::Amd::default())),
             disk_temps: Vec::new(),
             fan_rpm: [f32::NAN; 8],
             tick: 0,
         };
         (s, info)
+    }
+
+    /// Takes over the drive counters `old` last read, when the hardware is found again in the middle of a run: the
+    /// second in between is then measured like any other (operations, response times and busy time, not the bytes
+    /// alone), instead of being a first reading.
+    pub fn carry(&mut self, old: &Sampler) {
+        if let Some((prev, at)) = &old.prev_disk {
+            self.prev_disk = Some((carried(prev, &old.disk_ids, &self.disk_ids), *at));
+        }
     }
 
     /// The NVIDIA card's tuning controls, if the card shown is one.
@@ -586,7 +671,7 @@ impl Sampler {
     /// `helper_cpu_w` is CPU power from the root helper, for when the energy counter is root-only.
     pub fn sample(&mut self, read_fans: bool, helper_cpu_w: Option<f32>) -> Sample {
         let now = Instant::now();
-        let mut s = Sample { t: now.duration_since(self.start).as_secs_f64(), ..Sample::default() };
+        let mut s = Sample { t: crate::sampler::clock(now), ..Sample::default() };
 
         // CPU usage per logical CPU from /proc/stat (index 0 = all)
         let stat: Vec<(u64, u64)> = rd(sys("/proc/stat")).unwrap_or_default().lines().take_while(|l| l.starts_with("cpu")).map(|l| {
@@ -601,6 +686,7 @@ impl Sampler {
         let v = &mut s.v;
         v[m::CPU_USE] = usage.first().copied().unwrap_or(f32::NAN);
         s.cores = (0..self.kinds.len()).map(|c| Core {
+            mv: f32::NAN,
             usage: usage.get(c + 1).copied().unwrap_or(f32::NAN),
             mhz: num(sys(&format!("/sys/devices/system/cpu/cpu{c}/cpufreq/scaling_cur_freq"))) / 1000.0,
             temp: self.core_temps[c].as_ref().map_or(f32::NAN, |p| num(p) / 1000.0),
@@ -638,15 +724,21 @@ impl Sampler {
         if v[m::CPU_W].is_nan() && !self.svi2.is_empty() {
             v[m::CPU_W] = self.svi2.iter().map(|p| num(p) / 1e6).sum();
         }
-        if self.tick % 10 == 0 {
-            let n = (0..self.kinds.len()).map(|c| num(sys(&format!("/sys/devices/system/cpu/cpu{c}/thermal_throttle/core_throttle_count")))).filter(|x| x.is_finite()).sum::<f32>() as u64
-                + num(sys("/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_count")).max(0.0) as u64;
-            // the counters hold every event since boot, so the first read is only the baseline
-            self.cpu_throttling = self.tick > 0 && n > self.cpu_throttle;
-            self.cpu_throttle = n;
+        if self.heat_counted {
+            // the package's two counters every pass; the per-core ones (a file per thread) every 10th
+            // shortcut: the first package only; add the others' if a multi-socket PC ever matters
+            let counter = |cpu: usize, f: &str| rd(sys(&format!("/sys/devices/system/cpu/cpu{cpu}/thermal_throttle/{f}"))).and_then(|n| n.parse::<u64>().ok());
+            if self.tick % 10 == 0 {
+                self.core_throttles = (0..self.kinds.len()).filter_map(|c| counter(c, "core_throttle_count")).sum();
+            }
+            self.cpu_throttle = self.core_throttles + counter(0, "package_throttle_count").unwrap_or(0);
+            self.cpu_throttle_ms = counter(0, "package_throttle_total_time_ms").or_else(|| counter(0, "core_throttle_total_time_ms"));
+            self.cpu_throttling = self.cpu_heat.step(self.cpu_throttle, self.cpu_throttle_ms.unwrap_or(0), v[m::CPU_TEMP] >= self.cpu_limit - 3.0);
+            s.cpu_thr = Throttle { can: why::THERMAL, now: if self.cpu_throttling { why::THERMAL } else { 0 } };
         }
         s.cpu_throttle = self.cpu_throttle;
-        s.cpu_hot = self.cpu_throttling || v[m::CPU_TEMP] >= self.cpu_limit - 0.5;
+        s.cpu_throttle_ms = self.cpu_throttle_ms;
+        s.cpu_hot = self.cpu_throttling;
 
         // memory
         let mi: HashMap<String, f32> = rd(sys("/proc/meminfo")).unwrap_or_default().lines().filter_map(|l| {
@@ -662,6 +754,19 @@ impl Sampler {
         if let Some(gpu) = &mut self.gpu {
             gpu.sample(&mut s);
         }
+        // an AMD APU's firmware also says what holds its processor back: read from the table the graphics just read
+        // when they are the card shown, else from the APU's own
+        if let Some((dev, own)) = &mut self.apu {
+            let bits = match &self.gpu {
+                Some(g) if g.f.dev == *dev => g.amd_bits,
+                _ if asleep(dev) => None,
+                _ => fs::read(dev.join("gpu_metrics")).ok().and_then(|b| own.bits(&b)),
+            };
+            if let Some((bits, known)) = bits {
+                s.cpu_thr = Throttle { can: amd_cpu_why(known), now: amd_cpu_why(bits) };
+                s.cpu_hot |= s.cpu_thr.now & why::THERMAL != 0;
+            }
+        }
         let v = &mut s.v;
 
         // case fans, holding the last reading between reads
@@ -675,27 +780,37 @@ impl Sampler {
             }
         }
 
-        // disks and network throughput
-        let bytes: Vec<[f64; 2]> = self.disks.iter().map(|(b, _)| {
-            let f: Vec<f64> = rd(sys(&format!("/sys/block/{b}/stat"))).unwrap_or_default().split_whitespace().map(|x| x.parse().unwrap_or(0.0)).collect();
-            [2usize, 6].map(|i| f.get(i).copied().unwrap_or(0.0) * 512.0)
-        }).collect();
+        // drives: everything comes from each one's stat line. The counters are the kernel's own: reading them sends
+        // the drive nothing, so a sleeping hard drive stays asleep.
+        let io: Vec<Option<[u64; 17]>> = self.disks.iter().map(|(b, _)| read_stat(&sys("/sys/block"), b)).collect();
         // NVMe temperatures are SMART queries that wake the drive: every 10 s is plenty. The same for the links and
         // memory temperatures.
         if self.tick % 10 == 0 {
             self.disk_temps = self.disks.iter().map(|(_, t)| t.as_ref().map_or(f32::NAN, |p| num(p) / 1000.0)).collect();
             self.disk_links = self.links.iter().map(|l| l.as_deref().map_or_else(String::new, link_at)).collect();
             self.dimm_temps = self.dimm_sensors.iter().map(|p| num(p) / 1000.0).collect();
+            // a drive plugged in, pulled out or swapped: the list is made again (procio.rs passes this on to the sampler)
+            let again;
+            (self.disk_looks, again) = drives_look(root(), &self.disk_ids, self.disk_looks);
+            if again {
+                DRIVES_CHANGED.store(true, Relaxed);
+            }
         }
         s.disk_temps = self.disk_temps.clone();
         s.disk_links = self.disk_links.clone();
         s.dimm_temps = self.dimm_temps.clone();
         if let Some((prev, pt)) = &self.prev_disk {
-            s.disk_io = disk_rates(prev, &bytes, now.duration_since(*pt).as_secs_f64().max(0.05));
-            v[m::DISK_R] = s.disk_io.iter().map(|d| d[0]).sum();
-            v[m::DISK_W] = s.disk_io.iter().map(|d| d[1]).sum();
+            let dt = now.duration_since(*pt).as_secs_f64().max(0.05);
+            (s.disk_io, s.disk_stat) = prev.iter().zip(&io).map(|(p, n)| disk_delta(p.as_ref(), n.as_ref(), dt)).unzip();
+            // a drive whose counters can't be read leaves the totals to the others; none readable is "not reported"
+            for (k, slot) in [m::DISK_R, m::DISK_W].into_iter().enumerate() {
+                v[slot] = s.disk_io.iter().map(|d| d[k]).filter(|x| x.is_finite()).fold(f32::NAN, |a, x| if a.is_nan() { x } else { a + x });
+            }
+        } else {
+            // the first reading has no rates yet, only where the counters stand
+            s.disk_stat = io.iter().map(|n| disk_delta(None, n.as_ref(), 1.0).1).collect();
         }
-        self.prev_disk = Some((bytes, now));
+        self.prev_disk = Some((io, now));
         let (mut rx, mut tx) = (0.0, 0.0);
         for n in &self.nics {
             // f64: these counters outgrow f32 precision after ~100 GB
@@ -921,7 +1036,7 @@ pub fn end_process(pid: u32) -> std::io::Result<()> {
 }
 
 pub fn autostart_path() -> PathBuf {
-    dirs::config_dir().unwrap_or_else(|| crate::settings::home().join(".config")).join("autostart").join(format!("{}.desktop", crate::settings::APP_ID))
+    dirs::config_dir().filter(|_| !cfg!(test)).unwrap_or_else(|| crate::settings::home().join(".config")).join("autostart").join(format!("{}.desktop", crate::settings::APP_ID))
 }
 
 pub fn autostart_enabled() -> bool {
@@ -988,17 +1103,288 @@ fn dimms_from_udev(db: &str) -> (Vec<Dimm>, u32) {
     (dimms, n_slots)
 }
 
-/// Each drive's MB/s read and written, from its byte counts `dt` seconds apart. A count that went down (the drive
-/// was reset) reads 0.
-fn disk_rates(prev: &[[f64; 2]], now: &[[f64; 2]], dt: f64) -> Vec<[f32; 2]> {
-    now.iter().zip(prev).map(|(n, p)| [0usize, 1].map(|i| ((n[i] - p[i]).max(0.0) / 1e6 / dt) as f32)).collect()
+/// The whole drives under `blocks` (/sys/block), by name: NVMe, SATA and USB (sd), SD and eMMC (mmcblk) and virtual
+/// disks; never the stacked or made-up devices (dm, md, loop, zram), which would count their drives' work twice.
+fn block_names(blocks: &Path) -> Vec<String> {
+    let mut blocks: Vec<String> = fs::read_dir(blocks).into_iter().flatten().flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| ["nvme", "sd", "mmcblk", "vd", "xvd"].iter().any(|p| n.starts_with(p)))
+        .collect();
+    blocks.sort();
+    blocks
+}
+
+/// The model and key (drivekey.rs) of /sys/block/`block` under `root`, as the drive there is now.
+fn drive_id(root: &Path, block: &str) -> (String, String) {
+    let dev = root.join("sys/block").join(block);
+    let model = rd(dev.join("device/model")).unwrap_or_default();
+    let sectors: u64 = rd(dev.join("size")).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let key = crate::drivekey::linux_key(root, crate::drivekey::salt(), block, &model, sectors * 512);
+    (model, key)
+}
+
+/// One look at the drives under `root`, every ten samples. `known` is what the sampler found (each drive's name and
+/// key) and `looks` how many looks in a row have found something else: a drive plugged in or pulled out, or another
+/// drive under an old name (one pulled out and another plugged in between two looks). Returns the new count and
+/// whether the hardware should be found again now. A new drive's key comes from what udev records about it
+/// (`drivekey::linux_key`), which is there a moment after the drive itself: found before that, the drive would get
+/// another key than at every later start and its history would split in two. So this waits until udev has a record
+/// of every drive, for three looks at most; a PC without udev has nothing to wait for.
+fn drives_look(root: &Path, known: &[(String, String)], looks: u8) -> (u8, bool) {
+    let blocks = root.join("sys/block");
+    let names = block_names(&blocks);
+    if names.iter().eq(known.iter().map(|d| &d.0)) && known.iter().all(|(b, key)| drive_id(root, b).1 == *key) {
+        return (0, false);
+    }
+    let udev = root.join("run/udev/data");
+    let recorded = !udev.is_dir() || names.iter().all(|b| rd(blocks.join(b).join("dev")).is_some_and(|dev| udev.join(format!("b{dev}")).exists()));
+    (looks.saturating_add(1), recorded || looks >= 2)
+}
+
+/// Set when the drives of /sys/block are no longer the ones this sampler found.
+static DRIVES_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a drive was plugged in or pulled out since this was last asked: the caller has the hardware found again.
+pub fn drives_changed() -> bool {
+    DRIVES_CHANGED.swap(false, Relaxed)
+}
+
+/// A drive's counters as they stand, from its stat file under `blocks` (/sys/block). None when there is no such line,
+/// and when the kernel was told not to count for this drive (queue/iostats is 0): its counters stand still then, which
+/// must not read as a drive that does nothing.
+fn read_stat(blocks: &Path, name: &str) -> Option<[u64; 17]> {
+    let dir = blocks.join(name);
+    if rd(dir.join("queue/iostats")).as_deref() == Some("0") {
+        return None;
+    }
+    stat_fields(&rd(dir.join("stat"))?)
+}
+
+/// A drive's stat line (the kernel's Documentation/block/stat.rst): reads completed, reads merged, sectors read,
+/// ms spent reading, the same four for writes, requests in flight, ms with any request in flight, ms weighted by
+/// the requests waiting, then discards and flushes. Kernels before 4.18 have 11 fields, before 5.5 15: the missing
+/// ones read 0. Anything else isn't a stat line.
+fn stat_fields(line: &str) -> Option<[u64; 17]> {
+    let mut f = [0u64; 17];
+    let mut n = 0;
+    for (slot, x) in f.iter_mut().zip(line.split_ascii_whitespace()) {
+        *slot = x.parse().ok()?;
+        n += 1;
+    }
+    (n >= 11).then_some(f)
+}
+
+/// The stat lines the drives of `old` last gave (`prev`, in its order), for the drives of `new`: a drive keeps its
+/// line when it is the same drive (its key) under the same name. Any other has no earlier reading, so a drive that
+/// took another's name never has its counters measured against the other's.
+fn carried(prev: &[Option<[u64; 17]>], old: &[(String, String)], new: &[(String, String)]) -> Vec<Option<[u64; 17]>> {
+    new.iter().map(|d| old.iter().position(|o| o == d).and_then(|i| prev.get(i).copied().flatten())).collect()
 }
 
 #[test]
-fn drive_rates() {
-    let prev = [[0.0, 0.0], [4e6, 2e6]];
-    let now = [[5e6, 1e6], [1e6, 3e6]];
-    assert_eq!(disk_rates(&prev, &now, 0.5), [[10.0, 2.0], [0.0, 2.0]]);
+fn drive_counters_cross_the_hardware_found_again() {
+    let id = |name: &str, key: &str| (name.to_string(), key.to_string());
+    let line = |reads: u64| { let mut f = [0u64; 17]; (f[0], f[2], f[3], f[9]) = (reads, reads * 8, reads / 2, reads / 4); Some(f) };
+    let old = [id("nvme0n1", "key-a"), id("sda", "key-b"), id("sdb", "key-c")];
+    let prev = [line(1000), line(400), None];
+    // found again with a stick plugged in (it sorts in the middle), and another drive under the old name sdb
+    let new = [id("nvme0n1", "key-a"), id("nvme1n1", "key-d"), id("sda", "key-b"), id("sdb", "key-e")];
+    let kept = carried(&prev, &old, &new);
+    assert_eq!(kept, [line(1000), None, line(400), None]);
+    // the drive that was there all along: the second across the new sampler has its operations, response time and
+    // busy time, not only its bytes
+    let (io, st) = disk_delta(kept[0].as_ref(), line(1200).as_ref(), 1.0);
+    assert_eq!((io[0], st.r_iops, st.r_ms, st.busy_pct, st.read_bytes), (0.8192, 200.0, 0.5, 5.0, Some(1200 * 8 * 512)));
+    // the new ones start with a first reading: where the counters stand, and no rates made from another drive's
+    for n in [1, 3] {
+        let (io, st) = disk_delta(kept[n].as_ref(), line(50).as_ref(), 1.0);
+        assert!(io[0].is_nan() && st.r_iops.is_nan() && st.busy_pct.is_nan() && st.read_bytes == Some(50 * 8 * 512));
+    }
+    // a list that didn't change keeps every line; a drive whose line couldn't be read has none to keep
+    assert_eq!(carried(&prev, &old, &old), prev);
+}
+
+/// A drive's MB/s read and written and its `DiskStat`, from its stat line read twice `dt` seconds apart. Without
+/// an earlier reading there are only the counters since boot; without one now, nothing. A counter that went down
+/// means the drive was attached again and counts from 0: that interval can't be measured and reads "not reported",
+/// never 0. The four time counters are 32-bit milliseconds and wrap (after 49 days of work, sooner for the queue's):
+/// those are followed through.
+fn disk_delta(prev: Option<&[u64; 17]>, now: Option<&[u64; 17]>, dt: f64) -> ([f32; 2], DiskStat) {
+    let Some(now) = now else { return ([f32::NAN; 2], DiskStat::default()) };
+    let st = DiskStat { read_bytes: Some(now[2] * 512), write_bytes: Some(now[6] * 512), ..Default::default() };
+    let Some(prev) = prev else { return ([f32::NAN; 2], st) };
+    let grew = |i: usize| now[i].checked_sub(prev[i]);
+    let ms = |i: usize| grew(i).or_else(|| (prev[i] <= u32::MAX as u64 && prev[i] - now[i] > 1 << 31).then(|| now[i] + (1 << 32) - prev[i]));
+    let (Some(reads), Some(writes), Some(read), Some(written)) = (grew(0), grew(4), grew(2), grew(6)) else { return ([f32::NAN; 2], st) };
+    let (Some(read_ms), Some(write_ms), Some(busy), Some(queue)) = (ms(3), ms(7), ms(9), ms(10)) else { return ([f32::NAN; 2], st) };
+    // the time one operation took on average; none ran = no figure, which is not 0 ms
+    let each = |ms: u64, n: u64| if n == 0 { f32::NAN } else { (ms as f64 / n as f64) as f32 };
+    let st = DiskStat {
+        r_iops: (reads as f64 / dt) as f32,
+        w_iops: (writes as f64 / dt) as f32,
+        r_ms: each(read_ms, reads),
+        w_ms: each(write_ms, writes),
+        // the kernel counts a jiffy as busy when a request started or ended in it, so this can run a little over
+        busy_pct: (busy as f64 / (dt * 10.0)).min(100.0) as f32,
+        queue: (queue as f64 / (dt * 1000.0)) as f32,
+        ..st
+    };
+    ([read, written].map(|sectors| (sectors as f64 * 512.0 / 1e6 / dt) as f32), st)
+}
+
+#[test]
+fn drive_counters() {
+    // a line as today's kernels write it (the shape of a real one, the figures made up), and older kernels' 11 fields
+    let line = "  357284     2142 44796482   139300       81      109     1496      330        0   372131   139667        0        0        0        0       17       36";
+    let a = stat_fields(line).unwrap();
+    assert_eq!((a[0], a[2], a[3], a[4], a[9], a[16]), (357284, 44796482, 139300, 81, 372131, 36));
+    assert_eq!(stat_fields("1 2 3 4 5 6 7 8 9 10 11").unwrap()[10], 11);
+    assert!(stat_fields("").is_none() && stat_fields("1 2 3").is_none() && stat_fields("1 2 x 4 5 6 7 8 9 10 11").is_none());
+    // half a second later: 100 reads of 10,000 sectors that took 40 ms in all, 20 writes of 2,000 sectors in 300 ms,
+    // 250 ms busy, 600 ms of queue
+    let mut b = a;
+    for (i, add) in [(0, 100), (2, 10_000), (3, 40), (4, 20), (6, 2_000), (7, 300), (9, 250), (10, 600)] {
+        b[i] += add;
+    }
+    let (io, st) = disk_delta(Some(&a), Some(&b), 0.5);
+    assert_eq!(io, [10.24, 2.048]);
+    assert_eq!((st.r_iops, st.w_iops, st.r_ms, st.w_ms, st.busy_pct, st.queue), (200.0, 40.0, 0.4, 15.0, 50.0, 1.2));
+    assert_eq!((st.read_bytes, st.write_bytes), (Some(b[2] * 512), Some(b[6] * 512)));
+    // an idle interval: no rates, and no time per operation at all (never 0 ms)
+    let (io, st) = disk_delta(Some(&b), Some(&b), 1.0);
+    assert_eq!((io, st.r_iops, st.busy_pct, st.queue), ([0.0, 0.0], 0.0, 0.0, 0.0));
+    assert!(st.r_ms.is_nan() && st.w_ms.is_nan());
+    // the first reading: only where the counters stand
+    let (io, st) = disk_delta(None, Some(&a), 1.0);
+    assert!(io[0].is_nan() && st.r_iops.is_nan() && st.read_bytes == Some(a[2] * 512));
+    // no line at all (the counters are switched off, the drive is gone): nothing, not zeros
+    let (io, st) = disk_delta(Some(&a), None, 1.0);
+    assert!(io[1].is_nan() && st.w_iops.is_nan() && st.read_bytes.is_none());
+    // the 32-bit millisecond counters wrap: 100 ms before the wrap to 150 ms after it is 250 ms, not a reset
+    let (mut c, mut d) = (a, a);
+    (c[3], c[9], c[10], d[0], d[3], d[9], d[10]) = (u32::MAX as u64 - 99, u32::MAX as u64 - 99, u32::MAX as u64 - 99, a[0] + 10, 150, 150, 150);
+    let st = disk_delta(Some(&c), Some(&d), 1.0).1;
+    assert_eq!((st.r_ms, st.busy_pct, st.queue), (25.0, 25.0, 0.25));
+    // a counter that went down otherwise is a drive attached again: the interval isn't measured, the new count stands
+    let mut e = a;
+    (e[0], e[2]) = (5, 400);
+    let (io, st) = disk_delta(Some(&a), Some(&e), 1.0);
+    assert!(io[0].is_nan() && io[1].is_nan() && st.r_iops.is_nan() && st.busy_pct.is_nan());
+    assert_eq!(st.read_bytes, Some(400 * 512));
+    let mut e = a;
+    e[3] -= 5; // the time alone going back a little is no wrap either
+    assert!(disk_delta(Some(&a), Some(&e), 1.0).1.r_ms.is_nan());
+
+    // a made-up /sys/block: three drives of the kinds Cinder lists, and the stacked and made-up devices it doesn't
+    let blocks = std::env::temp_dir().join(format!("cinder-test-{}-blockstat", std::process::id()));
+    let _ = fs::remove_dir_all(&blocks);
+    let add = |name: &str, files: &[(&str, &str)]| {
+        fs::create_dir_all(blocks.join(name).join("queue")).unwrap();
+        for (file, text) in files {
+            fs::write(blocks.join(name).join(file), text).unwrap();
+        }
+    };
+    add("nvme0n1", &[("stat", line), ("queue/iostats", "1\n")]);
+    // counting switched off for this one: its line is there and stands still
+    add("sda", &[("stat", line), ("queue/iostats", "0\n")]);
+    // an old kernel's line and no iostats file; a drive with no line at all; a line that isn't one
+    add("mmcblk0", &[("stat", "1 2 3 4 5 6 7 8 9 10 11\n")]);
+    add("vda", &[]);
+    add("xvda", &[("stat", "not a stat line\n")]);
+    for other in ["dm-0", "md0", "loop0", "zram0", "sr0", "nbd0"] {
+        add(other, &[("stat", line)]);
+    }
+    assert_eq!(block_names(&blocks), ["mmcblk0", "nvme0n1", "sda", "vda", "xvda"]);
+    assert_eq!(read_stat(&blocks, "nvme0n1"), Some(a));
+    assert_eq!((read_stat(&blocks, "sda"), read_stat(&blocks, "vda"), read_stat(&blocks, "xvda"), read_stat(&blocks, "gone")), (None, None, None, None));
+    assert_eq!(read_stat(&blocks, "mmcblk0").map(|f| (f[0], f[10], f[16])), Some((1, 11, 0)));
+    // a stick plugged in: the list is no longer the one the sampler started with, which is what asks for a fresh look
+    let before = block_names(&blocks);
+    add("sdb", &[("stat", line)]);
+    assert!(block_names(&blocks).iter().ne(before.iter()) && block_names(&blocks.join("none")).is_empty());
+    let _ = fs::remove_dir_all(&blocks);
+}
+
+/// A made-up /sys/block and udev database: the ten-sample look notices a drive swapped under its name, and waits for
+/// udev before a new drive is keyed.
+#[test]
+fn the_drive_check_sees_a_swap_and_waits_for_udev() {
+    let root = std::env::temp_dir().join(format!("cinder-test-{}-drivelook", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let put = |file: &str, text: &str| {
+        fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        fs::write(root.join(file), text).unwrap();
+    };
+    for (file, text) in [
+        ("sys/block/nvme0n1/dev", "259:0\n"),
+        ("sys/block/nvme0n1/size", "1953525168\n"),
+        ("sys/block/nvme0n1/device/model", "Example SSD 1TB\n"),
+        ("run/udev/data/b259:0", "E:ID_SERIAL=Example_SSD_1TB_TEST0001\nE:ID_WWN=eui.0000000000000001\n"),
+        ("sys/block/sda/dev", "8:0\n"),
+        ("sys/block/sda/size", "62500000\n"),
+        ("sys/block/sda/device/model", "Example Stick\n"),
+        ("run/udev/data/b8:0", "E:ID_SERIAL=Example_Stick_TEST0002\n"),
+    ] {
+        put(file, text);
+    }
+    let found = |root: &Path| -> Vec<(String, String)> { block_names(&root.join("sys/block")).into_iter().map(|b| { let key = drive_id(root, &b).1; (b, key) }).collect() };
+    let known = found(&root);
+    assert_eq!(known.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), ["nvme0n1", "sda"]);
+    // nothing changed: no look counts, however many came before
+    assert_eq!((drives_look(&root, &known, 0), drives_look(&root, &known, 2)), ((0, false), (0, false)));
+    // the stick is pulled out and another of the same model plugged in between two looks: the same name, another
+    // drive. Found again at once, since udev knows it
+    put("run/udev/data/b8:0", "E:ID_SERIAL=Example_Stick_TEST0003\n");
+    assert_eq!(drives_look(&root, &known, 0), (1, true));
+    // a card in a reader swapped for a bigger one is another drive too
+    put("run/udev/data/b8:0", "E:ID_SERIAL=Example_Stick_TEST0002\n");
+    put("sys/block/sda/size", "125000000\n");
+    assert_eq!(drives_look(&root, &known, 0), (1, true));
+    put("sys/block/sda/size", "62500000\n");
+    assert_eq!(drives_look(&root, &known, 1), (0, false));
+    // a drive is plugged in and udev hasn't looked at it yet: its key now is not the one every later start gives it,
+    // so the look waits
+    put("sys/block/sdb/dev", "8:16\n");
+    put("sys/block/sdb/size", "7814037168\n");
+    put("sys/block/sdb/device/model", "Example HDD 4TB\n");
+    let early = drive_id(&root, "sdb").1;
+    assert_eq!((drives_look(&root, &known, 0), drives_look(&root, &known, 1)), ((1, false), (2, false)));
+    // udev's record is there: found again, with the key it keeps
+    put("run/udev/data/b8:16", "E:ID_SERIAL=Example_HDD_4TB_TEST0004\n");
+    assert_eq!(drives_look(&root, &known, 1), (2, true));
+    let known = found(&root);
+    assert!(known.len() == 3 && known[2].1 != early && drives_look(&root, &known, 2) == (0, false));
+    // a record that never comes isn't waited for beyond the third look
+    fs::remove_file(root.join("run/udev/data/b8:16")).unwrap();
+    assert_eq!((drives_look(&root, &known[..2], 1), drives_look(&root, &known[..2], 2)), ((2, false), (3, true)));
+    // a drive pulled out leaves nothing to wait for; nor does a PC without udev
+    fs::remove_dir_all(root.join("sys/block/sdb")).unwrap();
+    assert_eq!(drives_look(&root, &known, 0), (1, true));
+    put("sys/block/sdb/dev", "8:16\n");
+    fs::remove_dir_all(root.join("run/udev")).unwrap();
+    assert_eq!(drives_look(&root, &known[..2], 0), (1, true));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// What this PC's drives say over three seconds: run by hand on real hardware. Reads only.
+#[test]
+#[ignore = "reads the real /sys of the PC it runs on"]
+fn this_pcs_drive_counters_parse() {
+    let blocks = Path::new("/sys/block");
+    let names = block_names(blocks);
+    assert!(!names.is_empty(), "no drive under /sys/block");
+    let first: Vec<_> = names.iter().map(|n| read_stat(blocks, n)).collect();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    for (n, was) in names.iter().zip(&first) {
+        let now = read_stat(blocks, n);
+        let (io, st) = disk_delta(was.as_ref(), now.as_ref(), 3.0);
+        println!("{n}: {io:?} MB/s, {}/{} operations a second, {}/{} ms, busy {} %, queue {}, {:?}/{:?} bytes so far", st.r_iops, st.w_iops, st.r_ms, st.w_ms, st.busy_pct, st.queue, st.read_bytes, st.write_bytes);
+        assert!(was.is_some() && now.is_some(), "{n} has no stat line (or its counters are switched off)");
+        // every figure is a real one or "not reported": none is negative, the busy share stays a share
+        assert!(io.iter().all(|x| *x >= 0.0) && st.r_iops >= 0.0 && st.w_iops >= 0.0 && (0.0..=100.0).contains(&st.busy_pct) && st.queue >= 0.0, "{n}");
+        assert!([st.r_ms, st.w_ms].iter().all(|ms| ms.is_nan() || *ms >= 0.0) && (st.r_ms.is_nan() == (st.r_iops == 0.0)) && (st.w_ms.is_nan() == (st.w_iops == 0.0)), "{n}: a response time exactly when an operation ran");
+        assert!(st.read_bytes >= was.map(|w| w[2] * 512) && st.write_bytes >= was.map(|w| w[6] * 512), "{n}");
+    }
 }
 
 // ---- network page ----
@@ -1149,6 +1535,29 @@ fn if_addresses() -> HashMap<String, Vec<std::net::IpAddr>> {
 fn mobile_ryzen(model: &str) -> bool {
     ["Ryzen AI", "Ryzen Z", "Custom APU"].iter().any(|k| model.contains(k))
         || model.split_whitespace().any(|w| w.get(..4).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())) && matches!(w.get(4..), Some("U" | "H" | "HS" | "HX")))
+}
+
+/// The temperature the processor throttles at, and whether it's an assumption: the one its driver reports (`crit`)
+/// when that's believable, else for a Ryzen the one typical of its kind, else not known.
+fn cpu_limit_of(crit: f32, ryzen: bool, model: &str) -> (f32, bool) {
+    if (60.0..=125.0).contains(&crit) {
+        (crit, false)
+    } else if ryzen {
+        (if mobile_ryzen(model) { 100.0 } else { 95.0 }, true)
+    } else {
+        (f32::NAN, false)
+    }
+}
+
+#[test]
+fn a_ryzens_limit_is_an_assumption() {
+    // a limit the driver reports is the processor's own; a Ryzen's is only what's typical of its kind, and marked so
+    assert_eq!(cpu_limit_of(100.0, false, "Intel Core i7-12700K"), (100.0, false));
+    assert_eq!(cpu_limit_of(105.0, true, "AMD Ryzen 7 5800H with Radeon Graphics"), (105.0, false));
+    assert_eq!(cpu_limit_of(f32::NAN, true, "AMD Ryzen 7 5800X 8-Core Processor"), (95.0, true));
+    assert_eq!(cpu_limit_of(0.0, true, "AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics"), (100.0, true));
+    let unknown = cpu_limit_of(f32::NAN, false, "CPU");
+    assert!(unknown.0.is_nan() && !unknown.1, "no limit known is not an assumed one");
 }
 
 #[test]
@@ -1339,6 +1748,54 @@ mod tests {
             assert_eq!(g.energy.map(|e| e.0), Some(1_000_000.0), "{driver} {n}: power comes from this counter");
             let _ = fs::remove_dir_all(&dev);
         }
+    }
+
+    /// A fake amdgpu card: its firmware's throttle bits reach the sample as reasons, and a table without them leaves
+    /// "not reported", never "not throttling".
+    #[test]
+    fn amd_throttle_bits_reach_the_sample() {
+        use super::{Found, Gpu, Sample, Throttle, fs, why};
+        use crate::sampler::Level;
+        let dev = std::env::temp_dir().join(format!("cinder-test-{}-amdthr", std::process::id()));
+        let _ = fs::remove_dir_all(&dev);
+        let hw = dev.join("hwmon/hwmon3");
+        fs::create_dir_all(&hw).unwrap();
+        for (f, text) in [("temp2_label", "junction"), ("temp2_input", "64000")] {
+            fs::write(hw.join(f), text).unwrap();
+        }
+        fs::write(dev.join("gpu_busy_percent"), "99").unwrap();
+        let table = |format: u8, revision: u8, len: usize, at: usize, bits: u64| {
+            let mut b = vec![0u8; len];
+            (b[2], b[3]) = (format, revision);
+            b[at..at + 8].copy_from_slice(&bits.to_le_bytes());
+            fs::write(dev.join("gpu_metrics"), b).unwrap();
+        };
+        let all = why::THERMAL | why::POWER | why::CURRENT | why::VOLTAGE | why::OTHER;
+        let read = |integrated: bool| {
+            let mut g = Gpu::open(Found { key: "0000:03:00.0".into(), dev: dev.clone(), card: dev.clone(), driver: "amdgpu".into(), integrated }, false);
+            let mut s = Sample::default();
+            g.sample(&mut s);
+            (s.gpu_thr, s.gpu_limit, g.amd_bits, g.throttle_note())
+        };
+        // a graphics card (v1.3): its hotspot flag stuck on while cool counts for nothing; the power limit does
+        table(1, 3, 120, 112, 1 << 36 | 1);
+        let (thr, chip, _, note) = read(false);
+        assert_eq!((thr, chip), (Throttle { can: all, now: why::POWER }, Some((Level::Info, "Limited by power"))));
+        assert!(note.starts_with("Read from"), "{note}");
+        fs::write(hw.join("temp2_input"), "108000").unwrap();
+        assert_eq!(read(false).0, Throttle { can: all, now: why::THERMAL | why::POWER });
+        // an APU's graphics (v2.3): the bits about its processor cores aren't the graphics' reasons, but stay for the
+        // processor's side
+        table(2, 3, 136, 120, 1 << 46 | 1 << 21 | 1 << 4);
+        let (thr, chip, bits, _) = read(true);
+        assert_eq!((thr, chip), (Throttle { can: all, now: why::POWER }, Some((Level::Info, "Limited by power"))));
+        assert_eq!(bits, Some((1 << 46 | 1 << 21 | 1 << 4, u64::MAX)));
+        // an older table has only a chip-specific status word: nothing is reported, and the page says why
+        table(1, 2, 104, 68, u64::MAX);
+        let (thr, chip, bits, note) = read(false);
+        assert_eq!((thr, chip, bits), (Throttle::default(), None, None));
+        assert!(note.contains("version 1.2"), "{note}");
+        let _ = fs::remove_dir_all(&dev);
     }
 
     /// A fake /sys/block: an NVMe drive (its device is the controller; device/device the PCI function), one behind

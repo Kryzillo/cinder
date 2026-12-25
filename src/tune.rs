@@ -387,6 +387,28 @@ fn put(errs: &mut Vec<String>, path: &Path, text: impl std::fmt::Display) {
     }
 }
 
+/// Write a CPU setting and read it back: firmware can lock a control or quietly keep its own value, and the user is
+/// told which. `unit` is (what one shown unit is in the file's own, its name), e.g. (1000, " MHz") for a kHz file.
+fn put_checked(errs: &mut Vec<String>, path: &Path, text: impl std::fmt::Display, what: &str, unit: (i64, &str)) {
+    let text = text.to_string();
+    if let Err(e) = fs::write(path, format!("{text}\n")) {
+        errs.push(match e.kind() {
+            // RAPL limits locked in the BIOS, turbo disabled there
+            std::io::ErrorKind::PermissionDenied => format!("{what} is locked by the firmware (BIOS), so it wasn't changed"),
+            _ => format!("{what} couldn't be set: {e}"),
+        });
+        return;
+    }
+    let got = rd(path);
+    match (got.trim().parse::<i64>(), text.parse::<i64>()) {
+        // the kernel may round to its own steps
+        (Ok(a), Ok(b)) if a.abs_diff(b) >= 1000.min(unit.0 as u64) => errs.push(format!("{what}: asked for {}{}, the processor kept {}{}", b / unit.0, unit.1, a / unit.0, unit.1)),
+        (Ok(_), Ok(_)) => {}
+        _ if got.trim() != text => errs.push(format!("{what}: the processor didn't take the new value")),
+        _ => {}
+    }
+}
+
 pub fn valid_curve(errs: &mut Vec<String>, v: &Value, st: &State) -> Option<Vec<[i64; 2]>> {
     let n = st.fan_curve.len();
     let pts = v.as_array().filter(|a| n > 0 && a.len() == n).and_then(|a| {
@@ -586,11 +608,11 @@ pub fn case_fan_hwmon() -> Option<PathBuf> {
 
 // ---- processor ----
 
-/// CPU power limits the app offers and the helper accepts, in watts.
-pub const CPU_POWER: (i64, i64) = (25, 300);
+/// CPU power limits the helper accepts, in watts. The app offers a narrower range worked out from the processor's rating.
+pub const CPU_POWER: (i64, i64) = (5, 300);
 /// intel_pstate energy/performance preferences, fastest first.
 pub const EPPS: [&str; 4] = ["performance", "balance_performance", "balance_power", "power"];
-const CPU_KEYS: [&str; 6] = ["cpu_pl1_w", "cpu_pl2_w", "cpu_p_max_mhz", "cpu_e_max_mhz", "cpu_turbo", "cpu_epp"];
+pub const CPU_KEYS: [&str; 6] = ["cpu_pl1_w", "cpu_pl2_w", "cpu_p_max_mhz", "cpu_e_max_mhz", "cpu_turbo", "cpu_epp"];
 
 /// One kind of core (P-cores, E-cores, or every core on a non-hybrid CPU). Clocks in MHz.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -612,6 +634,8 @@ pub struct CpuState {
     pub epps: Vec<String>,
     /// P-cores first, then E-cores.
     pub groups: Vec<CpuGroup>,
+    /// The top clock isn't known (Windows), so a clock limit is a switch and a number, not "below the top".
+    pub open_top: bool,
 }
 
 /// What the BIOS set, recorded once per boot so removing a setting puts it back.
@@ -621,11 +645,28 @@ pub struct CpuStock {
     pub pl2_uw: Option<i64>,
     pub turbo: Option<bool>,
     pub epp: Option<String>,
+    /// Each group's top clock in MHz (P-cores first); empty when it wasn't recorded. The kernel reports a lower top
+    /// while boost is off, so a slider's "stock" has to come from here, not from the live range.
+    pub tops: Vec<i64>,
+}
+
+impl CpuStock {
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({"pl1_uw": self.pl1_uw, "pl2_uw": self.pl2_uw, "turbo": self.turbo, "epp": self.epp, "tops": self.tops})
+    }
+
+    /// From the helper's own record or its status file; anything that isn't a clock leaves `tops` empty.
+    pub fn from_json(v: &Value) -> CpuStock {
+        let tops = v["tops"].as_array().and_then(|a| a.iter().map(|m| int_of(m).filter(|m| (400..=7000).contains(m))).collect::<Option<Vec<_>>>());
+        CpuStock { pl1_uw: v["pl1_uw"].as_i64(), pl2_uw: v["pl2_uw"].as_i64(), turbo: v["turbo"].as_bool(), epp: v["epp"].as_str().map(String::from), tops: tops.unwrap_or_default() }
+    }
 }
 
 impl CpuState {
     pub fn stock(&self) -> CpuStock {
-        CpuStock { pl1_uw: self.pl1_uw, pl2_uw: self.pl2_uw, turbo: self.turbo, epp: self.epp.clone() }
+        // with boost off the range tops are the base clocks, not the processor's own tops
+        let tops = if self.turbo == Some(false) { Vec::new() } else { self.groups.iter().map(|g| g.range.1).collect() };
+        CpuStock { pl1_uw: self.pl1_uw, pl2_uw: self.pl2_uw, turbo: self.turbo, epp: self.epp.clone(), tops }
     }
 }
 
@@ -681,6 +722,7 @@ pub fn read_cpu(root: &Path) -> CpuState {
         epps: first.map(|f| rd(f.join("energy_performance_available_preferences")).split_whitespace().filter(|e| EPPS.contains(e)).map(String::from).collect()).unwrap_or_default(),
         epp,
         groups,
+        open_top: false,
     }
 }
 
@@ -716,7 +758,7 @@ pub fn apply_cpu(root: &Path, cfg: &Cfg, stock: &CpuStock) -> Vec<String> {
         && st.turbo.is_some_and(|now| now != t)
         && let Some((f, on)) = turbo_file(root)
     {
-        put(&mut errs, &f, i64::from(t == on));
+        put_checked(&mut errs, &f, i64::from(t == on), "boost", (1, ""));
     }
     let st = read_cpu(root);
     // AMD processors have the energy counter without the limits
@@ -731,8 +773,12 @@ pub fn apply_cpu(root: &Path, cfg: &Cfg, stock: &CpuStock) -> Vec<String> {
                 if let Some(w) = want
                     && rd(&f).trim().parse::<i64>().ok() != Some(w)
                 {
-                    put(&mut errs, &f, w);
+                    put_checked(&mut errs, &f, w, ["sustained power limit (PL1)", "boost power limit (PL2)"][c], (1_000_000, " W"));
                 }
+            }
+            // the limits only bite while the firmware has them switched on; say so rather than switch it for the user
+            if (cfg.contains_key("cpu_pl1_w") || cfg.contains_key("cpu_pl2_w")) && rd(z.join("enabled")).trim() == "0" {
+                errs.push("the processor's power limits are switched off in the firmware (BIOS), so the limit has no effect".into());
             }
         }
         None if cfg.contains_key("cpu_pl1_w") || cfg.contains_key("cpu_pl2_w") => errs.push("no CPU power limit control (RAPL) found".into()),
@@ -745,7 +791,7 @@ pub fn apply_cpu(root: &Path, cfg: &Cfg, stock: &CpuStock) -> Vec<String> {
                 let khz = |n: &str| rd(f.join(n)).trim().parse::<i64>().ok();
                 let want = (mhz * 1000).min(khz("cpuinfo_max_freq").unwrap_or(i64::MAX)); // this core's own top
                 if khz("scaling_max_freq") != Some(want) {
-                    put(&mut errs, &f.join("scaling_max_freq"), want);
+                    put_checked(&mut errs, &f.join("scaling_max_freq"), want, ["P-core max clock", "E-core max clock"][i], (1000, " MHz"));
                 }
             }
         }
@@ -755,10 +801,11 @@ pub fn apply_cpu(root: &Path, cfg: &Cfg, stock: &CpuStock) -> Vec<String> {
         for c in st.groups.iter().flat_map(|g| &g.cpus) {
             let f = cpufreq(root, *c).join("energy_performance_preference");
             if rd(&f).trim() != e {
-                put(&mut errs, &f, &e);
+                put_checked(&mut errs, &f, &e, "energy preference", (1, ""));
             }
         }
     }
+    errs.dedup(); // one line per setting, not one per core
     errs
 }
 
@@ -785,6 +832,146 @@ pub fn cpu_drift(st: &CpuState, cfg: &Cfg) -> Vec<&'static str> {
 /// True when `cfg` sets anything on the CPU.
 pub fn has_cpu(cfg: &Cfg) -> bool {
     CPU_KEYS.iter().any(|k| cfg.contains_key(*k))
+}
+
+/// Just the processor's settings of a tune: what a saved CPU profile holds.
+pub fn cpu_only(cfg: &Cfg) -> Cfg {
+    cfg.iter().filter(|(k, _)| CPU_KEYS.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+// ---- processor registers (Intel, read-only) ----
+
+/// The app's `sampler::why` bits, repeated because the helper is built without the app's modules (a test keeps them equal).
+pub const WHY_THERMAL: u8 = 1;
+pub const WHY_POWER: u8 = 2;
+pub const WHY_CURRENT: u8 = 4;
+
+/// IA32_PERF_STATUS: bits 47:32 hold the core's voltage.
+const MSR_PERF_STATUS: u64 = 0x198;
+/// IA32_PACKAGE_THERM_STATUS.
+const MSR_PKG_THERM: u64 = 0x1b1;
+/// The performance-limit-reasons register of Skylake and later.
+const MSR_PERF_LIMIT: u64 = 0x64f;
+
+/// Status bits of IA32_PACKAGE_THERM_STATUS that mean the processor is held back right now: thermal status, PROCHOT,
+/// critical temperature; power limit. The odd bits beside them are sticky logs: they say nothing about now, and
+/// clearing them takes a write, which Cinder never does.
+const PKG_THERM_BITS: [(u32, u8); 4] = [(0, WHY_THERMAL), (2, WHY_THERMAL), (4, WHY_THERMAL), (10, WHY_POWER)];
+/// Status bits of the limit-reasons register: PROCHOT, thermal, running-average thermal limit, regulator too hot;
+/// regulator current (TDC), other electrical; PL1, PL2. Left out: what's normal running (4 residency regulation,
+/// 12 the turbo table's own ceiling, 13 turbo transition attenuation) and the sticky log copies 16 bits up.
+const PERF_LIMIT_BITS: [(u32, u8); 8] =
+    [(0, WHY_THERMAL), (1, WHY_THERMAL), (5, WHY_THERMAL), (6, WHY_THERMAL), (7, WHY_CURRENT), (8, WHY_CURRENT), (10, WHY_POWER), (11, WHY_POWER)];
+/// Family-6 models with the limit-reasons register at 0x64F: Skylake to Arrow Lake desktop and laptop parts.
+/// shortcut: a fixed list, so a newer model reports only what the package thermal register says; add it here once
+/// Intel's manual lists the register for it
+const PERF_LIMIT_MODELS: [i64; 20] = [0x4e, 0x5e, 0x8e, 0x9e, 0xa5, 0xa6, 0x7d, 0x7e, 0x8c, 0x8d, 0xa7, 0x97, 0x9a, 0xb7, 0xba, 0xbf, 0xaa, 0xac, 0xc5, 0xc6];
+
+/// Family-6 models from before Skylake whose IA32_PERF_STATUS carries the core voltage: Sandy Bridge, Ivy Bridge,
+/// Haswell and Broadwell. With `PERF_LIMIT_MODELS` these are the ones Intel's manual documents the field for; an
+/// older Core 2 or an Atom keeps other things in those bits, which would read as a voltage that isn't one.
+/// shortcut: a fixed list, so a model missing from it shows no core voltage; add it once the manual lists the field
+const VOLTAGE_MODELS: [i64; 12] = [0x2a, 0x2d, 0x3a, 0x3e, 0x3c, 0x3f, 0x45, 0x46, 0x3d, 0x47, 0x4f, 0x56];
+
+fn why_bits(reg: u64, table: &[(u32, u8)]) -> u8 {
+    table.iter().filter(|(bit, _)| reg >> bit & 1 == 1).fold(0, |all, (_, why)| all | why)
+}
+
+/// Why the package is held back now, from IA32_PACKAGE_THERM_STATUS.
+pub fn why_pkg_therm(reg: u64) -> u8 {
+    why_bits(reg, &PKG_THERM_BITS)
+}
+
+/// Why the cores are held back now, from the limit-reasons register.
+pub fn why_perf_limit(reg: u64) -> u8 {
+    why_bits(reg, &PERF_LIMIT_BITS)
+}
+
+/// A core's voltage in mV from IA32_PERF_STATUS (the field counts 1/8192 V). None when the processor leaves the
+/// field empty or it isn't a voltage a core can run at.
+pub fn core_mv(perf_status: u64) -> Option<i64> {
+    let mv = ((perf_status >> 32) & 0xffff) as i64 * 1000 / 8192;
+    (200..=2000).contains(&mv).then_some(mv)
+}
+
+/// Which of the registers this processor has, worked out once from /proc/cpuinfo. All false off Intel: AMD documents
+/// no per-core voltage or limit-reason register Cinder could rely on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MsrPlan {
+    pub voltage: bool,
+    pub pkg_therm: bool,
+    pub perf_limit: bool,
+}
+
+pub fn msr_plan(cpuinfo: &str) -> MsrPlan {
+    // the first processor's entry speaks for all of them
+    let field = |name: &str| cpuinfo.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim() == name).map(|(_, v)| v.trim()));
+    let intel = field("vendor_id") == Some("GenuineIntel") && field("cpu family") == Some("6");
+    let model = field("model").and_then(|m| m.parse::<i64>().ok()).filter(|_| intel);
+    MsrPlan {
+        voltage: model.is_some_and(|m| PERF_LIMIT_MODELS.contains(&m) || VOLTAGE_MODELS.contains(&m)),
+        // "pts" is the kernel's name for package thermal status (CPUID leaf 6)
+        pkg_therm: intel && field("flags").is_some_and(|f| f.split_whitespace().any(|x| x == "pts")),
+        perf_limit: model.is_some_and(|m| PERF_LIMIT_MODELS.contains(&m)),
+    }
+}
+
+/// One register of logical CPU `cpu`, read through the kernel's msr driver (root only). None when the driver isn't
+/// loaded or the processor doesn't have the register: the read fails, which is never taken for a zero.
+pub fn rdmsr(root: &Path, cpu: usize, reg: u64) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        let mut b = [0u8; 8];
+        fs::File::open(root.join(format!("dev/cpu/{cpu}/msr"))).ok()?.read_exact_at(&mut b, reg).ok()?;
+        Some(u64::from_le_bytes(b))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (root, cpu, reg); // no msr driver outside Linux
+        None
+    }
+}
+
+/// What the helper reads from the registers every second, for its status file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CpuRegs {
+    /// mV per logical CPU (0 where a core didn't answer); empty when none reports a voltage.
+    pub core_mv: Vec<i64>,
+    /// The reasons this PC can report (`WHY_*` bits); 0 when no register could be read, which means "can't tell".
+    pub why_can: u8,
+    /// The reasons in force now.
+    pub why: u8,
+}
+
+pub fn read_regs(root: &Path, plan: MsrPlan, cpus: &[usize]) -> CpuRegs {
+    let mut out = CpuRegs::default();
+    let cpus: Vec<usize> = cpus.iter().copied().filter(|c| *c < 4096).collect();
+    if plan.voltage {
+        out.core_mv = vec![0; cpus.iter().max().map_or(0, |m| m + 1)];
+        for &c in &cpus {
+            out.core_mv[c] = rdmsr(root, c, MSR_PERF_STATUS).and_then(core_mv).unwrap_or(0);
+        }
+        if out.core_mv.iter().all(|mv| *mv == 0) {
+            out.core_mv.clear();
+        }
+    }
+    // shortcut: both registers are per package and only the first one is asked; read one core per package for
+    // multi-socket boards
+    let first = cpus.first().copied().unwrap_or(0);
+    if plan.pkg_therm
+        && let Some(reg) = rdmsr(root, first, MSR_PKG_THERM)
+    {
+        out.why_can |= WHY_THERMAL | WHY_POWER;
+        out.why |= why_pkg_therm(reg);
+    }
+    if plan.perf_limit
+        && let Some(reg) = rdmsr(root, first, MSR_PERF_LIMIT)
+    {
+        out.why_can |= WHY_THERMAL | WHY_POWER | WHY_CURRENT;
+        out.why |= why_perf_limit(reg);
+    }
+    out
 }
 
 // ---- case fans ----
@@ -1363,6 +1550,136 @@ mod tests {
         // a power limit says why it can't be set, and creates no file
         assert_eq!(apply_cpu(&d, &obj(json!({"cpu_pl1_w": 90})), &st.stock()).len(), 1);
         assert!(!d.join("sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stock_top_clocks_are_recorded_while_boost_is_on() {
+        let d = fake_cpu("tops");
+        let stock = read_cpu(&d).stock();
+        assert_eq!(stock.tops, vec![5100, 3900]);
+        assert_eq!(CpuStock::from_json(&stock.to_json()), stock);
+        // boost off: the kernel now reports the base clocks as each core's top, which isn't the processor's stock
+        fs::write(d.join("sys/devices/system/cpu/intel_pstate/no_turbo"), "1\n").unwrap();
+        for (c, base) in [(0, 3600000), (1, 3600000), (2, 2700000)] {
+            fs::write(cpufreq(&d, c).join("cpuinfo_max_freq"), format!("{base}\n")).unwrap();
+        }
+        let off = read_cpu(&d);
+        assert_eq!((off.groups[0].range.1, off.stock().tops), (3600, Vec::<i64>::new()));
+        // a saved P-core limit above the lowered top is clamped to it, and that isn't drift
+        let cfg = obj(json!({"cpu_turbo": false, "cpu_p_max_mhz": 4700}));
+        assert_eq!(apply_cpu(&d, &cfg, &stock), Vec::<String>::new());
+        assert!(cpu_drift(&read_cpu(&d), &cfg).is_empty());
+        // a record that isn't one gives no tops rather than odd ones
+        for bad in [json!({"tops": [5100, "x"]}), json!({"tops": [99999, 3900]}), json!({"tops": 5}), json!([1, 2]), json!(null)] {
+            assert_eq!(CpuStock::from_json(&bad).tops, Vec::<i64>::new(), "{bad}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_setting_the_firmware_refuses_is_reported_not_swallowed() {
+        let d = fake_cpu("locked");
+        let stock = read_cpu(&d).stock();
+        let zone = d.join("sys/class/powercap/intel-rapl:0");
+        // PL1 takes the write and keeps its own value; PL2 can't be written at all; the limits are switched off
+        fs::remove_file(zone.join("constraint_0_power_limit_uw")).unwrap();
+        std::os::unix::fs::symlink("/dev/null", zone.join("constraint_0_power_limit_uw")).unwrap();
+        fs::remove_file(zone.join("constraint_1_power_limit_uw")).unwrap();
+        fs::create_dir(zone.join("constraint_1_power_limit_uw")).unwrap();
+        fs::write(zone.join("enabled"), "0\n").unwrap();
+        // both P-cores refuse a clock limit: one line, not one per core
+        for c in [0, 1] {
+            fs::remove_file(cpufreq(&d, c).join("scaling_max_freq")).unwrap();
+            fs::create_dir(cpufreq(&d, c).join("scaling_max_freq")).unwrap();
+        }
+        let errs = apply_cpu(&d, &obj(json!({"cpu_pl1_w": 95, "cpu_pl2_w": 140, "cpu_p_max_mhz": 4500})), &stock);
+        assert_eq!(errs.len(), 4, "{errs:?}");
+        assert_eq!(errs[0], "sustained power limit (PL1): the processor didn't take the new value");
+        assert!(errs[1].starts_with("boost power limit (PL2) couldn't be set"), "{errs:?}");
+        assert!(errs[2].contains("switched off in the firmware"), "{errs:?}");
+        assert!(errs[3].starts_with("P-core max clock couldn't be set"), "{errs:?}");
+        // root ignores file modes, so the locked case only shows when the tests run as a user
+        if my_uid() != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let f = d.join("sys/devices/system/cpu/intel_pstate/no_turbo");
+            fs::set_permissions(&f, fs::Permissions::from_mode(0o444)).unwrap();
+            assert_eq!(apply_cpu(&d, &obj(json!({"cpu_turbo": false})), &stock)[0], "boost is locked by the firmware (BIOS), so it wasn't changed");
+        }
+        // a file that takes the value raises nothing
+        let f = d.join("value");
+        let mut errs = Vec::new();
+        fs::write(&f, "0\n").unwrap();
+        put_checked(&mut errs, &f, 4_700_000, "P-core max clock", (1000, " MHz"));
+        assert_eq!(errs, Vec::<String>::new());
+    }
+
+    #[test]
+    fn registers_decode_to_limit_reasons_and_voltage() {
+        let (t, p, c) = (WHY_THERMAL, WHY_POWER, WHY_CURRENT);
+        // package thermal status: status bits count, the sticky logs beside them and the temperature readout don't
+        for (reg, want) in [(0u64, 0u8), (1, t), (1 << 1, 0), (1 << 2, t), (1 << 3, 0), (1 << 4, t), (1 << 5, 0), (1 << 10, p), (1 << 11, 0), (0x7f << 16, 0), (1 | 1 << 10, t | p), (u64::MAX, t | p)] {
+            assert_eq!(why_pkg_therm(reg), want, "{reg:#x}");
+        }
+        // limit reasons: normal running (bits 4, 12, 13) and the log half aren't reasons
+        for (reg, want) in [(0u64, 0u8), (1, t), (1 << 1, t), (1 << 4, 0), (1 << 5, t), (1 << 6, t), (1 << 7, c), (1 << 8, c), (1 << 10, p), (1 << 11, p), (1 << 12, 0), (1 << 13, 0), (0xffff << 16, 0), (u64::MAX, t | p | c)] {
+            assert_eq!(why_perf_limit(reg), want, "{reg:#x}");
+        }
+        // voltage: bits 47:32 in 1/8192 V; the clock ratio below and anything above are ignored
+        for (reg, want) in [(0u64, None), (8192 << 32, Some(1000)), (10240 << 32 | 0x2f00, Some(1250)), (0xffff_0000_0000_0000 | 9830 << 32, Some(1199)), (0xffff << 32, None), (1000 << 32, None)] {
+            assert_eq!(core_mv(reg), want, "{reg:#x}");
+        }
+    }
+
+    #[test]
+    fn only_intel_core_processors_are_asked_for_their_registers() {
+        let info = |vendor: &str, family: u32, model: u32, flags: &str| format!("processor\t: 0\nvendor_id\t: {vendor}\ncpu family\t: {family}\nmodel\t\t: {model}\nmodel name\t: Some CPU\nflags\t\t: fpu {flags} sse2\n\nprocessor\t: 1\nvendor_id\t: Other\n");
+        let all = MsrPlan { voltage: true, pkg_therm: true, perf_limit: true };
+        assert_eq!(msr_plan(&info("GenuineIntel", 6, 151, "dts pts hwp")), all);
+        // before Skylake: no limit-reasons register at 0x64F
+        assert_eq!(msr_plan(&info("GenuineIntel", 6, 42, "pts")), MsrPlan { perf_limit: false, ..all });
+        assert_eq!(msr_plan(&info("GenuineIntel", 6, 151, "dts hwp_pts")), MsrPlan { pkg_therm: false, ..all });
+        // before Sandy Bridge (a Core 2), an Atom, a model newer than the list: the voltage field isn't documented
+        // for them, so no core voltage is read (and none shown) rather than whatever else those bits hold
+        for model in [23, 15, 26, 55, 92, 190, 0, 9999] {
+            assert_eq!(msr_plan(&info("GenuineIntel", 6, model, "pts")), MsrPlan { pkg_therm: true, ..Default::default() }, "model {model}");
+        }
+        for other in [info("AuthenticAMD", 25, 97, "pts"), info("GenuineIntel", 15, 6, "pts"), String::new(), "vendor_id\ncpu family : six\n:::\n".to_string()] {
+            assert_eq!(msr_plan(&other), MsrPlan::default(), "{other:?}");
+        }
+    }
+
+    /// A stand-in for /dev/cpu/N/msr: a sparse file with each register's 8 bytes at its own number, read like the device.
+    #[cfg(unix)]
+    fn fake_msr(d: &Path, cpu: usize, regs: &[(u64, u64)]) {
+        use std::os::unix::fs::FileExt;
+        fs::create_dir_all(d.join(format!("dev/cpu/{cpu}"))).unwrap();
+        let f = fs::File::create(d.join(format!("dev/cpu/{cpu}/msr"))).unwrap();
+        for (reg, value) in regs {
+            f.write_all_at(&value.to_le_bytes(), *reg).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn registers_are_read_per_core_and_a_failed_read_means_cannot_tell() {
+        let d = std::env::temp_dir().join(format!("cinder-test-{}-msr", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let all = MsrPlan { voltage: true, pkg_therm: true, perf_limit: true };
+        // no msr driver at all: nothing known, which isn't "not limited"
+        assert_eq!(read_regs(&d, all, &[0, 1]), CpuRegs::default());
+        fake_msr(&d, 0, &[(MSR_PERF_STATUS, 10240 << 32 | 0x2f00), (MSR_PKG_THERM, 1 << 10 | 1 << 1), (MSR_PERF_LIMIT, 1 << 7 | 1 << 12 | 1 << 16)]);
+        fake_msr(&d, 1, &[(MSR_PERF_STATUS, 0x2f00)]); // answers, with the voltage field empty
+        fake_msr(&d, 3, &[]); // an empty file: every read comes up short
+        let regs = read_regs(&d, all, &[0, 1, 2, 3, usize::MAX]);
+        assert_eq!(regs, CpuRegs { core_mv: vec![1250, 0, 0, 0], why_can: WHY_THERMAL | WHY_POWER | WHY_CURRENT, why: WHY_POWER | WHY_CURRENT });
+        // a processor without the registers isn't asked
+        assert_eq!(read_regs(&d, MsrPlan::default(), &[0, 1]), CpuRegs::default());
+        // the package registers unreadable: voltages still come, the reasons stay unknown
+        assert_eq!(read_regs(&d, all, &[1]), CpuRegs { core_mv: vec![], why_can: 0, why: 0 });
+        fake_msr(&d, 1, &[(MSR_PERF_STATUS, 9011 << 32)]);
+        assert_eq!(read_regs(&d, all, &[1, 0]), CpuRegs { core_mv: vec![1250, 1099], why_can: 0, why: 0 });
+        assert_eq!((rdmsr(&d, 0, MSR_PERF_LIMIT), rdmsr(&d, 3, MSR_PERF_STATUS), rdmsr(&d, 9, 0)), (Some(1 << 7 | 1 << 12 | 1 << 16), None, None));
     }
 
     /// A graphics card in a fake /sys: its PCI device, driver link, DRM card and hwmon files.

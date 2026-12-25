@@ -265,44 +265,6 @@ fn curl(args: &[&str]) -> Result<String, String> {
     Err(curl_error(out.status.code()))
 }
 
-/// A release's version as numbers: "v0.19.2" or "0.19.2". None for anything else, the old 3.0.0-beta.N tags included.
-pub fn version(tag: &str) -> Option<[u32; 3]> {
-    let mut parts = tag.strip_prefix('v').unwrap_or(tag).split('.').map(|p| p.parse::<u32>().ok());
-    let v = [parts.next()??, parts.next()??, parts.next()??];
-    parts.next().is_none().then_some(v)
-}
-
-/// From GitHub's answer about the newest release: its version and page if it's newer than `mine`.
-pub fn newer_release(json: &str, mine: &str) -> Result<Option<(String, String)>, String> {
-    let unreadable = || "GitHub's answer about the newest release couldn't be read.".to_string();
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| unreadable())?;
-    let tag = v["tag_name"].as_str().ok_or_else(unreadable)?;
-    let (latest, mine) = (version(tag).ok_or_else(unreadable)?, version(mine).ok_or_else(unreadable)?);
-    // only ever open a page of Cinder's own releases, whatever the answer says
-    let releases = format!("{}/releases/", crate::pages::prefs::REPO);
-    let page = v["html_url"].as_str().filter(|u| u.starts_with(&releases) && !u.chars().any(char::is_whitespace)).map_or(format!("{releases}latest"), str::to_string);
-    Ok((latest > mine).then(|| (latest.map(|n| n.to_string()).join("."), page)))
-}
-
-/// Asks GitHub for Cinder's newest release (with the system's curl; nothing about this PC is sent).
-pub fn check_update() -> Result<Option<(String, String)>, String> {
-    let mut c = crate::sys::curl();
-    c.args(["-sS", "--fail", "--proto", "=https", "--connect-timeout", "8", "--max-time", "20", "-H", "Accept: application/vnd.github+json", "-A", "Cinder"]);
-    c.arg("https://api.github.com/repos/Kryzillo/cinder/releases/latest");
-    let out = c.stdin(Stdio::null()).output().map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "Checking for updates needs curl, which isn't installed on this PC.".to_string(),
-        _ => format!("Couldn't start curl: {e}"),
-    })?;
-    if !out.status.success() {
-        return Err(match out.status.code() {
-            Some(6 | 7 | 28) => "Couldn't reach GitHub. Check that this PC is online.".into(),
-            Some(22) => "GitHub turned the check away for now (it limits how often a PC may ask). Try again later.".into(),
-            code => format!("Checking for updates failed (curl error {}).", code.map_or("?".into(), |c| c.to_string())),
-        });
-    }
-    newer_release(&String::from_utf8_lossy(&out.stdout), env!("CARGO_PKG_VERSION"))
-}
-
 fn spawn_error(e: std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound => "The speed test needs curl, which isn't installed on this PC.".to_string(),
@@ -413,25 +375,5 @@ mod tests {
         let l = parse_latency("T 0.05 0.30\nT 0.001 0.041\nT 0.001 0.045\n");
         assert_eq!(l.ping_ms.map(|p| p.round()), Some(44.0));
         assert_eq!(parse_latency("curl: (6) Could not resolve host"), Latency::default());
-    }
-
-    #[test]
-    fn newer_releases_are_told_from_older() {
-        assert_eq!(version("v0.19.2"), Some([0, 19, 2]));
-        assert_eq!(version("0.20.0"), Some([0, 20, 0]));
-        for bad in ["", "v3.0.0-beta.18", "0.19", "0.19.1.2", "v0.x.1"] {
-            assert_eq!(version(bad), None, "{bad}");
-        }
-        let answer = |tag: &str, url: &str| format!(r#"{{"tag_name": "{tag}", "html_url": "{url}"}}"#);
-        let page = "https://github.com/Kryzillo/cinder/releases/tag/v0.20.0";
-        assert_eq!(newer_release(&answer("v0.20.0", page), "0.19.2"), Ok(Some(("0.20.0".into(), page.into()))));
-        // 0.19.10 is newer than 0.19.9: numbers, not text
-        assert!(newer_release(&answer("v0.19.10", page), "0.19.9").unwrap().is_some());
-        assert_eq!(newer_release(&answer("v0.19.2", page), "0.19.2"), Ok(None));
-        assert_eq!(newer_release(&answer("v0.19.1", page), "0.19.2"), Ok(None));
-        // a page anywhere else is never opened
-        let got = newer_release(&answer("v0.20.0", "https://example.com/x"), "0.19.2").unwrap().unwrap();
-        assert_eq!(got.1, "https://github.com/Kryzillo/cinder/releases/latest");
-        assert!(newer_release("not json", "0.19.2").is_err() && newer_release(&answer("v3.0.0-beta.18", page), "0.19.2").is_err());
     }
 }

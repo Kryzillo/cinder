@@ -5,6 +5,8 @@
 //! Windows only lets administrators and members of its "Performance Log Users" group listen, so a one-time setup
 //! (one Windows permission prompt) adds the user's account to that group; it counts from the next sign-in.
 
+use std::sync::atomic::{AtomicBool, AtomicU32};
+
 /// What the overlay shows about the game's frames: a rate, and the last frame times in ms for the graph.
 pub struct Frames {
     pub fps: f32,
@@ -31,10 +33,59 @@ pub fn frames(stamps: &[i64], now: i64, freq: i64) -> Frames {
     Frames { fps, ms: tail.windows(2).map(|w| (w[1] - w[0]) as f32 * 1000.0 / freq as f32).collect() }
 }
 
+/// The program drawing the most frames a second out of `programs` (process id, its frame times as its graphics
+/// library reported them and as the kernel did, like `frames` takes them), and that rate. `skip` says which ids
+/// don't count; it's only asked from the busiest down.
+pub fn busiest(programs: &[(u32, Vec<i64>, Vec<i64>)], now: i64, freq: i64, skip: impl Fn(u32) -> bool) -> Option<(u32, f32)> {
+    // as in `of`: the library's count where there is one, else the kernel's
+    let rate = |api: &[i64], kernel: &[i64]| Some(frames(api, now, freq).fps).filter(|f| f.is_finite()).unwrap_or_else(|| frames(kernel, now, freq).fps);
+    let mut rates: Vec<(u32, f32)> = programs.iter().map(|(pid, api, kernel)| (*pid, rate(api, kernel))).filter(|r| r.1.is_finite()).collect();
+    rates.sort_by(|a, b| b.1.total_cmp(&a.1));
+    rates.into_iter().find(|r| !skip(r.0))
+}
+
 /// A Windows account's SID as the elevated setup accepts it: S-1-5-21-… (a local or domain account) or S-1-12-1-…
 /// (a Microsoft Entra account), digits and dashes only.
 pub fn sid_ok(s: &str) -> bool {
     (s.starts_with("S-1-5-21-") || s.starts_with("S-1-12-1-")) && s.len() < 128 && s[2..].split('-').all(|p| !p.is_empty() && p.len() <= 10 && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The frame counter for the Game overlay page: 0 not running, `RUNNING`, or the Windows error that stopped it
+/// (5: this account may not listen yet).
+pub static STATE: AtomicU32 = AtomicU32::new(0);
+pub const RUNNING: u32 = u32::MAX;
+/// Windows' ERROR_ACCESS_DENIED.
+pub const DENIED: u32 = 5;
+/// How the last try to start the counter went, kept after the counter is stopped again: 0 never tried, else as
+/// `STATE`. The Games page reads it to say whether sessions can keep frame rates.
+pub static TRIED: AtomicU32 = AtomicU32::new(0);
+/// A game session is being watched and wants its frames (set by the session detector): the overlay's thread, which
+/// owns the counter, keeps it running for it with the overlay off too.
+pub static WANTED: AtomicBool = AtomicBool::new(false);
+/// The Games page wants to know whether the counter may run: the overlay's thread tries once.
+pub static PROBE: AtomicBool = AtomicBool::new(false);
+
+/// Frame times kept per program: four seconds' worth at 1000 FPS, so a reader that comes with every sample (five
+/// seconds apart at the slowest) loses nothing a game really draws.
+pub const RING: usize = 4096;
+/// A longer wait between two frames is the program not drawing (a loading screen, a minimised game), not a frame.
+pub const MAX_FRAME_MS: f32 = 1000.0;
+
+/// The part of `stamps` (oldest first) that is newer than `after`.
+pub fn newer(stamps: &[i64], after: i64) -> &[i64] {
+    &stamps[stamps.partition_point(|t| *t <= after)..]
+}
+
+/// The frame times in ms that a program's `new` stamps (ticks, oldest first, `freq` a second) add; `last` is its
+/// newest stamp from the look before, so the frame that spans the two looks counts once. Waits over `MAX_FRAME_MS`
+/// are left out, and with a full ring the frame across the looks is too: stamps in between were lost.
+pub fn intervals(last: Option<i64>, new: &[i64], freq: i64) -> Vec<f32> {
+    if freq <= 0 {
+        return Vec::new();
+    }
+    let last = last.filter(|_| new.len() < RING);
+    let ms = |a: i64, b: i64| (b - a) as f32 * 1000.0 / freq as f32;
+    last.iter().zip(new.first()).map(|(a, b)| ms(*a, *b)).chain(new.windows(2).map(|w| ms(w[0], w[1]))).filter(|ms| *ms > 0.0 && *ms <= MAX_FRAME_MS).collect()
 }
 
 #[cfg(windows)]
@@ -42,19 +93,12 @@ pub use win::*;
 
 #[cfg(windows)]
 mod win {
-    use super::{Frames, frames, sid_ok};
+    use super::{Frames, RING, busiest, frames, newer, sid_ok};
     use std::collections::{BTreeMap, VecDeque};
     use std::ptr::{null, null_mut};
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicU32;
     use windows_sys::Win32::System::Diagnostics::Etw::*;
     use windows_sys::core::GUID;
-
-    /// The frame counter for the Game overlay page: 0 not running, `RUNNING`, or the Windows error that stopped it
-    /// (5: this account may not listen yet).
-    pub static STATE: AtomicU32 = AtomicU32::new(0);
-    pub const RUNNING: u32 = u32::MAX;
-    pub const DENIED: u32 = windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 
     // Windows' providers and the event each writes once a frame.
     /// Microsoft-Windows-DXGI, Present start: Direct3D 10, 11 and 12.
@@ -85,7 +129,7 @@ mod win {
         if let Ok(mut seen) = SEEN.lock() {
             let s = seen.entry(h.ProcessId).or_default();
             let q = if api { &mut s.api } else { &mut s.kernel };
-            if q.len() == 512 {
+            if q.len() == RING {
                 q.pop_front();
             }
             q.push_back(h.TimeStamp);
@@ -112,6 +156,61 @@ mod win {
         // the library's count is the game's own; the kernel's covers Vulkan and OpenGL, which have no such record
         let f = frames(s.api.make_contiguous(), now, freq);
         if f.fps.is_finite() { f } else { frames(s.kernel.make_contiguous(), now, freq) }
+    }
+
+    /// The performance counter's ticks a second, which the frame stamps are in.
+    pub fn freq() -> i64 {
+        ticks().1
+    }
+
+    /// A program's frame stamps newer than `after`, oldest first, for a game session: every frame, where `of` gives
+    /// the overlay the last few. Like `of` it forgets programs that stopped drawing ten seconds ago: with the overlay
+    /// off this is the only reader, and without it every program that ever drew would be kept.
+    pub fn since(pid: u32, after: i64) -> Vec<i64> {
+        let (now, freq) = ticks();
+        let Ok(mut seen) = SEEN.lock() else { return Vec::new() };
+        seen.retain(|_, s| s.api.back().max(s.kernel.back()).is_some_and(|t| now - *t < freq * 10));
+        let Some(s) = seen.get_mut(&pid) else { return Vec::new() };
+        // as in `of`: the library's record where the program has one, else the kernel's
+        let q = if s.api.is_empty() { &mut s.kernel } else { &mut s.api };
+        newer(q.make_contiguous(), after).to_vec()
+    }
+
+    /// The rate and file name ("game.exe") of the program drawing the most frames, for the Display page. Read from
+    /// the overlay's running trace: this never starts one. Cinder itself and Windows' compositor (dwm.exe, which
+    /// draws every frame on screen) don't count, nor does a program whose name Windows won't give.
+    /// shortcut: the busiest program anywhere, not the one on a given monitor; match the window's monitor when
+    /// testers with two monitors ask for it
+    pub fn busiest_program() -> Option<(f32, String)> {
+        let (now, freq) = ticks();
+        // copied out, so the trace's thread isn't kept waiting while names are looked up
+        let programs: Vec<(u32, Vec<i64>, Vec<i64>)> = SEEN.lock().ok()?.iter().map(|(pid, s)| (*pid, s.api.iter().copied().collect(), s.kernel.iter().copied().collect())).collect();
+        let name = std::cell::RefCell::new(String::new());
+        let skip = |pid: u32| {
+            *name.borrow_mut() = program_name(pid).unwrap_or_default();
+            pid == std::process::id() || name.borrow().is_empty() || name.borrow().eq_ignore_ascii_case("dwm.exe")
+        };
+        // the name left in the cell is the found program's: it was the last one asked about
+        let (_, fps) = busiest(&programs, now, freq, skip)?;
+        Some((fps, name.into_inner()))
+    }
+
+    /// A running program's file name.
+    fn program_name(pid: u32) -> Option<String> {
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+        let (mut path, mut len) = ([0u16; 1024], 1024);
+        // SAFETY: the handle is checked and closed; `len` is the buffer's length going in and the path's coming out
+        let ok = unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let ok = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut len) != 0;
+            windows_sys::Win32::Foundation::CloseHandle(process);
+            ok
+        };
+        let path = String::from_utf16_lossy(path.get(..len as usize).filter(|_| ok)?);
+        path.rsplit('\\').next().map(String::from).filter(|n| !n.is_empty())
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -308,6 +407,47 @@ mod tests {
         assert!(frames(&[], 20, 1000).fps.is_nan() && frames(&[], 20, 1000).ms.is_empty());
         // five frames a second still reads
         assert!((frames(&[0, 200, 400, 600, 800, 1000], 1000, 1000).fps - 5.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_busiest_program_is_the_one_drawing_most() {
+        // at 1000 ticks a second: a game at 100 FPS (library and kernel records), a video at 25 (kernel only), a
+        // compositor at 125, a program that stopped three seconds ago, and one that never drew
+        let at = |fps: i64, until: i64| (0..fps * 2).map(|i| until - 2000 + i * 1000 / fps).collect::<Vec<i64>>();
+        let now = 10_000;
+        let programs = vec![(10, at(100, now), at(200, now)), (20, vec![], at(25, now)), (30, vec![], at(125, now)), (40, at(250, now - 3000), vec![]), (50, vec![], vec![])];
+        let pick = |skip: &[u32]| busiest(&programs, now, 1000, |pid| skip.contains(&pid)).map(|(pid, fps)| (pid, fps.round()));
+        assert_eq!(pick(&[]), Some((30, 125.0)));
+        // without the compositor it's the game, by its library's count; then the video; then nobody
+        assert_eq!(pick(&[30]), Some((10, 100.0)));
+        assert_eq!(pick(&[30, 10]), Some((20, 25.0)));
+        assert_eq!((pick(&[30, 10, 20]), busiest(&[], now, 1000, |_| false)), (None, None));
+        // names are only asked for from the busiest down, stopping at the first that counts
+        let asked = std::cell::RefCell::new(Vec::new());
+        busiest(&programs, now, 1000, |pid| {
+            asked.borrow_mut().push(pid);
+            pid == 30
+        });
+        assert_eq!(*asked.borrow(), [30, 10]);
+    }
+
+    #[test]
+    fn a_session_gets_every_frame_once() {
+        // at 1000 ticks a second: a look that saw stamps up to 40, then one that finds 50, 60 and 75
+        let ring = [10, 20, 30, 40, 50, 60, 75];
+        assert_eq!(newer(&ring, 40), [50, 60, 75]);
+        assert_eq!((newer(&ring, 75), newer(&ring, i64::MIN).len(), newer(&[], 5)), (&[][..], 7, &[][..]));
+        // the frame from 40 to 50 spans the two looks and counts once, with the second
+        assert_eq!(intervals(Some(40), &[50, 60, 75], 1000), [10.0, 10.0, 15.0]);
+        assert_eq!(intervals(None, &[50, 60, 75], 1000), [10.0, 15.0], "a first look has no frame before it");
+        assert!(intervals(Some(40), &[], 1000).is_empty() && intervals(Some(40), &[50], 0).is_empty());
+        // a loading screen (three seconds without a frame) isn't a three-second frame; nor is a stamp out of order
+        assert_eq!(intervals(Some(40), &[3040, 3050, 3045, 4045], 1000), [10.0, 1000.0]);
+        // a ring that filled up between the looks lost stamps: the frame across the looks can't be told
+        let full: Vec<i64> = (0..RING as i64).map(|i| 100 + i).collect();
+        assert_eq!(intervals(Some(99), &full, 1000).len(), RING - 1);
+        // the ticks' rate is honoured (Windows' counter runs at ten million a second)
+        assert_eq!(intervals(Some(0), &[166_667], 10_000_000), [16.6667]);
     }
 
     #[test]

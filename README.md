@@ -1,10 +1,13 @@
 # Cinder
 
 Cinder is a hardware monitor and tuner for Linux and Windows. It shows what your PC is doing right now and over the
-last hour, lets you design your own in-game overlay, and can tune your graphics card, processor and case fans.
+last hour, keeps a history of thermal throttling, of what your drives did and of your game sessions, watches the
+health of your drives and memory, lets you design your own in-game overlay, can tune your graphics card, processor
+and case fans, and has stress tests for the processor and graphics card and a benchmark for drives.
 
-It is a native program written in Rust. It uses less than 200 MB of RAM, needs no account, and connects to nothing
-unless you click a button that says it will (see [Privacy](#privacy)).
+It is a native program written in Rust. It uses less than 200 MB of RAM, needs no account, and makes one
+connection by itself: it asks GitHub once per start whether a newer version is out, which you can switch off (see
+[Privacy](#privacy)).
 
 **Status: beta.** Much of it has only run on a few PCs. [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md) lists what has
 actually been tested, and [TESTING.md](TESTING.md) says how to try it and report problems.
@@ -31,11 +34,27 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 | Tuning AMD Radeon graphics cards | Yes | Experimental, off by default |
 | Tuning NVIDIA graphics cards | Alpha, off by default | Alpha, off by default |
 | Tuning Intel graphics cards | No | No |
-| Tuning the processor | Yes | No |
+| Tuning the processor | Yes | Boost and maximum clock only, through the power plan |
+| Thermal throttling history | Yes, where the hardware reports it (see [Thermal history](#thermal-history)) | Graphics cards through their drivers; for the processor only a firmware thermal zone that is limiting |
+| Processor and graphics stress tests | Yes | Yes, but Cinder can't stop a processor test for heat (no processor temperature) |
+| Variable refresh rate diagnostics | Yes; the setting itself only on KDE Plasma | NVIDIA and AMD through their drivers; Intel from the monitor's data only |
 | Controlling case fans | Yes, on boards with a Nuvoton fan chip (`nct6775`) | No |
+| Drive health | Yes, through the system's UDisks2 service; without it, temperature and its limits only | Tested on a VM only: a SATA drive, without administrator rights. NVMe drives not yet tested |
+| Memory errors | Only with error-correcting (ECC) memory; not yet tested on a PC that has it | Tested on a VM only, with no errors to count: only with ECC memory, and only errors the memory corrected |
+| Drive benchmark | Yes, on a temporary file | Tested on a VM only |
+| Drive activity history | Yes; per program for your own programs only | Tested on a VM only; per program it counts all reading and writing, not only drives |
+| Game library | Steam; Heroic and Legendary too, not yet tested on real installs | Tested on a VM only, with made-up Steam and Epic Games installs; GOG Galaxy and the Xbox app not yet tested |
+| Game sessions | Yes, without frame rates; not yet tested with a real game | Tested on a VM only, with a stand-in for a game; frame rates after the one-time FPS permission, not yet tested with a real game |
 
 **Experimental** means it has worked on one tester's card. **Alpha** means it has not run on a real card yet. Both
-stay off until you turn them on in Settings.
+stay off until you turn them on in Settings. **Tested on a VM only** means it has run on Windows and worked, but
+only in a virtual machine with one virtual SATA disk and no graphics card, without administrator rights: never on a
+real Windows PC, a real drive or a real game. None of the last six rows needs root or administrator rights,
+except frame rates in game sessions on Windows: those need the one-time FPS permission, which Windows asks an
+administrator to approve. On Linux, those rows have run on one PC with three NVMe drives, without its window;
+parts of them have not run on the real thing yet, among them memory error counts (the test PC has no ECC
+memory), Heroic and Legendary installs, and a real game being detected:
+[SUPPORT_MATRIX.md](SUPPORT_MATRIX.md) says what ran where.
 
 ## Features
 
@@ -59,7 +78,8 @@ Everything important on one page:
   other boards' fans are on the Sensors page.
 - Highest and average values since Cinder started, with a **Reset peaks** button.
 - A temperature turns red and explains itself when a drive, the graphics card (where its driver says why it is
-  limited) or, on Linux, the processor is slowing down to cool off.
+  limited) or, on Linux, the processor is slowing down to cool off. On a PC that doesn't report processor
+  throttling, a processor at its limit turns red too but only says it is at its limit.
 - On Linux, a laptop's graphics card that has gone to sleep is left asleep; Cinder doesn't wake it to read it.
 
 ### Performance
@@ -93,6 +113,63 @@ Everything important on one page:
 - A **speed test** against Cloudflare for download, upload, ping and jitter. It runs only when you click Start, and
   uses up to about 800 MB of data on a gigabit line.
 
+### Thermal history
+
+- A record of every time the processor or graphics card itself reported being held back: by temperature, or by a
+  power, current, voltage or other limit. It is kept across restarts in Cinder's settings folder and never leaves
+  the PC.
+- Cinder never calls a part throttled because it is hot: only what the hardware or its driver reports counts. A
+  part that reports nothing says **Not reported** and why, never "not throttling".
+- Each event: start, duration, the reasons given, what was running (a game from the library, a game Steam started
+  on Linux, the full-screen program on Windows, or one of Cinder's stress tests or drive benchmarks), highest
+  temperature, hotspot and memory temperature, clocks, power and
+  load, and a graph of temperature and clock around it. These are measured; **Performance lost** is an estimate
+  and is labelled as one.
+- What each part reports right now, throttled time per day for the last 30 days, and filters by part, by
+  temperature limits or all limits, and by date.
+- Reported on Linux by Intel processors, AMD graphics cards (RX 7000 and newer), AMD processors with built-in
+  graphics, Intel graphics and NVIDIA's driver; on Windows by NVIDIA's, AMD's and Intel's graphics drivers, and
+  for the processor only a firmware thermal zone that is limiting (mostly laptops), named as the zone's. AMD
+  desktop processors don't report it.
+
+### Games
+
+**Library**: the games installed on this PC, in one place.
+
+- Read from the launchers' own files on this PC: Steam on Linux and Windows (every library folder, on every
+  drive), Epic Games, GOG Galaxy and the Xbox app on Windows, Heroic and Legendary on Linux. Tools, add-ons and
+  other software are left out, and an install two launchers know is listed once. The same game installed twice,
+  in two folders, stays two entries, each labelled with its launcher and drive.
+- A tile for each game, with its cover where the launcher keeps one on the PC (Steam, and Xbox games with a PNG
+  logo) and its name where not. Search, sort, and filter by launcher or drive. Time played and last played come
+  from the sessions Cinder recorded.
+- **Add game** for a game no launcher lists: type its folder or program file, or pick a program that is running,
+  and add it as a new game or as part of one in the library. Rename or hide any game; remove one you added.
+  Nothing on disk is touched.
+- The list follows what you install and remove within about a minute; **Rescan** looks at once.
+- Not read: the EA app, Ubisoft Connect, Battle.net, Rockstar Games, Riot, Amazon Games and itch on Windows;
+  Lutris, Bottles, itch and games added to Heroic by hand on Linux. Add those games yourself.
+
+**Sessions**: how the PC did each time you played.
+
+- While Cinder is open, a session opens once a library game has run for 15 seconds and closes 15 seconds after it
+  has gone; its times and figures run from when the game was first seen to when it was last seen. A game played
+  with Cinder closed leaves no session; a hidden game gets none.
+- Each session keeps its start, end and length; the lowest, average and highest of the graphics card's usage,
+  clocks, temperatures, power, fan and VRAM, of the processor's usage, clock, temperature and power, and of RAM
+  (the page shows the averages and peaks, and graphs of usage, temperature, power, clock and memory); every
+  core's average usage; how long each part was held back and why, with its events in the
+  thermal history a click away; and what it ran on: hardware, drivers, system, tune and processor profile, the
+  screens' modes, and the drive the game is on with what was read from and written to it meanwhile.
+- **Frame rates on Windows only**: average FPS, 1% low, 0.1% low and frame-time percentiles, from Windows' own
+  record of every frame. They need the one-time permission the overlay's FPS counter needs (the Sessions tab
+  offers it) and signing out and back in. Linux has no reliable way to count another program's frames, so sessions
+  there say "FPS not recorded" and why. Nothing missing is ever shown as 0.
+- Open a game for its total time played and its sessions; open a session for its figures and graphs, or put two
+  sessions side by side. The Sessions tab lists every session, sorted by newest, longest, game or highest FPS.
+- A game still running when Cinder closes is kept up to that moment and marked cut short; if Cinder crashes or is
+  killed, the last minute at most is lost. The last 500 sessions are kept, and you can delete one, one game's or all of them.
+
 ### System
 
 - What is in the PC: processor, graphics card (driver, VRAM, PCI IDs, other cards installed), motherboard and BIOS,
@@ -110,10 +187,20 @@ Everything important on one page:
   link and HDMI features.
 - What the connection is doing now: the port, and the resolution and refresh rate in use (on Linux these two need a
   Wayland session). Windows adds whether HDR is on, bits per colour and colour format; KDE Plasma on Wayland adds
-  scale, HDR and variable refresh state.
+  scale, HDR and the variable refresh setting.
+- **Variable refresh rate** for each monitor, as three separate answers: supported (by the graphics card, the
+  monitor and the connection), switched on, and in use now. "In use now" only ever comes from a state Cinder
+  observed: on Linux the desktop's request to the driver, counted only when the driver and the mode in use don't
+  rule it out; NVIDIA's driver on Windows. AMD's Windows driver reports supported
+  and switched on but not active, and Cinder says it can't verify the rest. With it: the range, the refresh rate
+  now, low framerate compensation, the frame rate against the range (Windows, while the overlay's FPS counter
+  runs), and the reason when variable refresh isn't in use. It names FreeSync, G-SYNC, G-SYNC Compatible, HDMI VRR
+  and DisplayPort Adaptive-Sync.
 - This page only reads. It changes no display settings, and never shows, saves or reports a monitor's serial number.
 
 ### Drives
+
+Three tabs: Drives, Activity and Benchmark.
 
 - Each drive's model, size, kind (NVMe, SATA SSD, hard drive, USB, SD card), temperature, read and write speed, and
   the PCIe link of NVMe drives. Hard drives aren't asked for a temperature, so they can stay spun down.
@@ -121,7 +208,67 @@ Everything important on one page:
 - **Format a spare drive.** On Linux Cinder erases the drive and makes one exFAT or ext4 partition through the
   system's disk service; on Windows it opens Windows' own Format window. Drives the system is using can't be chosen,
   the dialog lists everything that would be lost, and on Linux you have to type ERASE.
-- Drives are found when Cinder starts: restart it to see one plugged in afterwards.
+- A drive plugged in or pulled out while Cinder runs is found again within about half a minute.
+
+**Activity**: what each drive read and wrote, and how quickly it answered.
+
+- Read and write speed, operations per second and response time, for one drive or all together, over the last
+  hour, 24 hours, 7 days, 30 days or dates you type. What a drive doesn't report says "Not reported", never zero.
+- **Totals** for each drive: read, written, fastest read and write, response time, time busy and how many
+  operations were waiting on average.
+- **Slow response periods**: when a busy drive's average response time stayed above a line for its kind for 30
+  seconds or more. This is Cinder's own rule of thumb, and the page says so: not a standard, not a fault report.
+- **Programs**: which programs are reading and writing now, and the three busiest of each busy minute in a saved
+  range. Linux counts bytes that reached a drive, for your own programs only; Windows counts everything a program
+  reads and writes (files, network and devices). Neither says which drive a program used.
+- The last hour is kept in memory, so after a restart it only has what Cinder has read since: it is then headed
+  "Since Cinder started…", and earlier readings are under the longer ranges. Those are saved each minute while
+  Cinder is open, for 30 days, 90 days (the default) or a year; Settings → History and recording switches it off.
+  Old months are deleted whole, when Cinder starts, so up to a month more than you chose can still be there.
+  It stays on this PC.
+
+**Benchmark**: how fast a drive reads and writes.
+
+- Reads and writes in order (large blocks) and at random places (small blocks), each with one request at a time
+  and with several. Results: MB/s, requests a second, average request time and its percentiles.
+- Cinder writes one temporary file on the filesystem you pick, never the bare drive, and removes it when the
+  benchmark ends, when you stop it and when Cinder closes. Nothing else on the drive is touched.
+- **Start…** shows the free space needed, the most the run will write and how long it takes; nothing runs until
+  you confirm. It refuses when the file doesn't fit beside the space it keeps clear, and each write test stops at
+  a limit, to spare the drive.
+- The tests go past the system's cache and are checked against the drive's own counters. A figure memory helped
+  with is marked **Cached**, one that couldn't be checked **Not verified**, and notes say when heat, other
+  programs, a nearly full filesystem, encryption or a USB enclosure shaped the result.
+- Past runs are kept (the last 100) to open and to compare, up to four at a time; the comparison says what
+  differs between their set-ups.
+- Network folders and filesystems in memory aren't offered; read-only ones, and FUSE ones on Linux, are listed with
+  the reason they can't be used. No root or administrator rights: where
+  you may not create files, Cinder says so and stops there.
+
+### Health
+
+- A card for every drive with the drive's own verdict (Good, Attention, Critical, or Unknown when it couldn't be
+  read), lifetime used, temperature and its most serious warning. A Critical drive, or memory errors that couldn't
+  be corrected, are also said at the top; those and anything at Attention are marked beside Health in the sidebar.
+- A drive's details: every warning with what to do about it, spare storage against the drive's own limit, lifetime
+  used over time, an estimate of the
+  rated life left (labelled as an estimate, and only once there is enough to judge from), temperature with its
+  limits and a graph over the last hour to 30 days, power-on time, unsafe shutdowns, total read and written,
+  error counts, an NVMe drive's warning flags and a SATA drive's SMART attributes.
+- **Memory**: corrected and uncorrected error counts where the PC has error-correcting (ECC) memory. Without it
+  the page says the memory isn't error-correcting, never that it has no errors. Windows only counts errors the
+  memory corrected.
+- What isn't reported says "Not reported"; a drive that gives nothing says why (not available, needs more rights,
+  couldn't be read); an old reading is marked stale, and a temperature from the last health read, not a live
+  sensor, is marked "when read".
+- Cinder only reads what the drives report, every 10 minutes and on **Refresh**. It never starts a self-test and needs
+  no root or administrator rights. It is built not to wake a sleeping hard drive: on Linux it reads what UDisks2
+  already holds, and on Windows it goes by Windows' own word on whether the drive is awake, which hasn't been tried on
+  a real drive yet. No serial number is shown or saved.
+- It can notify you when a drive turns critical or the memory reports new errors.
+- Linux reads through the system's UDisks2 service (NVMe needs UDisks2 2.10 or newer) and the kernel's EDAC
+  counters; Windows asks the drives and its event log. On Windows a SATA drive with no temperature from Windows
+  shows the one in its own SMART attributes, as it was at the last health read.
 
 ### Game overlay
 
@@ -184,11 +331,25 @@ All changes are a draft until you click **Apply**.
 - On Windows there is no service. An AMD tune is applied when Cinder starts, so turn on Open at login to keep it;
   an NVIDIA tune is applied at sign-in and after sleep by its background task.
 
-**Processor** (Linux)
+**Processor**
 
-- Power limits (sustained and boost, 25 to 300 W) on Intel processors.
-- Turbo Boost or Core boost on or off, a maximum clock (separate for P-cores and E-cores) and the energy
-  preference, on Intel and AMD processors.
+- Live readings: boost state, the clock held under heavy load, temperature against the processor's own limit, power
+  against its limits, what is holding it back, and every thread's kind (P-core or E-core), usage, clock,
+  temperature and core voltage. Core voltage and the limit reasons need an Intel Core processor (Sandy Bridge or newer) and the background
+  service on Linux; Windows has no processor temperature, power, voltage or limit reasons.
+- Linux: power limits (sustained and boost) on Intel processors, with Stock, Balanced and Eco presets worked out
+  from the processor's rated power; Turbo Boost or Core boost on or off, a maximum clock (separate for P-cores and
+  E-cores) and the energy preference, on Intel and AMD processors. AMD processors' power limits are the
+  firmware's, and the tab says so.
+- Windows: boost on or off and a maximum clock (separate for P-cores and E-cores), set on the active power plan
+  for mains and battery, without administrator rights. Cinder notes the plan's own values first and puts them back
+  when a setting returns to Stock or Cinder is uninstalled. Game Mode and other Windows power profiles can
+  override the plan, and after switching plans you need to Apply again.
+- **Limits side by side**: in force now, saved, the firmware's own, and what Cinder can set. After Apply, every
+  setting is read back and anything the firmware locked or ignored is named.
+- Save processor settings as named **profiles**. **Before and after** compares the minute before an applied change with
+  the minute after; **Profiles compared** lists each profile's newest full-load stress test with score per watt,
+  comparing only tests of the same length.
 
 **Case fans** (Linux, boards with a Nuvoton `nct6775` fan chip)
 
@@ -196,6 +357,22 @@ All changes are a draft until you click **Apply**.
   temperature, the graphics card's, or whichever is hotter. Headers can be renamed.
 - Fans you control go to full speed if the processor or graphics card reaches 90 °C, or if a temperature their
   curve follows can't be read. They go back to the motherboard's control when the background service stops.
+
+### Stress test
+
+- A test never starts by itself: **Start…** shows a warning first, and nothing runs until you confirm it.
+- **Processor**: all cores or a single core, running sums with known answers; a wrong answer fails the test. A
+  steady full load, not a torture test (no AVX2 or AVX-512, almost no memory use): passing doesn't prove an
+  overclock or undervolt is stable.
+- **Graphics**: four levels from a gentle warm-up to full load, drawn in a second window (OpenGL on Linux,
+  Direct3D 12 on Windows). A crash or hang of that window, a lost graphics device and, where the system reports
+  it, a driver reset end the test and are reported. It doesn't detect wrong pixels or test video memory.
+- 1 to 60 minutes. Cinder stops the test at temperatures you set, when a temperature it is watching disappears,
+  when readings stop, when the load fails, when you press Stop and when Cinder closes. Where it can't read a
+  temperature (the processor on Windows) it says before you start that it can't stop the test for heat.
+- While it runs: temperature, clock, power, score, fans, graphs, every core's clock, and whether the part is being
+  held back and by what, or that this PC can't tell. The last 50 results are kept; a results file that can't be read is set aside, not
+  written over.
 
 ### Alerts and recordings
 
@@ -206,15 +383,21 @@ All changes are a draft until you click **Apply**.
 ### Settings, updates and shortcuts
 
 - Light, dark or the system's appearance; Celsius or Fahrenheit; readings every 0.5, 1 or 2 seconds; open at login.
+- **History and recording**: how long drive activity is kept (off, 30 days, 90 days or a year), and switches for
+  the names of the programs using the drives, game sessions, their frame rates (Windows) and health alerts. All
+  are on to begin with; everything they keep stays on this PC.
 - Choose which graphics card to show on a PC with more than one.
-- **Check for updates**: asks GitHub for the newest release when you click it. If there is one, the button becomes
-  **Get Beta …**, which opens its download page.
+- **Updates**: Cinder asks GitHub once each time it starts whether a newer stable version is out, and shows a notice
+  if there is one (**Settings → Updates** has the switch). **Check for updates** there looks again. Nothing is
+  downloaded until you click **Download and install**, and nothing changes until you then click **Restart and
+  update**. See [Updating](#updating).
 - **Report a bug**, **Create test report** and **Open GitHub issue**: see [Privacy](#privacy).
 - **Safe mode** is for when Cinder won't start or draws wrongly: it draws without the graphics card and doesn't
   load the graphics drivers' libraries, so graphics card tuning and some readings are missing. Cinder switches to
   it by itself if it crashed while starting, and stays in it until you click **Try normal mode**.
-- Keyboard shortcuts: Ctrl+1 to Ctrl+9 for the first nine pages in the sidebar, Ctrl+Comma for Settings, Ctrl+R to
-  record, Ctrl+Q to quit.
+- Keyboard shortcuts: Ctrl+1 to Ctrl+9 for Overview, Performance, Processes, Sensors, Network, Thermal history,
+  System, Display and Drives (Games, Health, Tuning, Stress test and Game overlay have none), Ctrl+Comma for
+  Settings, Ctrl+R to record, Ctrl+Q to quit.
 - Starting Cinder twice brings the open window to the front.
 
 ## Download
@@ -227,7 +410,7 @@ All changes are a draft until you click **Apply**.
 | **Linux** (x86-64) | [Cinder-0.19.2-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v0.19.2/Cinder-0.19.2-linux-x86_64.tar.gz): extract it, open `cinder` and click Install (or run `./install.sh`) |
 
 - **Linux** needs glibc 2.34 or newer. That means Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9 or SteamOS 3.5, or any
-  later version of those. The speed test and the update check use the system's `curl`, and alerts use `notify-send`;
+  later version of those. The speed test and updates use the system's `curl`, and alerts use `notify-send`;
   without them those features say so and do nothing.
 - **Windows** needs Windows 10 version 1809 or newer. The installer needs no administrator rights. It isn't
   code-signed yet, so Windows may warn about an unknown publisher.
@@ -236,6 +419,26 @@ All changes are a draft until you click **Apply**.
 
 [Checksums](https://github.com/Kryzillo/cinder/releases/download/v0.19.2/SHA256SUMS.txt) ·
 [What's new](CHANGELOG.md) · [All releases](https://github.com/Kryzillo/cinder/releases)
+
+### Updating
+
+Beta 0.19.2 and older can't update themselves: install the new version over them once. From Beta 0.20.0 on, when a
+newer version is out, **Settings → Updates** shows both version numbers and what's new.
+
+1. **Download and install** fetches the file made for your system from Cinder's
+   [releases](https://github.com/Kryzillo/cinder/releases) and checks its size and its SHA-256 checksums before
+   anything else happens to it.
+2. **Restart and update** closes Cinder, puts the new version in place and opens it again. No password is needed for
+   that. Settings, history and "Open at login" stay as they are.
+
+How it's put in place depends on how you installed Cinder: on Windows its own setup program runs (with a progress
+window and no questions), on Linux the new version's own installer, and a portable copy is swapped where it is (with
+an installed copy on the same Linux account, that one is updated and opened). If any of that fails, the version you
+had stays, and Cinder says why. Only finished releases are offered, never drafts or pre-releases. Where Cinder can't
+update itself (built from source, or in a folder it may not change), it says so and links to the release.
+
+The checksums come from the same place as the files, so they catch a damaged or altered download, not a stolen
+GitHub account. On Linux, a version with a changed background service asks for **Set up…** once more.
 
 ## Command line
 
@@ -250,24 +453,56 @@ cinder --version
 
 ## Privacy
 
-Cinder connects to nothing on its own. Two buttons make a connection, and only when you click them:
+Cinder makes one connection by itself, and you can switch it off:
 
+- **The update check** asks GitHub (`api.github.com`) for the list of Cinder's releases, once each time Cinder starts
+  and when you click **Check for updates**. GitHub sees your public IP address and that the program asking is Cinder;
+  nothing about your PC, not even your version, is sent. Turn it off with **Settings → Updates → Check when Cinder
+  starts**.
+
+Two more happen only when you click for them:
+
+- **Download and install** fetches the update from GitHub (`github.com` and its download servers).
 - **Start** on the Network page runs the speed test against Cloudflare's server (`speed.cloudflare.com`), which
   sees your public IP address like any website does.
-- **Check for updates** in Settings asks GitHub (`api.github.com`) for the newest release. GitHub sees your public
-  IP address; nothing else about your PC is sent.
 
-Anything else that goes to GitHub (a new release's download page, **Open GitHub issue**) opens in your web
-browser, where you can see it.
+Anything else that goes to GitHub (a release's page, **Open GitHub issue**) opens in your web browser, where you can
+see it.
 
 **Create test report** saves a zip to your Desktop with this PC's hardware, readings and Cinder's logs. **Report a
 bug** saves the same zip with your description of what went wrong. Your user and computer names, home folder, and
-email and MAC addresses are removed, and sending the zip is up to you. **Copy system info** puts the System page on
+email and MAC addresses are removed (a stock name that identifies nobody, such as "user" or "steamos", is left
+as it is), and sending the zip is up to you. **Copy system info** puts the System page on
 the clipboard, cleaned the same way. **Open GitHub issue** fills in an issue in your browser for you to check before
 you submit it.
 
-Settings are kept in `~/.config/cinder` (Linux) or `%APPDATA%\Cinder` (Windows). Cinder also keeps a log and crash
+Settings are kept in `~/.config/cinder` (Linux) or `%APPDATA%\Cinder` (Windows), with the thermal history and
+stress-test results beside them. Test reports include those two files with game names and the profile names you
+typed removed. Cinder also keeps a log and crash
 reports on the PC, cleaned the same way; Settings has a button that opens the folder.
+
+Since Beta 0.20.0 the same folder also holds what the Health, Drives and Games pages keep. All of it stays on this
+PC: nothing is uploaded, and there is no account to send it to.
+
+- `drive-health.json`: one health reading per drive a day (wear and counters) and the memory's error tally.
+- `benchmark-results.json`: past benchmark runs: the figures, the set-up, the drive's model and the kind of
+  filesystem. No path.
+- `storage/storage-YYYY-MM.jsonl`, one file a month: each drive's activity by the minute, its temperature, its
+  slow periods and its model, and the names of the busiest programs.
+- `games.json`: the games you added, renamed or hid, with their folders. The launchers' games are read again at
+  every start, not saved.
+- `game-sessions.json`, `game-sessions-open.json` and the `sessions/` folder: each session's summary (the game's
+  name and program file among it), the session in progress, and each session's graphs.
+- `drive-salt`: a random value made once for this install. Cinder names a drive in these files by a key worked
+  out from its model, size and serial number scrambled with that value (a salted hash). The serial number itself
+  is never shown, logged or saved, and the key says nothing about it.
+- `benchmark-running`: only while a benchmark's temporary file exists, or one was left behind; it names that file.
+
+Settings → History and recording switches off the drive activity, the program names, the game sessions and their
+frame rates. The daily health reading and the benchmark results have no switch.
+A test report includes `drive-health.json` and `benchmark-results.json` with the drives' keys blanked,
+and a few counts (drives read and their verdicts, saved benchmark runs, how many activity files and their size).
+It never includes the drive activity, the game library, the game sessions, `drive-salt` or `benchmark-running`.
 
 ## Building
 
@@ -277,6 +512,10 @@ Needs Rust 1.88 or newer.
 cargo build --release
 cargo test
 ```
+
+`cargo test` never reads the PC's own hardware, launchers or home folder. The checks that do (the real drives,
+programs and game library, with a throwaway home folder) are `#[ignore]`d and run by name:
+[TESTING.md](TESTING.md#for-developers-checks-on-a-real-pc) lists them.
 
 Linux builds need only a C toolchain (`build-essential`): graphics and windowing libraries are loaded at run time.
 Packages: `packaging/package-linux.sh` and `packaging/windows/package.ps1` (needs Inno Setup 6 or newer).
@@ -295,16 +534,45 @@ CI builds and tests both platforms on every push to `main` and every pull reques
   editing its function tables, run `python3 tools/check_adlx_vtables.py <ADLX SDK>/SDK/Include`.
 - `src/nvtask.rs`: NVIDIA tuning's background task on Windows.
 - `src/tune.rs`: graphics card and processor tuning shared by the app and the background service.
+  `src/powerplan.rs`: processor tuning on Windows, through the power plan.
+- `src/history.rs`: the thermal throttling history, fed by the sampler. `src/sys/linux/throttle.rs`: where Linux
+  reports throttling. `src/activity.rs`: which game, stress test or drive benchmark was running.
+- `src/stress.rs`: the stress-test runner and its safety stops. `src/stress/cpu.rs`: the processor load.
+  `src/stress/gpu.rs`: the graphics load, which is Cinder started again as `cinder --gpu-stress` with its own
+  window (`src/stress/gpu/child*`), so a driver fault there can't take Cinder down. That mode is internal: it only
+  runs when Cinder started it, and ends by itself soon after the test's length.
+- `src/vrr.rs`: variable refresh rate diagnosis from what each source reported. `src/sys/linux/drm.rs`: the
+  kernel's variable refresh properties, the only place Cinder opens the graphics device (read-only, for the
+  Display page). `src/nvapi.rs`: NVIDIA's display state on Windows.
+- `src/drivekey.rs`: a drive's name across restarts, a salted hash of its model, size and serial number. Every
+  saved history names drives by it.
+- `src/health.rs`: drive and memory health: a thread of its own that reads every 10 minutes, the verdicts and
+  warnings, and the daily readings. `src/sys/linux/health.rs` (UDisks2 through busctl, the kernel's sensors, EDAC)
+  and `src/sys/windows/health.rs` (drive queries, the firmware's tables, the event log) do the reading.
+- `src/bench.rs`: the drive benchmark's runner, limits, notes and saved runs. `src/bench/engine.rs`: its read and
+  write loops. `src/sys/linux/volumes.rs`, `src/sys/windows/volumes.rs` and `src/bench/win.rs`: which filesystems
+  may be used, and the temporary file.
+- `src/storage.rs`: the drive activity history: per-minute lines in monthly files, slow periods, and reading a
+  range back. `src/procio.rs`: what each program read and wrote.
+- `src/games.rs`: the game library, scanned on a thread of its own, with one file per launcher in `src/games/`
+  (`steam.rs`, `epic.rs`, `gog.rs`, `xbox.rs`, `heroic.rs`) and `art.rs` for covers.
+- `src/sessions.rs`: game sessions: which library game is running, and the recorder that keeps its readings.
+  `src/sys/linux/gameprocs.rs` and `src/sys/windows/gameprocs.rs`: the running programs.
 - `src/helper.rs`: the Linux background service (`cinder.service`, runs as root) that applies tunes and drives
   fans. The app installs it through pkexec and checks the installed copy's checksum. The service takes its settings
   from one file only, which must belong to the user and not be writable by anyone else.
 - `src/overlay.rs`, `src/hud.rs` and `src/fps.rs`: the game overlay's layout and MangoHud files, the overlay
-  window on Windows, and its frame counter (Windows' event trace).
+  window on Windows, and its frame counter (Windows' event trace), which game sessions use too.
 - `src/format.rs`: drives and formatting. `src/display.rs` and `src/edid.rs`: monitors and the data read from them.
   `src/smbios.rs`: memory modules.
-- `src/net.rs`: the Network page's speed test (the system's curl, six connections each way, against Cloudflare),
-  the adapter list and the update check.
+- `src/net.rs`: the Network page's speed test (the system's curl, six connections each way, against Cloudflare) and
+  the adapter list.
+- `src/update.rs`: updates from GitHub's releases: which release and which file, the download and its checks, and
+  putting it in place. On Windows a copy of Cinder (`cinder-update.exe --finish-update`, internal) waits for Cinder to
+  close, runs the setup program and opens Cinder again. `src/pages/update.rs` draws it.
 - `src/diag.rs`: logs, crash reports, safe mode, the self-test, test reports and bug reports.
+- `src/live.rs`: end-to-end checks for a real Linux PC, compiled only for tests and all `#[ignore]`d: the sampler's
+  loop and what it saves, a game session from start to end, what a pass costs, what a support report gives away.
 - `src/theme.rs`: the light and dark palettes, type sizes and fonts.
 
 ## License

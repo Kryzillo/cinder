@@ -3,6 +3,312 @@
 Version numbers: while Cinder is in beta they read **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before this one were numbered 3.0.0-beta.N.
 
+## Beta 0.20.0
+
+Not finished yet: **pre-release 1** (`0.20.0-pre.1`, 2026-12-25) is out for testing. Cinder offers the finished
+Beta 0.20.0 to anyone running it, but not a later pre-release.
+
+Five new things: a thermal throttling history, a much fuller Processor tab, processor and graphics stress tests, and
+variable refresh rate diagnostics. Most of it has only run on one Linux PC (Intel processor, AMD graphics card) and a
+Windows virtual machine without a graphics card; [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md) says exactly what ran where.
+
+Five more came after those: a Health page for drives and memory, a drive benchmark, a history of drive activity, a
+game library, and a record of every game session. None of them needs root or administrator rights, except frame
+rates in game sessions on Windows: those need the one-time FPS permission, which Windows asks an administrator to
+approve. They
+have run end to end on the same Linux PC (three NVMe drives), though never in its window on the real desktop, and
+on Windows in the same virtual machine (one virtual SATA disk, no NVMe drive, no graphics card), where every new
+page was used without administrator rights. No real game has been played with either: a stand-in program took its place.
+
+- Linux: the background service changed, so Cinder asks you to click Set up… (your password) once more. On Intel PCs
+  Setup now also loads the kernel's `msr` driver (and adds `/etc/modules-load.d/cinder-msr.conf`, which uninstalling
+  removes). The service only reads three processor registers through it, for core voltage and limit reasons; it never
+  writes one.
+
+**Updates from inside Cinder**
+
+- Cinder now asks GitHub once each time it starts whether a newer stable version is out. If so, a notice shows both
+  version numbers; if not, or if the check fails, it says nothing. It never checks again by itself while it's open,
+  and **Settings → Updates → Check when Cinder starts** turns it off. (Until now Cinder made no connection by itself.)
+- **Settings → Updates** shows the installed and the newest version, what's new, and buttons to check, download and
+  install. Nothing is downloaded until you click **Download and install**, and nothing changes until you click
+  **Restart and update**.
+- Only finished releases are offered: never drafts, pre-releases, or versions tagged alpha, beta or rc.
+- The download comes from Cinder's own releases on GitHub only, and its size and SHA-256 checksums are checked before
+  it's used. A download that breaks off or doesn't match is thrown away.
+- On Windows the update runs Cinder's setup program; on Linux the new version installs itself; a portable copy is
+  swapped where it is. No password or administrator rights. If it fails, the version you had stays and Cinder says
+  why.
+- An update keeps "Open at login" as you set it. Linux: so does installing a new version by hand over an old one, which
+  used to switch it back on.
+
+**Thermal history** (new page)
+
+- Records every time the processor or graphics card itself reports being held back: by temperature, or by a power,
+  current, voltage or other limit. Each event has its start, how long it lasted, the reasons the hardware gave, what
+  was running (a game from the library, a game Steam started on Linux, the full-screen program on Windows, or one
+  of Cinder's stress tests or drive benchmarks), the highest
+  temperature, hotspot and memory temperature, clocks, power and load. The history is kept across restarts.
+- Cinder never decides a part is throttling because it is hot. Only what the processor, the graphics card or its
+  driver reports counts, and a short blip has to last a few seconds before it becomes an event.
+- A part that reports nothing is shown as **Not reported**, with the reason, never as "not throttling" and never as
+  zero.
+- Readings taken during an event are measured, and its averages cover only the seconds the part was held back.
+  **Performance lost** is an estimate (the clock under load against the
+  30 seconds before) and is labelled as one.
+- The page shows what each part reports right now, throttled time per day for the last 30 days, and a list of events
+  you can filter by part, by temperature limits or all limits, and by date. Open an event for its readings and a
+  graph of temperature and clock around it. **Clear history** asks first.
+- Where the reasons come from:
+  - Linux: Intel processors' own thermal throttle counters; with the background service, Intel's power and current
+    limit flags too; AMD graphics cards (RX 7000 and newer) and AMD processors with built-in graphics, from the
+    driver's metrics table; Intel graphics' throttle reasons; NVIDIA's driver.
+  - Windows: NVIDIA's, AMD's and Intel's graphics drivers. Windows never passes on the processor's own
+    throttling. Where the firmware has thermal zones (mostly laptops), Cinder records when one of them is limiting,
+    worded "Limited by a thermal zone of this PC", since the zone may not be the processor's.
+  - Not reported: AMD desktop processors on Linux, processors on Windows except while a thermal zone is limiting,
+    and graphics cards on the open nouveau and radeon drivers.
+- A saved history that can't be read, or has entries that can't, is kept as `thermal-history.bad.json` and the page
+  says so; it is never written over. An event doesn't run on across the PC sleeping.
+- Overview: the processor's temperature is only called thermal throttling when the processor reports it. On a PC
+  that doesn't report it (a Ryzen desktop on Linux) a reading at the limit still turns red, but says "At its
+  temperature limit" and that this PC doesn't report whether the processor is slowing down. A Ryzen's limit is
+  Cinder's assumption and is shown as "about 95 °C (typical for this kind of processor)".
+- Overview's "Limited by…" label now also appears for AMD cards on Windows and Intel cards on Linux, and can name a
+  current or voltage limit.
+
+**Tuning → Processor**
+
+- Live readings above the controls: boost state with the base and top clock, the clock held under heavy load,
+  temperature against the processor's own limit, power against its limits, and what is holding the processor back.
+- A row for every thread: P-core or E-core, usage, clock, temperature and, on Intel under Linux with the background
+  service, core voltage (Core processors from Sandy Bridge on).
+- **Limits side by side**: what is in force now, what you saved, the firmware's own value and the range Cinder can set.
+  Limits the firmware owns say so instead of offering a control that does nothing.
+- Power-limit presets (Stock, Balanced, Eco) worked out from the processor's rated power, and your own **profiles**:
+  save the processor settings under a name, load one into the editor, then Apply.
+- After Apply, Cinder reads every setting back and says which ones the firmware locked or ignored.
+- **Before and after**: the minute before a change against the minute after: temperature, top clock, power and usage.
+  It starts once the change has been applied; a failed or cancelled Apply shows none.
+- **Profiles compared**: the newest full-load stress test of each profile, with score per watt and the difference
+  from Stock, between tests of the same length only. **Benchmark this profile** runs a 60-second test, after the
+  usual warning, with the Stress test page's safety limits.
+- Windows: the Tuning page now always shows, with a Processor tab. Boost on or off and a maximum clock (separate for
+  P-cores and E-cores) are set on the active power plan, for mains and battery, without administrator rights.
+  Cinder notes the plan's own values first and puts them back when a setting returns to Stock, and when Cinder is
+  uninstalled. Power limits, core voltage and limit reasons stay unavailable on Windows (they need a kernel driver),
+  and the tab says so. Windows also marks P-cores and E-cores now.
+- Fixed: the stock maximum clock no longer drops when boost is off.
+
+**Stress test** (new page)
+
+- A test never starts by itself. **Start…** opens a warning that says what will happen; nothing runs until you
+  confirm it. One test at a time.
+- Pick the load and a duration of 1, 5, 10, 30 or 60 minutes, and the temperatures at which Cinder stops the test.
+  It also stops if a temperature it is watching disappears, if readings stop updating, if the load fails, if the
+  graphics card reports a critical state, when you press Stop (on the page, in its header, or see the time left in
+  the sidebar) and when Cinder closes.
+- Where a temperature can't be read (the processor on Windows), the page and the warning say plainly that Cinder
+  can't stop the test for heat.
+- While a test runs: time left, temperature against its limit, clock, power, score, fans, live graphs, the clock of
+  every core, and whether the part is being held back and by what. Where the PC doesn't report throttling, it says
+  it can't be told. The graphics test also shows the memory temperature where the card reports one, and a fan that
+  only reports a percentage shows that.
+- The last 50 results are saved and listed; click one to open it. Readings the PC didn't have say "not reported",
+  and "Held back" names the reasons the PC could report ("None of: temperature, power limit"). A results file that
+  can't be read is kept as `stress-results.bad.json` and the page says so.
+- Time, score and averages count from when the load starts working. A test interrupted by the PC sleeping ends as
+  stopped, not as a fault.
+- **Processor test**: all cores or a single core (tied to the fastest core on Linux). It runs sums with known
+  answers and reports a wrong answer as a failure. It is a steady full load, not a torture test: no AVX2 or
+  AVX-512, and it barely touches memory. Passing doesn't prove an overclock or undervolt is stable.
+- **Graphics test**: Cinder opens a second window that draws a demanding scene on the graphics card: Light, Medium,
+  Heavy or Extreme. Closing that window ends the test as stopped by you, not as a failure. A crash or a hang of that window, a lost graphics device and
+  a driver reset (where the system reports one: Linux 6.14 or newer, Windows' event log) end the test and are
+  reported. It doesn't detect wrong pixels and doesn't test video memory. It refuses to run on a software renderer
+  and in safe mode. OpenGL on Linux, Direct3D 12 on Windows.
+
+**Display → Variable refresh rate**
+
+- A card for each monitor that keeps three things apart: **Supported by** the graphics card, the monitor and the
+  connection; **Switched on**; and **In use now**. "In use now" is only ever shown from a state Cinder observed,
+  never from support or a setting alone. When it can't be verified, the card says so and why. On Linux that state
+  is the desktop's request to the driver; it isn't counted when the driver says the output can't vary its rate or
+  the mode in use is outside the monitor's range, and the card then says the desktop is asking but the driver can't.
+- The range, the refresh rate now, low framerate compensation (supported by the range; "likely at work" is marked
+  as an inference), and plain reasons when variable refresh isn't in use.
+- Names FreeSync, G-SYNC, G-SYNC Compatible, HDMI VRR and DisplayPort Adaptive-Sync.
+- Linux: reads the kernel's own variable refresh properties for each output, on any desktop. For this the Display
+  page (and only that page) opens the graphics device read-only for a moment; it changes nothing, and a device no
+  other program holds is left alone after the first look. KDE's setting (Never, Always,
+  Automatic) is shown as before; other desktops' settings can't be read.
+- Windows: NVIDIA's driver reports supported, requested and active (driver 525 or newer); AMD's driver reports
+  supported and switched on, with no "active" state; Intel: what the monitor lists only. A driver that couldn't
+  be asked gives "Can't be verified", never "Not supported". The frame rate is placed
+  against the range while the game overlay's FPS counter is running.
+- Monitors: FreeSync ranges above 255 Hz, DisplayPort Adaptive-Sync ranges and continuous-frequency ranges are now
+  read.
+
+**Health** (new page)
+
+- A card for every drive: the drive's own verdict (Good, Attention or Critical; Unknown when its verdict couldn't
+  be read, never shown as good), lifetime used, temperature, and its most serious warning. A drive that is Critical,
+  or memory errors that couldn't be corrected, are also said at the top of the page; those and anything at
+  Attention are marked beside Health in the sidebar.
+- Click a drive for its details: every warning in plain words with what to do about it, spare storage left against
+  the drive's own limit, lifetime used over time,
+  temperature with the drive's limits and the time it has spent above them, a temperature graph (last hour, 24
+  hours, 7 days or 30 days), power-on time, power cycles, unsafe shutdowns, total read and written, media and data
+  errors, error log entries, an NVMe drive's own warning flags and a SATA drive's SMART attributes as the drive
+  gives them.
+- **Estimated life left** is an estimate and says so: the drive's rated lifetime against how fast it has been
+  written lately. It only appears once a drive has used 3% of its rated lifetime and Cinder has 14 days of its own
+  readings.
+- **Memory**: corrected and uncorrected error counts on PCs with error-correcting (ECC) memory, with the module
+  where the system names it. Without ECC the page says "Not reported on this PC: its memory isn't
+  error-correcting", never "no errors". Cinder never guesses at memory errors from anything else.
+- What a drive doesn't report reads "Not reported", never zero. A drive that gives nothing says why: Not
+  available, Needs more rights, or Couldn't be read. A reading more than 30 minutes old is marked stale. A
+  temperature that comes from the drive's last health read, not from a live sensor, is marked "when read".
+- Cinder only reads what the drives report: it never starts a self-test or changes a setting. It is built not to wake
+  a sleeping hard drive: on Linux it reads what UDisks2 already holds; on Windows it goes by Windows' own word on
+  whether the drive is awake, not yet tried on a real one. It reads every 10 minutes and when you press **Refresh**,
+  and keeps one reading per drive a day (two years at most) for the wear graph and for "5 more than on 13 Dec 2026".
+- **Health alerts** (Settings, on by default): a notification when a drive turns critical or the memory reports
+  new errors; errors the memory corrected itself notify at most once a day.
+- Where it comes from:
+  - Linux: the system's UDisks2 service (NVMe drives need UDisks2 2.10 or newer). Without UDisks2, only the
+    temperature, its limits and the too-hot alarm from the kernel's own sensor. Memory errors from the kernel's
+    EDAC counters.
+  - Windows: an NVMe drive's health log, other drives' SMART verdict and attributes, asked for without
+    administrator rights. A spinning hard drive is read only when Cinder starts and when you press Refresh, and
+    only while it is awake. A SATA drive Windows has no temperature for, and a hard drive (which is never asked
+    for one), show the temperature from the drive's own SMART attribute (194, else 190) as it was at the last
+    health read, and a note says so. The limits a SATA drive sets for its attributes ("Fails at") are left out:
+    Windows shows them only to administrators. Memory: corrected errors from Windows' event log; Windows stops
+    the PC on an error it can't correct rather than counting it, and the page says so.
+- No serial number is shown or saved. Cinder tells drives apart across restarts by a key made by scrambling the
+  model, size and serial number with a random value kept on this PC (a salted hash); the serial number itself is
+  dropped.
+- A saved health history that can't be read is kept as `drive-health.bad.json` and the page says so.
+
+**Drives → Benchmark** (new tab)
+
+- Four tests on one temporary file: reading and writing large blocks in order (1 MiB at a time) and small blocks
+  at random places (4 KiB), each with one request at a time and then with several (8 for the tests in order; 4, 8,
+  16 or 32 for the random ones). Each result has MB/s, requests a second, the average request time and, where
+  enough requests finished, the time 50%, 95%, 99% and 99.9% of them stayed within.
+- It never touches the bare drive. The file goes on a filesystem you pick (256 MiB, 1, 4 or 16 GiB; 5, 10 or 30
+  seconds a test) and is removed when the benchmark ends, when you stop it and when Cinder closes.
+- **Start…** opens a confirmation that states the free space needed, the most the run will write and about how
+  long it takes; nothing runs until you confirm it. Cinder keeps part of the free space clear (a fiftieth of the
+  filesystem, 1 GiB at least and 20 GiB at most) and refuses a file that doesn't fit, checking again as the
+  file is made. Each write
+  test stops at a limit (four times the file, between 4 and 32 GiB), so a fast drive isn't written to for the
+  whole time.
+- Reads and writes go past the system's cache, and every test is held against the drive's own counters. A figure
+  memory helped with is marked **Cached**; one Cinder couldn't check is marked **Not verified**. Other notes say
+  when other programs were using the drive, when the drive reached its warning temperature, when a test ended at
+  its write limit, and that the filesystem was nearly full, encrypted, on USB, across several drives,
+  copy-on-write or compressed.
+- Live figures while it runs. **Stop** ends it at once and keeps no result. One heavy job at a time: a benchmark
+  doesn't start during a stress test or a format, and neither of those during a benchmark.
+- The last 100 runs are kept: open one, or tick up to four to compare. The comparison says what differs between
+  their set-ups. A results file that can't be read is kept as `benchmark-results.bad.json`.
+- Only the filesystems on the drives in the list are offered, so network and shared folders, filesystems that live in
+  memory, RAM disks and disc drives never appear. Listed but not usable, with the reason: a read-only filesystem, and
+  on Linux one a helper program handles (FUSE, such as NTFS through ntfs-3g). Where this user may not create files
+  Cinder says so and never asks for more rights.
+- If the PC sleeps during a run, the run ends without a result. A file that a power cut or an unplugged drive
+  left behind is removed the next time Cinder sees that drive.
+
+**Drives → Activity** (new tab)
+
+- For one drive or all together: read and write speed, operations per second and response time, over the last
+  hour, 24 hours, 7 days, 30 days or dates you type.
+- **Totals** for each drive in the range: read, written, fastest read and write, response time, time busy and
+  **Operations waiting** (how many reads and writes were waiting on the drive or under way, on average).
+- **Slow response periods**: stretches where a busy drive's average response time stayed above a line for its
+  kind for 30 seconds or more (NVMe: 5 ms reads, 50 ms writes; SATA SSD: 10 and 100; hard drive: 50 and 200;
+  others: 100 and 1,000). The page says this is Cinder's own rule of thumb, not a standard and not a fault report.
+- **Programs**: which programs are reading and writing right now, and, in a saved range, the three busiest
+  programs of each busy minute. Linux counts the bytes that reached a drive, for your own programs only. Windows
+  counts everything a program reads and writes (files, network and devices together). Neither system says which
+  drive a program used, and the page says all of this. A program that moved only a few bytes reads "under 1
+  KB/s", not 0.
+- The last hour is always there, from memory, so it only has what Cinder has read since it started. Until Cinder
+  has run for an hour, the graph and the totals are headed "Since Cinder started 12 min ago", and a line says
+  that what was recorded before is under the longer ranges. Those come from what Cinder saves each minute while it
+  is open: for 30 days, 90 days (the default) or a year, or not at all. Older months are thinned to 15-minute
+  points, and a month is deleted whole, when Cinder starts, once all of it is past the limit. It writes every
+  five minutes and when the window closes.
+- What a drive doesn't report reads "Not reported", never zero, and times Cinder wasn't running are gaps.
+- Each drive's temperature is saved with it every ten minutes; the Health page's longer temperature graphs come
+  from there.
+- A drive plugged in or pulled out while Cinder runs is now found without a restart, on every page.
+
+**Games** (new page)
+
+- **Library**: the games installed on this PC, read from the launchers' own files: Steam on Linux and Windows
+  (every library folder, on every drive), Epic Games, GOG Galaxy and the Xbox app on Windows, Heroic and Legendary
+  on Linux. Tools, add-ons and other software are left out, and an install two launchers know is listed once.
+  A game installed twice, in two folders, stays two entries, each labelled with its launcher and drive.
+  - Tiles with the game's cover where the launcher keeps one on the PC (Steam, and Xbox games with a PNG logo);
+    the others get a tile with the name. Search, sort, and filter by launcher or drive.
+  - **Add game** for anything else: type its folder or program file, or pick a program that is running, and add
+    it as a new game or as part of one in the library (two games of one name are told apart by launcher and
+    drive; hidden games aren't offered). Any game can be renamed or hidden (a hidden game gets no sessions); one
+    you added can be removed. No file is touched.
+  - A game installed or removed while Cinder runs shows within about a minute, or at once with **Rescan**.
+  - Not read, and the page says so: the EA app, Ubisoft Connect, Battle.net, Rockstar Games, Riot, Amazon Games
+    and itch on Windows; Lutris, Bottles, itch and games added to Heroic by hand on Linux.
+- **Sessions**: while Cinder is open, a session opens once a library game has run for 15 seconds and closes 15
+  seconds after it has gone. Its times and figures run from when the game was first seen to when it was last
+  seen (Cinder looks every 5 seconds): the first seconds of play are in its averages, and the idle seconds after
+  the game aren't. Frame rates and the drive's figures count from when the session opens.
+  - Each keeps its start, end and length; the lowest, average and highest of the graphics card's usage, clocks,
+    temperature, hotspot, memory temperature, power, fan and VRAM, the processor's usage, clock, temperature and
+    power, each core's average usage, and RAM (the page shows the averages and peaks, and graphs of usage,
+    temperature, power, clock and memory, with the cores as one "Busiest core" line); how long each part was held back
+    and by what, with the session's events in the thermal history a click away; and what it ran on (hardware, drivers,
+    system, the tune and processor profile, the screens' modes, the drive the game is on and what was read from and
+    written to that drive meanwhile).
+  - **Frame rates, Windows only**: average FPS, 1% low, 0.1% low and frame-time percentiles, counted from Windows'
+    own record of every frame, with nothing put inside the game. They need the same one-time permission as the
+    overlay's FPS counter; the Sessions tab offers it. Linux has no reliable way to count another program's
+    frames, so sessions there say "FPS not recorded" and why. A missing figure is never shown as 0.
+  - A game's own view: total time played, its sessions, one session's figures and graphs, and two sessions side
+    by side with the difference. The Sessions tab lists every session (newest, longest, by game or highest FPS)
+    and what is playing now.
+  - Sessions are only recorded while Cinder runs. A game still running when Cinder closes is kept up to that
+    moment and marked cut short; a crash or a killed Cinder loses the last minute at most.
+  - The last 500 sessions are kept. Delete one, clear one game's, or clear them all.
+
+**Settings → History and recording** (new card)
+
+- **Drive activity**: Off, 30 days, 90 days or 1 year. Off keeps nothing new and deletes nothing; a shorter time
+  removes older history when Cinder next starts.
+- **Programs using the drives**, **Game sessions**, **Frame rates in game sessions** (Windows) and **Health
+  alerts**. Everything is on to begin with, and each line says that what it keeps stays on this PC.
+
+**Also**
+
+- Test reports and bug reports include the throttle readings, the thermal history and stress results, with game
+  names and the profile names you typed removed.
+- They now also include the saved drive health readings and benchmark results, with the drives' keys blanked, and
+  a few counts (drives read and their verdicts, saved benchmark runs, how many activity files there are and their
+  size). The drive activity history, the game library and the game sessions are never put in a report.
+- Fixed: on a PC whose computer name is just its system's name (a SteamOS PC is named "steamos"), reports
+  replaced the system's name with "<computer>" everywhere. Such a name identifies nobody and is now left in.
+- The sidebar's status lines (a running stress test, benchmark or recording) stay in sight in a window too short
+  for the whole page list, where the list scrolls to make room. Only a very short window still drops them.
+- A drive can't be formatted while a benchmark or a stress test is running.
+- Page shortcuts: Ctrl+1 to Ctrl+9 now open Overview, Performance, Processes, Sensors, Network, Thermal history,
+  System, Display and Drives. System, Display and Drives each moved up a number since Beta 0.19.2, and each key now
+  stays with its page. Games, Health, Tuning, Stress test and Game overlay have no number key.
+- Fixed: in the dark theme the shadow under the box that follows the pointer over a graph was far too faint.
+- The apply message now reads "Tune applied".
+
 ## Beta 0.19.2
 
 - Windows: the game overlay now shows **FPS**, the frame time and the frame-time graph, for the program in front.

@@ -12,6 +12,9 @@ RUST = {  # Rust table -> ADLX interface
     "ServicesVtbl": "IADLXGPUTuningServices", "Gfx2Vtbl": "IADLXManualGraphicsTuning2",
     "Vram2Vtbl": "IADLXManualVRAMTuning2", "PowerVtbl": "IADLXManualPowerTuning", "FanVtbl": "IADLXManualFanTuning",
     "FanStatesVtbl": "IADLXManualFanTuningStateList", "FanStateVtbl": "IADLXManualFanTuningState",
+    # the Display page's FreeSync read (IDisplays.h, IDisplaySettings.h, where AMD names the table IADLXFreeSyncVtbl)
+    "DisplayServicesVtbl": "IADLXDisplayServices", "DisplayListVtbl": "IADLXDisplayList", "DisplayVtbl": "IADLXDisplay",
+    "FreeSyncVtbl": "IADLXFreeSync",
 }
 
 def c_tables(include):

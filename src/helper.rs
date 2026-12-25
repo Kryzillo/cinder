@@ -1,5 +1,6 @@
 //! Root daemon behind cinder.service. Applies the GPU and CPU tune at boot, re-applies it if it's reverted
-//! (tune guard) and runs the case fans on their custom rules, and the NVIDIA card's fan curve (alpha).
+//! (tune guard) and runs the case fans on their custom rules, and the NVIDIA card's fan curve (alpha). It also reads,
+//! and only reads, the processor's own registers for the app: each core's voltage and what's holding the processor back.
 //! Cinder's one-time setup installs it root-owned at /etc/cinder/cinder-helper.
 #![allow(dead_code)] // tune.rs is shared with the app, which uses more of it
 
@@ -93,6 +94,10 @@ struct Status {
     fan_panic: bool,
     safe_start: bool,
     cpu_w: Option<f32>,
+    /// Core voltages and limit reasons from the processor's registers (Intel).
+    regs: tune::CpuRegs,
+    /// What the BIOS left this boot, for the app's "stock" marks.
+    cpu_stock: Value,
 }
 
 impl Status {
@@ -122,6 +127,7 @@ impl Status {
             "guard": self.guard, "guard_paused": self.guard_paused, "restores": self.restores,
             "last_restore": self.last_restore, "last_drift": self.last_drift,
             "fans": fans, "fan_panic": self.fan_panic, "safe_start": self.safe_start, "cpu_w": self.cpu_w, "at": tune::unix_now(),
+            "core_mv": self.regs.core_mv, "cpu_why_can": self.regs.why_can, "cpu_why": self.regs.why, "cpu_stock": self.cpu_stock,
         });
         let tmp = format!("{STATUS_FILE}.tmp");
         if fs::write(&tmp, v.to_string()).and_then(|_| fs::rename(&tmp, STATUS_FILE)).is_err() {
@@ -203,22 +209,29 @@ fn cpu_stock(boot: &str) -> tune::CpuStock {
     if let Ok(v) = serde_json::from_str::<Value>(&tune::rd(CPU_STOCK))
         && v["boot"].as_str() == Some(boot)
     {
-        let mut v = v;
-        // saved by a helper from before the boost switch, which never changed boost: what's there now is the BIOS's
-        if v["turbo"].is_null()
-            && let Some(on) = tune::read_cpu(Path::new("/")).stock().turbo
-        {
-            v["turbo"] = json!(on);
-            let _ = fs::write(CPU_STOCK, v.to_string());
+        let (mut s, now) = (tune::CpuStock::from_json(&v), tune::read_cpu(Path::new("/")).stock());
+        // saved by a helper from before the boost switch, which never changed boost: what's there now is the BIOS's.
+        // One from before the top clocks were recorded gets them now, which `stock` only gives while boost is on.
+        if (s.turbo.is_none() && now.turbo.is_some()) || (s.tops.is_empty() && !now.tops.is_empty()) {
+            s.turbo = s.turbo.or(now.turbo);
+            if s.tops.is_empty() {
+                s.tops = now.tops;
+            }
+            save_stock(&s, boot);
         }
-        return tune::CpuStock { pl1_uw: v["pl1_uw"].as_i64(), pl2_uw: v["pl2_uw"].as_i64(), turbo: v["turbo"].as_bool(), epp: v["epp"].as_str().map(String::from) };
+        return s;
     }
     let s = tune::read_cpu(Path::new("/")).stock();
-    let v = json!({"boot": boot, "pl1_uw": s.pl1_uw, "pl2_uw": s.pl2_uw, "turbo": s.turbo, "epp": s.epp});
+    save_stock(&s, boot);
+    s
+}
+
+fn save_stock(s: &tune::CpuStock, boot: &str) {
+    let mut v = s.to_json();
+    v["boot"] = json!(boot);
     if fs::write(CPU_STOCK, v.to_string()).is_err() {
         eprintln!("can't write {CPU_STOCK}");
     }
-    s
 }
 
 /// The CPU package energy counter and its wrap point. Root-only since Linux 5.10 (a power side channel), so the
@@ -271,6 +284,7 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
     // the stock record names the boot it was read in: not this one means the service's first start since the PC booted
     let first_start = serde_json::from_str::<Value>(&tune::rd(CPU_STOCK)).map_or(true, |v| v["boot"].as_str() != Some(boot.as_str()));
     let stock = cpu_stock(&boot);
+    st.cpu_stock = stock.to_json();
     let mut cfg = tune::load_config(cfg_path, Some(uid));
     let mut dev = None;
     for _ in 0..30 {
@@ -385,6 +399,9 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
     let mut nv_pct = None; // the speed the NVIDIA fans were last set to
     let mut nv_fan_fails = 0u32; // failed fan steps in a row
     let (rapl, mut energy) = (rapl(), None::<(f64, Instant)>);
+    // read-only looks at the processor's own registers: core voltages and what's holding it back
+    let msr = tune::msr_plan(&tune::rd("/proc/cpuinfo"));
+    let cpus = tune::cpulist(tune::rd("/sys/devices/system/cpu/online").trim());
     while !nap(if tick == 0 { Duration::ZERO } else { TICK }) {
         tick += 1;
         if let Some((path, range)) = &rapl
@@ -399,6 +416,9 @@ fn daemon(cfg_path: &Path, uid: u32) -> i32 {
             });
             energy = Some((e, t));
         }
+        // shortcut: every core is asked every second, which wakes an idle one for a moment; ask only while the app
+        // is open if laptops notice it in their idle power
+        st.regs = tune::read_regs(root, msr, &cpus);
 
         // case fans: each header follows its rule; everything custom runs flat out when the CPU or GPU is very hot,
         // or when neither temperature can be read (a fixed low speed must never outlast a sensor going missing)

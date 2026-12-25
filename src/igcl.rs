@@ -2,6 +2,7 @@
 //! voltage, clocks and fan speed for Intel graphics on Windows. Read only. Layouts follow igcl_api.h (checked with
 //! tools/check_igcl_layout.c); every call checks its return code.
 
+use crate::sampler::why;
 use std::cell::Cell;
 use std::ffi::{c_int, c_void};
 use std::ptr::null_mut;
@@ -131,10 +132,13 @@ pub struct Reading {
     pub clock_mhz: f32,
     pub vram_mhz: f32,
     pub fan_rpm: f32,
-    /// The card is holding its clocks back at its temperature limit, or at its power limit.
-    pub temp_limited: bool,
-    pub power_limited: bool,
+    /// What the card says is holding its clocks back, as `sampler::why` bits.
+    pub limits: u8,
 }
+
+/// The limits a card can report: igcl_api.h's ctl_power_telemetry_t has a flag for each of temperature, power, current
+/// and voltage (and one for an idle card, which is no limit).
+pub const LIMITS: u8 = why::THERMAL | why::POWER | why::CURRENT | why::VOLTAGE;
 
 pub struct Igcl {
     api: Handle,
@@ -249,8 +253,7 @@ impl Igcl {
             vram_mhz: t.vram_clock.f32(),
             fan_rpm: t.fans.iter().filter(|f| f.units == RPM).map(|f| f.f32()).fold(f32::NAN, f32::max),
             // an idle card's low clock isn't a limit
-            temp_limited: t.temp_limited != 0 && t.idle_limited == 0,
-            power_limited: t.power_limited != 0 && t.idle_limited == 0,
+            limits: if t.idle_limited != 0 { 0 } else { [(t.temp_limited, why::THERMAL), (t.power_limited, why::POWER), (t.current_limited, why::CURRENT), (t.voltage_limited, why::VOLTAGE)].iter().filter(|f| f.0 != 0).fold(0, |all, f| all | f.1) },
         })
     }
 }
@@ -325,6 +328,8 @@ mod tests {
             (*t).fans[0] = item(RPM, 1400.0);
             (*t).fans[1] = item(RPM, 1500.0);
             (*t).power_limited = 1;
+            // the fifth call (the fourth reading) flags every limit, and the one after it an idle card as well
+            ((*t).temp_limited, (*t).current_limited, (*t).voltage_limited, (*t).idle_limited) = ((n >= 4.0) as u8, (n >= 4.0) as u8, (n >= 4.0) as u8, (n >= 5.0) as u8);
         }
         OK
     }
@@ -338,7 +343,10 @@ mod tests {
         let r = g.read().unwrap();
         assert_eq!((r.temp, r.power_w, r.voltage_mv, r.clock_mhz, r.fan_rpm), (61.0, 150.0, 950.0, 2400.0, 1500.0));
         assert!(r.vram_temp.is_nan() && r.vram_mhz.is_nan(), "not reported");
-        assert!(r.power_limited && !r.temp_limited);
+        assert_eq!(r.limits, why::POWER);
+        assert_eq!(g.read().unwrap().limits, why::POWER);
+        assert_eq!(g.read().unwrap().limits, LIMITS, "every flag has its reason");
+        assert_eq!(g.read().unwrap().limits, 0, "an idle card's flags are no limit");
         drop(g);
         assert_eq!(CLOSED.load(Relaxed), 2);
     }
