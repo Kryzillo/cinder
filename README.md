@@ -420,6 +420,9 @@ All changes are a draft until you click **Apply**.
 [Checksums](https://github.com/Kryzillo/cinder/releases/download/v0.19.2/SHA256SUMS.txt) ·
 [What's new](CHANGELOG.md) · [All releases](https://github.com/Kryzillo/cinder/releases)
 
+**For testing: [Beta 0.20.0 pre-release 1](https://github.com/Kryzillo/cinder/releases/tag/v0.20.0-pre.1).** This page
+describes Beta 0.20.0, so some of what it lists is only in the pre-release.
+
 ### Updating
 
 Beta 0.19.2 and older can't update themselves: install the new version over them once. From Beta 0.20.0 on, when a
