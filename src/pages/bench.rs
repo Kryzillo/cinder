@@ -1228,7 +1228,9 @@ mod tests {
     #[test]
     fn every_colour_comes_from_the_palette() {
         // light and dark are the palette's to decide: nothing here may paint a colour of its own
-        let code = include_str!("bench.rs").split("#[cfg(test)]\nmod tests").next().unwrap();
+        // (git may give the file Windows line endings there)
+        let code = include_str!("bench.rs").replace('\r', "");
+        let code = code.split("#[cfg(test)]\nmod tests").next().unwrap();
         for own in ["Color32::from_", "Color32::WHITE", "Color32::BLACK", "Color32::RED", "rgb("] {
             assert!(!code.contains(own), "{own}");
         }
