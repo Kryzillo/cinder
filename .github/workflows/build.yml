@@ -99,4 +99,5 @@ jobs:
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "Cinder $GITHUB_REF_NAME" --notes "What changed: https://github.com/Kryzillo/cinder/blob/main/CHANGELOG.md"
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "Cinder $GITHUB_REF_NAME" --notes "What changed: https://github.com/Kryzillo/cinder/blob/main/CHANGELOG.md"
