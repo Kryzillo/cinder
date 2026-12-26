@@ -1,7 +1,7 @@
 # Release plan
 
 Where Cinder stands for a public release, and what's left. The newest version out for testing is Beta 0.20.0
-pre-release 2 (0.20.0-pre.2, 2026-12-26). 1.0.0 follows once the hardware checks below are done, all but number 8, which
+pre-release 3 (0.20.0-pre.3, 2026-12-26). 1.0.0 follows once the hardware checks below are done, all but number 8, which
 needs 1.0.0 itself. Cinder's updater never offers a pre-release, so those have to be downloaded by hand.
 
 ## Before 1.0.0

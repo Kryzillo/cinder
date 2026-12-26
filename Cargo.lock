@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "cinder"
-version = "0.20.0-pre.2"
+version = "0.20.0-pre.3"
 dependencies = [
  "dirs",
  "eframe",

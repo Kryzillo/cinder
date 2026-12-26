@@ -67,8 +67,8 @@ Everything important on one page:
 
 - **Processor**: temperature, usage, power and clock, with the busiest thread, the fastest core and a load bar for
   every thread (grouped into P-cores and E-cores on processors that have both).
-- **Graphics card**: temperature (hotspot where the card has one), usage, power, core and VRAM clocks, VRAM (the
-  card's own memory) used and core voltage. Power is shown against the card's power cap on Linux, and on NVIDIA
+- **Graphics card**: temperature (hotspot where the card has one), usage, power, core and VRAM clocks in MHz, VRAM
+  (the card's own memory) used and core voltage. Power is shown against the card's power cap on Linux, and on NVIDIA
   cards on Windows.
 - A label names what is holding the graphics card back (power, current, voltage or temperature) on NVIDIA, Intel and
   AMD graphics. On Linux, AMD graphics cards older than RX 5000 don't report it. RX 5000 and RX 6000 cards should,
@@ -114,14 +114,6 @@ Everything important on one page:
 - Each sensor shows the lowest and highest value Cinder has read. On Linux the sensors are read less often while this
   page is closed (every 30th reading, every 60th with the window hidden), so a short peak can be missed. Search by
   sensor or chip name. Motherboard inputs with nothing plugged in are marked as not connected.
-
-### Network
-
-- The connection in use: adapter, Wi-Fi or Ethernet, link speed, addresses, router, data received and sent, and (on
-  Linux) Wi-Fi signal strength.
-- A list of all adapters when there is more than one, and a live graph of download and upload across all of them.
-- A **speed test** against Cloudflare for download, upload, ping and jitter. It runs only when you click Start, and
-  uses up to about 800 MB of data on a gigabit line.
 
 ### Thermal history
 
@@ -291,6 +283,14 @@ Three tabs: Drives, Activity and Benchmark.
 - Linux reads through the system's UDisks2 service (NVMe needs UDisks2 2.10 or newer) and the kernel's EDAC
   counters; Windows asks the drives and its event log. On Windows a SATA drive with no temperature from Windows
   shows the one in its own SMART attributes, as it was at the last health read.
+
+### Network
+
+- The connection in use: adapter, Wi-Fi or Ethernet, link speed, addresses, router, data received and sent, and (on
+  Linux) Wi-Fi signal strength.
+- A list of all adapters when there is more than one, and a live graph of download and upload across all of them.
+- A **speed test** against Cloudflare for download, upload, ping and jitter. It runs only when you click Start, and
+  uses up to about 800 MB of data on a gigabit line.
 
 ### Game overlay
 

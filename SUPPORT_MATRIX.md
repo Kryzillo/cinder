@@ -1,7 +1,7 @@
 # Support matrix
 
 Only combinations Cinder has actually been run on are listed as tested. Everything else is untested, even when
-the code is written for it. Last updated for **Beta 0.20.0 pre-release 2**. (The betas before 0.19.0 were numbered 3.0.0-beta.N.)
+the code is written for it. Last updated for **Beta 0.20.0 pre-release 3**. (The betas before 0.19.0 were numbered 3.0.0-beta.N.)
 
 Builds: x86-64 only. Linux binaries need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35, RHEL/Alma/Rocky
 9, SteamOS 3.5 and later); Debian 11 and Ubuntu 20.04 are too old. Windows needs Windows 10 version 1809 or newer.

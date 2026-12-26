@@ -36,13 +36,13 @@ pub const PAGES: [(Page, &str, &str); 15] = [
     (Page::Performance, icon::CHART_LINE, "Performance"),
     (Page::Processes, icon::LIST_BULLETS, "Processes"),
     (Page::Sensors, icon::THERMOMETER, "Sensors"),
-    (Page::Network, icon::WIFI_HIGH, "Network"),
     (Page::History, icon::FIRE, "Thermal history"),
     (Page::Games, icon::JOYSTICK, "Games"),
     (Page::System, icon::DESKTOP_TOWER, "System"),
     (Page::Display, icon::MONITOR, "Display"),
     (Page::Drives, icon::HARD_DRIVES, "Drives"),
     (Page::Health, icon::HEARTBEAT, "Health"),
+    (Page::Network, icon::WIFI_HIGH, "Network"),
     (Page::Tuning, icon::SLIDERS_HORIZONTAL, "Tuning"),
     (Page::Stress, icon::GAUGE, "Stress test"),
     (Page::Overlay, icon::GAME_CONTROLLER, "Game overlay"),
@@ -52,15 +52,15 @@ pub const PAGES: [(Page, &str, &str); 15] = [
 /// The sidebar section a page is listed under (each section's pages sit together in PAGES).
 pub fn section(page: Page) -> &'static str {
     match page {
-        Page::Overview | Page::Performance | Page::Processes | Page::Sensors | Page::Network | Page::History | Page::Games => "Monitor",
-        Page::System | Page::Display | Page::Drives | Page::Health => "Hardware",
+        Page::Overview | Page::Performance | Page::Processes | Page::Sensors | Page::History | Page::Games => "Monitor",
+        Page::System | Page::Display | Page::Drives | Page::Health | Page::Network => "Hardware",
         Page::Tuning | Page::Stress | Page::Overlay => "Tools",
         Page::Settings => "",
     }
 }
 
 /// The pages' shortcuts but Settings'. Not Ctrl+0, which resets egui's zoom (Ctrl+Plus and Minus zoom). Each key
-/// names its page, so a page added to the sidebar never moves the keys people know.
+/// names its page, so a page added to the sidebar or moved in it never moves the keys people know.
 /// shortcut: there are fourteen pages besides Settings and nine number keys, so Games, Health and the Tools pages
 /// have none; give them other keys if people ask
 pub const PAGE_KEYS: [(Page, egui::Key, &str); 9] = [
@@ -1522,12 +1522,14 @@ mod tests {
 
     #[test]
     fn every_page_has_a_shortcut() {
-        // Settings has its own key and sits last. Ctrl+1 to 9 open the pages they always have, in the sidebar's
-        // order: Games and Health, added since, have no key rather than moving everyone else's
+        // Settings has its own key and sits last. Ctrl+1 to 9 open the pages they always have: Games and Health, added
+        // since, have no key rather than moving everyone else's, and Network kept Ctrl+5 when it moved to Hardware
         let keyed: Vec<Page> = PAGE_KEYS.iter().map(|k| k.0).collect();
         assert_eq!(keyed, [Page::Overview, Page::Performance, Page::Processes, Page::Sensors, Page::Network, Page::History, Page::System, Page::Display, Page::Drives]);
         assert_eq!(PAGE_KEYS.map(|k| k.1), [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9]);
-        assert_eq!(PAGES.iter().map(|p| p.0).filter(|p| keyed.contains(p)).collect::<Vec<_>>(), keyed, "the keys run down the sidebar");
+        let down = |pages: &mut dyn Iterator<Item = Page>| pages.filter(|p| *p != Page::Network && keyed.contains(p)).collect::<Vec<_>>();
+        assert_eq!(down(&mut PAGES.iter().map(|p| p.0)), down(&mut keyed.iter().copied()), "the other keys run down the sidebar");
+        assert_eq!((section(Page::Network), page_key(Page::Network)), ("Hardware", "Ctrl+5"));
         let unkeyed: Vec<Page> = PAGES.iter().map(|p| p.0).filter(|p| *p != Page::Settings && page_key(*p).is_empty()).collect();
         assert_eq!(unkeyed, [Page::Games, Page::Health, Page::Tuning, Page::Stress, Page::Overlay]);
         assert_eq!((page_key(Page::Drives), page_key(Page::Games), page_key(Page::Settings)), ("Ctrl+9", "", ""));

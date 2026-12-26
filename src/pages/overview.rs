@@ -15,7 +15,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     tune_banner(app, ui, data);
     let f = app.settings.fahrenheit;
 
-    let r = cols(ui, 226.0, 2, 470.0);
+    let r = cols(ui, CHIPS, 2, 470.0);
     let locked = locked_power(data, app.setup_needed);
     card_at(ui, r[0], |ui| cpu_card(ui, data, locked, f));
     card_at(ui, r[1], |ui| gpu_card(ui, data, f));
@@ -33,6 +33,8 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     }
 }
 
+/// How tall the Processor and Graphics cards are: the graphics card's two clocks, each with its max, one above the other.
+const CHIPS: f32 = 246.0;
 /// The narrowest a card in a row of three gets before the row stacks.
 const THIRD: f32 = 300.0;
 
@@ -292,7 +294,7 @@ fn cpu_card(ui: &mut Ui, data: &Shared, locked: Option<[&'static str; 2]>, f: bo
     let p = ui.painter();
 
     // per-thread load, grouped P-cores then E-cores
-    let strip = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 62.0), pos2(rect.right(), rect.bottom() - 20.0));
+    let strip = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 82.0), pos2(rect.right(), rect.bottom() - 20.0));
     let n = s.cores.len();
     if n == 0 {
         return;
@@ -350,7 +352,6 @@ fn gpu_card(ui: &mut Ui, data: &Shared, f: bool) {
     if let Some((text, color)) = chip {
         chip_at(ui.painter(), pos2(rect.right(), ty), text, color);
     }
-    let (ck, cu) = clock(v[m::GPU_SCLK]);
     let max = |i: usize| data.stats[i].max;
     // NVIDIA and Intel report one temperature, no hotspot
     let ti = if v[m::GPU_HOT].is_finite() || !v[m::GPU_EDGE].is_finite() { m::GPU_HOT } else { m::GPU_EDGE };
@@ -360,12 +361,19 @@ fn gpu_card(ui: &mut Ui, data: &Shared, f: bool) {
         ("Usage", num(v[m::GPU_USE], 0), "%", if v[m::GPU_MEM_BUSY].is_finite() { format!("Memory bus {}%", num(v[m::GPU_MEM_BUSY], 0)) } else { String::new() }, None),
         // Windows gives no limit in watts for AMD and Intel cards
         ("Power", num(v[m::GPU_W], 0), "W", if s.gpu_cap_w.is_finite() { format!("Max {} of {} W", num(max(m::GPU_W), 0), num(s.gpu_cap_w, 0)) } else { format!("Max {} W", num(max(m::GPU_W), 0)) }, None),
-        ("Core clock", ck, cu, format!("VRAM {} MHz", num(v[m::GPU_MCLK], 0)), None),
+        // always in whole MHz, never GHz: small steps matter when tuning
+        ("Core clock", num(v[m::GPU_SCLK], 0), "MHz", format!("Max {} MHz", num(max(m::GPU_SCLK), 0)), None),
     ]);
-    // VRAM spans two columns for a longer meter; memory temperature lives under Temperatures, the fan under Cooling
+    // the VRAM clock is as big as the core clock right above it; a card that doesn't report it (some integrated ones) has none
     let p = ui.painter();
-    let y = rect.bottom() - 50.0;
+    let y = rect.bottom() - 74.0;
     let w = rect.width() / 4.0;
+    if v[m::GPU_MCLK].is_finite() {
+        // five digits (NVIDIA counts 10,000 MHz and more) are a little smaller where the column is too narrow for them
+        let size = if v[m::GPU_MCLK] >= 9999.5 && w < 125.0 { 22.0 } else { FIGURE };
+        metric(p, pos2(rect.left() + 3.0 * w, y), "VRAM clock", &num(v[m::GPU_MCLK], 0), "MHz", &format!("Max {} MHz", num(max(m::GPU_MCLK), 0)), size, pal().text);
+    }
+    // VRAM spans two columns for a longer meter; memory temperature lives under Temperatures, the fan under Cooling
     let mv = v[m::GPU_MV];
     let cells: [(f32, f32, &str, String, f32); 2] = [
         (0.0, 2.0, "VRAM", format!("{} of {}", num(v[m::VRAM], 1), vram_gb(data.info.vram_total_gb)), v[m::VRAM] / data.info.vram_total_gb),
@@ -764,6 +772,31 @@ fn a_graphics_card_that_leaves_figures_out_reads_without_them() {
     };
     let (known, unknown) = (card(300.0), card(f32::NAN));
     assert!(known.iter().any(|t| t == "Max 180 of 300 W") && unknown.iter().any(|t| t == "Max 180 W"), "{known:?} {unknown:?}");
+}
+
+#[test]
+fn the_graphics_card_shows_both_clocks_in_whole_mhz() {
+    let ctx = egui::Context::default();
+    crate::theme::install(&ctx);
+    let mut data = Shared::default();
+    data.info.gpu_key = "example".into();
+    // the card's content at its narrowest: two cards side by side, before they stack
+    let size = vec2(470.0 - 40.0, CHIPS - 36.0);
+    let mut card = |core: f32, vram: f32| {
+        (data.now.v[m::GPU_SCLK], data.now.v[m::GPU_MCLK], data.stats[m::GPU_SCLK].max, data.stats[m::GPU_MCLK].max) = (core, vram, 3105.0, 20004.0);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() }, |ui| gpu_card(ui, &data, false));
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect::<Vec<_>>()
+    };
+    let has = |texts: &[(String, Rect)], want: &str| texts.iter().any(|t| t.0 == want);
+    let busy = card(2647.4, 20002.0);
+    for want in ["Core clock", "2,647", "Max 3,105 MHz", "VRAM clock", "20,002", "Max 20,004 MHz"] {
+        assert!(has(&busy, want), "{want}: {busy:?}");
+    }
+    // (the unit left out beside a dash is an empty text, which has no size)
+    assert!(busy.iter().filter(|t| !t.0.is_empty()).all(|t| !t.0.contains("GHz") && t.1.right() <= size.x && t.1.bottom() <= size.y), "{busy:?}");
+    assert!(has(&card(210.0, 96.0), "210"));
+    assert!(!has(&card(1300.0, f32::NAN), "VRAM clock"), "a card that doesn't report it");
 }
 
 #[test]
