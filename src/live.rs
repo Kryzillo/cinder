@@ -47,7 +47,7 @@ impl Rig {
         Rig { app, feeder }
     }
 
-    /// One pass with the window on screen (hidden with CINDER_HIDDEN set, as when Cinder sits in the tray); gives
+    /// One pass with the window on screen (hidden with CINDER_HIDDEN set, as when it is minimized); gives
     /// how long it took.
     pub fn sample(&mut self) -> Duration {
         let t0 = Instant::now();
@@ -372,15 +372,15 @@ fn the_sampler_loop_saves_drive_activity() {
     let drawn = total(&series.drives.iter().find(|s| s.key == key).expect("the load's drive is in the series").points);
     assert!((drawn.bytes[0] as i64 - saved as i64).abs() <= 1000, "the series adds up to the lines: {} against {saved}", drawn.bytes[0]);
     assert!(series.programs.iter().any(|p| p.name == "dd") && series.damaged == 0);
-    let history = storage::temp_history(&key, from - 600, to).unwrap();
+    let history = storage::temp_history(&key, from - 600, to, Vec::new()).unwrap();
     assert!(!history.is_empty() && history.iter().all(|p| p.min > 5.0 && p.max < 100.0 && p.secs > 0));
 }
 
 /// What one pass costs on this PC with its real programs and library, over CINDER_SECS seconds (default 300) at the
 /// sampler's own pace: the session detector's pass, the per-program pass, a whole `Feeder::tick` and how long it
 /// holds the lock the window draws under; then this process's memory, and what the drive activity history wrote.
-/// (With the window on screen a whole pass also reads the case fans, which on some boards takes tens of ms every
-/// other second: sys/linux.rs says why. CINDER_HIDDEN=1 leaves that out, as a hidden window does.)
+/// (With the window on screen one pass in 5 also reads the case fans, which on some boards takes tens of ms:
+/// sys/linux.rs says why. CINDER_HIDDEN=1 makes that one in 60, as a hidden window does.)
 #[test]
 #[ignore = "ticks the real sampler for five minutes"]
 fn what_a_pass_costs() {
@@ -428,8 +428,7 @@ fn what_a_pass_costs() {
     // the window draws under that lock: a pass may not hold it for a frame
     let lock = figures(&took[3]);
     assert!(lock.0 < 1.0 && lock.2 < 16.0, "the lock is held for {:.3} ms (worst {:.3} ms)", lock.0, lock.2);
-    // (on average, not the middle one: where the board's sensor chip makes every other pass wait for it, the middle
-    // one is a fast pass in one run and a slow one in the next)
+    // (on average, not the middle one: that is a fast pass even where the board's sensor chip makes some wait for it)
     let (slow, mean) = (took[2].iter().filter(|d| ms(**d) > 10.0).count(), took[2].iter().map(|d| ms(*d)).sum::<f64>() / took[2].len() as f64);
     println!("a whole Feeder::tick: {slow} of {} took over 10 ms; {mean:.1} ms on average", took[2].len());
     assert!(mean < 100.0, "a pass takes a small part of its second: {mean:.1} ms on average");
@@ -488,7 +487,7 @@ fn the_support_report_names_nothing() {
     let mut in_zip = Vec::new();
     for i in 0..archive.len() {
         let mut f = archive.by_index(i).unwrap();
-        let (name, mut text) = (f.name().to_string(), String::new());
+        let (name, mut text) = (f.name().unwrap().to_string(), String::new());
         std::io::Read::read_to_string(&mut f, &mut text).unwrap();
         assert!(allowed.contains(&name.as_str()) || name.starts_with("crash-"), "a file in the report that shouldn't be there");
         let found = search(&text);

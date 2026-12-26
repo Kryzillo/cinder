@@ -14,6 +14,8 @@ pub const LIMITS: &[&str] = &[
     "It barely touches memory, so it won't find faulty RAM.",
     "A wrong answer proves the processor isn't stable at its current settings. Passing doesn't prove that an overclock or undervolt is stable.",
     "The score only compares runs of this test in this version of Cinder. The test runs at low priority to keep the PC usable, so other busy programs lower it.",
+    #[cfg(not(windows))]
+    "The PC must stay awake for the whole test: Cinder doesn't keep it from going to sleep, and ends the test if it does. Turn automatic sleep off before you leave a long test alone.",
     #[cfg(windows)]
     "On Windows the single-core test isn't tied to one core: the system may move it between cores.",
 ];
@@ -106,7 +108,7 @@ pub fn start(single: bool) -> Result<Cpu, String> {
 
 /// `start` with the arithmetic to run, so a test can hand in one that gets it wrong.
 fn start_with(single: bool, kernel: fn(usize) -> u64) -> Result<Cpu, String> {
-    let threads = if single { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()) };
+    let threads = if single { 1 } else { processors() };
     let target = if single { fastest_core() } else { None };
     let mut cpu = Cpu { core: None, threads, tally: Arc::default(), workers: Vec::new() };
     let (tx, rx) = std::sync::mpsc::channel();
@@ -114,6 +116,10 @@ fn start_with(single: bool, kernel: fn(usize) -> u64) -> Result<Cpu, String> {
         let (tally, tx) = (cpu.tally.clone(), tx.clone());
         let worker = std::thread::Builder::new().name(format!("stress-cpu-{id}")).spawn(move || {
             lower_priority();
+            #[cfg(windows)]
+            if !single {
+                crate::sys::join_group(id);
+            }
             let _ = tx.send(target.is_some_and(pin));
             work(id, kernel, &tally);
         });
@@ -167,6 +173,15 @@ impl Drop for Cpu {
     }
 }
 
+/// How many threads load every logical processor.
+fn processors() -> usize {
+    // the standard library counts one processor group on Windows, 64 at most
+    #[cfg(windows)]
+    return crate::sys::logical_processors();
+    #[cfg(not(windows))]
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
 /// The calling thread gives way to everything else, so the window (and the rest of the PC) stays responsive.
 fn lower_priority() {
     // SAFETY: plain system calls on the calling thread; on Linux a nice value belongs to the thread, and 0 means "me"
@@ -182,7 +197,8 @@ fn lower_priority() {
     }
 }
 
-/// The logical processor with the highest top clock among those this program may run on (Linux).
+/// The logical processor with the highest top clock among those this program may run on (Linux). AMD's driver gives
+/// every core of a Ryzen the same one and says which boost highest in a ranking of its own.
 #[cfg(target_os = "linux")]
 fn fastest_core() -> Option<usize> {
     // SAFETY: the set is a plain bit mask the kernel fills in, of the size passed
@@ -193,8 +209,8 @@ fn fastest_core() -> Option<usize> {
         }
         (0..libc::CPU_SETSIZE as usize).filter(|c| libc::CPU_ISSET(*c, &set)).collect()
     };
-    let khz = |c: usize| std::fs::read_to_string(crate::sys::sys(&format!("/sys/devices/system/cpu/cpu{c}/cpufreq/cpuinfo_max_freq"))).ok().and_then(|s| s.trim().parse().ok());
-    fastest(&allowed.into_iter().filter_map(|c| Some((c, khz(c)?))).collect::<Vec<_>>())
+    let read = |c: usize, file: &str| std::fs::read_to_string(crate::sys::sys(&format!("/sys/devices/system/cpu/cpu{c}/cpufreq/{file}"))).ok().and_then(|s| s.trim().parse().ok());
+    fastest(&allowed.into_iter().filter_map(|c| Some((c, read(c, "cpuinfo_max_freq")?, read(c, "amd_pstate_prefcore_ranking").unwrap_or(0)))).collect::<Vec<_>>())
 }
 
 // shortcut: the single-core test isn't tied to a core on Windows (its scheduler usually keeps a lone busy thread on
@@ -204,9 +220,10 @@ fn fastest_core() -> Option<usize> {
     None
 }
 
-/// Of (logical processor, top clock) pairs, the processor with the highest clock; the lowest-numbered of equals.
-fn fastest(clocks: &[(usize, u64)]) -> Option<usize> {
-    clocks.iter().copied().max_by_key(|&(c, khz)| (khz, std::cmp::Reverse(c))).map(|(c, _)| c)
+/// Of (logical processor, top clock, ranking), the processor with the highest clock, then the highest ranking; the
+/// lowest-numbered of equals.
+fn fastest(clocks: &[(usize, u64, u64)]) -> Option<usize> {
+    clocks.iter().copied().max_by_key(|&(c, khz, rank)| (khz, rank, std::cmp::Reverse(c))).map(|(c, ..)| c)
 }
 
 /// Ties the calling thread to one logical processor; false when the system refuses.
@@ -290,7 +307,7 @@ mod tests {
         // dropping without stop ends it too
         let cpu = start_with(false, right).unwrap();
         let (tally, n) = (cpu.tally.clone(), cpu.threads);
-        assert_eq!(n, std::thread::available_parallelism().unwrap().get());
+        assert_eq!(n, processors());
         drop(cpu);
         assert!(tally.stop.load(Relaxed) && Arc::strong_count(&tally) == 1, "every worker let go of the tally");
     }
@@ -299,12 +316,16 @@ mod tests {
     fn the_fastest_core_is_picked() {
         for (clocks, want) in [
             (vec![], None),
-            (vec![(0, 3_900_000)], Some(0)),
+            (vec![(0, 3_900_000, 0)], Some(0)),
             // two favoured cores above the rest; hyperthreads share a clock, the first is taken
-            (vec![(0, 4_900_000), (1, 4_900_000), (8, 5_000_000), (9, 5_000_000), (16, 3_800_000)], Some(8)),
-            (vec![(4, 5_100_000), (2, 5_100_000), (16, 3_900_000)], Some(2)),
+            (vec![(0, 4_900_000, 0), (1, 4_900_000, 0), (8, 5_000_000, 0), (9, 5_000_000, 0), (16, 3_800_000, 0)], Some(8)),
+            (vec![(4, 5_100_000, 0), (2, 5_100_000, 0), (16, 3_900_000, 0)], Some(2)),
+            // a Ryzen: one clock for all, and the ranking tells them apart (a core's two threads share theirs)
+            (vec![(0, 5_759_000, 166), (1, 5_759_000, 201), (2, 5_759_000, 236), (18, 5_759_000, 236)], Some(2)),
+            // the ranking is only for equals
+            (vec![(0, 5_000_000, 100), (1, 4_800_000, 236)], Some(0)),
             // only the processors this program may use are offered
-            (vec![(16, 3_900_000), (17, 3_900_000)], Some(16)),
+            (vec![(16, 3_900_000, 0), (17, 3_900_000, 0)], Some(16)),
         ] {
             assert_eq!(fastest(&clocks), want, "{clocks:?}");
         }

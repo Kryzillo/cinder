@@ -19,7 +19,7 @@ fn file(tag: &str, name: &str, bytes: &[u8]) -> Value {
 /// A release as GitHub lists it, with the files Cinder's build makes.
 fn release(tag: &str, draft: bool, pre: bool) -> Value {
     let n = tag.trim_start_matches('v');
-    let names = [format!("Cinder-{n}-linux-x86_64.tar.gz"), format!("Cinder-{n}-Setup-x64.exe"), format!("Cinder-{n}-windows-x64-portable.zip"), "SHA256SUMS.txt".into()];
+    let names = [format!("Cinder-{n}-linux-x86_64.tar.gz"), format!("Cinder-{n}-Setup-x64.exe"), format!("Cinder-{n}-windows-x64-portable.zip"), format!("Cinder-{n}-windows-x64.pdb"), "SHA256SUMS.txt".into()];
     json!({"tag_name": tag, "name": format!("Cinder Beta {n}"), "draft": draft, "prerelease": pre, "body": "## What's new\n\n- **One** thing", "assets": names.iter().map(|n| file(tag, n, b"x")).collect::<Vec<_>>()})
 }
 
@@ -71,17 +71,44 @@ impl Read for Drops {
     }
 }
 
+#[test]
+fn what_version_prints_is_what_released_updaters_read() {
+    assert_eq!(crate::NAME.split_whitespace().last().and_then(|v| Version::parse(v).ok()), Some(installed()));
+    assert!(crate::NAME.starts_with("Cinder ") && !crate::NAME.contains("Beta"), "{}", crate::NAME);
+}
+
 /// These share the update folder and its lock.
 static ONE: Mutex<()> = Mutex::new(());
 fn alone() -> MutexGuard<'static, ()> {
     ONE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn temp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("cinder-update-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
+fn temp(name: &str) -> crate::tune::TestDir {
+    crate::tune::TestDir::new(&format!("update-{name}"))
+}
+
+/// What the packaging scripts put into the downloads (they run only in the release build).
+#[test]
+fn the_downloads_are_packed_with_what_they_need() {
+    let setup = include_str!("../../packaging/windows/cinder.iss");
+    for (name, script) in [("Linux", include_str!("../../packaging/package-linux.sh")), ("portable", include_str!("../../packaging/windows/package.ps1")), ("setup", setup)] {
+        assert!(script.contains("Geist-LICENSE.txt") && script.contains("THIRD-PARTY-LICENSES.txt"), "{name}");
+    }
+    let notices = include_str!("../../THIRD-PARTY-LICENSES.txt");
+    for part in ["UBUNTU FONT LICENCE", "Bitstream Vera", "John Slegers", "Noto Emoji (font)", "Phosphor Icons", "option-ext 0.2.0 (MPL-2.0), https://crates.io/crates/option-ext/"] {
+        assert!(notices.contains(part), "{part}");
+    }
+    // Windows joins a window to a pinned shortcut only when both have the same id
+    let icons: Vec<&str> = setup.lines().filter(|l| l.contains(r#"\Cinder"; Filename"#)).collect();
+    assert_eq!(icons.len(), 2);
+    for l in icons {
+        assert!(l.contains(&format!(r#"AppUserModelID: "{}""#, settings::APP_ID)), "{l}");
+    }
+    // what Cinder set outside its folder is undone before the program is gone
+    let undo = setup.split("procedure CurUninstallStepChanged").nth(1).unwrap();
+    // (whose NVIDIA task it is comes before removing it)
+    let at = ["--cpu-restore", "--amd-restore", "--nvidia-mine", "--nvidia-remove"].map(|option| undo.find(option).expect(option));
+    assert!(at.is_sorted(), "{at:?}");
 }
 
 #[test]
@@ -146,7 +173,8 @@ fn only_a_higher_version_is_an_update() {
     ] {
         let view = after(latest, mine);
         assert_eq!((view.stage, view.found.is_some()), (if newer { Stage::Available } else { Stage::UpToDate }, newer), "{latest} against {mine}");
-        assert!(view.checked.is_some() && view.latest.is_some());
+        // with the date: the check may be days old
+        assert!(view.checked.is_some_and(|c| c.starts_with(&format!("{:04}-", sys::local_time()[0]))) && view.latest.is_some());
     }
     // the copy can't be changed: the update is still announced, with the reason
     assert_eq!(after("v9.0.0", "0.20.0").found.unwrap().asset, Err("no folder in this test".into()));
@@ -176,7 +204,10 @@ fn github_troubles_are_told_in_words() {
     assert!(CurlExit(Some(6)).to_string().contains("online") && CurlExit(Some(60)).to_string().contains("secure connection"));
     let cut = read_all(Box::new(Drops(VecDeque::from(b"[".to_vec()), 18)), 100).unwrap_err();
     assert!(!cut.offline && cut.text.contains("dropped"));
-    assert!(read_fail(std::io::Error::other(CurlExit(Some(6)))).offline);
+    // 28: also a network that's only half up at login, where the lookup or the connection hangs
+    for code in [6, 28] {
+        assert!(read_fail(std::io::Error::other(CurlExit(Some(code)))).offline, "{code}");
+    }
 }
 
 #[test]
@@ -415,9 +446,13 @@ fn a_check_never_disturbs_an_update_under_way() {
 #[test]
 fn one_update_at_a_time() {
     let _g = alone();
-    let p = temp("lock").join("update.lock");
+    let d = temp("lock");
+    let p = d.join("update.lock");
     let first = lock(&p).unwrap();
     assert!(lock(&p).is_none());
+    // a program that is just being started has a copy of the open file: it must not hold the lock on
+    #[cfg(unix)]
+    let _copy = first.0.try_clone().unwrap();
     drop(first);
     assert!(lock(&p).is_some());
 }
@@ -444,7 +479,6 @@ fn swapping_is_all_or_nothing() {
     swap(&[(at("new-app"), at("app")), (at("new-helper"), at("helper"))]).unwrap();
     assert_eq!((text("app").as_deref(), text("helper").as_deref(), text("settings.json").as_deref()), (Some("new app"), Some("new helper"), Some("mine")));
     assert_eq!(text("app.cinder-old").as_deref(), Some("old app"));
-    let _ = fs::remove_dir_all(d);
 }
 
 #[test]
@@ -472,7 +506,6 @@ fn junk_isnt_unpacked() {
     for f in [Family::Setup, Family::Portable] {
         assert!(unpack(f, b"<html>not a program</html>", &v("1.0.0"), &d.join("w")).unwrap_err().contains("doesn't contain"), "{f:?}");
     }
-    let _ = fs::remove_dir_all(d);
 }
 
 #[cfg(target_os = "linux")]
@@ -513,7 +546,6 @@ mod linux {
         assert_eq!(apply(&copy, &files, "", &v("0.21.0")), Ok(true));
         assert_eq!(says_version(&copy.exe), Ok(v("0.21.0")));
         assert_eq!(fs::read_to_string(copy.dir().join("cinder-helper")).unwrap(), "helper 0.21.0");
-        let _ = fs::remove_dir_all(d);
     }
 
     #[test]
@@ -525,9 +557,8 @@ mod linux {
         assert!(unpack(Family::Tarball, b"junk", &v("0.21.0"), &work_dir()).is_err());
         // an archive without the helper
         fs::remove_file(d.join("Cinder-0.20.5-linux-x86_64/cinder-helper")).unwrap();
-        let out = Command::new("tar").arg("-C").arg(&d).args(["-czf", "-", "Cinder-0.20.5-linux-x86_64"]).output().unwrap();
+        let out = Command::new("tar").arg("-C").arg(&*d).args(["-czf", "-", "Cinder-0.20.5-linux-x86_64"]).output().unwrap();
         assert!(unpack(Family::Tarball, &out.stdout, &v("0.20.5"), &work_dir()).unwrap_err().contains("doesn't contain"));
-        let _ = fs::remove_dir_all(d);
     }
 
     #[test]
@@ -544,7 +575,6 @@ mod linux {
         let script = format!("cp \"$0\" '{}'.new && mv '{0}'.new '{0}'", copy.exe.display()).replace("{0}", &copy.exe.display().to_string());
         assert_eq!(apply(&copy, &unpacked(&script), "", &v("0.21.0")), Ok(true));
         assert_eq!(says_version(&copy.exe), Ok(v("0.21.0")));
-        let _ = fs::remove_dir_all(d);
     }
 
     #[test]
@@ -564,7 +594,6 @@ mod linux {
         // a build from source stays what it is
         fs::write(here.join(".cargo-lock"), "").unwrap();
         assert_eq!(Copy::settle(here.join("cinder"), &menu), (here.join("cinder"), false));
-        let _ = fs::remove_dir_all(d);
     }
 
     /// The whole way from the list to "Restart required", through the same steps the window takes.
@@ -611,7 +640,6 @@ mod linux {
         drop(u);
         assert!(lock(&lock_path()).is_some());
         let _ = fs::remove_dir_all(&stage);
-        let _ = fs::remove_dir_all(d);
     }
 }
 
@@ -696,7 +724,7 @@ mod window {
     }
 
     /// A real update to GitHub's newest stable release, through the window's own buttons. This program replaces itself,
-    /// so it only runs as a copy in a throwaway home (cinder-0.20-work/tools/linupdate.sh), built with an older version.
+    /// so it only runs as a copy in a throwaway home, in a folder called "cinder-e2e", built with an older version.
     #[test]
     #[ignore]
     fn live_update() {

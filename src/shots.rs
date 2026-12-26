@@ -139,7 +139,7 @@ fn shots() {
     h.state_mut().net.asked = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
     *h.state().net.test.lock().unwrap() = crate::net::SpeedTest {
         ping_ms: Some(17.0), jitter_ms: Some(1.4), down_mbps: Some(941.3), up_mbps: Some(38.6), server: Some("BOS".into()),
-        finished: Some(std::time::Instant::now()), ..Default::default()
+        finished: Some(crate::tune::unix_now()), ..Default::default()
     };
     // two made-up monitors: a DisplayPort gaming screen and an HDMI 2.1 TV
     let edid = |name: &str, native, v_range, size_cm| crate::edid::Edid {
@@ -159,11 +159,11 @@ fn shots() {
     *h.state().displays.list.lock().unwrap() = vec![
         crate::display::Monitor {
             connector: "DP-1".into(), port: Some("DisplayPort"), maker: Some("Example Displays".into()), edid: Some(screen),
-            mode: Some((2560, 1440, 165.0)), scale: Some(1.0), hdr_on: Some(false), vrr: Some("Automatic (full-screen apps)"), ..Default::default()
+            mode: Some((2560, 1440, 165.0)), scale: Some(1.0), hdr_on: Some(false), vrr_seen: crate::vrr::Seen { setting: Some(crate::vrr::Setting::Auto), ..Default::default() }, ..Default::default()
         },
         crate::display::Monitor {
             connector: "HDMI-A-1".into(), port: Some("HDMI"), maker: Some("Example Displays".into()), edid: Some(tv),
-            mode: Some((3840, 2160, 119.88)), scale: Some(1.5), hdr_on: Some(true), vrr: Some("On"), ..Default::default()
+            mode: Some((3840, 2160, 119.88)), scale: Some(1.5), hdr_on: Some(true), vrr_seen: crate::vrr::Seen { setting: Some(crate::vrr::Setting::On), ..Default::default() }, ..Default::default()
         },
     ];
     h.state_mut().displays.asked = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
@@ -216,7 +216,7 @@ fn shots() {
     h.state_mut().confirm = None;
     h.run_steps(1);
     // just opened, a confirm dialog's red button waits 0.6 s of egui's clock, so a double-click can't press it
-    h.state_mut().confirm = Some(crate::app::Confirm::EndProcess(4242, "steam".into()));
+    h.state_mut().confirm = Some(crate::app::Confirm::EndProcess(4242, "steam".into(), 0));
     h.run_steps(2);
     h.render().expect("render").save(dir.join("end-process-dialog-opening.png")).unwrap();
     shoot(&mut h, "end-process-dialog");
@@ -312,12 +312,14 @@ fn shots() {
     h.set_size(vec2(1320.0, 860.0));
     h.state_mut().setup_needed = true;
     h.state_mut().page = Page::Overview;
+    let shared = h.state().shared.clone();
+    let running = shared.lock().unwrap().helper.take();
     shoot(&mut h, "overview-setup");
     h.state_mut().setup_needed = false;
     // after an unclean shutdown the helper holds back the saved tune's clocks and voltage
-    let shared = h.state().shared.clone();
     {
         let mut d = shared.lock().unwrap();
+        d.helper = running;
         d.helper.as_mut().unwrap()["safe_start"] = json!(true);
         d.tune_saved = Ok([("power_w".to_string(), json!(330))].into_iter().collect());
     }
@@ -374,7 +376,8 @@ fn frame_cost() {
     }
     // and real sampling passes, which run on their own thread every second. Each waits out the drivers' caches
     // (the Super I/O chip keeps readings 1.5 s), as ticks a second apart mostly do, so this is the honest cost.
-    // A hidden window has drawn nothing for 3 s; ticks 3-5 avoid the every-10th fan read and 30th sensor sweep.
+    // A hidden window has drawn nothing for 3 s; ticks 3-5 miss the case fans (one pass in 5 with the window on screen,
+    // in 60 without) and the sweep of every sensor (one in 30, or in 60), so no figure here has the chip's wait in it.
     let cold_tick = |feeder: &mut Feeder, visible: bool, label: &str| {
         std::thread::sleep(std::time::Duration::from_millis(if visible { 1600 } else { 3100 }));
         if visible {
@@ -390,10 +393,6 @@ fn frame_cost() {
     cold_tick(&mut feeder, false, "sampler tick, window hidden");
 }
 
-/// The Beta 0.20 pages drawn from their made-up fixtures (no hardware is read): the Stress test page in each state,
-/// its warning, the Processor tab, the variable refresh rate cards, then Health, the Drives page's Benchmark and
-/// Activity tabs, the Games page's library and sessions, and Settings. Thermal history has its own
-/// `history_shots`. `SHOTS_DIR=/some/dir cargo test --release feature_shots -- --ignored`
 /// Settings → Updates in each of its states, and the notice above other pages.
 fn update_shots(h: &mut egui_kittest::Harness<App>, shoot: impl Fn(&mut egui_kittest::Harness<App>, &str)) {
     use crate::{pages::update::demo, update::Stage};
@@ -430,6 +429,10 @@ fn update_pictures() {
     });
 }
 
+/// The Beta 0.20 pages drawn from their made-up fixtures (no hardware is read): the Stress test page in each state,
+/// its warning, the Processor tab, the variable refresh rate cards, then Health, the Drives page's Benchmark and
+/// Activity tabs, the Games page's library and sessions, and Settings. Thermal history has its own
+/// `history_shots`. `SHOTS_DIR=/some/dir cargo test --release feature_shots -- --ignored`
 #[test]
 #[ignore]
 fn feature_shots() {

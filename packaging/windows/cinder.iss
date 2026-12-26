@@ -40,6 +40,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 Source: "..\..\dist\windows\cinder.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 Source: "..\..\assets\fonts\Geist-LICENSE.txt"; DestDir: "{app}"
+Source: "..\..\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"
 
 [UninstallDelete]
 ; logs and crash reports; settings in %APPDATA%\Cinder stay for a reinstall
@@ -48,7 +49,7 @@ Type: filesandordirs; Name: "{localappdata}\Cinder"
 [Icons]
 ; the id matches the app's, so Windows shows notifications under Cinder's name and groups its taskbar button
 Name: "{userprograms}\Cinder"; Filename: "{app}\cinder.exe"; AppUserModelID: "io.github.cinder_app.Cinder"
-Name: "{userdesktop}\Cinder"; Filename: "{app}\cinder.exe"; Tasks: desktopicon
+Name: "{userdesktop}\Cinder"; Filename: "{app}\cinder.exe"; AppUserModelID: "io.github.cinder_app.Cinder"; Tasks: desktopicon
 ; for when the window won't open: draws in software and leaves out graphics driver add-ons
 Name: "{userprograms}\Cinder (safe mode)"; Filename: "{app}\cinder.exe"; Parameters: "--safe-mode"
 
@@ -80,9 +81,10 @@ begin
   Result := '';
 end;
 
-// puts the power plan's processor settings back as Cinder found them (the Processor tab's limits), and
-// also removes "Open at login", which may have been turned on from inside the app, and NVIDIA tuning's background
-// task, which lives in Program Files (so Windows asks for permission; saying no leaves it, see TESTING.md)
+// puts the power plan's processor settings back as Cinder found them (the Processor tab's limits) and an AMD card
+// that Cinder tuned back to AMD's defaults, and also removes "Open at login", which may have been turned on from
+// inside the app, and NVIDIA tuning's background task, which lives in Program Files (so Windows asks for permission;
+// saying no leaves it, see TESTING.md), unless it's there for another Windows account's Cinder
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code: Integer;
@@ -91,8 +93,11 @@ begin
   begin
     StopCinder;
     Exec(ExpandConstant('{app}\cinder.exe'), '--cpu-restore', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Exec(ExpandConstant('{app}\cinder.exe'), '--amd-restore', '', SW_HIDE, ewWaitUntilTerminated, Code);
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Cinder');
     if FileExists(ExpandConstant('{commonpf64}\Cinder\NVIDIA\cinder.exe')) then
-      ShellExec('runas', ExpandConstant('{app}\cinder.exe'), '--nvidia-remove', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      if Exec(ExpandConstant('{app}\cinder.exe'), '--nvidia-mine', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+        if Code = 0 then
+          ShellExec('runas', ExpandConstant('{app}\cinder.exe'), '--nvidia-remove', '', SW_HIDE, ewWaitUntilTerminated, Code);
   end;
 end;

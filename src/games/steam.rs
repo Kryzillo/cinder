@@ -24,7 +24,7 @@ fn roots(home: &Path) -> Vec<PathBuf> {
 #[cfg(windows)]
 fn windows_roots() -> Vec<PathBuf> {
     use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
-    let said = super::reg::string(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath").map(PathBuf::from);
+    let said = crate::sys::reg_str(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath").map(PathBuf::from);
     said.into_iter().chain(std::env::var_os("ProgramFiles(x86)").map(|p| PathBuf::from(p).join("Steam"))).collect()
 }
 
@@ -106,8 +106,7 @@ impl Types {
         let read = || {
             let file = root.join("appcache").join("appinfo").join(format!("appinfo_{n:02x}.vdf"));
             // a shard is tens of KB; anything far larger is not the client's
-            let small = std::fs::metadata(&file).ok()?.len() <= 16 << 20;
-            index(&std::fs::read(file).ok().filter(|_| small)?, n)
+            index(&super::read_small(&file, 16 << 20)?, n)
         };
         self.0.entry((root.to_path_buf(), n)).or_insert_with(read).as_ref()?.get(&app).copied()
     }
@@ -363,6 +362,11 @@ pub(crate) mod tests {
         // an index that doesn't add up is the same as none
         put(&root.join(format!("appcache/appinfo/appinfo_{:02x}.vdf", shard(1234590))), b"\x2a\x44\x56\x07 cut short");
         assert!(names(&scan(&Env::fake(&home))).contains(&"Example Wallpaper Tool"));
+        // nor is one far too large to be the client's: it isn't even read
+        fs::File::create(root.join(format!("appcache/appinfo/appinfo_{:02x}.vdf", shard(1234590)))).unwrap().set_len((16 << 20) + 1).unwrap();
+        let before = crate::games::tests::bytes_read();
+        assert!(names(&scan(&Env::fake(&home))).contains(&"Example Wallpaper Tool"));
+        assert!(crate::games::tests::bytes_read() - before < 16 << 20);
 
         // a list that can't be read is said, and the client's own folder is still scanned
         fs::File::create(root.join("steamapps/libraryfolders.vdf")).unwrap().set_len(5 << 20).unwrap();

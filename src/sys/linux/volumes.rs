@@ -108,21 +108,37 @@ struct Found {
     crypt: bool,
 }
 
-/// Every mounted filesystem that lies on block devices, once each: a bind mount, or a second mount of the same
-/// filesystem, shares its device number, and the mount of the whole filesystem is the one kept.
+/// The whole drives under the filesystem mounted at `m`, and whether one of them is reached through LUKS encryption.
+fn drives_of(root: &Path, m: &Mount) -> (Vec<String>, bool) {
+    let names: Vec<String> = if m.fs == "btrfs" { m.names.iter().flat_map(|n| btrfs_members(root, n)).collect() } else { m.names.clone() };
+    let (mut disks, mut crypt) = (Vec::new(), false);
+    names.iter().for_each(|n| disks_under(root, n, &mut crypt, &mut disks, 0));
+    disks.sort();
+    (disks, crypt)
+}
+
+/// The drive (its kernel name, as `Info::disks` names it: "nvme0n1") that holds `path`, when that can be told: the
+/// one drive its filesystem lies on, straight or through encryption or LVM. `None` for a network folder, a
+/// filesystem across several drives, or anything else that isn't one drive.
+pub fn drive_of(path: &Path) -> Option<String> {
+    let ms = mounts(&String::from_utf8_lossy(&fs::read(sys("/proc/self/mountinfo")).ok()?));
+    let mut disks = drives_of(super::root(), holder(&ms, path)?).0;
+    if disks.len() == 1 { disks.pop() } else { None }
+}
+
+/// Every mounted filesystem that lies on block devices, once each: a bind mount, a Btrfs subvolume or a second mount
+/// of the same filesystem shares its device number. The mount kept is a writable one if there is one (a system with
+/// a read-only root still has its home folder on the same Btrfs), and of those the one of the whole filesystem.
 fn found(root: &Path, ms: &[Mount]) -> Vec<Found> {
     let mut out: Vec<Found> = Vec::new();
     for m in ms.iter().filter(|m| !m.names.is_empty()) {
         if let Some(seen) = out.iter_mut().find(|f| f.mount.dev == m.dev) {
-            if seen.mount.root != "/" && m.root == "/" {
+            if (!m.ro, m.root == "/") > (!seen.mount.ro, seen.mount.root == "/") {
                 seen.mount = m.clone();
             }
             continue;
         }
-        let names: Vec<String> = if m.fs == "btrfs" { m.names.iter().flat_map(|n| btrfs_members(root, n)).collect() } else { m.names.clone() };
-        let (mut disks, mut crypt) = (Vec::new(), false);
-        names.iter().for_each(|n| disks_under(root, n, &mut crypt, &mut disks, 0));
-        disks.sort();
+        let (disks, crypt) = drives_of(root, m);
         if !disks.is_empty() {
             out.push(Found { mount: m.clone(), disks, crypt });
         }
@@ -164,7 +180,8 @@ fn volume(ms: &[Mount], f: &Found, cands: &[PathBuf]) -> Volume {
     let dir = places(ms, m, cands).into_iter().find(|p| writable(p));
     let (free, total) = sized.unwrap_or_default();
     Volume {
-        label: m.point.clone(),
+        // where the file really goes: another mount of the same filesystem may be the one with the folder
+        label: dir.as_ref().and_then(|d| holder(ms, d)).unwrap_or(m).point.clone(),
         fs: m.fs.clone(),
         restricted: refused.is_none() && dir.is_none(),
         dir: dir.unwrap_or_else(|| PathBuf::from(&m.point)),
@@ -217,11 +234,10 @@ pub fn volume_at(dir: &Path) -> Option<(String, Volume)> {
     Some((f.disks[0].clone(), volume(&ms, f, &[here])))
 }
 
-/// The bytes a drive has read and written since boot, from its /sys/block/…/stat line: sectors read is the third
-/// number and sectors written the seventh, and a sector there is 512 bytes whatever the drive's own are.
-fn stat_bytes(stat: &str) -> Option<[u64; 2]> {
-    let f: Vec<&str> = stat.split_whitespace().collect();
-    Some([f.get(2)?.parse::<u64>().ok()?.saturating_mul(512), f.get(6)?.parse::<u64>().ok()?.saturating_mul(512)])
+/// The bytes a drive has read and written since boot, from its stat file under `blocks` (/sys/block). A sector there
+/// is 512 bytes whatever the drive's own are.
+fn drive_bytes(blocks: &Path, disk: &str) -> Option<[u64; 2]> {
+    super::read_stat(blocks, disk).map(|f| [f[2].saturating_mul(512), f[6].saturating_mul(512)])
 }
 
 /// Btrfs: turns copy-on-write (and with it compression) off for this still-empty file, so a write lands in place
@@ -307,7 +323,7 @@ impl Target for File {
     }
 
     fn counters(&self) -> Option<[u64; 2]> {
-        stat_bytes(&rd(sys(&format!("/sys/block/{}/stat", self.disk)))?)
+        drive_bytes(&sys("/sys/block"), &self.disk)
     }
 
     fn notes(&self) -> Vec<Note> {
@@ -539,10 +555,69 @@ garbage";
 
     #[test]
     fn a_drives_counters_come_from_its_stat_line() {
+        let root = tree("counters");
+        let blocks = root.join("sys/block");
         // sectors read 2048, sectors written 4096: 512 bytes each
-        assert_eq!(stat_bytes("  100 0 2048 5 200 0 4096 7 0 9 12 0 0 0 0 0 0\n"), Some([2048 * 512, 4096 * 512]));
+        assert_eq!(drive_bytes(&blocks, "sda"), Some([2048 * 512, 4096 * 512]));
         // a kernel line cut short, or not numbers: no counter, never a zero
-        assert_eq!((stat_bytes("100 0 2048 5 200 0"), stat_bytes("a b c d e f g h"), stat_bytes("")), (None, None, None));
+        for damaged in ["100 0 2048 5 200 0", "a b c d e f g h", ""] {
+            fs::write(blocks.join("sdb/stat"), damaged).unwrap();
+            assert_eq!(drive_bytes(&blocks, "sdb"), None, "{damaged:?}");
+        }
+        // told not to count, its numbers stand still: a test then can't be checked, and isn't taken for a cached one
+        fs::create_dir_all(blocks.join("sda/queue")).unwrap();
+        fs::write(blocks.join("sda/queue/iostats"), "0\n").unwrap();
+        assert_eq!(drive_bytes(&blocks, "sda"), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Subvolumes of one Btrfs: MicroOS mounts its root read-only and /home writable; Fedora Atomic's first mount is
+    /// /etc and one of the others is read-only.
+    #[test]
+    fn a_btrfs_with_a_read_only_root_can_be_benchmarked() {
+        let root = tree("subvolumes");
+        let micro = "22 1 0:30 /@/.snapshots/1/snapshot / ro,relatime - btrfs /dev/sdc1 rw,ssd\n40 22 0:30 /@/home /home rw,relatime - btrfs /dev/sdc1 rw,ssd\n";
+        let atomic = "22 1 0:30 /root/deploy/etc /etc rw,relatime - btrfs /dev/sdc1 rw\n23 1 0:30 /root /sysroot ro,relatime - btrfs /dev/sdc1 rw\n40 1 0:30 /home /var/home rw,relatime - btrfs /dev/sdc1 rw\n";
+        // (and a writable subvolume listed before a read-only mount of the whole filesystem)
+        let top = "22 1 0:30 /@home /home rw,relatime - btrfs /dev/sdc1 rw\n23 1 0:30 / /mnt/all ro,relatime - btrfs /dev/sdc1 rw\n";
+        for (table, kept) in [(micro, "/home"), (atomic, "/etc"), (top, "/home")] {
+            let ms = mounts(table);
+            let all = found(&root, &ms);
+            assert_eq!(all.iter().map(|f| (f.mount.point.as_str(), refused(&f.mount))).collect::<Vec<_>>(), [(kept, None)]);
+        }
+        // with nothing writable it's still refused
+        assert_eq!(refused(&found(&root, &mounts(&micro.replace("rw,relatime", "ro,relatime")))[0].mount), Some(READ_ONLY));
+        // the picker names the mount the file goes on, not the one the filesystem was first seen at
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let ms = mounts(&atomic.replace("/var/home", home.to_str().unwrap()));
+        let v = volume(&ms, &found(&root, &ms)[0], std::slice::from_ref(&home));
+        assert_eq!((v.label.as_str(), &v.dir), (home.to_str().unwrap(), &home));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_games_folder_names_its_drive() {
+        let root: &'static Path = Box::leak(tree("gamedrive").into_boxed_path());
+        super::super::TEST_ROOT.set(Some(root));
+        let of = |p: &str| drive_of(Path::new(p));
+        assert_eq!(of("/usr/games/example"), None, "no mount table");
+        fs::create_dir_all(root.join("proc/self")).unwrap();
+        // one mount point with a name that isn't UTF-8 (0xFF) must not hide the others
+        let more = b"50 22 8:33 / /mnt/old\xFFstick rw - vfat /dev/sdc1 rw\n\
+            60 22 8:33 / /mnt/two rw - ext4 /dev/sda1 rw\n\
+            61 22 8:34 / /mnt/two rw - ext4 /dev/sdc1 rw\n\
+            62 22 0:51 / /mnt/one rw - btrfs /dev/sde1 rw\n";
+        fs::write(root.join("proc/self/mountinfo"), [MOUNTS.as_bytes(), b"\n", &more[..]].concat()).unwrap();
+        assert_eq!(of("/usr/games/example").as_deref(), Some("nvme0n1"));
+        assert_eq!(of("/home/alex/.steam/steamapps/common/Example").as_deref(), Some("nvme1n1"), "through the encryption layer");
+        assert_eq!(of("/mnt/two/Example").as_deref(), Some("sdc"), "a later mount covers the one under it");
+        assert_eq!(of("/mnt/one/Example").as_deref(), Some("sde"), "a Btrfs on one drive");
+        assert_eq!(of("/run/media/alex/Example Games/Example"), None, "a Btrfs across two drives, whose mount line names one");
+        assert_eq!(of("/data/Example"), None, "an LVM volume across two drives");
+        assert_eq!((of("/tmp/x"), of("/mnt/share/Example"), of("relative/path")), (None, None, None), "in memory, on the network, nowhere");
+        super::super::TEST_ROOT.set(None);
+        let _ = fs::remove_dir_all(root);
     }
 
     /// What the picker would offer on this PC, printed: `cinder-<hash> --ignored this_pcs_filesystems --nocapture`.
@@ -552,7 +627,7 @@ garbage";
     fn this_pcs_filesystems_are_found() {
         let disks: Vec<String> = names_in(PathBuf::from("/sys/block")).into_iter().filter(|d| !d.starts_with("loop") && !d.starts_with("zram") && !d.starts_with("ram")).collect();
         for (disk, vols) in scan(&disks) {
-            println!("{disk}: {} filesystem(s), counters {:?}", vols.len(), rd(format!("/sys/block/{disk}/stat")).as_deref().and_then(stat_bytes).map(|c| c.map(|b| b >> 30)));
+            println!("{disk}: {} filesystem(s), counters {:?}", vols.len(), drive_bytes(Path::new("/sys/block"), &disk).map(|c| c.map(|b| b >> 30)));
             for v in vols {
                 println!("  {} [{}] free {} of {} GiB, on {:?}, refused {:?}, restricted {}, notes {:?}, file in {}", v.label, v.fs, v.free >> 30, v.total >> 30, v.disks, v.refused, v.restricted, v.notes, v.dir.display());
             }

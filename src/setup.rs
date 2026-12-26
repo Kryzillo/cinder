@@ -29,7 +29,16 @@ mod other {
     pub fn needed() -> bool {
         false
     }
+    pub fn installed() -> bool {
+        false
+    }
     pub fn offer_install() -> bool {
+        false
+    }
+    pub fn program() -> std::io::Result<PathBuf> {
+        std::env::current_exe()
+    }
+    pub fn boot_option_due() -> bool {
         false
     }
     pub fn run(_applying: bool) -> Result<(), String> {
@@ -48,16 +57,40 @@ mod other {
         use std::sync::atomic::Ordering::Relaxed;
         let nv = crate::app::WIN_NVIDIA.load(Relaxed).then(crate::nvtask::apply_saved);
         let amd = crate::app::WIN_TUNING.load(Relaxed).then(crate::sys::adlx::apply_saved);
-        // a PC with one kind of card: the other switch's "nothing to tune" isn't news
-        let graphics = match (nv, amd) {
-            (Some(Restart::Failed(_)), Some(Restart::Ok)) if !crate::tune::load_config(&crate::settings::tune_path(), None).is_ok_and(|c| crate::tune::nv_on(&c)) => Restart::Ok,
-            (Some(r), _) | (None, Some(r)) => r,
-            (None, None) => Restart::Ok, // graphics tuning is off in Settings: only the processor's settings apply
-        };
+        let saved = crate::tune::load_config(&crate::settings::tune_path(), None).unwrap_or_default();
         // the processor's settings go on the power plan either way; the first problem is the one shown
-        match (graphics, crate::powerplan::apply_saved()) {
+        match (graphics(nv, amd, &saved), crate::powerplan::apply_saved()) {
             (Restart::Ok, Err(e)) => Restart::Failed(e),
             (r, _) => r,
+        }
+    }
+    /// How applying went for the graphics cards, from each maker's own answer (None: its switch is off).
+    #[cfg(windows)]
+    fn graphics(nv: Option<Restart>, amd: Option<Restart>, saved: &crate::tune::Cfg) -> Restart {
+        match (nv, amd) {
+            // a PC with one kind of card: the other switch's "nothing to tune" isn't news, unless there's a tune for it
+            (Some(Restart::Failed(_)), Some(Restart::Ok)) if !crate::tune::nv_on(saved) => Restart::Ok,
+            (Some(Restart::Ok), Some(Restart::Failed(e))) if crate::tune::has_amd(saved) => Restart::Failed(e),
+            (Some(r), _) | (None, Some(r)) => r,
+            (None, None) => Restart::Ok, // graphics tuning is off in Settings: only the processor's settings apply
+        }
+    }
+    #[cfg(all(test, windows))]
+    #[test]
+    fn a_tune_that_wasnt_applied_is_said_whichever_card_its_for() {
+        let failed = || Some(Restart::Failed("why".into()));
+        let ok = || Some(Restart::Ok);
+        let cfg = |json: &str| serde_json::from_str::<crate::tune::Cfg>(json).unwrap();
+        for (nv, amd, saved, fails) in [
+            (ok(), failed(), r#"{"power_w": 10}"#, true),
+            (ok(), failed(), r#"{"nvidia_alpha": true, "nv_power_w": 200}"#, false), // an NVIDIA card only, AMD's switch left on
+            (failed(), ok(), r#"{"nvidia_alpha": true}"#, true),
+            (failed(), ok(), r#"{"power_w": 10}"#, false),
+            (None, failed(), "{}", true),
+            (failed(), None, "{}", true),
+            (None, None, "{}", false),
+        ] {
+            assert_eq!(matches!(graphics(nv, amd, &cfg(saved)), Restart::Failed(_)), fails, "{saved}");
         }
     }
     pub fn install() -> Result<PathBuf, String> {
@@ -102,6 +135,18 @@ if [ "$(stat -c %s /etc/cinder/cinder-helper.new)" != "$1" ]; then
     echo "The helper didn't arrive intact, so nothing was changed" >&2
     exit 1
 fi
+# helpers from before 1.0 didn't note what they tuned. One that ran since the PC started may have set the graphics card and
+# the processor, so the new one is told to put back what the tune doesn't have any more
+boot=$(cat /proc/sys/kernel/random/boot_id)
+if ! grep -qs cinder/gpu-tuned /etc/cinder/cinder-helper && grep -qs "$boot" /var/lib/cinder/cpu-stock.json /var/lib/hwstats/cpu-stock.json; then
+    echo "$boot" > /var/lib/cinder/gpu-tuned
+    echo "$boot" > /var/lib/cinder/cpu-tuned
+fi
+# uninstalled since the PC started: what was tuned then still is, so the notes UNINSTALL kept of that go back
+for f in cpu-stock.json gpu-tuned cpu-tuned; do
+    if [ -f /run/cinder-uninstalled/$f ]; then cp /run/cinder-uninstalled/$f /var/lib/cinder/$f; fi
+done
+rm -rf /run/cinder-uninstalled
 chown root:root /etc/cinder/cinder-helper.new
 chmod 755 /etc/cinder/cinder-helper.new
 mv -f /etc/cinder/cinder-helper.new /etc/cinder/cinder-helper
@@ -141,7 +186,7 @@ chmod 0400 /sys/class/powercap/*/energy_uj 2>/dev/null || true
 systemctl daemon-reload
 systemctl enable cinder.service
 # clocks and voltage held back after a crash stay so until the user applies the tune (see tune::hold_at_start)
-if [ "$5" != 1 ] && [ -f /var/lib/cinder/held ]; then echo setup > /var/lib/cinder/held; fi
+if [ "$5" = 1 ]; then rm -f /var/lib/cinder/held; elif [ -f /var/lib/cinder/held ]; then echo setup > /var/lib/cinder/held; fi
 systemctl restart cinder.service
 # GPU tuning needs amdgpu's overdrive bit (0x4000), which only a kernel boot option sets
 if [ -f /etc/default/grub.d/hwstats-overdrive.cfg ]; then
@@ -181,7 +226,8 @@ if grep -qs '^ID=steamos' /etc/os-release; then
     chmod 644 /etc/atomic-update.conf.d/cinder.conf
 fi"#;
 
-    /// Runs as root via pkexec: stops the service (which hands the fans back) and removes everything Setup added.
+    /// Runs as root via pkexec: stops the service (which hands the fans back) and removes everything Setup added, but
+    /// for a note of a crash (/var/lib/cinder/held) and, until the PC restarts, those in /run/cinder-uninstalled.
     const UNINSTALL: &str = r#"systemctl disable --now cinder.service 2>/dev/null
 rm -f /etc/systemd/system/cinder.service /etc/polkit-1/rules.d/49-cinder.rules /etc/modules-load.d/cinder-nct6775.conf \
     /etc/modules-load.d/cinder-msr.conf /etc/atomic-update.conf.d/cinder.conf /etc/cinder/cinder-helper
@@ -193,12 +239,37 @@ case "$1" in
     grubby) grubby --update-kernel=ALL --remove-args="$2" ;;
     kernelstub) kernelstub -d "$2" ;;
 esac
+# the saved tune stays for a reinstall, so a crash since it was applied is remembered too: clocks and voltage are then
+# held back until the user applies it (see tune::hold_at_start)
+boot=$(cat /proc/sys/kernel/random/boot_id)
+hold=
+if [ -f /var/lib/cinder/held ] || { [ -f /var/lib/cinder/running ] && ! grep -qs "$boot" /var/lib/cinder/running; }; then hold=1; fi
+# the graphics card and the processor stay tuned until the PC restarts, and so do the notes of what to put back
+install -d -m 755 /run/cinder-uninstalled
+for f in cpu-stock.json gpu-tuned cpu-tuned; do cp /var/lib/cinder/$f /run/cinder-uninstalled/ 2>/dev/null; done
 rm -rf /var/lib/cinder
+if [ "$hold" ]; then install -d -m 755 /var/lib/cinder; echo setup > /var/lib/cinder/held; fi
 systemctl daemon-reload
 exit 0"#;
 
+    /// This program's file. Linux calls one that was replaced or deleted while it runs "<path> (deleted)": then it's
+    /// the file now in its place, or None when there's none.
+    fn own_file() -> std::io::Result<Option<PathBuf>> {
+        let exe = std::env::current_exe()?;
+        if exe.exists() {
+            return Ok(Some(exe));
+        }
+        Ok(exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")).map(PathBuf::from).filter(|p| p.exists()))
+    }
+
+    /// This program's file, to start it again or to find what lies beside it, else the installed copy (the download
+    /// Cinder was installed from may be deleted while its window is still open).
+    pub fn program() -> std::io::Result<PathBuf> {
+        Ok(own_file()?.unwrap_or_else(|| install_dir().join("cinder")))
+    }
+
     pub fn bundled_helper() -> Option<PathBuf> {
-        let p = std::env::current_exe().ok()?.parent()?.join("cinder-helper");
+        let p = program().ok()?.parent()?.join("cinder-helper");
         p.exists().then_some(p)
     }
 
@@ -243,6 +314,17 @@ exit 0"#;
         )
     }
 
+    /// Whether Setup would add the kernel boot option that unlocks AMD graphics tuning. (Integrated graphics have
+    /// nothing to tune, so it adds none for them, and where it has done so once it leaves the boot options alone.)
+    pub fn boot_option_due() -> bool {
+        crate::tune::overdrive_off() && crate::sys::amd_graphics_card() && !Path::new(BOOT_OPTION).exists()
+    }
+
+    /// The background service was set up, running or not. (Tests never see the one that's really installed.)
+    pub fn installed() -> bool {
+        !cfg!(test) && Path::new(UNIT_PATH).exists()
+    }
+
     /// True when the root helper isn't running this app's version, or its service or rule is missing or out of date.
     pub fn needed() -> bool {
         if bundled_helper().is_none() {
@@ -250,8 +332,7 @@ exit 0"#;
         }
         let status = fs::read(crate::tune::STATUS_FILE).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
         status.and_then(|s| s["src"].as_u64()) != Some(crate::tune::HELPER_SRC)
-            // integrated graphics have nothing to tune, so Setup adds no boot option for them
-            || (crate::tune::overdrive_off() && crate::sys::amd_graphics_card() && !Path::new(BOOT_OPTION).exists())
+            || boot_option_due()
             || fs::read_to_string(UNIT_PATH).map_or(true, |u| u.trim() != unit_text().trim())
             // SteamOS keeps the rules folder root-only; polkit before 0.106 has no rules folder at all (Setup skips the rule)
             || (fs::metadata("/etc/polkit-1/rules.d").is_ok()
@@ -288,9 +369,13 @@ exit 0"#;
         }
         let amd = if crate::sys::amd_graphics_card() { "1" } else { "0" };
         let args = [bytes.len().to_string(), rule_text(), unit_text(), amd.to_string(), if applying { "1" } else { "0" }.to_string()];
-        let out = with_agent("No authentication agent", || pkexec(SETUP, &args, &bytes))?;
+        let out = with_agent(NO_AGENT, || pkexec(SETUP, &args, &bytes))?;
         result(&out, "Setup")
     }
+
+    /// In all of pkexec's messages for having nothing to ask for the password with: none is running, or (started from
+    /// the desktop, without a terminal) its own text prompt couldn't start either.
+    const NO_AGENT: &str = "authentication agent";
 
     /// Runs `run`, and up to three times more while its error output contains `no_agent` (nothing could show the
     /// password prompt).
@@ -313,7 +398,23 @@ exit 0"#;
         match out.status.code() {
             Some(0) => Ok(()),
             Some(126) => Err(format!("{what} was cancelled")),
-            _ => Err(last_line(&out.stderr).unwrap_or_else(|| format!("{what} failed"))),
+            _ => {
+                let all = String::from_utf8_lossy(&out.stderr);
+                crate::diag::log(&format!("{what} failed: {}", all.trim()));
+                Err(format!("{what} failed: {}", why_failed(&all)))
+            }
+        }
+    }
+
+    /// The reason in pkexec's or the script's error output, in words that help: not the closing lines that point at
+    /// the system's logs. (By its text, as pkexec's exit code for a refusal is also the shell's for a missing command.)
+    fn why_failed(stderr: &str) -> String {
+        let reason = stderr.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with("See ") && *l != "This incident has been reported.");
+        match reason {
+            Some(l) if l.contains(NO_AGENT) => "nothing on this desktop could ask for your password. Sign out and back in, then try again.".into(),
+            Some(l) if l.ends_with("Not authorized") => "the password wasn't accepted, or this account may not change the system. Try again with an administrator's password.".into(),
+            Some(l) => l.into(),
+            None => "the system gave no reason. Restart the PC, then try again.".into(),
         }
     }
 
@@ -336,24 +437,23 @@ exit 0"#;
         })
     }
 
-    fn last_line(b: &[u8]) -> Option<String> {
-        String::from_utf8_lossy(b).lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string())
-    }
-
     /// Blocking: restart cinder.service (allowed without a password by the polkit rule), which re-applies the tune.
     pub fn restart_service() -> Restart {
         match Command::new("systemctl").args(["restart", "--no-ask-password", "cinder.service"]).output() {
             Ok(o) if o.status.success() => Restart::Ok,
-            Ok(o) => {
-                let err = last_line(&o.stderr).unwrap_or_default();
-                if err.to_lowercase().contains("authenticat") || err.contains("not found") {
-                    Restart::NeedsSetup
-                } else {
-                    Restart::Failed(err)
-                }
-            }
+            Ok(o) => refused_restart(&String::from_utf8_lossy(&o.stderr)),
             Err(e) => Restart::Failed(e.to_string()),
         }
+    }
+
+    /// What systemctl's error output asks for. The reason is its first line; "See system logs…" comes after it.
+    /// Setup stands in for Apply where a password is needed (polkit before 0.106 has no rule, nor does a remote session).
+    fn refused_restart(stderr: &str) -> Restart {
+        let all = stderr.to_lowercase();
+        if ["authenticat", "access denied", "not found"].iter().any(|s| all.contains(s)) {
+            return Restart::NeedsSetup;
+        }
+        Restart::Failed(stderr.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("systemctl didn't say why").into())
     }
 
     // ---- per-user install ----
@@ -400,7 +500,8 @@ exit 0"#;
     /// No password: the background service is set up from inside the app.
     pub fn install() -> Result<PathBuf, String> {
         let err = |e: std::io::Error| format!("Couldn't install: {e}");
-        let exe = std::env::current_exe().map_err(err)?;
+        // (not `program`: an older copy that's installed already isn't what the user asked to install)
+        let exe = own_file().map_err(err)?.ok_or("Couldn't install: the file Cinder was started from is gone. Download Cinder again and install it from there.")?;
         let dir = install_dir();
         fs::create_dir_all(&dir).map_err(err)?;
         let mode = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755);
@@ -458,8 +559,9 @@ exit 0"#;
     pub fn uninstall() -> Result<(), String> {
         // also after a Setup that stopped halfway: the helper may be there without the unit
         if Path::new(UNIT_PATH).exists() || Path::new("/etc/cinder").exists() || Path::new(BOOT_OPTION).exists() {
-            result(&pkexec(UNINSTALL, &[], &[])?, "Uninstall")?;
+            result(&with_agent(NO_AGENT, || pkexec(UNINSTALL, &[], &[]))?, "Uninstall")?;
         }
+        crate::overlay::remove().map_err(|e| format!("Couldn't remove the game overlay: {e}"))?;
         let dir = install_dir();
         for f in [dir.join("cinder"), dir.join("cinder-helper"), menu_entry(), icon_path(), crate::sys::autostart_path()] {
             match fs::remove_file(&f) {
@@ -494,8 +596,154 @@ exit 0"#;
 
         #[test]
         fn overdrive_mask_keeps_other_bits() {
-            let out = Command::new("sh").args(["-c", "cur=0xfff7bfff; printf '0x%x %d' $(( cur | 0x4000 )) $(( cur & 0x4000 ))"]).output().unwrap();
-            assert_eq!(String::from_utf8_lossy(&out.stdout), "0xfff7ffff 0");
+            // Setup's own lines, on a mask in either form the kernel shows it in
+            let line = |start: &str| SETUP.lines().map(str::trim).find(|l| l.starts_with(start)).unwrap();
+            let (test, arg) = (line("if [ $(( cur &"), line("arg=\"amdgpu.ppfeaturemask="));
+            for (cur, want) in [("0xfff7bfff", "amdgpu.ppfeaturemask=0xfff7ffff"), ("4294426623", "amdgpu.ppfeaturemask=0xfff7ffff"), ("0xfff7ffff", "on already")] {
+                let out = Command::new("sh").args(["-c", &format!("cur={cur}; arg='on already'; {test} {arg}; fi; printf %s \"$arg\"")]).output().unwrap();
+                assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{cur}");
+            }
+        }
+
+        #[test]
+        fn what_an_older_helper_tuned_can_go_back_to_stock() {
+            // Setup's own lines, in a folder; a new helper is known by the name of the note it keeps
+            assert!(include_str!("helper.rs").contains("\"/var/lib/cinder/gpu-tuned\""));
+            let block = &SETUP[SETUP.find("boot=$(cat").unwrap()..];
+            let block = &block[..block.find("\nfi\n").unwrap() + 4];
+            let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+            let (now, before) = (format!("{{\"boot\":\"{}\"}}", boot.trim()), "{\"boot\":\"an-earlier-one\"}".to_string());
+            let (old, new) = (&b"\x7fELF\0/var/lib/cinder/cpu-stock.json\0"[..], &b"\x7fELF\0/var/lib/cinder/gpu-tuned/var/lib/cinder/cpu-tuned\0"[..]);
+            for (helper, stock, noted) in [
+                (Some(old), Some(("cinder", &now)), true),
+                (Some(old), Some(("cinder", &before)), false), // it hasn't run since the PC started
+                (Some(new), Some(("cinder", &now)), false),    // it keeps its own notes: what other programs set stays
+                (None, None, false),                           // a first Setup
+                (None, Some(("hwstats", &now)), true),
+            ] {
+                let d = crate::tune::TestDir::new("setup-notes");
+                for dir in ["etc/cinder", "var/lib/cinder", "var/lib/hwstats"] {
+                    fs::create_dir_all(d.join(dir)).unwrap();
+                }
+                if let Some(bytes) = helper {
+                    fs::write(d.join("etc/cinder/cinder-helper"), bytes).unwrap();
+                }
+                if let Some((app, text)) = stock {
+                    fs::write(d.join("var/lib").join(app).join("cpu-stock.json"), text).unwrap();
+                }
+                let script = block.replace("/etc/", &format!("{}/etc/", d.display())).replace("/var/", &format!("{}/var/", d.display()));
+                assert!(Command::new("sh").args(["-c", &format!("set -e\n{script}")]).status().unwrap().success());
+                for note in ["gpu-tuned", "cpu-tuned"] {
+                    assert_eq!(fs::read_to_string(d.join("var/lib/cinder").join(note)).ok(), noted.then(|| boot.clone()), "{stock:?}");
+                }
+            }
+        }
+
+        /// Runs a root script's own lines, from the one that starts with `from` up to `to`, on the system in `d`. $5 is
+        /// `applying`.
+        fn run_part(d: &Path, script: &str, from: &str, to: &str, applying: &str) {
+            let part = &script[script.find(from).unwrap()..];
+            // in that folder and by relative paths: they delete, and a temp folder's own path may have a space in it
+            let part = ["/etc/", "/var/", "/run/"].iter().fold(part[..part.find(to).unwrap()].to_string(), |p, top| p.replace(top, &top[1..]));
+            let stop = if script.starts_with("set -e\n") { "set -e\n" } else { "" };
+            let out = Command::new("sh").args(["-c", &format!("{stop}{part}"), "sh", "", "", "", "", applying]).current_dir(d).output().unwrap();
+            assert!(out.status.success(), "{}: {}", out.status, String::from_utf8_lossy(&out.stderr));
+        }
+
+        fn uninstall_and_set_up(d: &Path, applying: &str) {
+            run_part(d, UNINSTALL, "boot=$(cat", "systemctl daemon-reload", "");
+            assert!(!d.join("var/lib/cinder/running").exists() && !d.join("var/lib/cinder/cpu-stock.json").exists());
+            fs::create_dir_all(d.join("var/lib/cinder")).unwrap();
+            // (there's no helper in /etc/cinder any more, as at a first Setup)
+            run_part(d, SETUP, "boot=$(cat", "chown root:root", applying);
+            run_part(d, SETUP, "if [ \"$5\"", "systemctl restart", applying);
+            assert!(!d.join("run/cinder-uninstalled").exists(), "used once");
+        }
+
+        /// A folder with what the service left in /var/lib/cinder.
+        fn left_behind(tag: &str, files: &[(&str, &str)]) -> crate::tune::TestDir {
+            let d = crate::tune::TestDir::new(tag);
+            for dir in ["etc/cinder", "var/lib/cinder", "run"] {
+                fs::create_dir_all(d.join(dir)).unwrap();
+            }
+            for (file, text) in files {
+                fs::write(d.join("var/lib/cinder").join(file), text).unwrap();
+            }
+            d
+        }
+
+        #[test]
+        fn a_reinstall_still_holds_back_a_tune_that_crashed_the_pc() {
+            let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+            let boot = boot.trim();
+            // what the service left → clocks and voltage are held back after Set up?
+            for (files, hold) in [
+                (&[("held", boot), ("cpu-stock.json", "{}")][..], true),     // held already
+                (&[("held", "an-earlier-boot")][..], true),
+                (&[("running", "an-earlier-boot")][..], true), // it crashed and the service hasn't run since
+                (&[("running", boot)][..], false),             // only the service died
+                (&[("cpu-stock.json", "{}")][..], false),      // a clean stop
+            ] {
+                for applying in ["0", "1"] {
+                    let d = left_behind("setup-again-held", files);
+                    uninstall_and_set_up(&d, applying);
+                    let read = |name: &str| fs::read_to_string(d.join("var/lib/cinder").join(name)).ok();
+                    let held = crate::tune::hold_at_start(read("running").as_deref().map(str::trim), read("held").as_deref().map(str::trim), boot);
+                    // Apply that leads to Set up is the user's own word: it ends the hold
+                    assert_eq!(held, hold && applying == "0", "{files:?} {applying}");
+                    assert_eq!(read("held").is_some(), held, "{files:?} {applying}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_reinstall_before_a_restart_still_knows_the_processors_own_settings() {
+            let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+            let stock = format!("{{\"boot\":\"{}\",\"turbo\":true}}", boot.trim());
+            for files in [&[("cpu-stock.json", stock.as_str()), ("cpu-tuned", boot.as_str())][..], &[("cpu-stock.json", stock.as_str())][..], &[][..]] {
+                let d = left_behind("setup-again-notes", files);
+                uninstall_and_set_up(&d, "0");
+                // all of them come back as they were, and none that wasn't there: a part Cinder never tuned is left alone
+                for name in ["cpu-stock.json", "cpu-tuned", "gpu-tuned"] {
+                    let had = files.iter().find(|f| f.0 == name).map(|f| f.1.to_string());
+                    assert_eq!(fs::read_to_string(d.join("var/lib/cinder").join(name)).ok(), had, "{name}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_refused_restart_asks_for_the_password() {
+            // systemctl's words since v249, where every reason but a missing unit is followed by a hint
+            let hint = "See system logs and 'systemctl status cinder.service' for details.\n";
+            for asks in ["Failed to restart cinder.service: Interactive authentication required.\n", "Failed to restart cinder.service: Access denied\n"] {
+                assert!(matches!(refused_restart(&format!("{asks}{hint}")), Restart::NeedsSetup), "{asks}");
+            }
+            assert!(matches!(refused_restart("Failed to restart cinder.service: Unit cinder.service not found.\n"), Restart::NeedsSetup));
+            let failed = |stderr: &str| match refused_restart(stderr) {
+                Restart::Failed(e) => e,
+                _ => panic!("{stderr}"),
+            };
+            let job = "Job for cinder.service failed because the control process exited with error code.";
+            assert_eq!(failed(&format!("\n{job}\nSee \"systemctl status cinder.service\" and \"journalctl -xeu cinder.service\" for details.\n")), job);
+            assert_eq!(failed(""), "systemctl didn't say why");
+        }
+
+        #[test]
+        fn a_failed_setup_says_so_and_why() {
+            use std::os::unix::process::ExitStatusExt;
+            let run = |code: i32, stderr: &str| result(&std::process::Output { status: ExitStatusExt::from_raw(code << 8), stdout: Vec::new(), stderr: stderr.into() }, "Setup");
+            assert_eq!(run(0, "a warning"), Ok(()));
+            assert_eq!(run(126, "Error executing command as another user: Request dismissed"), Err("Setup was cancelled".into()));
+            for (stderr, want) in [
+                ("Error executing command as another user: Not authorized\n\nThis incident has been reported.\n", "Setup failed: the password wasn't accepted, or this account may not change the system. Try again with an administrator's password."),
+                ("Error executing command as another user: No authentication agent found.\n", "Setup failed: nothing on this desktop could ask for your password. Sign out and back in, then try again."),
+                ("Error creating textual authentication agent: Error opening current controlling terminal for the process (`/dev/tty'): No such device or address\n", "Setup failed: nothing on this desktop could ask for your password. Sign out and back in, then try again."),
+                ("Job for cinder.service failed because a timeout was exceeded.\nSee \"systemctl status cinder.service\" and \"journalctl -xeu cinder.service\" for details.\n", "Setup failed: Job for cinder.service failed because a timeout was exceeded."),
+                ("The helper didn't arrive intact, so nothing was changed\n", "Setup failed: The helper didn't arrive intact, so nothing was changed"),
+                ("\n", "Setup failed: the system gave no reason. Restart the PC, then try again."),
+            ] {
+                assert_eq!(run(127, stderr), Err(want.into()));
+            }
         }
 
         #[test]

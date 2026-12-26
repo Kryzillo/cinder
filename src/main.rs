@@ -53,6 +53,10 @@ mod live;
 #[cfg(test)]
 mod shots;
 
+/// The program and its version, as `--version` prints them. Nothing may follow the version: the updaters released since
+/// Beta 0.20.0 take the last word for it, and refuse the update when it isn't.
+pub const NAME: &str = concat!("Cinder ", env!("CARGO_PKG_VERSION"));
+
 #[cfg(not(windows))]
 const USAGE: &str = "Usage: cinder [option]
   --safe-mode   start with software drawing and without vendor GPU libraries
@@ -90,6 +94,14 @@ fn main() -> eframe::Result {
     if has("--cpu-restore") {
         std::process::exit(powerplan::restore().is_err() as i32);
     }
+    // the uninstaller again: an AMD card's tune stays in AMD's driver without Cinder. It waits for this, so not for
+    // ever if that driver hangs
+    #[cfg(windows)]
+    if has("--amd-restore") {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(sys::adlx::restore()));
+        std::process::exit(!matches!(rx.recv_timeout(std::time::Duration::from_secs(30)), Ok(Ok(()))) as i32);
+    }
     // the GPU stress test's own window: a separate program, so a driver fault there can't take Cinder down
     if let Some(code) = stress::gpu::run_mode(&args) {
         std::process::exit(code);
@@ -102,12 +114,15 @@ fn main() -> eframe::Result {
     }
     if has("--help") || has("-h") || has("--version") {
         sys::attach_console();
-        out(if has("--version") { concat!("Cinder Beta ", env!("CARGO_PKG_VERSION")) } else { USAGE });
+        out(if has("--version") { NAME } else { USAGE });
         return Ok(());
     }
+    // (not for the modes above: they run beside a Cinder that says how they went, or as SYSTEM, in its own profile)
+    diag::install_panic_hook();
     if has("--self-test") {
         sys::attach_console();
-        let (ok, text) = diag::self_test(has("--safe-mode"));
+        let gpu = settings::Settings::read(&settings::Settings::path()).ok().flatten().and_then(|s| s.gpu); // the card picked in Settings
+        let (ok, text) = diag::self_test(gpu.as_deref(), has("--safe-mode"));
         out(text.trim_end());
         std::process::exit(if ok { 0 } else { 1 });
     }
@@ -123,7 +138,6 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    diag::install_panic_hook();
     settings::migrate();
 
     // Plasma starts apps without WAYLAND_DISPLAY; winit, unlike libwayland, won't assume the default socket
@@ -144,8 +158,9 @@ fn main() -> eframe::Result {
     if has("--safe-mode") {
         diag::set_safe(true);
     }
-    // a restart waits for the old window to close; any other launch hands over to a running one
-    let tries = if has("--restart") { 50 } else { 1 };
+    // a restart waits for the old window to close, which can take a while: up to 3 s for each file it saves to a drive
+    // that doesn't answer, 8 s for a graphics test whose driver hangs. Any other launch hands over to a running one
+    let tries = if has("--restart") { 300 } else { 1 };
     let running = (0..tries).all(|i| {
         if i > 0 {
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -155,15 +170,32 @@ fn main() -> eframe::Result {
     if running {
         return Ok(());
     }
+    // another copy is still starting (its window answers above once it's there): wait for it instead of taking its
+    // unfinished start for a failed one. Not for ever: if it hangs, this one goes on, in safe mode
+    #[cfg(target_os = "linux")]
+    for _ in 0..100 {
+        if sys::claim() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if sys::forward_to_running() {
+            return Ok(());
+        }
+    }
 
     let safe = diag::safe_mode();
-    diag::log(&format!("Cinder Beta {} starting{}", env!("CARGO_PKG_VERSION"), if safe.is_some() { " in safe mode" } else { "" }));
+    diag::log(&format!("{NAME} starting{}", if safe.is_some() { " in safe mode" } else { "" }));
     let result = run(safe);
     if let Err(e) = &result {
-        diag::log(&format!("couldn't open the window: {e}"));
+        let (opened, session) = (OPENED.load(std::sync::atomic::Ordering::Relaxed), matches!(e, eframe::Error::WinitEventLoop(_)));
+        diag::log(&format!("{}: {e}", what_ended(opened, session)));
         // no display server to talk to (a stale DISPLAY over SSH, or too early at login): not a graphics problem
-        if matches!(e, eframe::Error::WinitEventLoop(_)) {
+        if session {
             diag::started_ok();
+            // nor is one that went away while Cinder ran, as when the user logs out: everything is saved by now
+            if opened {
+                return Ok(());
+            }
             eprintln!("Cinder couldn't reach the desktop session: {e}");
             std::process::exit(1);
         }
@@ -171,23 +203,45 @@ fn main() -> eframe::Result {
             // the graphics driver refused: try once more drawing in software
             diag::set_safe(true);
             diag::started_ok();
-            return app::restart();
+            match app::restart(false) {
+                Ok(()) => return Ok(()),
+                Err(e) => diag::log(&format!("couldn't start again in safe mode: {e}")),
+            }
         }
     }
     result
+}
+
+/// The window has been open: `run` lasts until it's gone.
+static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What cinder.log says about the error the window ended with. `session`: it's the connection to the desktop session.
+fn what_ended(opened: bool, session: bool) -> &'static str {
+    match (opened, session) {
+        (false, _) => "couldn't open the window",
+        (true, true) => "the connection to the desktop session ended",
+        (true, false) => "the window closed on an error",
+    }
+}
+
+#[test]
+fn a_window_that_was_open_isnt_said_to_have_failed_to_open() {
+    assert_eq!([(false, true), (false, false)].map(|(o, s)| what_ended(o, s)), ["couldn't open the window"; 2]);
+    assert!([true, false].iter().all(|s| !what_ended(true, *s).contains("open the window")));
 }
 
 fn run(safe: Option<&'static str>) -> eframe::Result {
     #[cfg(target_os = "linux")]
     if safe.is_some() {
         // Mesa's software renderer, even where an NVIDIA driver would otherwise be picked
+        let [software, glx, egl] = app::SOFTWARE_VARS;
         // SAFETY: nothing else is running yet
         unsafe {
-            std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1");
-            std::env::set_var("__GLX_VENDOR_LIBRARY_NAME", "mesa");
+            std::env::set_var(software, "1");
+            std::env::set_var(glx, "mesa");
             let mesa = ["/usr/share/glvnd/egl_vendor.d/50_mesa.json", "/usr/share/glvnd/egl_vendor.d/51_mesa.json"];
             if let Some(json) = mesa.iter().find(|p| std::path::Path::new(p).exists()) {
-                std::env::set_var("__EGL_VENDOR_LIBRARY_FILENAMES", json);
+                std::env::set_var(egl, json);
             }
         }
     }
@@ -199,19 +253,24 @@ fn run(safe: Option<&'static str>) -> eframe::Result {
             .with_icon(icon)
             // Linux: Cinder draws its own title bar (src/chrome.rs), as KWin's can't match its colours or drop the icon
             .with_decorations(!chrome::OWN)
-            .with_inner_size([1320.0, 860.0])
-            .with_min_inner_size([760.0, 520.0]),
+            .with_inner_size(app::WINDOW)
+            .with_min_inner_size(app::WINDOW_MIN),
         persist_window: true,
+        // safe mode opens whatever is wrong with this PC's fonts; names in scripts Cinder's own don't have show as boxes
+        system_font_fallback: safe.is_none(),
         // window state next to the settings, so there's one folder to back up or remove
         persistence_path: Some(settings::config_dir().join("window.ron")), // a file, though eframe's doc says folder
         #[cfg(windows)]
         wgpu_options: wgpu_options(safe.is_some()),
         ..Default::default()
     };
-    // a Cinder that was killed (or a sign-out) leaves the overlay's frame counter listening
+    // a Cinder that was killed leaves the overlay's frame counter listening
     #[cfg(windows)]
     fps::stop();
-    let run = eframe::run_native("Cinder", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, safe)))));
+    let run = eframe::run_native("Cinder", options, Box::new(move |cc| {
+        OPENED.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(Box::new(app::App::new(cc, safe)))
+    }));
     // Windows keeps the overlay's frame counter listening after Cinder is gone unless it's told to stop
     #[cfg(windows)]
     if fps::STATE.load(std::sync::atomic::Ordering::Relaxed) == fps::RUNNING {

@@ -25,7 +25,7 @@ const SLEPT: Duration = Duration::from_secs(5);
 
 /// The time since the PC started, sleep included. Linux's `Instant` stands still while the PC sleeps (Windows'
 /// doesn't), so a sleep shows only on this clock; zero where it can't be read, which says nothing either way.
-fn since_boot() -> Duration {
+pub(crate) fn since_boot() -> Duration {
     #[cfg(target_os = "linux")]
     {
         let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
@@ -39,7 +39,7 @@ fn since_boot() -> Duration {
 
 /// Whether a wait of `tick` overran so far that the PC slept or stood still meanwhile: by the clock that stops in
 /// sleep (`waited`) or by the one that doesn't (`boot`).
-fn slept(waited: Duration, boot: Duration, tick: Duration) -> bool {
+pub(crate) fn slept(waited: Duration, boot: Duration, tick: Duration) -> bool {
     waited.max(boot) > tick + SLEPT
 }
 

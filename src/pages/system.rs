@@ -3,25 +3,12 @@
 use super::cols;
 use crate::app::App;
 use crate::display::Monitor;
+use crate::net::Adapter;
 use crate::sampler::{Dimm, Shared};
 use crate::theme::*;
 use crate::widgets::*;
 use egui::Ui;
 use egui_phosphor::regular as icon;
-use std::fs;
-use std::path::Path;
-
-fn rd(p: impl AsRef<Path>) -> String {
-    fs::read_to_string(p).map(|s| s.trim().to_string()).unwrap_or_default()
-}
-
-/// "PCIe 4.0 ×16 · running at 1.0 ×16 now" from the link the GPU negotiated with the CPU.
-fn pcie(data: &Shared) -> String {
-    let Some(l) = &data.info.gpu_link else { return "—".into() };
-    let f = |n: &str| rd(l.join(n));
-    let link = crate::sampler::pcie_link((&f("current_link_speed"), &f("current_link_width")), (&f("max_link_speed"), &f("max_link_width")));
-    if link.is_empty() { "—".into() } else { link }
-}
 
 /// "3200 MT/s", or "2133 MT/s now · rated 3200 MT/s" when a module runs below its rated speed.
 fn dimm_speed(now: u32, rated: u32) -> String {
@@ -60,6 +47,11 @@ fn uptime() -> String {
     if d > 0 { format!("{d} d {h} h {m} min") } else { format!("{h} h {m} min") }
 }
 
+/// The power limits the card takes: watts, or on Windows (`percent`) AMD's percentages of its stock limit.
+fn board_power((lo, hi): (i64, i64), stock: i64, percent: bool) -> String {
+    if percent { format!("{lo:+}% to {hi:+}%, relative to the stock limit") } else { format!("{stock} W stock · {lo}–{hi} W allowed") }
+}
+
 /// "Not read on Windows", one sensor's temperature, or the hottest of several (they can't be matched to slots).
 fn dimm_temp(temps: &[f32], f: bool) -> String {
     match temps {
@@ -70,39 +62,62 @@ fn dimm_temp(temps: &[f32], f: bool) -> String {
     }
 }
 
-/// The page's cards: title, icon and lines. `f` = temperatures in °F.
-fn sections(data: &Shared, displays: &[Monitor], f: bool) -> Vec<(&'static str, &'static str, Vec<(&'static str, String)>)> {
-    let i = &data.info;
-    let gb = |x: f32| format!("{} GB", num(x, 1));
-    let de = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().replace("KDE", "KDE Plasma");
-    let session = match std::env::var("XDG_SESSION_TYPE").as_deref() {
-        Ok("wayland") => "Wayland",
-        Ok("x11") => "X11",
+/// Linux: the desktop and the session it runs in, "KDE Plasma · Wayland". None where the system doesn't say, as on Windows.
+pub fn desktop() -> Option<String> {
+    let env = |key: &str| std::env::var(key).unwrap_or_default();
+    desktop_text(&env("XDG_CURRENT_DESKTOP"), &env("XDG_SESSION_TYPE"))
+}
+
+fn desktop_text(de: &str, session: &str) -> Option<String> {
+    let de = de.replace("KDE", "KDE Plasma");
+    let session = match session {
+        "wayland" => "Wayland",
+        "x11" => "X11",
         _ => "",
     };
-    let desktop = match (de.is_empty(), session.is_empty()) {
+    match (de.is_empty(), session.is_empty()) {
         (true, _) => None,
         (false, true) => Some(de),
         (false, false) => Some(format!("{de} · {session}")),
-    };
-    let cap = data.tune.as_ref().and_then(|t| t.power_range.zip(t.power_default)).map_or("—".into(), |((lo, hi), d)| format!("{d} W stock · {lo}–{hi} W allowed"));
+    }
+}
+
+#[test]
+fn the_desktop_is_named_with_its_session() {
+    assert_eq!(desktop_text("KDE", "wayland").as_deref(), Some("KDE Plasma · Wayland"));
+    assert_eq!(desktop_text("ubuntu:GNOME", "x11").as_deref(), Some("ubuntu:GNOME · X11"));
+    assert_eq!((desktop_text("KDE", "tty").as_deref(), desktop_text("", "wayland")), (Some("KDE Plasma"), None));
+}
+
+/// The page's cards: title, icon and lines. `f` = temperatures in °F.
+fn sections(data: &Shared, displays: &[Monitor], adapters: &[Adapter], f: bool) -> Vec<(&'static str, &'static str, Vec<(&'static str, String)>)> {
+    let i = &data.info;
+    let gb = |x: f32| format!("{} GB", num(x, 1));
+    // boost off, and no higher clock known than what the processor may run at now: that isn't its boost
+    let top = data.cpu_top_mhz();
+    let unboosted = data.cpu.as_ref().is_some_and(|c| c.turbo == Some(false) && c.groups.iter().any(|g| g.range.1 as f32 >= top));
+    // (on a PC with two cards the one that's tuned can be another than the one named here)
+    let cap = data.tune.as_ref().filter(|_| !super::tuning::another_card_shown(data)).and_then(|t| t.power_range.zip(t.power_default)).map_or("—".into(), |(range, stock)| board_power(range, stock, cfg!(windows)));
     let mut out = vec![
         ("Processor", icon::CPU, vec![
             ("Model", i.cpu_name.clone()),
             ("Cores", i.cpu_cores.clone()),
-            ("Max boost", format!("{} GHz", num(i.cpu_max_mhz / 1000.0, 1))),
-            ("Thermal throttle events", if cfg!(windows) { "—".into() } else { data.now.cpu_throttle.to_string() }), // Windows doesn't count them
+            (if unboosted { "Max clock (boost off)" } else { "Max boost" }, format!("{} GHz", num(top / 1000.0, 1))),
+            ("Thermal throttle events", data.now.cpu_throttle.map_or("—".into(), |n| n.to_string())),
         ]
         .into_iter()
         .filter(|r| !r.1.starts_with('—')) // not reported on this PC
         .collect()),
         ("Graphics", icon::GRAPHICS_CARD, vec![
             ("Model", if i.gpu_vendor.is_empty() { i.gpu_name.clone() } else { format!("{} · {}", i.gpu_name, i.gpu_vendor) }),
-            ("VRAM", if i.vram_vendor.is_empty() { format!("{} GB", num(i.vram_total_gb, 0)) } else { format!("{} GB · {}", num(i.vram_total_gb, 0), i.vram_vendor) }),
-            ("Link", pcie(data)),
+            ("VRAM", {
+                let size = super::overview::vram_gb(i.vram_total_gb);
+                if i.vram_vendor.is_empty() { size } else { format!("{size} · {}", i.vram_vendor) }
+            }),
+            ("Link", data.now.gpu_link.clone()),
             ("Driver", i.gpu_driver.clone()),
             ("VBIOS", i.vbios.clone()),
-            ("Board power", cap),
+            ("Power limit", cap),
             ("PCI IDs", i.gpu_ids.clone()),
         ]
         .into_iter()
@@ -110,13 +125,16 @@ fn sections(data: &Shared, displays: &[Monitor], f: bool) -> Vec<(&'static str, 
         .filter(|r| !r.1.is_empty() && !r.1.starts_with('—'))
         .collect()),
         ("Motherboard", icon::CIRCUITRY, {
-            let mut v = vec![("Motherboard", i.board.clone()), ("BIOS", i.bios.clone()), ("Network adapters", i.nics.join(", "))];
+            let mut v = vec![("Motherboard", i.board.clone()), ("BIOS", i.bios.clone()), ("Network adapters", adapters.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "))];
             v.retain(|r| !r.1.is_empty() && !r.1.starts_with('—')); // not reported on this PC
             v
         }),
         ("Memory", icon::MEMORY, {
             let total = data.now.ram_total_gb;
-            let mut v = vec![("Installed", format!("{} GB · {} usable", num(super::overview::installed_gb(total), 0), gb(total)))];
+            // the modules' own sizes: what's set aside for integrated graphics isn't in the total
+            let fitted: f32 = i.dimms.iter().map(|d| d.size_gb).sum();
+            let installed = if fitted >= total { fitted } else { super::overview::installed_gb(total) };
+            let mut v = vec![("Installed", format!("{} GB · {} usable", num(installed, 0), gb(total)))];
             if i.dimm_slots > 0 && !i.dimms.is_empty() {
                 v.push(("Slots", format!("{} of {} used", i.dimms.len(), i.dimm_slots)));
             }
@@ -140,7 +158,7 @@ fn sections(data: &Shared, displays: &[Monitor], f: bool) -> Vec<(&'static str, 
         }),
         ("Software", icon::DESKTOP_TOWER, {
             let mut v = vec![("Operating system", i.os.clone()), (if cfg!(windows) { "Version" } else { "Kernel" }, i.kernel.clone())];
-            if let Some(d) = desktop {
+            if let Some(d) = desktop() {
                 v.push(("Desktop", d));
             }
             v.push(("Uptime", uptime()));
@@ -156,9 +174,9 @@ fn sections(data: &Shared, displays: &[Monitor], f: bool) -> Vec<(&'static str, 
     out
 }
 
-pub fn summary(data: &Shared, displays: &[Monitor], f: bool) -> String {
+pub fn summary(data: &Shared, displays: &[Monitor], adapters: &[Adapter], f: bool) -> String {
     let mut out = String::new();
-    for (title, _, rows) in sections(data, displays, f) {
+    for (title, _, rows) in sections(data, displays, adapters, f) {
         out.push_str(&format!("{title}\n"));
         for (k, v) in rows {
             out.push_str(&format!("  {k}: {v}\n"));
@@ -171,7 +189,9 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
     // false: this page shows names and modes only, and never has the graphics driver asked about variable refresh
     app.displays.refresh(ui.ctx(), app.safe.is_some(), false);
     let displays = app.displays.list.lock().unwrap().clone();
-    let secs = sections(data, &displays, app.settings.fahrenheit);
+    app.net.refresh();
+    let adapters = app.net.adapters.lock().unwrap().clone();
+    let secs = sections(data, &displays, &adapters, app.settings.fahrenheit);
     for pair in secs.chunks(2) {
         let h = pair.iter().map(|s| s.2.len()).max().unwrap_or(1) as f32 * 34.0 + 2.0 * PAD + 40.0;
         let rects = cols(ui, h, pair.len(), 420.0);
@@ -183,6 +203,76 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
             });
         }
         ui.add_space(GAP);
+    }
+}
+
+#[test]
+fn the_top_clock_is_the_processors_own_whatever_boost_is_set_to() {
+    use crate::tune::{CpuGroup, CpuState};
+    let mut data = Shared::default();
+    data.info.cpu_max_mhz = 3600.0; // boost was off when Cinder started
+    let row = |data: &Shared| sections(data, &[], &[], false)[0].2.iter().find(|r| r.0.starts_with("Max")).map(|r| (r.0, r.1.clone()));
+    let cpu = |turbo| Some(CpuState { turbo: Some(turbo), groups: vec![CpuGroup { cpus: vec![0], range: (800, 3600), base: None, max: None }], ..Default::default() });
+    data.cpu = cpu(false);
+    assert_eq!(row(&data), Some(("Max clock (boost off)", "3.6 GHz".into())), "nothing noted what boost reaches");
+    data.helper = Some(serde_json::json!({"cpu_stock": {"tops": [4900, 3800]}}));
+    assert_eq!(row(&data), Some(("Max boost", "4.9 GHz".into())));
+    // boost turned off after the start: what was read then is still the boost clock
+    (data.helper, data.info.cpu_max_mhz) = (None, 4900.0);
+    assert_eq!(row(&data), Some(("Max boost", "4.9 GHz".into())));
+    (data.cpu, data.info.cpu_max_mhz) = (cpu(true), 3600.0);
+    assert_eq!(row(&data), Some(("Max boost", "3.6 GHz".into())), "a processor without boost clocks");
+    data.info.cpu_max_mhz = f32::NAN; // Windows
+    assert_eq!(row(&data), None);
+}
+
+#[test]
+fn throttle_events_that_nothing_counts_have_no_row() {
+    let mut data = Shared::default();
+    let row = |data: &Shared| sections(data, &[], &[], false)[0].2.iter().find(|r| r.0 == "Thermal throttle events").map(|r| r.1.clone());
+    assert_eq!(row(&data), None);
+    data.now.cpu_throttle = Some(0); // counted, and there were none
+    assert_eq!(row(&data).as_deref(), Some("0"));
+}
+
+#[test]
+fn the_network_adapters_are_those_there_now() {
+    let row = |names: &[&str]| {
+        let adapters: Vec<Adapter> = names.iter().map(|n| Adapter { name: (*n).into(), ..Default::default() }).collect();
+        sections(&Shared::default(), &[], &adapters, false)[2].2.iter().find(|r| r.0 == "Network adapters").map(|r| r.1.clone())
+    };
+    assert_eq!((row(&["enp5s0"]), row(&["enp5s0", "wlan0"]), row(&[])), (Some("enp5s0".into()), Some("enp5s0, wlan0".into()), None));
+}
+
+#[test]
+fn a_percentage_isnt_called_watts() {
+    assert_eq!(board_power((-10, 15), 0, true), "-10% to +15%, relative to the stock limit");
+    assert_eq!(board_power((280, 340), 304, false), "304 W stock · 280–340 W allowed");
+}
+
+#[test]
+fn the_power_limit_is_the_named_cards() {
+    let mut data = Shared::default();
+    data.tune = Some(crate::tune::State { power_range: Some((100, 300)), power_default: Some(250), ..Default::default() });
+    let row = |data: &Shared| sections(data, &[], &[], false)[1].2.iter().find(|r| r.0 == "Power limit").map(|r| r.1.clone());
+    (data.info.gpu_key, data.tune_key) = ("0000:0a:00.0".into(), "0000:0a:00.0".into());
+    assert_eq!(row(&data), Some(board_power((100, 300), 250, cfg!(windows))));
+    data.info.gpu_key = "0000:03:00.0".into();
+    assert_eq!(row(&data), None, "another card's");
+}
+
+#[test]
+fn installed_memory_is_what_the_modules_add_up_to() {
+    let mut data = Shared::default();
+    let row = |data: &Shared| sections(data, &[], &[], false)[3].2[0].clone();
+    // 16 GB, 4 of them set aside for the processor's graphics
+    data.now.ram_total_gb = 11.6;
+    data.info.dimms = vec![Dimm { size_gb: 8.0, ..Default::default() }; 2];
+    assert_eq!(row(&data), ("Installed", "16 GB · 11.6 GB usable".into()));
+    // firmware that lists one module of two, or none: the usual size above what's usable
+    for modules in [1, 0] {
+        data.info.dimms.truncate(modules);
+        assert_eq!(row(&data).1, "12 GB · 11.6 GB usable");
     }
 }
 

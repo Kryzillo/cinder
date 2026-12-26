@@ -5,7 +5,7 @@
 //! no events, which the page shows as "not reported", never as "no throttling". Temperature limits and the other
 //! limits (power, current, voltage) are followed apart, so an hour at a power limit never hides a thermal event.
 
-use crate::sampler::{Info, Level, Sample, Throttle, m, why};
+use crate::sampler::{GAP_S, Info, Level, Sample, Throttle, m, why};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -22,8 +22,6 @@ const DEBOUNCE_S: f64 = 3.0;
 /// An event ends once nothing was throttled for this long, and shorter breaks belong to it: [temperature, other
 /// limits]. A power limit comes and goes with every dip in load, so it gets the longer wait.
 const HOLD_S: [f64; 2] = [15.0, 60.0];
-/// A break in the samples this long (the PC slept) ends whatever was going on.
-const GAP_S: f64 = 30.0;
 /// How far back the readings before an event are kept, for its "before" figures and the start of its graph.
 const LEAD_S: f64 = 30.0;
 /// Points in an event's graph; a longer event keeps every other point and records half as often.
@@ -50,6 +48,8 @@ pub struct Event {
     pub at: [u32; 6],
     /// Seconds from the first throttled reading to the last.
     pub secs: f32,
+    /// Seconds of those it was throttled for, its breaks left out; 0 in files from before this was counted (`held_s`).
+    pub held: f32,
     /// Cinder stopped while this was going on: it may have lasted longer than `secs`.
     pub cut_short: bool,
     /// Every reason (`sampler::why` bits) in force at some point.
@@ -87,6 +87,11 @@ impl Event {
     pub fn thermal(&self) -> bool {
         self.why & why::THERMAL != 0
     }
+
+    /// Seconds it was throttled for: the whole length for an event from before its breaks were counted.
+    pub fn held_s(&self) -> f32 {
+        if self.held > 0.0 { self.held } else { self.secs }
+    }
 }
 
 /// How much an event mattered.
@@ -97,16 +102,16 @@ pub enum Severity {
     Severe,
 }
 
-/// From the reasons, the duration and the estimated loss. A power or current limit is the hardware working as set
+/// From the reasons, the time throttled and the estimated loss. A power or current limit is the hardware working as set
 /// up, so alone it's never more than moderate.
 pub fn severity(e: &Event) -> Severity {
-    let lost = e.lost_pct.unwrap_or(0.0);
+    let (lost, held) = (e.lost_pct.unwrap_or(0.0), e.held_s());
     if !e.thermal() {
-        return if lost >= 20.0 && e.secs >= 60.0 { Severity::Moderate } else { Severity::Minor };
+        return if lost >= 20.0 && held >= 60.0 { Severity::Moderate } else { Severity::Minor };
     }
-    if e.emergency || e.secs >= 300.0 || lost >= 20.0 {
+    if e.emergency || held >= 300.0 || lost >= 20.0 {
         Severity::Severe
-    } else if e.secs >= 30.0 || lost >= 5.0 {
+    } else if held >= 30.0 || lost >= 5.0 {
         Severity::Moderate
     } else {
         Severity::Minor
@@ -119,6 +124,17 @@ pub fn day_number(y: u32, m: u32, d: u32) -> i64 {
     let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
     era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1 - 719468
 }
+
+/// Now as Unix seconds, and how many seconds local time is ahead of it.
+pub fn clock() -> (u64, i64) {
+    let (now, l) = (crate::tune::unix_now(), crate::sys::local_time());
+    let local = day_number(l[0], l[1], l[2]) * 86400 + (l[3] * 3600 + l[4] * 60 + l[5]) as i64;
+    // time zones are whole quarter hours: the two clocks were read a moment apart
+    (now, ((local - now as i64) as f64 / 900.0).round() as i64 * 900)
+}
+
+/// The months as every date on screen names them.
+pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// The date (year, month, day) of a day number: `day_number` backwards.
 pub fn date_of(day: i64) -> (u32, u32, u32) {
@@ -190,9 +206,10 @@ fn mean(a: Avg) -> Option<f32> {
 /// An event that's going on.
 struct Live {
     ev: Event,
-    /// On the samples' clock: when it started, and the last throttled sample.
+    /// On the samples' clock: when it started, the last throttled sample, and the last sample of any kind.
     t0: f64,
     last_on: f64,
+    seen: f64,
     /// The clock under load just before, which the estimate compares with.
     base: Option<f32>,
     /// The processor's own throttle time counter when it started.
@@ -212,6 +229,7 @@ impl Live {
     /// Takes one sample's readings in. `mask`: the reasons this event is about.
     fn add(&mut self, t: f64, r: &Reading, mask: u8, device: u8) {
         let ev = &mut self.ev;
+        let dt = t - std::mem::replace(&mut self.seen, t);
         if t - self.traced >= self.step {
             self.traced = t;
             ev.trace.push([some((t - self.t0) as f32), some(if r.hot.is_finite() { r.hot } else { r.temp }), some(r.clock)]);
@@ -227,8 +245,8 @@ impl Live {
         if r.now() & mask == 0 {
             return;
         }
-        // the figures and the length only move while it's throttled, so a break in it and the quiet wait before an
-        // event is called over never count towards it
+        // the figures and the time throttled only move while it's throttled, so a break in it never counts towards
+        // them; the length takes in its breaks, but not the quiet wait before an event is called over
         self.last_on = t;
         add(&mut self.clock, r.clock);
         add(&mut self.power, r.power);
@@ -240,6 +258,7 @@ impl Live {
         (ev.temp_max, ev.hot_max, ev.mem_temp_max) = (some(ev.temp_max.unwrap_or(f32::NAN).max(r.temp)), some(ev.hot_max.unwrap_or(f32::NAN).max(r.hot)), some(ev.mem_temp_max.unwrap_or(f32::NAN).max(r.mem)));
         (ev.clock_min, ev.power_max) = (some(ev.clock_min.unwrap_or(f32::NAN).min(r.clock)), some(ev.power_max.unwrap_or(f32::NAN).max(r.power)));
         ev.secs = (t - self.t0).max(0.0) as f32;
+        ev.held += dt as f32;
         // a thermal event lists what else was limiting; the other limits' event leaves temperature to the thermal one
         ev.why |= if mask == why::THERMAL { r.now() } else { r.now() & mask };
         // the decoders put temperature first, so a card's chip is about heat exactly when heat is among the reasons;
@@ -263,6 +282,8 @@ struct Since {
     unix: u64,
     at: [u32; 6],
     ms: Option<u64>,
+    /// Seconds throttled since: `recent` may no longer go back that far when it becomes an event.
+    held: f64,
 }
 
 /// One part's throttling of one kind (temperature, or the other limits), from a first blip to a finished event.
@@ -285,8 +306,10 @@ pub struct History {
     tracks: [Track; 4],
     /// Each part's last `LEAD_S` of readings.
     recent: [VecDeque<(f64, Reading)>; 2],
+    /// The card those readings are of (`Info::gpu_key`).
+    gpu_key: String,
     last_t: Option<f64>,
-    /// The wall clock at the last sample: Linux's clock for `Sample::t` stands still while the PC sleeps.
+    /// The wall clock at the last sample: a sleep shows here too where `Sample::t` couldn't count it (`sampler::clock`).
     last_unix: Option<u64>,
     saved_t: f64,
     /// Where it's kept; `None` (the default) keeps it in memory only.
@@ -320,7 +343,7 @@ fn parse(bytes: &[u8]) -> Result<(Vec<Event>, usize), String> {
     let read = |v: serde_json::Value, cut_short: bool| serde_json::from_value::<Event>(v).ok().map(|e| Event { cut_short: e.cut_short || cut_short, ..e });
     let mut events: Vec<Event> = file.events.into_iter().filter_map(|v| read(v, false)).chain(file.open.into_iter().filter_map(|v| read(v, true))).collect();
     // nothing a hand-edited file holds may upset the page
-    events.retain(|e| e.device <= GPU && e.why != 0 && e.secs.is_finite() && e.secs >= 0.0);
+    events.retain(|e| e.device <= GPU && e.why != 0 && [e.secs, e.held].iter().all(|s| s.is_finite() && *s >= 0.0));
     let unread = entries - events.len();
     let short = |s: &mut String| *s = s.chars().take(100).collect();
     for e in &mut events {
@@ -369,13 +392,13 @@ impl History {
         let (events, load_error, keep) = match read(&path) {
             Ok((events, 0)) => (events, None, true),
             Ok((events, unread)) => {
-                let copied = std::fs::copy(&path, &aside).is_ok();
+                let copied = crate::settings::set_aside(&path, &aside, std::fs::copy);
                 crate::diag::log(&format!("thermal history: {unread} entries unreadable"));
                 let entries = if unread == 1 { "1 entry in the saved history couldn't be read and is".to_string() } else { format!("{unread} entries in the saved history couldn't be read and are") };
                 (events, Some(format!("{entries} left out of this list.{}", kept(copied))), copied)
             }
             Err(e) => {
-                let moved = std::fs::rename(&path, &aside).is_ok();
+                let moved = crate::settings::set_aside(&path, &aside, std::fs::rename);
                 crate::diag::log(&format!("thermal history: unreadable ({e})"));
                 (Vec::new(), Some(format!("The saved history couldn't be read ({e}), so this list starts empty.{}", kept(moved))), moved)
             }
@@ -396,7 +419,10 @@ impl History {
     /// Forgets every finished event, here and in the file. One that's going on stays.
     pub fn clear(&mut self) {
         self.events.clear();
-        self.load_error = None;
+        // where nothing can be saved this run, the notice that says so stays
+        if self.path.is_some() {
+            self.load_error = None;
+        }
         self.save();
     }
 
@@ -416,6 +442,22 @@ impl History {
         self.writer = std::thread::Builder::new().name("history".into()).spawn(write).ok();
     }
 
+    /// Cinder is closing: an event that's going on is written as it stands now, not as the last save left it (up to
+    /// five minutes ago). One that has been quiet for a while is over. Gives the writer to wait for: nothing is
+    /// written after the process ends.
+    pub fn closing(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        if self.live().next().is_some() {
+            for tr in &mut self.tracks {
+                if tr.live.as_ref().zip(self.last_t).is_some_and(|(l, t)| t - l.last_on >= DEBOUNCE_S) {
+                    self.events.extend(std::mem::take(tr).live.map(|l| l.ev));
+                }
+            }
+            trim(&mut self.events);
+            self.save();
+        }
+        self.writer.take()
+    }
+
     /// Called with every sample, on the sampling thread and under the lock the window draws under: a few comparisons
     /// per sample, and a file write (on its own thread) only when an event starts or ends.
     pub fn feed(&mut self, s: &Sample, info: &Info) {
@@ -425,13 +467,23 @@ impl History {
         let slept = self.last_unix.replace(unix).is_some_and(|last| unix.saturating_sub(last) as f64 > dt.max(0.0) + GAP_S);
         let mut changed = false;
         if !(0.0..=GAP_S).contains(&dt) || slept {
-            // the PC slept, or the clock started over: whatever was going on ended when it was last seen
+            // the PC slept, or its clock was set forward: whatever was going on ended when it was last seen
             for tr in &mut self.tracks {
                 changed |= tr.live.is_some();
                 self.events.extend(std::mem::take(tr).live.map(|l| l.ev));
             }
             self.recent.iter_mut().for_each(VecDeque::clear);
             dt = 0.0;
+        }
+        if self.gpu_key != info.gpu_key {
+            // Settings shows another card: the old one's event ended with its last reading, and none of its readings
+            // are what the new one did before
+            self.gpu_key.clone_from(&info.gpu_key);
+            for tr in &mut self.tracks[GPU as usize * 2..] {
+                changed |= tr.live.is_some();
+                self.events.extend(std::mem::take(tr).live.map(|l| l.ev));
+            }
+            self.recent[GPU as usize].clear();
         }
         for device in [CPU, GPU] {
             let r = Reading::of(s, device);
@@ -452,7 +504,11 @@ impl History {
                 }
                 if on {
                     tr.on_s += dt.min(2.0);
-                    tr.since.get_or_insert_with(|| Since { t: s.t, unix: crate::tune::unix_now(), at: crate::sys::local_time(), ms: s.cpu_throttle_ms });
+                    let since = tr.since.get_or_insert_with(|| Since { t: s.t, unix: crate::tune::unix_now(), at: crate::sys::local_time(), ms: s.cpu_throttle_ms, held: 0.0 });
+                    // (the first sample only starts the count, as in `Live::add`)
+                    if s.t > since.t {
+                        since.held += dt;
+                    }
                 } else {
                     tr.on_s = (tr.on_s - dt * 0.5).max(0.0);
                     if tr.on_s == 0.0 {
@@ -479,10 +535,11 @@ impl History {
                 };
                 let base = Some(before(LEAD_S, LOADED[device as usize])).filter(|clock| clock[1] >= 3.0).and_then(mean);
                 let ms0 = since.ms.filter(|_| device == CPU && kind == 0);
-                let mut live = Live { ev, t0: since.t, last_on: since.t, base, ms0, clock: Avg::default(), loaded_clock: Avg::default(), power: Avg::default(), load: Avg::default(), rank: -1, traced: f64::MIN, step: 1.0 };
+                let mut live = Live { ev, t0: since.t, last_on: since.t, seen: since.t, base, ms0, clock: Avg::default(), loaded_clock: Avg::default(), power: Avg::default(), load: Avg::default(), rank: -1, traced: f64::MIN, step: 1.0 };
                 // the samples since it was first seen belong to it, then this one
                 recent.iter().filter(|(t, _)| *t >= since.t).for_each(|(t, r)| live.add(*t, r, mask, device));
                 live.add(s.t, &r, mask, device);
+                live.ev.held = since.held as f32;
                 tr.live = Some(live);
                 changed = true;
             }
@@ -552,6 +609,7 @@ pub fn demo(data: &mut crate::sampler::Shared) {
             start: if live { now - secs as u64 } else { (now as i64 - (local(day, today[3], today[4], today[5]) - local(day - ago, hour, minute, 0))) as u64 },
             at: if live { today } else { [y, mo, d, hour, minute, 0] },
             secs,
+            held: secs,
             cut_short: i == 5,
             why: reasons,
             detail: detail.into(),
@@ -574,7 +632,7 @@ pub fn demo(data: &mut crate::sampler::Shared) {
     let (live, past) = made.split_last().unwrap();
     let h = &mut data.history;
     h.events = past.to_vec();
-    h.tracks[2].live = Some(Live { ev: live.clone(), t0: 0.0, last_on: f64::MAX, base: None, ms0: None, clock: Avg::default(), loaded_clock: Avg::default(), power: Avg::default(), load: Avg::default(), rank: 1, traced: f64::MAX, step: 1.0 });
+    h.tracks[2].live = Some(Live { ev: live.clone(), t0: 0.0, last_on: f64::MAX, seen: 0.0, base: None, ms0: None, clock: Avg::default(), loaded_clock: Avg::default(), power: Avg::default(), load: Avg::default(), rank: 1, traced: f64::MAX, step: 1.0 });
 }
 
 #[cfg(test)]
@@ -626,6 +684,23 @@ mod tests {
             run(&mut h, t, t + 1, 0, if on { why::THERMAL } else { 0 });
         }
         assert_eq!(live(&h), [(GPU, why::THERMAL)]);
+        // so slowly that the first of it is out of the last half minute's readings by then: the breaks still don't
+        // count, and what was throttled before those readings does
+        let mut h = History::default();
+        run(&mut h, 0, 5, 0, 0);
+        run(&mut h, 5, 7, 0, why::THERMAL);
+        run(&mut h, 7, 10, 0, 0);
+        for k in 0..20 {
+            run(&mut h, 10 + k * 6, 12 + k * 6, 0, why::THERMAL);
+            run(&mut h, 12 + k * 6, 16 + k * 6, 0, 0);
+        }
+        assert!(live(&h).is_empty());
+        run(&mut h, 130, 133, 0, why::THERMAL);
+        // 45 throttled samples; the first starts the count
+        let e = h.live().next().unwrap();
+        assert_eq!((e.secs, e.held), (127.0, 44.0));
+        run(&mut h, 133, 140, 0, why::THERMAL);
+        assert_eq!(h.live().next().unwrap().held, 51.0);
     }
 
     #[test]
@@ -741,7 +816,7 @@ mod tests {
         assert_eq!((h.events.len(), live(&h).len()), (1, 1));
         assert_eq!(h.events[0].secs, 19.0);
         assert!(h.live().next().unwrap().secs < 10.0);
-        // Linux's sampling clock stands still through a sleep, so there the gap only shows on the wall clock
+        // where the samples' clock couldn't count the sleep, the gap only shows on the wall clock
         let mut h = History::default();
         run(&mut h, 0, 20, why::THERMAL, 0);
         h.last_unix = h.last_unix.map(|at| at - 9 * 3600);
@@ -752,6 +827,28 @@ mod tests {
         h.last_unix = h.last_unix.map(|at| at + 9 * 3600);
         run(&mut h, 30, 40, why::THERMAL, 0);
         assert_eq!((h.events.len(), h.live().next().unwrap().secs), (1, 19.0));
+    }
+
+    #[test]
+    fn another_card_picked_starts_its_own_events() {
+        let feed = |h: &mut History, t: std::ops::Range<u32>, card: &str, gpu: u8, clock: f32| {
+            for t in t {
+                let mut s = at(t as f64, why::THERMAL, gpu);
+                (s.v[m::GPU_SCLK], s.v[m::CPU_MHZ]) = (clock, 4000.0);
+                h.feed(&s, &Info { gpu_key: card.into(), gpu_name: format!("Card {card}"), ..Default::default() });
+            }
+        };
+        // the slow card is shown, then the fast one, which is at its limit: what the slow one did isn't its "before"
+        let mut h = History::default();
+        feed(&mut h, 0..20, "a", 0, 400.0);
+        feed(&mut h, 20..25, "b", why::POWER, 2500.0);
+        let e = h.live().find(|e| e.device == GPU).unwrap();
+        assert_eq!((e.name.as_str(), e.clock_before, e.clock_min), ("Card b", None, Some(2500.0)));
+        assert!(!e.trace.is_empty() && e.trace.iter().all(|p| p[2] == Some(2500.0)), "{:?}", e.trace);
+        // an event going on when another card is picked ends there, with its own card's readings
+        feed(&mut h, 25..40, "a", why::POWER, 400.0);
+        assert_eq!(h.events.iter().map(|e| (e.name.as_str(), e.secs, e.clock_min)).collect::<Vec<_>>(), [("Card b", 4.0, Some(2500.0))]);
+        assert_eq!(h.live().map(|e| (e.device, e.secs, e.clock_avg)).collect::<Vec<_>>(), [(CPU, 39.0, Some(4000.0)), (GPU, 14.0, Some(400.0))], "the processor's goes on");
     }
 
     #[test]
@@ -803,6 +900,8 @@ mod tests {
             h.feed(&s, &Info::default());
         }
         let e = h.live().next().unwrap();
+        // the first of them starts the count: 4 s, and 5 s after the break
+        assert_eq!((e.secs, e.held, e.held_s()), (59.0, 9.0, 9.0), "the break is part of its length, not of the time throttled");
         assert_eq!((e.secs, e.clock_avg, e.clock_min, e.power_avg, e.use_avg), (59.0, Some(2500.0), Some(2500.0), Some(300.0), Some(99.0)), "only what was measured while throttled");
         assert!(e.trace.iter().any(|p| p[2] == Some(500.0)), "the graph still shows the break");
 
@@ -872,6 +971,10 @@ mod tests {
         ] {
             assert_eq!(severity(&event), want, "{:#x} for {} s, {:?} lost", event.why, event.secs, event.lost_pct);
         }
+        // five minutes of heat in an hour of short spikes are five minutes, and ten seconds are no more than that
+        let spikes = |held: f32| Event { held, ..e(why::THERMAL, 3600.0, None, false) };
+        assert_eq!([10.0, 299.0, 300.0].map(|held| severity(&spikes(held))), [Severity::Minor, Severity::Moderate, Severity::Severe]);
+        assert_eq!(severity(&spikes(0.0)), Severity::Severe, "an event saved before its breaks were counted goes by its length");
     }
 
     fn temp_file(tag: &str) -> PathBuf {
@@ -915,10 +1018,43 @@ mod tests {
         assert_eq!(after.events.len(), 3);
         assert!(after.events[2].cut_short && after.events[2].thermal() && after.events[2].secs >= 2.0);
         assert!(live(&after).is_empty());
-        // clearing empties the file too
+        // clearing empties the file too, and takes the notice about the old one with it
+        after.load_error = Some("1 entry in the saved history couldn't be read".into());
         after.clear();
         flush(&mut after);
+        assert_eq!(after.load_error, None);
         assert!(History::load_from(path.clone()).events.is_empty());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn closing_keeps_what_an_event_came_to() {
+        let path = temp_file("closing");
+        let closed = |h: &mut History| {
+            if let Some(w) = h.closing() {
+                w.join().unwrap();
+            }
+            let mut saved = History::load_from(path.clone()).events;
+            saved.pop().map(|e| (e.secs, e.cut_short))
+        };
+        let mut h = History::load_from(path.clone());
+        run(&mut h, 0, 20, 0, 0);
+        assert!(h.closing().is_none() && !path.exists(), "nothing happened, so there is nothing to write");
+        // four minutes in, with the last save from its first seconds
+        run(&mut h, 20, 260, 0, why::POWER);
+        assert_eq!(closed(&mut h), Some((239.0, true)));
+        // the game has ended, and Cinder closes before the event is called over
+        let mut h = History::load_from(path.clone());
+        run(&mut h, 0, 200, 0, why::POWER);
+        run(&mut h, 200, 230, 0, 0);
+        assert_eq!(live(&h).len(), 1);
+        assert_eq!(closed(&mut h), Some((199.0, false)), "Cinder didn't stop during it");
+        // one that ended by itself just before is waited for
+        let mut h = History::load_from(path.clone());
+        run(&mut h, 0, 50, why::THERMAL, 0);
+        run(&mut h, 50, 67, 0, 0);
+        assert!(live(&h).is_empty() && h.writer.is_some());
+        assert_eq!(closed(&mut h), Some((49.0, false)));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1004,6 +1140,7 @@ mod tests {
         h.clear();
         flush(&mut h);
         assert!(std::fs::read_to_string(&path).unwrap().contains("17"));
+        assert_eq!(h.load_error, Some(error), "still nothing is saved, and the page still says so");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1011,7 +1148,7 @@ mod tests {
     fn odd_entries_in_a_file_are_dropped_or_tamed() {
         let e = |start: u64, why: u8| Event { device: GPU, why, secs: 12.0, start, ..Default::default() };
         let v = |e: &Event| serde_json::to_value(e).unwrap();
-        // one entry of the wrong shape, a part that doesn't exist, no reason, a negative and a missing duration
+        // one entry of the wrong shape, a part that doesn't exist, no reason, negative and missing durations
         let mut bad = v(&e(5, why::THERMAL));
         bad["trace"] = serde_json::json!("nope");
         let mut nan = v(&e(6, why::THERMAL));
@@ -1019,12 +1156,12 @@ mod tests {
         let long = Event { name: "x".repeat(5000), activity: Some("y".repeat(5000)), trace: vec![[Some(0.0); 3]; 5000], ..e(3, why::POWER) };
         let file = serde_json::json!({
             "version": 1, "someday": {"more": true},
-            "events": [v(&e(9, why::THERMAL)), bad, 17, v(&Event { device: 7, ..e(1, why::THERMAL) }), v(&e(2, 0)), v(&Event { secs: -4.0, ..e(4, why::THERMAL) }), nan, v(&long), {"device": 1, "why": 1, "start": 8, "new_field": [1, 2]}],
+            "events": [v(&e(9, why::THERMAL)), bad, 17, v(&Event { device: 7, ..e(1, why::THERMAL) }), v(&e(2, 0)), v(&Event { secs: -4.0, ..e(4, why::THERMAL) }), v(&Event { held: -4.0, ..e(4, why::THERMAL) }), nan, v(&long), {"device": 1, "why": 1, "start": 8, "new_field": [1, 2]}],
             "open": [v(&e(7, why::POWER))],
         });
         let (events, unread) = parse(file.to_string().as_bytes()).unwrap();
         assert_eq!(events.iter().map(|e| e.start).collect::<Vec<_>>(), [3, 7, 8, 9], "the good ones, oldest first");
-        assert_eq!(unread, 6, "and the rest are counted, so the file is copied before it's written again");
+        assert_eq!(unread, 7, "and the rest are counted, so the file is copied before it's written again");
         assert_eq!((events[0].name.len(), events[0].activity.as_ref().unwrap().len(), events[0].trace.len()), (100, 100, TRACE_POINTS + 1));
         assert_eq!(events.iter().map(|e| e.cut_short).collect::<Vec<_>>(), [false, true, false, false]);
         // more events than are kept: the oldest of each kind go, the other kind is untouched

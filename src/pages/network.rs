@@ -72,7 +72,7 @@ fn speed_card(app: &mut App, ui: &mut Ui, t: &SpeedTest) {
             ui.label(egui::RichText::new(format!("Measuring {}…", t.stage.to_lowercase())).font(regular(BODY)).color(pal().text2));
         } else if let (None, Some(at)) = (&t.error, t.finished) {
             let server = t.server.as_ref().map_or(String::new(), |s| format!(" · Cloudflare {s}"));
-            ui.label(egui::RichText::new(format!("Tested {}{server}", ago(at.elapsed().as_secs_f64()).to_lowercase())).font(regular(BODY)).color(pal().text2));
+            ui.label(egui::RichText::new(format!("Tested {}{server}", ago(crate::tune::unix_now().saturating_sub(at) as f64).to_lowercase())).font(regular(BODY)).color(pal().text2));
         }
     });
     if t.finished.is_some() && !t.running {
@@ -184,5 +184,16 @@ mod tests {
         assert_eq!(super::mbps(94.27), "94.3");
         assert_eq!(super::mbps(9.421), "9.42");
         assert_eq!(super::mbps(f32::NAN), "—");
+    }
+
+    #[test]
+    fn a_speed_tests_age_counts_the_time_the_pc_slept() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::build(&ctx, false, None);
+        app.net.asked = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600)); // leaves this PC's adapters alone
+        // by the clock on the wall, which runs on through standby
+        *app.net.test.lock().unwrap() = crate::net::SpeedTest { down_mbps: Some(941.0), finished: Some(crate::tune::unix_now() - 8 * 3600), ..Default::default() };
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| super::show(app, ui, data));
+        assert!(drawn.iter().any(|t| t.starts_with("Tested 480 min")), "{drawn:?}");
     }
 }

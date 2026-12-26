@@ -4,7 +4,7 @@
 //! thread, never by the window's.
 
 use crate::app::App;
-use crate::history::{date_of, day_number};
+use crate::history::{MONTHS, date_of, day_number};
 use crate::procio::{self, Prog};
 use crate::sampler::Shared;
 use crate::storage::{self, Acc, DriveSeries, Period, Series};
@@ -17,20 +17,38 @@ use std::sync::{Arc, Mutex};
 /// The ranges offered, and how far back each goes (seconds); "Custom" follows them.
 const RANGES: [(&str, i64); 4] = [("Last hour", 3600), ("24 hours", 86400), ("7 days", 7 * 86400), ("30 days", 30 * 86400)];
 const CUSTOM: usize = RANGES.len();
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /// Where recording is switched on.
 const SETTING: &str = "Settings, under History and recording: Drive activity";
 /// The table and the lists drop to a narrow layout below this width.
 const WIDE: f32 = 860.0;
+/// Slow response periods listed, newest first: a year of a slow drive's would be a list nobody scrolls through.
+const LISTED: usize = 200;
 
 /// A stretch of time and the length of a graph's points: from, to, step (Unix seconds).
 type Ask = (i64, i64, i64);
 
-/// What the worker was last asked to read, and what it last read.
+/// Now (Unix seconds), and how many seconds local time is ahead of a Unix time: where clocks change, that depends on
+/// which time.
+type Clock = (i64, fn(i64) -> i64);
+
+/// What the user picked: the range, the closer look and the custom range. As time passes the same view asks for a
+/// later stretch.
+type View = (usize, Option<(i64, i64)>, Option<(i64, i64)>);
+
+/// What the worker was last asked to read (see `request`), and what it last read.
 #[derive(Default)]
 struct Slot {
-    asked: Option<Ask>,
-    got: Option<(Ask, Result<Series, String>)>,
+    asked: Option<(View, Ask, i64)>,
+    got: Option<Read>,
+}
+
+/// The saved history as last read: for which view and stretch, and when. The figures are as old as that.
+#[derive(Clone)]
+struct Read {
+    view: View,
+    ask: Ask,
+    at: i64,
+    series: Result<Series, String>,
 }
 
 /// The tab's own state.
@@ -48,28 +66,25 @@ pub struct StorageUi {
     /// A closer look inside the range, after a click on a graph or a period.
     zoom: Option<(i64, i64)>,
     slot: Arc<Mutex<Slot>>,
-    /// The tests' clock: Unix seconds, and how far local time is ahead of it.
+    /// The tests' clock.
     #[cfg(test)]
-    clock: Option<(i64, i64)>,
+    clock: Option<Clock>,
 }
 
-/// Now as Unix seconds, and how many seconds local time is ahead of it.
-fn clock() -> (i64, i64) {
-    let (now, l) = (crate::tune::unix_now() as i64, crate::sys::local_time());
-    let local = day_number(l[0], l[1], l[2]) * 86400 + (l[3] * 3600 + l[4] * 60 + l[5]) as i64;
-    // time zones are whole quarter hours: the two clocks were read a moment apart
-    (now, ((local - now) as f64 / 900.0).round() as i64 * 900)
+fn clock() -> Clock {
+    (crate::tune::unix_now() as i64, crate::sys::local_offset)
 }
 
 /// A Unix time as local [year, month, day, hour, minute].
-fn local(t: i64, offset: i64) -> [u32; 5] {
-    let (day, s) = ((t + offset).div_euclid(86400), (t + offset).rem_euclid(86400));
+fn local(t: i64, offset: fn(i64) -> i64) -> [u32; 5] {
+    let t = t + offset(t);
+    let (day, s) = (t.div_euclid(86400), t.rem_euclid(86400));
     let (y, m, d) = date_of(day);
     [y, m, d, (s / 3600) as u32, (s % 3600 / 60) as u32]
 }
 
 /// "Today 21:04", "Yesterday 21:04", "12 Dec 21:04", with the year when it isn't this one.
-fn when(t: i64, (now, offset): (i64, i64)) -> String {
+fn when(t: i64, (now, offset): Clock) -> String {
     let (at, today) = (local(t, offset), local(now, offset));
     let day = match day_number(today[0], today[1], today[2]) - day_number(at[0], at[1], at[2]) {
         0 => "Today".into(),
@@ -81,13 +96,13 @@ fn when(t: i64, (now, offset): (i64, i64)) -> String {
 }
 
 /// "2026-12-01 18:30": how the custom range is typed.
-fn stamp(t: i64, offset: i64) -> String {
+fn stamp(t: i64, offset: fn(i64) -> i64) -> String {
     let l = local(t, offset);
     format!("{:04}-{:02}-{:02} {:02}:{:02}", l[0], l[1], l[2], l[3], l[4])
 }
 
 /// The Unix time of a local "2026-12-01" or "2026-12-01 18:30"; None for anything else, a day that doesn't exist too.
-fn parse_when(text: &str, offset: i64) -> Option<i64> {
+fn parse_when(text: &str, offset: fn(i64) -> i64) -> Option<i64> {
     let mut parts = text.split_whitespace();
     let date: Vec<u32> = parts.next()?.split('-').map(|x| x.parse().ok()).collect::<Option<_>>()?;
     let (h, min) = match parts.next() {
@@ -98,7 +113,9 @@ fn parse_when(text: &str, offset: i64) -> Option<i64> {
     if parts.next().is_some() || !(2000..=2100).contains(&y) || !(1..=12).contains(&m) || d == 0 || h > 23 || min > 59 || date_of(day_number(y, m, d)) != (y, m, d) {
         return None;
     }
-    Some(day_number(y, m, d) * 86400 + (h * 3600 + min * 60) as i64 - offset)
+    let typed = day_number(y, m, d) * 86400 + (h * 3600 + min * 60) as i64;
+    // the offset wanted is the one at the answer: a first guess lands on the right side of a clock change
+    Some(typed - offset(typed - offset(typed)))
 }
 
 /// "42 s", "6 min", "1 h 29 min", "3 days".
@@ -140,6 +157,16 @@ fn ms_text(ms: f32) -> String {
     format!("{} ms", num(ms, if ms >= 100.0 { 0 } else if ms >= 10.0 { 1 } else { 2 }))
 }
 
+fn view(state: &StorageUi) -> View {
+    (state.range, state.zoom, state.custom.filter(|_| state.range == CUSTOM))
+}
+
+/// What tells one request to the worker from the next. A stretch that reaches up to now is a new one every five
+/// minutes, so its figures keep up; one that is over is read once.
+fn request(state: &StorageUi, ask: Ask, now: i64) -> (View, Ask, i64) {
+    (view(state), ask, if ask.1 > now - 300 { now.div_euclid(300) } else { 0 })
+}
+
 /// The stretch of time the page shows and how its graphs are cut, and whether it comes from memory (the last hour)
 /// or from the saved months.
 fn window(state: &StorageUi, now: i64) -> (Ask, bool) {
@@ -176,14 +203,22 @@ pub fn demo(state: &mut StorageUi, data: &mut Shared, days: i64) {
     let disk = |name: &str, model: &str, kind: &'static str, key: &str| crate::sampler::Disk { name: name.into(), model: model.into(), size_gb: 1000.2, warn_c: None, kind, key: key.into() };
     data.info.disks = vec![disk("nvme0n1", "Example SSD 1TB", "NVMe SSD", "example-key-1"), disk("nvme1n1", "Example SSD 2TB", "NVMe SSD", "example-key-2"), disk("sda", "Example HDD 4TB", "Hard drive", "example-key-3")];
     // 12 December 2026, 21:04 where the PC is, an hour ahead of UTC
-    let clock = (day_number(2026, 12, 12) * 86400 + 20 * 3600 + 240, 3600);
+    let clock: Clock = (day_number(2026, 12, 12) * 86400 + 20 * 3600 + 240, |_| 3600);
     data.storage = storage::tests::demo(&data.info.disks, clock.0);
     *state = StorageUi { clock: Some(clock), range: RANGES.iter().position(|r| r.1 == days * 86400).unwrap_or(0), ..Default::default() };
     if days > 0 {
         let (ask, _) = window(state, clock.0);
         let mut recs = storage::tests::demo_recs(&data.info.disks, clock.0, days);
         recs.extend(data.storage.unsaved());
-        state.slot.lock().unwrap().got = Some((ask, Ok(storage::series(&recs, ask.0, ask.1, ask.2))));
+        state.put(ask, Ok(storage::series(&recs, ask.0, ask.1, ask.2)));
+    }
+}
+
+#[cfg(test)]
+impl StorageUi {
+    /// What the worker would have read for `ask` just now.
+    fn put(&self, ask: Ask, series: Result<Series, String>) {
+        self.slot.lock().unwrap().got = Some(Read { view: view(self), ask, at: self.clock.unwrap().0, series });
     }
 }
 
@@ -200,15 +235,12 @@ fn programs_scope(windows: bool, live: bool) -> &'static str {
     }
 }
 
-/// Buttons at the right of the page's title: this tab has none.
-pub fn header_actions(_app: &mut App, _ui: &mut Ui, _data: &mut Shared) {}
-
 pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     #[cfg(test)]
     let now = app.storage_ui.clock.unwrap_or_else(clock);
     #[cfg(not(test))]
     let now = clock();
-    page(&mut app.storage_ui, ui, data, now);
+    page(&mut app.storage_ui, ui, data, now, crate::drivekey::temporary());
 }
 
 /// A card with one message: a mark (never colour alone) and the words.
@@ -227,49 +259,49 @@ fn note(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).font(regular(SMALL)).color(pal().text3)).wrap());
 }
 
-/// The saved history for `ask`: None while the worker reads it. Asks the worker when `ask` is new.
-fn saved(state: &StorageUi, ask: Ask, data: &Shared, ctx: &egui::Context) -> Option<Result<Series, String>> {
+/// The saved history of the view picked: None while the worker reads it for the first time. Asks the worker when the
+/// request is new; what it read last for the same view stays up meanwhile, or the page would collapse and jump to
+/// its top every few minutes.
+fn saved(state: &StorageUi, ask: Ask, now: i64, data: &Shared, ctx: &egui::Context) -> Option<Read> {
     let mut slot = state.slot.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((got, series)) = &slot.got
-        && *got == ask
-    {
-        return Some(series.clone());
-    }
+    let asked = request(state, ask, now);
     // the tests put what they want shown in the slot themselves: no thread, no files
-    if slot.asked != Some(ask) && !cfg!(test) {
-        slot.asked = Some(ask);
+    if slot.asked != Some(asked) && !cfg!(test) {
+        slot.asked = Some(asked);
+        let read = move |series: Result<Series, String>| Some(Read { view: asked.0, ask, at: now, series: series.map_err(|e| format!("The saved drive activity couldn't be read: {e}.")) });
         // what isn't in the files yet goes with the request: a few minutes of lines, copied under the lock
         let (unsaved, shared, ctx) = (data.storage.unsaved(), state.slot.clone(), ctx.clone());
-        let read = move || {
+        let work = move || {
             let series = storage::load(&crate::settings::storage_dir(), ask.0, ask.1).map(|mut l| {
                 l.recs.extend(unsaved);
                 Series { damaged: l.damaged, newer: l.newer, ..storage::series(&l.recs, ask.0, ask.1, ask.2) }
             });
             let mut slot = shared.lock().unwrap_or_else(|e| e.into_inner());
             // the range may have changed while this was read: only what's still wanted is kept
-            if slot.asked == Some(ask) {
-                slot.got = Some((ask, series.map_err(|e| format!("The saved drive activity couldn't be read: {e}."))));
+            if slot.asked == Some(asked) {
+                slot.got = read(series);
                 ctx.request_repaint();
             }
         };
-        if std::thread::Builder::new().name("storage-read".into()).spawn(read).is_err() {
-            slot.got = Some((ask, Err("The saved drive activity couldn't be read: Cinder could not start a thread for it.".into())));
+        if std::thread::Builder::new().name("storage-read".into()).spawn(work).is_err() {
+            slot.got = read(Err("Cinder could not start a thread for it".into()));
         }
     }
-    None
+    slot.got.as_ref().filter(|got| got.view == asked.0).cloned()
 }
 
 /// What a drive is called on this page: its model, with the system's name for it when two share a model.
 fn drive_label(key: &str, model: &str, data: &Shared, all: &[DriveSeries]) -> String {
-    let model = if model.is_empty() { "Unknown drive" } else { model };
     let twins = all.iter().filter(|d| d.model == model).count() > 1;
+    let model = if model.is_empty() { "Unknown drive" } else { model };
     match data.info.disks.iter().find(|d| d.key == key) {
         Some(d) if twins && !d.name.is_empty() => format!("{model} ({})", d.name),
         _ => model.into(),
     }
 }
 
-fn page(state: &mut StorageUi, ui: &mut Ui, data: &mut Shared, clock: (i64, i64)) {
+/// `temporary`: this run's drive keys match no other run's (`drivekey::temporary`).
+fn page(state: &mut StorageUi, ui: &mut Ui, data: &mut Shared, clock: Clock, temporary: Option<&str>) {
     let (now, offset) = clock;
     if let Some(e) = data.storage.error() {
         notice(ui, icon::WARNING, pal().warn, &format!("Cinder couldn't save the drive activity history: {e}. It tries again every five minutes and keeps the newest lines in memory until then; if Cinder is closed first, they are lost."));
@@ -277,13 +309,25 @@ fn page(state: &mut StorageUi, ui: &mut Ui, data: &mut Shared, clock: (i64, i64)
     if !data.storage.recording() {
         notice(ui, icon::INFO, pal().text2, &format!("Drive activity isn't being recorded. Turn it on in {SETTING}. Until then this page only has the last hour, from memory, and nothing is saved. Anything recorded earlier is still under the longer ranges."));
     }
-    let (ask, live) = window(state, now);
+    let (mut ask, live) = window(state, now);
+    if let Some(what) = temporary.filter(|_| data.storage.recording()) {
+        notice(ui, icon::WARNING, pal().warn, &format!("Cinder can't {what} {}, so it can't tell which saved history belongs to which drive. What it records now is kept apart, as if from other drives, until your account can {what} that file and Cinder is restarted.", crate::settings::drive_salt_path().display()));
+    }
+    // when the figures are from: the graphs and the heading end there
+    let mut read_at = now;
     // the last hour is drawn from memory, which has nothing from before this start of Cinder (the saved minutes of
     // an earlier start are only read for the longer ranges): until Cinder has run for the hour, it is headed as
     // what it is. (A minute short of the hour: the first samples of an hour-old memory are a few seconds late.)
     let since = data.storage.started().filter(|s| live && (now - 3540..=now).contains(s));
     let ago = |s: i64| span_text((if now - s < 60 { now - s } else { (now - s) / 60 * 60 }) as f64);
-    let mut series = if live { Some(Ok(data.storage.recent(ask.0, ask.1, ask.2))) } else { saved(state, ask, data, ui.ctx()) };
+    let mut series = if live {
+        Some(Ok(data.storage.recent(ask.0, ask.1, ask.2)))
+    } else {
+        saved(state, ask, now, data, ui.ctx()).map(|read| {
+            (ask, read_at) = (read.ask, read.at);
+            read.series
+        })
+    };
     // the drives to choose from: the PC's own, in its order, then those only the history knows
     let mut drives: Vec<DriveSeries> = data.info.disks.iter().filter(|d| !d.key.is_empty()).map(|d| DriveSeries { key: d.key.clone(), model: d.model.clone(), size_gb: d.size_gb, kind: d.kind.into(), points: Vec::new() }).collect();
     if let Some(Ok(s)) = &mut series {
@@ -335,6 +379,8 @@ fn page(state: &mut StorageUi, ui: &mut Ui, data: &mut Shared, clock: (i64, i64)
                 state.custom_error = range.is_none();
                 if range.is_some() {
                     (state.custom, state.zoom) = (range, None);
+                    // read again even when the dates are the same
+                    state.slot.lock().unwrap_or_else(|e| e.into_inner()).asked = None;
                 }
             }
         });
@@ -414,12 +460,12 @@ fn page(state: &mut StorageUi, ui: &mut Ui, data: &mut Shared, clock: (i64, i64)
     };
     let range_text = match since.filter(|_| state.zoom.is_none()) {
         Some(s) => format!("Since Cinder started {} ago", ago(s)),
-        None => format!("{} to {}", when(ask.0, clock), when(ask.1.min(now), clock)),
+        None => format!("{} to {}", when(ask.0, clock), when(ask.1.min(read_at), clock)),
     };
     let mut clicked = None;
 
     let speeds = [0, 1].map(|i| sum.iter().map(|p| p.map(|a| a.rate(i))).collect::<Vec<_>>());
-    let graph = Graph { ask, clock, marks: &marks, fmt: &rate };
+    let graph = Graph { ask, clock, read_at, marks: &marks, fmt: &rate };
     card(ui, |ui| {
         card_title(ui, icon::ARROWS_HORIZONTAL, "Read and write speed", &range_text);
         let avg = |i: usize| if any { rate(total.rate(i)) } else { "—".into() };
@@ -493,7 +539,7 @@ fn page(state: &mut StorageUi, ui: &mut Ui, data: &mut Shared, clock: (i64, i64)
             ui.add_space(6.0);
             ui.label(RichText::new(text).font(regular(BODY)).color(pal().text2));
         }
-        for (i, p) in periods.iter().enumerate() {
+        for (i, p) in periods.iter().take(LISTED).enumerate() {
             let label = shown.iter().find(|(d, _)| d.key == p.key).map_or("", |(_, l)| l);
             let kind = shown.iter().find(|(d, _)| d.key == p.key).map_or("", |(d, _)| d.kind.as_str());
             if period_row(ui, p, label, kind, clock).clicked() {
@@ -501,10 +547,13 @@ fn page(state: &mut StorageUi, ui: &mut Ui, data: &mut Shared, clock: (i64, i64)
                 let around = if live { 120 } else { 900 };
                 state.zoom = Some((p.start - around, p.start + p.secs as i64 + around));
             }
-            if i + 1 < periods.len() {
+            if i + 1 < periods.len().min(LISTED) {
                 let line = ui.available_rect_before_wrap();
                 ui.painter().hline(line.x_range(), line.top().round() - 0.5, Stroke::new(1.0, pal().border));
             }
+        }
+        if periods.len() > LISTED {
+            note(ui, &format!("Only the newest {LISTED} are listed. The graphs shade all of them: click a graph for a closer look at an earlier time, and its periods are listed here."));
         }
     });
     ui.add_space(GAP);
@@ -551,19 +600,13 @@ fn page(state: &mut StorageUi, ui: &mut Ui, data: &mut Shared, clock: (i64, i64)
     });
 }
 
-/// One line of text starting at `left`, cut with "…" at `width`.
-fn cell(p: &egui::Painter, left: f32, width: f32, y: f32, text: &str, font: egui::FontId, color: Color32) {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
-    let g = p.layout_job(job);
-    p.galley(pos2(left, y - g.size().y / 2.0), g, color);
-}
-
 /// What a line graph needs besides its lines.
 #[derive(Clone, Copy)]
 struct Graph<'a> {
     ask: Ask,
-    clock: (i64, i64),
+    clock: Clock,
+    /// When the figures are from.
+    read_at: i64,
     /// Stretches to shade: slow response periods.
     marks: &'a [(i64, i64)],
     /// A value in words.
@@ -574,6 +617,34 @@ struct Graph<'a> {
 fn ceiling(x: f32) -> f32 {
     let p = 10f32.powf(x.max(1e-6).log10().floor());
     [1.0, 2.0, 5.0, 10.0].into_iter().map(|m| m * p).find(|c| *c >= x * 0.999).unwrap_or(10.0 * p)
+}
+
+/// The unbroken stretches of a graph's points, each point as (index, value). Where there are more than two points to
+/// one of the plot's `cols` pixel columns, a column keeps its lowest and highest (as in `widgets::chart`): a peak
+/// stays, and so does every gap.
+fn stretches(vals: &[Option<f32>], cols: usize) -> Vec<Vec<(usize, f32)>> {
+    let mut runs: Vec<Vec<(usize, f32)>> = vec![Vec::new()];
+    for (i, v) in vals.iter().enumerate() {
+        match v {
+            Some(v) => runs.last_mut().unwrap().push((i, *v)),
+            None if !runs.last().unwrap().is_empty() => runs.push(Vec::new()),
+            None => {}
+        }
+    }
+    runs.retain(|r| !r.is_empty());
+    if vals.len() > cols * 2 {
+        let col = |p: &(usize, f32)| p.0 * cols / vals.len();
+        for run in &mut runs {
+            *run = run.chunk_by(|a, b| col(a) == col(b)).flat_map(|c| {
+                let low = c.iter().copied().min_by(|a, b| a.1.total_cmp(&b.1));
+                let high = c.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1));
+                // in the order they came, and once where the column has a single point
+                let (first, last) = if low.map(|p| p.0) <= high.map(|p| p.0) { (low, high) } else { (high, low) };
+                first.into_iter().chain(last.filter(|_| c.len() > 1))
+            }).collect();
+        }
+    }
+    runs
 }
 
 impl Graph<'_> {
@@ -604,7 +675,7 @@ impl Graph<'_> {
             }
         }
         // the range's ends under the plot, and the middle where there's room
-        let ends = [(from, Align2::LEFT_TOP, plot.left()), ((from + to) / 2, Align2::CENTER_TOP, plot.center().x), (to.min(self.clock.0), Align2::RIGHT_TOP, plot.right())];
+        let ends = [(from, Align2::LEFT_TOP, plot.left()), ((from + to) / 2, Align2::CENTER_TOP, plot.center().x), (to.min(self.read_at), Align2::RIGHT_TOP, plot.right())];
         for (t, align, x) in ends.into_iter().filter(|e| e.1 != Align2::CENTER_TOP || plot.width() >= 420.0) {
             p.text(pos2(x, plot.bottom() + 6.0), align, when(t, self.clock), regular(SMALL), pal().text3);
         }
@@ -621,15 +692,12 @@ impl Graph<'_> {
         }
         for (_, color, vals, _) in &lines {
             let at = |i: usize, v: f32| pos2(x_of(from as f64 + (i as f64 + 0.5) * step as f64), plot.bottom() - (v / top).min(1.0) * plot.height());
-            let mut run: Vec<egui::Pos2> = Vec::new();
             // each unbroken stretch is a line of its own; a lone point is a dot
-            for (i, v) in vals.iter().copied().chain([None]).enumerate() {
-                match v {
-                    Some(v) => run.push(at(i, v)),
-                    None if run.len() == 1 => _ = p.circle_filled(run.pop().unwrap_or_default(), 1.5, *color),
-                    None if !run.is_empty() => _ = p.add(Shape::line(std::mem::take(&mut run), Stroke::new(1.5, *color))),
-                    None => {}
-                }
+            for run in stretches(vals, plot.width().max(1.0) as usize) {
+                match run[..] {
+                    [(i, v)] => p.circle_filled(at(i, v), 1.5, *color),
+                    _ => p.add(Shape::line(run.into_iter().map(|(i, v)| at(i, v)).collect(), Stroke::new(1.5, *color))),
+                };
             }
         }
         let n = lines[0].2.len().max(1);
@@ -735,7 +803,7 @@ fn columns(rect: Rect, texts: [&str; 8]) -> Vec<(f32, f32, &str)> {
 
 /// A row of the list of slow response periods: when, how long and which drive on a line that can be clicked (it shows
 /// the period on the graphs), and the measured figures under it.
-fn period_row(ui: &mut Ui, per: &Period, drive: &str, kind: &str, clock: (i64, i64)) -> egui::Response {
+fn period_row(ui: &mut Ui, per: &Period, drive: &str, kind: &str, clock: Clock) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
     let lasted = format!("{}{}", span_text(per.secs as f64), if per.open { " so far" } else { "" });
     let line = storage::slow_ms(kind)[per.write as usize];
@@ -775,10 +843,11 @@ mod tests {
     /// things on the first).
     fn drawn(ctx: &egui::Context, width: f32, state: &mut StorageUi, data: &mut Shared) -> (Vec<(String, Rect)>, Vec<Rect>) {
         let clock = state.clock.expect("the tests set the clock");
-        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 6000.0))), ..Default::default() };
+        // (tall enough for the longest page: what lies outside isn't painted)
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 20_000.0))), ..Default::default() };
         // dropping an output with its font upload unapplied asserts in debug builds
-        ctx.run_ui(input(), |ui| page(state, ui, data, clock)).textures_delta.clear();
-        let mut out = ctx.run_ui(input(), |ui| page(state, ui, data, clock));
+        ctx.run_ui(input(), |ui| page(state, ui, data, clock, None)).textures_delta.clear();
+        let mut out = ctx.run_ui(input(), |ui| page(state, ui, data, clock, None));
         out.textures_delta.clear();
         let texts = out.shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).filter(|t| !t.0.trim().is_empty()).collect();
         let cards: Vec<Rect> = out.shapes.iter().filter_map(|s| if let Shape::Rect(r) = &s.shape { Some(r) } else { None }).filter(|r| r.fill == pal().card && r.rect.width() > 200.0).map(|r| r.rect).collect();
@@ -810,7 +879,7 @@ mod tests {
     #[test]
     fn times_sizes_and_ranges_read_plainly() {
         // 12 December 2026 21:04 local, an hour ahead of UTC
-        let offset = 3600;
+        let offset: fn(i64) -> i64 = |_| 3600;
         let now = day_number(2026, 12, 12) * 86400 + 20 * 3600 + 240;
         assert_eq!((local(now, offset), stamp(now, offset)), ([2026, 12, 12, 21, 4], "2026-12-12 21:04".into()));
         for (t, want) in [(now, "Today 21:04"), (now - 21 * 3600 - 300, "Yesterday 23:59"), (now - 86400 * 3, "9 Dec 21:04"), (now - 86400 * 400, "7 Nov 2025 21:04")] {
@@ -818,10 +887,10 @@ mod tests {
         }
         // what's typed for a custom range comes back as the same moment; a date alone is its midnight
         assert_eq!(parse_when(&stamp(now, offset), offset), Some(now));
-        assert_eq!(parse_when(" 2026-12-12 ", offset), Some(day_number(2026, 12, 12) * 86400 - offset));
-        assert_eq!(parse_when("2026-2-1 7:05", 0), Some(day_number(2026, 2, 1) * 86400 + 7 * 3600 + 300));
+        assert_eq!(parse_when(" 2026-12-12 ", offset), Some(day_number(2026, 12, 12) * 86400 - 3600));
+        assert_eq!(parse_when("2026-2-1 7:05", |_| 0), Some(day_number(2026, 2, 1) * 86400 + 7 * 3600 + 300));
         for bad in ["", "yesterday", "2026-12", "2026-12-12-1", "2026-06-31", "2026-13-01", "2026-12-00", "1999-01-01", "2026-12-12 24:00", "2026-12-12 21:60", "2026-12-12 21", "2026-12-12 21:04 x", "12/12/2026"] {
-            assert_eq!(parse_when(bad, 0), None, "{bad}");
+            assert_eq!(parse_when(bad, |_| 0), None, "{bad}");
         }
         for (secs, want) in [(0.0, "0 s"), (42.4, "42 s"), (360.0, "6 min"), (412.0, "6 min 52 s"), (3600.0, "1 h"), (5340.0, "1 h 29 min"), (86400.0, "1 day"), (86400.0 * 3.0, "3 days"), (86400.0 * 2.0 + 7200.0, "2 d 2 h"), (-5.0, "0 s")] {
             assert_eq!(span_text(secs), want, "{secs}");
@@ -834,6 +903,46 @@ mod tests {
         assert_eq!([moved_rate(0, 10.0), moved_rate(40, 10.0), moved_rate(9000, 10.0), moved_rate(20_000, 10.0), moved_rate(12_000_000, 10.0)], ["0 KB/s", "under 1 KB/s", "under 1 KB/s", "2 KB/s", "1.2 MB/s"]);
         for (x, want) in [(0.0004, 0.0005), (0.8, 1.0), (1.0, 1.0), (1.2, 2.0), (3.0, 5.0), (7.5, 10.0), (180.0, 200.0), (5000.0, 5000.0)] {
             assert!((ceiling(x) / want - 1.0).abs() < 1e-4, "{x}: {}", ceiling(x));
+        }
+    }
+
+    #[test]
+    fn times_across_a_clock_change_keep_their_own_offset() {
+        // 1 November 2026 06:00 UTC in New York: from four hours behind to five
+        const CHANGE: i64 = 1_793_512_800;
+        let offset: fn(i64) -> i64 = |t| if t < CHANGE { -4 * 3600 } else { -5 * 3600 };
+        assert_eq!((stamp(CHANGE - 60, offset), stamp(CHANGE, offset)), ("2026-11-01 01:59".into(), "2026-11-01 01:00".into()));
+        // a time from before the change, seen from December: as the clock showed it then, and typed it is that moment
+        assert_eq!(when(CHANGE - 86400, (CHANGE + 40 * 86400, offset)), "31 Oct 02:00");
+        // on both sides, up to the hour the clock shows twice
+        for t in (-48..48).map(|h| CHANGE + h * 1800).filter(|t| !(-3600..3600).contains(&(t - CHANGE))) {
+            assert_eq!(parse_when(&stamp(t, offset), offset), Some(t), "{}", stamp(t, offset));
+        }
+        // the same where local time is ahead, when the hour is skipped: Berlin, 29 March 2026 01:00 UTC
+        let berlin: fn(i64) -> i64 = |t| if t < 1_774_746_000 { 3600 } else { 7200 };
+        for t in (-48..48).map(|h| 1_774_746_000 + h * 1800) {
+            assert_eq!(parse_when(&stamp(t, berlin), berlin), Some(t), "{}", stamp(t, berlin));
+        }
+    }
+
+    #[test]
+    fn the_systems_offset_is_the_one_at_the_time_asked() {
+        // whatever the time zone here: the present one agrees with the clock on the wall, and a year of them are
+        // whole quarter hours
+        let (now, offset) = clock();
+        assert_eq!(offset(now), crate::history::clock().1);
+        assert!((0..366).map(|d| offset(now - d * 86400)).all(|o| o % 900 == 0 && o.abs() <= 14 * 3600));
+        // a time zone with summer time is the whole process's, so the test runs itself once more in one
+        #[cfg(target_os = "linux")]
+        {
+            const ZONE: &str = "EST5EDT,M3.2.0,M11.1.0";
+            if std::env::var("TZ").is_ok_and(|z| z == ZONE) {
+                assert_eq!([1_793_512_799, 1_793_512_800, 1_772_953_199, 1_772_953_200].map(offset), [-4 * 3600, -5 * 3600, -5 * 3600, -4 * 3600]);
+                return;
+            }
+            let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "pages::storage::tests::the_systems_offset_is_the_one_at_the_time_asked"]).env("TZ", ZONE).output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
         }
     }
 
@@ -868,7 +977,7 @@ mod tests {
         let ctx = ctx();
         for width in [1100.0, 600.0] {
             // nothing at all: no drives, recording off (a `Shared` as tests and the screenshots start with)
-            let (mut state, mut data) = (StorageUi { clock: Some((1_797_109_440, 0)), ..Default::default() }, Shared::default());
+            let (mut state, mut data) = (StorageUi { clock: Some((1_797_109_440, |_| 0)), ..Default::default() }, Shared::default());
             let t = texts(&ctx, width, &mut state, &mut data);
             assert!(has(&t, "Drive activity isn't being recorded") && has(&t, SETTING) && has(&t, "No drives found") && has(&t, "Last hour") && has(&t, "Custom") && has(&t, "All drives"), "{t:?}");
             assert!(!has(&t, "MB/s") && !has(&t, "Totals"), "nothing is charted without a drive: {t:?}");
@@ -930,12 +1039,12 @@ mod tests {
             assert!(has(&t, "Reading the saved history") && !has(&t, "Totals") && !has(&t, "MB/s"), "{t:?}");
             // the files couldn't be read: the reason, and nothing charted
             let ask = window(&state, state.clock.unwrap().0).0;
-            state.slot.lock().unwrap().got = Some((ask, Err("The saved drive activity couldn't be read: permission denied.".into())));
+            state.put(ask, Err("The saved drive activity couldn't be read: permission denied.".into()));
             let t = texts(&ctx, width, &mut state, &mut data);
             assert!(has(&t, "couldn't be read: permission denied") && !has(&t, "Totals"), "{t:?}");
             // read, with damaged lines skipped and a month from a newer Cinder left alone: both said, the rest shown
             let recs = storage::tests::demo_recs(&data.info.disks, state.clock.unwrap().0, 1);
-            state.slot.lock().unwrap().got = Some((ask, Ok(Series { damaged: 3, newer: true, ..storage::series(&recs, ask.0, ask.1, ask.2) })));
+            state.put(ask, Ok(Series { damaged: 3, newer: true, ..storage::series(&recs, ask.0, ask.1, ask.2) }));
             let t = texts(&ctx, width, &mut state, &mut data);
             for want in ["3 damaged lines in the saved history were skipped", "newer version of Cinder", "Totals", "GB", "Busiest minutes recorded in this range", "example-launcher", "Yesterday 21:0", "Reads averaged 11.5 ms (line: 5.00 ms), worst 10 s 19.0 ms, 31,000 operations"] {
                 assert!(has(&t, want), "{want} at {width}: {t:?}");
@@ -943,7 +1052,7 @@ mod tests {
             // the programs' figures of a saved range are sums over busy minutes, and the card says so beside them
             assert!(has(&t, "busy minutes only") && has(&t, "64 MB or more"), "{t:?}");
             // a range with nothing in it
-            state.slot.lock().unwrap().got = Some((ask, Ok(storage::series(&[], ask.0, ask.1, ask.2))));
+            state.put(ask, Ok(storage::series(&[], ask.0, ask.1, ask.2)));
             let t = texts(&ctx, width, &mut state, &mut data);
             assert!(t.iter().filter(|t| *t == "Nothing was recorded in this range").count() == 4 && has(&t, "No busy minutes with programs were recorded") && has(&t, "Nothing recorded in this range"), "{t:?}");
 
@@ -1007,10 +1116,25 @@ mod tests {
             let acc = Acc { secs: 60.0, bytes: [if i == 0 { 54_000_000_000 } else { 0 }, 0], ops: [Some(if i == 0 { 259_260.0 } else { 0.0 }), Some(0.0)], ..Default::default() };
             [Rec::Temp { t: ask.0, key: d.key.clone(), from: 0, to: 600, temp: None }, Rec::Io { t: ask.0, span: 60, key: d.key.clone(), acc }]
         }).collect();
-        state.slot.lock().unwrap().got = Some((ask, Ok(storage::series(&recs, ask.0, ask.1, ask.2))));
+        state.put(ask, Ok(storage::series(&recs, ask.0, ask.1, ask.2)));
         let t = texts(&ctx, 1100.0, &mut state, &mut data);
         // 54 GB and 259,260 operations in the minute, over the ten minutes all three were watched
         assert!(t.iter().any(|t| t == "90.0 MB/s") && t.iter().any(|t| t == "432"), "{t:?}");
+    }
+
+    #[test]
+    fn drives_that_cant_be_recognised_after_a_restart_are_said() {
+        let ctx = ctx();
+        let (mut state, mut data) = (StorageUi::default(), Shared::default());
+        demo(&mut state, &mut data, 0);
+        let clock = state.clock.unwrap();
+        let mut said = |data: &mut Shared, temporary: Option<&str>| {
+            let mut out = ctx.run_ui(Default::default(), |ui| page(&mut state, ui, data, clock, temporary));
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().starts_with("Cinder can't read ") && t.galley.text().contains("drive-salt")))
+        };
+        assert_eq!((said(&mut data, None), said(&mut data, Some("read"))), (false, true));
+        assert!(!said(&mut Shared::default(), Some("read")), "nothing is recorded, so nothing is kept apart");
     }
 
     #[test]
@@ -1026,8 +1150,8 @@ mod tests {
         data.storage = storage::tests::demo(&data.info.disks, clock.0);
         for width in [600.0, 900.0, 1000.0, 1100.0, 1400.0] {
             let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 6000.0))), ..Default::default() };
-            ctx.run_ui(input(), |ui| page(&mut state, ui, &mut data, clock)).textures_delta.clear();
-            let mut out = ctx.run_ui(input(), |ui| page(&mut state, ui, &mut data, clock));
+            ctx.run_ui(input(), |ui| page(&mut state, ui, &mut data, clock, None)).textures_delta.clear();
+            let mut out = ctx.run_ui(input(), |ui| page(&mut state, ui, &mut data, clock, None));
             out.textures_delta.clear();
             let texts: Vec<&egui::epaint::TextShape> = out.shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some(t) } else { None }).filter(|t| !t.galley.text().trim().is_empty()).collect();
             // the Totals' names are the only texts in this weight that start with the model
@@ -1043,6 +1167,20 @@ mod tests {
             // a wide window gives the width to the name: on one line there, with every figure still in its column
             assert!(width < 1400.0 || names.iter().all(|t| t.galley.rows.len() == 1), "at {width}: the name wraps although there is room");
         }
+    }
+
+    #[test]
+    fn drives_without_a_model_are_told_apart_by_their_name() {
+        // virtual disks, memory cards and eMMC give no model
+        let disk = |name: &str| crate::sampler::Disk { name: name.into(), model: String::new(), size_gb: 32.0, warn_c: None, kind: "", key: format!("key-{name}") };
+        let labels = |names: &[&str]| {
+            let mut data = Shared::default();
+            data.info.disks = names.iter().map(|n| disk(n)).collect();
+            let all: Vec<DriveSeries> = data.info.disks.iter().map(|d| DriveSeries { key: d.key.clone(), ..Default::default() }).collect();
+            all.iter().map(|d| drive_label(&d.key, &d.model, &data, &all)).collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&["vda", "vdb"]), ["Unknown drive (vda)", "Unknown drive (vdb)"]);
+        assert_eq!(labels(&["mmcblk0"]), ["Unknown drive"]);
     }
 
     #[test]
@@ -1091,9 +1229,107 @@ mod tests {
         assert!(has(&t, "Since Cinder started 42 s ago"), "{t:?}");
         state.range = 1;
         let ask = window(&state, now).0;
-        state.slot.lock().unwrap().got = Some((ask, Ok(storage::series(&[], ask.0, ask.1, ask.2))));
+        state.put(ask, Ok(storage::series(&[], ask.0, ask.1, ask.2)));
         let t = texts(&ctx, 1100.0, &mut state, &mut data);
         assert!(!has(&t, "Cinder started") && has(&t, "Yesterday 21:0"), "{t:?}");
+    }
+
+    #[test]
+    fn a_graph_with_more_points_than_pixels_keeps_its_peaks_and_gaps() {
+        // an hour of seconds on 700 pixels: a second of 900 among small waves, 20 s without a reading, and one second
+        // alone between two more gaps
+        let mut vals: Vec<Option<f32>> = (0..3600).map(|i| Some(5.0 + (i % 7) as f32)).collect();
+        vals[1234] = Some(900.0);
+        vals[2000..2020].fill(None);
+        (vals[3000], vals[3002]) = (None, None);
+        let runs = stretches(&vals, 700);
+        assert_eq!(runs.iter().map(|r| (r[0].0 / 100, r[r.len() - 1].0 / 100)).collect::<Vec<_>>(), [(0, 19), (20, 29), (30, 30), (30, 35)]);
+        assert_eq!((runs[2].as_slice(), runs[0].iter().filter(|p| **p == (1234, 900.0)).count()), ([(3001, 5.0 + (3001 % 7) as f32)].as_slice(), 1));
+        let kept: Vec<(usize, f32)> = runs.concat();
+        assert!(kept.len() <= 1400 && kept.is_sorted_by(|a, b| a.0 < b.0) && kept.iter().all(|p| vals[p.0] == Some(p.1)), "{}", kept.len());
+        // a quiet drive's flat line stays a line, and with room for every point every point is kept
+        assert!(stretches(&[Some(0.0); 3600], 700).iter().all(|r| r.len() == 1400));
+        assert_eq!(stretches(&[None, Some(1.0), Some(2.0), None, None, Some(3.0)], 3), [vec![(1, 1.0), (2, 2.0)], vec![(5, 3.0)]]);
+        assert!(stretches(&[None; 5], 2).is_empty() && stretches(&[], 2).is_empty());
+    }
+
+    #[test]
+    fn a_long_list_of_slow_periods_stops_at_the_newest() {
+        let ctx = ctx();
+        let (mut state, mut data) = (StorageUi::default(), Shared::default());
+        demo(&mut state, &mut data, 0);
+        state.range = 3;
+        let now = state.clock.unwrap().0;
+        let ask = window(&state, now).0;
+        let period = |i: i64| Rec::Slow(Period { key: "example-key-1".into(), write: false, start: now - i * 1200, secs: 60, avg_ms: 12.0, peak_ms: 20.0, ops: 5000 + i as u64, open: false });
+        for (many, listed) in [(1000, 200), (200, 200)] {
+            state.put(ask, Ok(storage::series(&(1..=many).map(period).collect::<Vec<_>>(), ask.0, ask.1, ask.2)));
+            let t = texts(&ctx, 1100.0, &mut state, &mut data);
+            assert_eq!((t.iter().filter(|t| t.contains("Reads averaged")).count(), has(&t, "Only the newest 200 are listed")), (listed, many > 200), "{many}");
+            // the title still counts all of them, and the ones listed are the newest
+            assert!(has(&t, &format!("{many} periods")) && has(&t, "5,001 operations") && has(&t, "5,200 operations") && !has(&t, "5,201 operations"), "{many}: {t:?}");
+        }
+    }
+
+    #[test]
+    fn a_saved_range_stays_up_while_it_is_read_again() {
+        let ctx = ctx();
+        let (mut state, mut data) = (StorageUi::default(), Shared::default());
+        demo(&mut state, &mut data, 0);
+        state.range = 1;
+        let (now, offset) = state.clock.unwrap();
+        let ask = window(&state, now).0;
+        state.put(ask, Ok(storage::series(&storage::tests::demo_recs(&data.info.disks, now, 1), ask.0, ask.1, ask.2)));
+        let before = texts(&ctx, 1100.0, &mut state, &mut data);
+        // the range's end moves on, and the reading for it isn't there yet: what was read stays, over its own hours
+        state.clock = Some((now + 181, offset));
+        assert_ne!(window(&state, now + 181).0, ask);
+        let after = texts(&ctx, 1100.0, &mut state, &mut data);
+        assert!(has(&after, "Totals") && !has(&after, "Reading the saved history"), "{after:?}");
+        let ends = |t: &[String]| t.iter().filter(|t| t.contains("Today 21:0")).cloned().collect::<Vec<_>>();
+        assert!(!ends(&before).is_empty() && ends(&before) == ends(&after), "headed by when it was read: {:?}, then {:?}", ends(&before), ends(&after));
+        // another range, a closer look, or other dates are another view: nothing of the last one is shown for it
+        for (range, zoom, custom) in [(2, None, None), (1, Some((now - 7200, now - 3600)), None), (CUSTOM, None, Some((now - 86400, now)))] {
+            (state.range, state.zoom, state.custom) = (range, zoom, custom);
+            let t = texts(&ctx, 1100.0, &mut state, &mut data);
+            assert!(has(&t, "Reading the saved history") && !has(&t, "Totals"), "{range}: {t:?}");
+        }
+    }
+
+    #[test]
+    fn a_saved_range_up_to_now_is_read_again() {
+        let now = 1_797_109_500; // on a five-minute mark
+        let until = |to: i64| StorageUi { range: CUSTOM, custom: Some((now - 86400, to)), ..Default::default() };
+        let key = |s: &StorageUi, at: i64| request(s, window(s, at).0, at);
+        // dates that end tomorrow stay the same stretch, but there is more in it every five minutes
+        let s = until(now + 86400);
+        assert!(window(&s, now) == window(&s, now + 300) && key(&s, now) == key(&s, now + 299) && key(&s, now) != key(&s, now + 300));
+        // seven days and thirty move on only every 21 and 90 minutes, and are read again in between
+        for range in [2, 3] {
+            let s = StorageUi { range, ..Default::default() };
+            assert_ne!(key(&s, now), key(&s, now + 300));
+        }
+        // dates that are over are read once
+        let s = until(now - 86400 / 2);
+        assert_eq!(key(&s, now), key(&s, now + 86400));
+
+        // Show with the same dates reads them again, which is also the way out of a reading that failed
+        let ctx = ctx();
+        let (mut state, mut data) = (StorageUi::default(), Shared::default());
+        demo(&mut state, &mut data, 0);
+        let clock = state.clock.unwrap();
+        (state.range, state.custom) = (CUSTOM, Some((clock.0 - 86400, clock.0)));
+        (state.from_text, state.to_text) = (stamp(clock.0 - 86400, clock.1), stamp(clock.0, clock.1));
+        let ask = window(&state, clock.0).0;
+        state.slot.lock().unwrap().asked = Some(request(&state, ask, clock.0));
+        let show = drawn(&ctx, 1100.0, &mut state, &mut data).0.into_iter().find(|t| t.0 == "Show").unwrap().1.center();
+        assert!(state.slot.lock().unwrap().asked.is_some());
+        for pressed in [true, false] {
+            let events = vec![egui::Event::PointerMoved(show), egui::Event::PointerButton { pos: show, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }];
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 6000.0))), events, ..Default::default() };
+            ctx.run_ui(input, |ui| page(&mut state, ui, &mut data, clock, None)).textures_delta.clear();
+        }
+        assert!(state.slot.lock().unwrap().asked.is_none() && !state.custom_error);
     }
 
     #[test]
@@ -1189,7 +1425,7 @@ mod tests {
                 let ask = window(&state, state.clock.unwrap().0).0;
                 let mut loaded = storage::load(&crate::settings::storage_dir(), ask.0, ask.1).expect("the saved history");
                 loaded.recs.extend(g.storage.unsaved());
-                state.slot.lock().unwrap().got = Some((ask, Ok(storage::series(&loaded.recs, ask.0, ask.1, ask.2))));
+                state.put(ask, Ok(storage::series(&loaded.recs, ask.0, ask.1, ask.2)));
             }
             state.drive = None;
             // the Programs card says what its figures cover; a saved range lists the load's program for its busy minute

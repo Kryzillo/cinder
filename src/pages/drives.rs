@@ -3,7 +3,7 @@
 //! and Benchmark, are storage.rs and bench.rs.
 
 use super::overview::{disk_hot, why_icon};
-use crate::app::{App, Confirm};
+use crate::app::App;
 use crate::sampler::{Disk, Shared};
 use crate::theme::*;
 use crate::widgets::*;
@@ -14,7 +14,7 @@ use egui_phosphor::regular as icon;
 type Line = (String, String, Color32, Option<&'static str>, Option<String>);
 
 const HDD_TEMP: &str = "Not read: asking a spinning hard drive for its temperature can keep it from spinning down.";
-const NO_TEMP: &str = "This drive doesn't report a temperature.";
+const NO_TEMP: &str = "No temperature: this drive doesn't report one, or it is a hard drive, which Cinder doesn't ask so that it can stay spun down.";
 const LINK: &str = "How the drive connects: its PCIe generation and lanes. If it runs slower than it can, the slot it's in is usually the limit.";
 
 /// The Drives page: the drives themselves, their activity over time (storage.rs) and the benchmark (bench.rs).
@@ -28,11 +28,10 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     }
 }
 
-/// The page's header buttons: those of the tab that's open (the drives' own tab has none).
+/// The page's header buttons: those of the tab that's open (only the benchmark's has any).
 pub fn header_actions(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     match app.drives_tab {
-        0 => {}
-        1 => super::storage::header_actions(app, ui, data),
+        0 | 1 => {}
         _ => super::bench::header_actions(app, ui, data),
     }
 }
@@ -67,7 +66,8 @@ fn drives(app: &mut App, ui: &mut Ui, data: &Shared) {
         card(ui, |ui| {
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::right_to_left(Align::Center), |ui| {
                 if held.is_none() && x.as_ref().is_some_and(|x| x.format.is_ok()) {
-                    let b = button(ui, Some(icon::ERASER), "Format…", Kind::Secondary).accessible_name(format!("Format {name}…"));
+                    let b = ui.add_enabled_ui(!app.format_opening, |ui| button(ui, Some(icon::ERASER), "Format…", Kind::Secondary)).inner.accessible_name(format!("Format {name}…"));
+                    let b = b.on_disabled_hover_text("Cinder is reading the drive you picked. If this doesn't end, that drive has stopped answering.");
                     if b.on_hover_text("Erase this drive and give it a new, empty filesystem").clicked() {
                         open = Some(d);
                     }
@@ -99,10 +99,7 @@ fn drives(app: &mut App, ui: &mut Ui, data: &Shared) {
         ui.add_space(GAP);
     }
     if let Some(d) = open {
-        match crate::format::read(d) {
-            Ok(t) => app.confirm = Some(Confirm::Format(t)),
-            Err(e) => app.toast(e, false),
-        }
+        app.open_format(ui.ctx(), d);
     }
 }
 
@@ -176,6 +173,32 @@ mod tests {
             crate::pages::tests::texts(&ctx, &mut app, header_actions);
             assert_eq!(app.drives_tab, tab, "drawing doesn't switch tabs");
         }
+    }
+
+    #[test]
+    fn a_click_on_format_reads_the_drive_away_from_the_window() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        let mut data = Shared::default();
+        // (a name no real drive has: the read that the click starts finds nothing)
+        data.info.disks = vec![Disk { name: "no-drive".into(), model: "Example SSD 1TB".into(), ..Default::default() }];
+        app.format.set("no-drive", crate::format::Details { kind: "SATA SSD", parts: Vec::new(), steam_games: 0, format: Ok(()) });
+        let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1024.0, 1000.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| show(app, ui, &mut data));
+            // dropping an output with its font upload unapplied asserts in debug builds
+            out.textures_delta.clear();
+            out.shapes.iter().find_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == "Format…").then(|| t.visual_bounding_rect().center()) } else { None })
+        };
+        frame(&mut app, Vec::new());
+        let at = frame(&mut app, Vec::new()).expect("the Format button");
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)]] {
+            assert!(!app.format_opening);
+            frame(&mut app, events);
+        }
+        // the dialog waits for the answer, and nothing else has to
+        assert!(app.format_opening && app.confirm.is_none() && app.busy.is_none());
     }
 
     #[test]

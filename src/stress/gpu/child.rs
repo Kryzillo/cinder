@@ -34,7 +34,6 @@ pub(super) struct Request {
     secs: u32,
     /// The card to draw on, as PCI vendor and device ids. Windows picks its adapter by it; on Linux the
     /// environment Cinder starts this with has already said which card.
-    #[cfg_attr(not(windows), allow(dead_code))]
     card: Option<(u32, u32)>,
 }
 
@@ -89,8 +88,8 @@ fn software(renderer: &str) -> bool {
 
 /// Which of the adapters Direct3D offers (PCI vendor, device, and whether it's a software one) is the card Cinder
 /// shows. Without a card to look for, the first real one.
-/// shortcut: two identical cards can't be told apart by their ids, so the first is used; match the adapter's LUID
-/// if a tester has such a PC
+/// shortcut: two cards with the same ids can't be told apart here, so Cinder doesn't start the test on such a PC
+/// (`super::twin`); match the adapter's LUID if a tester has one
 #[cfg_attr(not(windows), allow(dead_code))]
 fn pick_adapter(found: &[(u32, u32, bool)], card: Option<(u32, u32)>, allow_software: bool) -> Result<usize, String> {
     let usable = |a: &(u32, u32, bool)| allow_software || !a.2;
@@ -200,8 +199,11 @@ pub(super) fn run(req: Request) -> i32 {
         // small and cheap: the load is the off-screen picture, not this window
         viewport: egui::ViewportBuilder::default().with_title(TITLE).with_app_id(crate::settings::APP_ID).with_icon(icon).with_inner_size([480.0, 330.0]).with_min_inner_size([320.0, 220.0]),
         persist_window: false,
-        // nothing is kept between runs: naming a file (never written) stops eframe making a data folder of its own
-        persistence_path: Some(std::env::temp_dir().join("cinder-gpu-stress.ron")),
+        // it shows Cinder's own words only
+        system_font_fallback: false,
+        // nothing is kept between runs: naming a file stops eframe making a data folder of its own. It's never
+        // written, but eframe reads it at start, so it's named where only this user could put one
+        persistence_path: Some(crate::settings::config_dir().join("gpu-stress.ron")),
         #[cfg(target_os = "linux")]
         glow_options: eframe::egui_glow::GlowConfiguration { vsync: false, ..Default::default() },
         #[cfg(windows)]
@@ -438,7 +440,7 @@ mod tests {
             }
             // (the pipe's name) → counts? The first is how Git Bash's terminal names the one it gives a program typed there
             for (name, counts) in [(format!(r"\\.\pipe\msys-{:016x}-pty0-from-master", std::process::id()), false), (format!(r"\\.\pipe\cinder-test-{}", std::process::id()), true)] {
-                let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+                let wide = crate::sys::wide(&name);
                 // SAFETY: makes a new pipe of that name to read from (1), which the handle owns and closes
                 let pipe = unsafe { CreateNamedPipeW(wide.as_ptr(), 1, 0, 1, 0, 0, 0, std::ptr::null()) };
                 assert!(pipe as isize != -1, "{name}");

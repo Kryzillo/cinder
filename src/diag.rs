@@ -34,11 +34,11 @@ pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
         let text = format!(
-            "Cinder Beta {} crashed\nSystem: {} {}\nThread: {thread}\n{info}\n\nBacktrace:\n{}\n",
-            env!("CARGO_PKG_VERSION"),
+            "{} crashed\nSystem: {} {}\nThread: {thread}\n{info}\n\nBacktrace:\n{}\n",
+            crate::NAME,
             std::env::consts::OS,
             std::env::consts::ARCH,
-            std::backtrace::Backtrace::force_capture()
+            backtrace()
         );
         let dir = settings::log_dir();
         let _ = fs::create_dir_all(&dir);
@@ -48,44 +48,68 @@ pub fn install_panic_hook() {
     }));
 }
 
+/// Windows: the function names are in cinder.pdb (attached to each release), not in the program, so frames are given as
+/// addresses, with where the program starts in memory: the difference is what a symbolizer looks up in that file.
+fn backtrace() -> String {
+    let trace = std::backtrace::Backtrace::force_capture();
+    #[cfg(windows)]
+    // SAFETY: null asks for this program's own module, which stays loaded
+    return format!("{trace:#}\ncinder.exe starts at {:p}", unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) });
+    #[cfg(not(windows))]
+    trace.to_string()
+}
+
 // ---- safe mode ----
 
-fn sticky() -> PathBuf {
-    settings::config_dir().join("safe-mode")
+// (both in Cinder's settings folder, `dir`)
+fn sticky(dir: &Path) -> PathBuf {
+    dir.join("safe-mode")
 }
 
-fn marker() -> PathBuf {
-    settings::config_dir().join("starting")
+fn marker(dir: &Path) -> PathBuf {
+    dir.join("starting")
 }
 
-/// Whether this launch uses safe mode, and why. A start that never reached a few seconds of drawing (a crash or hang
+/// Whether this launch uses safe mode, and why. A start that never got a few seconds past its first frame (a crash or hang
 /// in the graphics driver) leaves its marker behind, which turns safe mode on until the user tries normal mode again.
 pub fn safe_mode() -> Option<&'static str> {
-    let why = if sticky().exists() {
+    safe_mode_in(&settings::config_dir())
+}
+
+fn safe_mode_in(dir: &Path) -> Option<&'static str> {
+    let why = if sticky(dir).exists() {
         Some("Safe mode is on.")
-    } else if marker().exists() {
-        let _ = settings::save_atomic(&sticky(), b"");
+    } else if marker(dir).exists() {
+        let _ = settings::save_atomic(&sticky(dir), b"");
         log("the last start didn't finish: safe mode on");
         Some("Cinder didn't start properly last time, so it's in safe mode.")
     } else {
         None
     };
-    let _ = settings::save_atomic(&marker(), b"");
+    let _ = settings::save_atomic(&marker(dir), b"");
     why
 }
 
-/// The window has drawn for a few seconds (or closed normally): the start worked.
+/// Cinder ran on for a few seconds after its first frame (or closed normally): the start worked.
 pub fn started_ok() {
-    let _ = fs::remove_file(marker());
+    started_ok_in(&settings::config_dir());
+}
+
+fn started_ok_in(dir: &Path) {
+    let _ = fs::remove_file(marker(dir));
 }
 
 pub fn safe_on() -> bool {
-    sticky().exists()
+    sticky(&settings::config_dir()).exists()
 }
 
 /// Safe mode on or off for the next start.
 pub fn set_safe(on: bool) {
-    let _ = if on { settings::save_atomic(&sticky(), b"") } else { fs::remove_file(sticky()) };
+    set_safe_in(&settings::config_dir(), on);
+}
+
+fn set_safe_in(dir: &Path, on: bool) {
+    let _ = if on { settings::save_atomic(&sticky(dir), b"") } else { fs::remove_file(sticky(dir)) };
 }
 
 // ---- self-test ----
@@ -117,11 +141,12 @@ impl Checks {
 }
 
 /// `--self-test`: finds the hardware, takes three samples a moment apart and checks they make sense. Missing
-/// readings are listed, not failed: what a PC exposes varies. Also checks Cinder can write its folders.
-pub fn self_test(safe: bool) -> (bool, String) {
-    let mut c = Checks { ok: true, text: format!("Cinder Beta {} self-test, {}\n", env!("CARGO_PKG_VERSION"), stamp(false)) };
+/// readings are listed, not failed: what a PC exposes varies. Also checks Cinder can write its folders. `gpu`: the
+/// graphics card to check, by its PCI address (else the one Cinder shows when none was picked).
+pub fn self_test(gpu: Option<&str>, safe: bool) -> (bool, String) {
+    let mut c = Checks { ok: true, text: format!("{} self-test, {}\n", crate::NAME, stamp(false)) };
     let t0 = Instant::now();
-    let (mut sampler, info) = crate::sys::Sampler::new(None, safe);
+    let (mut sampler, info) = crate::sys::Sampler::new(gpu, safe);
     let took = t0.elapsed();
     c.check(took < Duration::from_secs(10), format!("hardware found in {} ms", took.as_millis()));
     c.info(format!("system: {} · {}", info.os, info.kernel));
@@ -142,7 +167,7 @@ pub fn self_test(safe: bool) -> (bool, String) {
         std::thread::sleep(Duration::from_millis(500));
         s = sampler.sample(true, cpu_w());
     }
-    c.check(!s.cores.is_empty(), format!("{} logical processors", s.cores.len()));
+    c.check(!s.cores.is_empty(), format!("{} logical processors", s.threads()));
     c.reading(&s, m::CPU_USE, (0.0, 100.0));
     c.check(s.v[m::CPU_USE].is_finite(), "processor usage is measured");
     c.check(s.ram_total_gb > 0.0 && (0.0..=s.ram_total_gb).contains(&s.v[m::RAM]), format!("memory {:.1} of {:.1} GB in use", s.v[m::RAM], s.ram_total_gb));
@@ -247,20 +272,24 @@ fn cleaned(name: &str, b: Vec<u8>) -> Vec<u8> {
         // the drives' keys, and the piece of the boot's id the memory's error tally is filed under
         "drive-health.json" => without_key(&without_key(&b, "drive"), "epoch"),
         "benchmark-results.json" => without_key(&b, "drive"),
+        "nvidia-status.json" => without_key(&b, "tune"), // its path names the Windows account that set the task up
         _ => b,
     }
 }
 
-/// Builds Cinder-test-report-<time>.zip on the Desktop (or in the home folder) and returns its path. Names, the
-/// home folder, e-mail and network addresses are removed from everything in it.
+/// Builds Cinder-test-report-<time>.zip on the Desktop (or in the home folder; beside the log if it can't be saved
+/// there) and returns its path. Names, the home folder, e-mail and network addresses are removed from everything in it.
 pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     let ReportInput { info, now, sensors, renderer, safe, description, counts } = input;
-    let (_, selftest) = self_test(safe.is_some());
-    let mut r = format!("Cinder Beta {} test report, {}\n\n", env!("CARGO_PKG_VERSION"), stamp(false));
+    let (_, selftest) = self_test(Some(&info.gpu_key), safe.is_some());
+    let mut r = format!("{} test report, {}\n\n", crate::NAME, stamp(false));
     r += &format!("System: {} · {}\nProcessor: {} · {}\nBoard: {} · BIOS {}\n", info.os, info.kernel, info.cpu_name, info.cpu_cores, info.board, info.bios);
     r += &format!("Graphics: {} ({}) · driver {} · {}\n", info.gpu_name, info.gpu_vendor, info.gpu_driver, info.gpu_ids);
     for (key, name) in &info.gpus {
         r += &format!("  card {key}: {name}{}\n", if *key == info.gpu_key { " (shown)" } else { "" });
+    }
+    if let Some(desktop) = crate::pages::system::desktop() {
+        r += &format!("Desktop: {desktop}\n");
     }
     r += &format!("Drawing with: {renderer}\nSafe mode: {}\n\n", safe.as_deref().unwrap_or("off"));
     r += &format!("Kept on this PC, in counts only:\n{counts}{}", storage_counts(&settings::storage_dir()));
@@ -308,13 +337,12 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     }
     #[cfg(windows)]
     if let Some(b) = crate::nvtask::status_path().and_then(|p| fs::read(p).ok()) {
-        files.push(("nvidia-status.json".into(), b));
+        files.push(("nvidia-status.json".into(), cleaned("nvidia-status.json", b)));
     }
 
     let dir = dirs::desktop_dir().filter(|d| d.is_dir()).unwrap_or_else(settings::home);
     let kind = if description.is_some() { "bug-report" } else { "test-report" };
-    let path = dir.join(format!("Cinder-{kind}-{}.zip", stamp(true)));
-    write_zip(&path, &files).map_err(|e| format!("Couldn't write the test report: {e}"))?;
+    let path = save_zip(&dir, &logs, &format!("Cinder-{kind}-{}.zip", stamp(true)), &files)?;
     // just the name: a redirected or OneDrive Desktop path can contain a full or employer name
     log(&format!("test report saved: {}", path.file_name().unwrap_or_default().to_string_lossy()));
     Ok(path)
@@ -350,6 +378,27 @@ fn without_key(json: &[u8], key: &str) -> Vec<u8> {
     let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(json) else { return Vec::new() };
     walk(&mut v, key);
     serde_json::to_vec(&v).unwrap_or_default()
+}
+
+/// Writes the zip in `dir`, or in `or` when that fails: a full disk, or a folder that Windows keeps programs out of.
+/// One that was only written in part is removed, or it would be sent as if it were whole.
+fn save_zip(dir: &Path, or: &Path, name: &str, files: &[(String, Vec<u8>)]) -> Result<PathBuf, String> {
+    let save = |dir: &Path| {
+        let path = dir.join(name);
+        match write_zip(&path, files) {
+            Ok(()) => Ok(path),
+            Err(e) => {
+                let _ = fs::remove_file(&path);
+                Err(format!("Couldn't write the test report: {e}"))
+            }
+        }
+    };
+    save(dir).or_else(|e| {
+        let _ = fs::create_dir_all(or);
+        let path = save(or).map_err(|_| e.clone())?;
+        log(&format!("{e}. It was saved beside this log instead"));
+        Ok(path)
+    })
 }
 
 fn write_zip(path: &Path, files: &[(String, Vec<u8>)]) -> zip::result::ZipResult<()> {
@@ -492,6 +541,72 @@ fn mac_names(s: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn a_crash_report_has_what_looking_it_up_needs() {
+        let t = backtrace();
+        let (frames, start) = t.split_once("cinder.exe starts at 0x").unwrap();
+        assert!(frames.contains(" 0x") && start.len() > 4, "{t}");
+    }
+
+    #[test]
+    fn a_start_that_failed_turns_safe_mode_on_until_its_turned_off() {
+        // (a folder of its own: other tests start Cinder in the shared one)
+        let d = std::env::temp_dir().join(format!("cinder-diag-safe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (failed, on) = (Some("Cinder didn't start properly last time, so it's in safe mode."), Some("Safe mode is on."));
+        // the first start, and one after a start that worked
+        for _ in 0..2 {
+            assert_eq!(safe_mode_in(&d), None);
+            assert!(marker(&d).exists(), "down until this start has worked");
+            started_ok_in(&d);
+        }
+        // one that didn't get that far; from then on it's on, also after starts that worked
+        assert_eq!((safe_mode_in(&d), safe_mode_in(&d)), (None, failed));
+        for _ in 0..2 {
+            started_ok_in(&d);
+            assert_eq!(safe_mode_in(&d), on);
+        }
+        // "Try normal mode", which restarts Cinder; and turned on by hand
+        set_safe_in(&d, false);
+        started_ok_in(&d);
+        assert_eq!(safe_mode_in(&d), None);
+        started_ok_in(&d);
+        set_safe_in(&d, true);
+        assert_eq!(safe_mode_in(&d), on);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_report_that_cant_be_saved_on_the_desktop_goes_beside_the_log() {
+        let d = std::env::temp_dir().join(format!("cinder-diag-zip-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (desktop, logs) = (d.join("Desktop"), d.join("logs"));
+        fs::create_dir_all(&desktop).unwrap();
+        let files = [("report.txt".to_string(), format!("in {}/x", settings::home().display()).into_bytes()), ("cinder.log".into(), b"me@example.com, 0a:1b:2c:3d:4e:5f".to_vec())];
+        let inside = |path: &Path| -> Vec<String> {
+            let mut zip = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+            (0..zip.len()).map(|i| std::io::read_to_string(zip.by_index(i).unwrap()).unwrap()).collect()
+        };
+        // every file in it loses its personal details, whatever put it there
+        let path = save_zip(&desktop, &logs, "a.zip", &files).unwrap();
+        assert_eq!((path.clone(), inside(&path)), (desktop.join("a.zip"), vec!["in ~/x".to_string(), "<email>, <mac>".into()]));
+        assert!(!logs.exists());
+        // a Desktop that can't be written to
+        let path = save_zip(&d.join("missing"), &logs, "b.zip", &files).unwrap();
+        assert_eq!((path.clone(), inside(&path).len()), (logs.join("b.zip"), 2));
+        // one on a disk that fills up on the way: nothing half written stays there
+        #[cfg(target_os = "linux")]
+        {
+            std::os::unix::fs::symlink("/dev/full", desktop.join("c.zip")).unwrap();
+            assert_eq!(save_zip(&desktop, &logs, "c.zip", &files), Ok(logs.join("c.zip")));
+            assert!(fs::symlink_metadata(desktop.join("c.zip")).is_err() && inside(&logs.join("c.zip")).len() == 2);
+        }
+        // nowhere at all
+        assert!(save_zip(&d.join("missing"), &desktop.join("a.zip"), "d.zip", &files).is_err_and(|e| e.starts_with("Couldn't write the test report: ")));
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn personal_details_are_removed() {
         let text = "log /home/alex/.config/cinder/x and C:\\\\Users\\\\alex\\\\AppData by alex on alexpc, not alexander. \
@@ -529,6 +644,10 @@ mod tests {
         assert!(!out.contains("Alex") && out.contains("80"), "{out}");
         let out = String::from_utf8(without_key(br#"{"events":[{"activity":"Some Game","secs":3}],"open":[{"activity":null}]}"#, "activity")).unwrap();
         assert_eq!(out, r#"{"events":[{"activity":"<name>","secs":3}],"open":[{"activity":null}]}"#);
+        // the NVIDIA task's status, which may serve another Windows account than the one making the report
+        let status = br#"{"applied_ms":1800000000000,"errors":[],"tune":"C:\\Users\\Other Person\\AppData\\Roaming\\Cinder\\tune.json"}"#;
+        let out = String::from_utf8(cleaned("nvidia-status.json", status.to_vec())).unwrap();
+        assert_eq!(out, r#"{"applied_ms":1800000000000,"errors":[],"tune":"<name>"}"#);
     }
 
     #[test]

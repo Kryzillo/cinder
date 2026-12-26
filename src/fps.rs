@@ -76,6 +76,13 @@ pub fn newer(stamps: &[i64], after: i64) -> &[i64] {
     &stamps[stamps.partition_point(|t| *t <= after)..]
 }
 
+/// Whether a program's frames are to be read from the kernel's records rather than its graphics library's, by the newest
+/// stamp of each: the library has none, or stopped two seconds before the kernel did (a Direct3D start screen, and then
+/// a game that draws with Vulkan).
+pub fn kernel_leads(api: Option<&i64>, kernel: Option<&i64>, freq: i64) -> bool {
+    kernel.is_some_and(|k| api.is_none_or(|a| k - a > 2 * freq))
+}
+
 /// The frame times in ms that a program's `new` stamps (ticks, oldest first, `freq` a second) add; `last` is its
 /// newest stamp from the look before, so the frame that spans the two looks counts once. Waits over `MAX_FRAME_MS`
 /// are left out, and with a full ring the frame across the looks is too: stamps in between were lost.
@@ -93,7 +100,8 @@ pub use win::*;
 
 #[cfg(windows)]
 mod win {
-    use super::{Frames, RING, busiest, frames, newer, sid_ok};
+    use super::{Frames, RING, busiest, frames, kernel_leads, newer, sid_ok};
+    use crate::sys::wide;
     use std::collections::{BTreeMap, VecDeque};
     use std::ptr::{null, null_mut};
     use std::sync::Mutex;
@@ -171,8 +179,7 @@ mod win {
         let Ok(mut seen) = SEEN.lock() else { return Vec::new() };
         seen.retain(|_, s| s.api.back().max(s.kernel.back()).is_some_and(|t| now - *t < freq * 10));
         let Some(s) = seen.get_mut(&pid) else { return Vec::new() };
-        // as in `of`: the library's record where the program has one, else the kernel's
-        let q = if s.api.is_empty() { &mut s.kernel } else { &mut s.api };
+        let q = if kernel_leads(s.api.back(), s.kernel.back(), freq) { &mut s.kernel } else { &mut s.api };
         newer(q.make_contiguous(), after).to_vec()
     }
 
@@ -213,12 +220,9 @@ mod win {
         path.rsplit('\\').next().map(String::from).filter(|n| !n.is_empty())
     }
 
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(Some(0)).collect()
-    }
-
     /// The session's name: one per Windows sign-in session, so two signed-in accounts don't end each other's, and a
-    /// Cinder that was killed leaves a name the next one finds.
+    /// Cinder that was killed leaves a name that the next one in the same sign-in finds. After a sign-out nothing finds
+    /// it, so the overlay's window ends the session then (src/hud.rs).
     fn session() -> Vec<u16> {
         let mut id = 0;
         // SAFETY: fills an integer
@@ -448,6 +452,15 @@ mod tests {
         assert_eq!(intervals(Some(99), &full, 1000).len(), RING - 1);
         // the ticks' rate is honoured (Windows' counter runs at ten million a second)
         assert_eq!(intervals(Some(0), &[166_667], 10_000_000), [16.6667]);
+    }
+
+    #[test]
+    fn a_game_that_stops_using_direct3d_is_counted_by_the_kernel() {
+        // the newest stamp of each record, at 1000 ticks a second
+        assert!(kernel_leads(Some(&5_000), Some(&65_000), 1000), "a Direct3D start screen a minute ago");
+        assert!(kernel_leads(None, Some(&65_000), 1000), "Vulkan or OpenGL from the start");
+        // a Direct3D game is in both, the kernel a moment later: also while it's paused
+        assert!(!kernel_leads(Some(&5_000), Some(&5_003), 1000) && !kernel_leads(Some(&5_000), None, 1000) && !kernel_leads(None, None, 1000));
     }
 
     #[test]

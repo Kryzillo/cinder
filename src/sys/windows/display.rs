@@ -7,7 +7,7 @@
 use super::{from_wide, reg_str, wide};
 use crate::display::Monitor;
 use crate::nvapi::Nvapi;
-use crate::vrr::{self, Desktop, Gpu, Setting};
+use crate::vrr::{self, Desktop, Gpu};
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 use windows_sys::Win32::Devices::Display::*;
@@ -54,11 +54,6 @@ pub fn displays_with_vrr(safe: bool) -> Vec<Monitor> {
             Some(Gpu::Intel) => s.blind = Some("Intel's driver has no interface for it that Cinder can check, so only the monitor's EDID is read"),
             None => s.blind = Some("this graphics driver has no interface for it"),
         }
-        m.vrr = m.vrr_seen.setting.map(|s| match s {
-            Setting::Off => "Off",
-            Setting::On => "On",
-            Setting::Auto => "Automatic",
-        });
         list.push(m);
     }
     list
@@ -92,11 +87,10 @@ fn paths<T>(read: impl Fn(&DISPLAYCONFIG_PATH_INFO, &[DISPLAYCONFIG_MODE_INFO]) 
 
 fn monitor(p: &DISPLAYCONFIG_PATH_INFO, modes: &[DISPLAYCONFIG_MODE_INFO]) -> Monitor {
     let t = &p.targetInfo;
-    let header = |kind, size: usize| DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: kind, size: size as u32, adapterId: t.adapterId, id: t.id };
     // SAFETY: plain C structs; each request names the struct it heads and its size
     let (mut name, mut color): (DISPLAYCONFIG_TARGET_DEVICE_NAME, DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO) = unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
-    name.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, size_of_val(&name));
-    color.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, size_of_val(&color));
+    name.header = info_header(DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, size_of_val(&name), t.adapterId, t.id);
+    color.header = info_header(DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, size_of_val(&color), t.adapterId, t.id);
     // the pointer covers the whole struct, which Windows fills in past the header
     let named = unsafe { DisplayConfigGetDeviceInfo((&raw mut name).cast()) } == 0;
     let colored = unsafe { DisplayConfigGetDeviceInfo((&raw mut color).cast()) } == 0;

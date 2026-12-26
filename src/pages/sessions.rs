@@ -4,6 +4,7 @@
 //! report during a session says "Not reported".
 
 use crate::app::{App, Page};
+use crate::history::MONTHS;
 use crate::sampler::{Shared, m, why};
 use crate::sessions::{CORE, Detail, FPS, FpsStats, FpsWhy, Held, Seen, Session};
 use crate::theme::*;
@@ -82,7 +83,6 @@ enum Act {
 }
 
 const RANGES: [(&str, u64); 4] = [("All", u64::MAX), ("30 days", 30 * 86400), ("7 days", 7 * 86400), ("24 hours", 86400)];
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const RECORD_OFF: &str = "Game sessions aren't being recorded. Turn on Settings → Game sessions to keep when each game runs and how the PC does while it runs.";
 const ONLY_WHILE_RUNNING: &str = "Sessions are recorded only while Cinder is running: a game played with Cinder closed leaves no session. A game still running when Cinder is closed is kept up to that moment and marked cut short. If Cinder crashes or is ended by the system, the last minute at most is lost.";
 const LINUX_FPS: &str = "Frame rates aren't recorded on Linux: there is no reliable way to count another program's frames here, so sessions keep temperatures, load, clocks and power only.";
@@ -137,10 +137,7 @@ fn shown(v: f32, unit: Unit, f: bool) -> String {
         Unit::Pct => format!("{}%", num(v, 0)),
         Unit::Temp => temp(v, f),
         Unit::Watt => format!("{} W", num(v, 0)),
-        Unit::Mhz => {
-            let (n, unit) = clock(v);
-            format!("{n} {unit}")
-        }
+        Unit::Mhz => clock_text(v),
         Unit::Gb => format!("{} GB", num(v, 1)),
         Unit::Rpm => format!("{} RPM", num(v, 0)),
         Unit::Fps => format!("{} FPS", num(v, if v < 100.0 { 1 } else { 0 })),
@@ -238,7 +235,10 @@ fn held_text(h: &Held, secs: u64, missing: &str) -> String {
         None => missing.into(),
         Some(s) if s <= 0.0 && h.why == 0 => format!("None of: {} (the reasons this PC reports)", why::text(h.can).to_lowercase()),
         Some(s) => {
-            let share = if secs > 0 { format!(" ({}% of the session)", num((s / secs as f32 * 100.0).clamp(0.0, 100.0), 0)) } else { String::new() };
+            // (another graphics card was shown for part of the session, or the PC slept)
+            let partly = h.of > 0.0 && h.of < secs as f32 * 0.95;
+            let (whole, what) = if partly { (h.of, "time with readings") } else { (secs as f32, "session") };
+            let share = if secs > 0 { format!(" ({}% of the {what})", num((s / whole * 100.0).clamp(0.0, 100.0), 0)) } else { String::new() };
             let by = why::text(h.why).to_lowercase();
             format!("About {}{share}{}", span(s as u64), if by.is_empty() { String::new() } else { format!(": {by}") })
         }
@@ -259,23 +259,49 @@ pub fn fps_missing(why: FpsWhy) -> String {
     format!("FPS not recorded: {because}")
 }
 
+/// Whether two sessions ran on the same processor settings (`part` 0) or graphics settings (1), whatever their names;
+/// `None` when that can't be told: one is of an older Cinder, which filed only the name.
+fn same_tune(a: &Session, b: &Session, part: usize) -> Option<bool> {
+    let known = a.tune_ids[part] != 0 && b.tune_ids[part] != 0;
+    // (stock is the one name that always stood for the same settings)
+    if known { Some(a.tune_ids[part] == b.tune_ids[part]) } else { (a.labels[part] == "Stock" && b.labels[part] == "Stock").then_some(true) }
+}
+
 /// What differs between the PCs two sessions ran on: "Graphics driver: amdgpu 6.17 → amdgpu 6.18". Only what both
 /// sessions know.
 fn changes(a: &Session, b: &Session) -> Vec<String> {
-    let pairs = [
-        ("Graphics driver", &a.hw.driver, &b.hw.driver),
-        ("System", &a.hw.os, &b.hw.os),
-        ("Kernel", &a.hw.kernel, &b.hw.kernel),
-        ("Processor profile", &a.labels[0], &b.labels[0]),
-        ("Graphics tune", &a.labels[1], &b.labels[1]),
-        ("Processor", &a.hw.cpu, &b.hw.cpu),
-        ("Graphics card", &a.hw.gpu, &b.hw.gpu),
-        ("Graphics card firmware", &a.hw.vbios, &b.hw.vbios),
-        ("Motherboard", &a.hw.board, &b.hw.board),
-        ("BIOS", &a.hw.bios, &b.hw.bios),
-        ("Display", &a.display, &b.display),
+    let line = |what: &str, a: &str, b: &str| (a != b && !a.is_empty() && !b.is_empty()).then(|| format!("{what}: {a} → {b}"));
+    let tune = |what: &str, part: usize| match same_tune(a, b, part) {
+        // the same settings, saved under a name in between
+        Some(true) => None,
+        Some(false) if a.labels[part] == b.labels[part] => Some(format!("{what}: {} in both, with different settings", a.labels[part])),
+        _ => line(what, &a.labels[part], &b.labels[part]),
+    };
+    let lines = [
+        line("Graphics driver", &a.hw.driver, &b.hw.driver),
+        line("System", &a.hw.os, &b.hw.os),
+        line("Kernel", &a.hw.kernel, &b.hw.kernel),
+        tune("Processor profile", 0),
+        tune("Graphics tune", 1),
+        line("Processor", &a.hw.cpu, &b.hw.cpu),
+        line("Graphics card", &a.hw.gpu, &b.hw.gpu),
+        line("Graphics card firmware", &a.hw.vbios, &b.hw.vbios),
+        line("Motherboard", &a.hw.board, &b.hw.board),
+        line("BIOS", &a.hw.bios, &b.hw.bios),
+        line("Display", &a.display, &b.display),
     ];
-    pairs.into_iter().filter(|(_, a, b)| a != b && !a.is_empty() && !b.is_empty()).map(|(what, a, b)| format!("{what}: {a} → {b}")).collect()
+    lines.into_iter().flatten().collect()
+}
+
+/// What the comparison says when `changes` has nothing. That the tune was the same is only said when it was.
+fn unchanged(a: &Session, b: &Session) -> &'static str {
+    if a.retuned || b.retuned {
+        "Same hardware, driver and system in both sessions, as far as they were recorded."
+    } else if (0..2).all(|part| same_tune(a, b, part) == Some(true)) {
+        "Same hardware, driver, system and tune in both sessions, as far as they were recorded."
+    } else {
+        "Same hardware, driver and system in both sessions, as far as they were recorded. Whether the tune was the same can't be told: its settings weren't recorded for both."
+    }
 }
 
 /// The finished sessions the Sessions tab lists, filtered and in order.
@@ -382,7 +408,7 @@ fn run(app: &mut App, ui: &Ui, acts: Vec<Act>) {
     if let Some(done) = added {
         match done {
             Ok(_) => app.toast("Added to the library. Its sessions start the next time it's seen running.", true),
-            Err(e) => app.toast(e, false),
+            Err(e) => app.toast_unlogged(e), // it may name a game
         }
     }
     for act in acts {
@@ -401,7 +427,8 @@ fn run(app: &mut App, ui: &Ui, acts: Vec<Act>) {
                 let answer = Answer(app.sessions_ui.added.clone(), ui.ctx().clone(), None);
                 let done = move |done| answer.give(done);
                 match seen.exe {
-                    Some(exe) => crate::games::add(&app.lib, seen.name, exe, None, done),
+                    // (unnamed: the library names it after its folder, as Add game does, not after its .exe)
+                    Some(exe) => crate::games::add(&app.lib, String::new(), exe, None, done),
                     None => done(Err("That program's file couldn't be found.".to_string())),
                 }
             }
@@ -455,13 +482,6 @@ fn switch(ui: &mut Ui, on: &mut bool, label: &str) {
         toggle(ui, on, label);
         ui.label(RichText::new(label).font(regular(BODY)).color(pal().text2));
     });
-}
-
-fn cell(p: &egui::Painter, left: f32, width: f32, y: f32, text: &str, font: egui::FontId, color: Color32) {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
-    let g = p.layout_job(job);
-    p.galley(pos2(left, y - g.size().y / 2.0), g, color);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -620,6 +640,10 @@ fn page(state: &mut SessionsUi, ui: &mut Ui, data: &mut Shared, env: &Env) -> Ve
         games.sort_by_key(|g| g.0);
         games.dedup_by_key(|g| g.0);
         games.sort_by_key(|g| g.1.to_lowercase());
+        // the game whose last session went (its history was cleared) can't be picked any more: every game's are shown
+        if state.of_game.as_ref().is_some_and(|id| !games.iter().any(|g| g.0 == id.as_str())) {
+            state.of_game = None;
+        }
         let chosen = state.of_game.as_ref().and_then(|id| games.iter().find(|g| g.0 == id.as_str())).map_or("All games", |g| g.1).to_string();
         egui::ComboBox::from_id_salt("sessions-game").width(200.0).icon(caret).selected_text(chosen).show_ui(ui, |ui| {
             if ui.selectable_label(state.of_game.is_none(), "All games").clicked() {
@@ -678,6 +702,9 @@ fn about_card(ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
     card(ui, |ui| {
         card_title(ui, icon::INFO, "What gets recorded", "");
         ui.add(egui::Label::new(RichText::new(ONLY_WHILE_RUNNING).font(regular(BODY)).color(pal().text2)).wrap());
+        if !env.record {
+            return; // no session is recorded, with frame rates or without: `notices` says so
+        }
         let small = |ui: &mut Ui, text: &str, color: Color32| _ = ui.add(egui::Label::new(RichText::new(text).font(regular(BODY)).color(color)).wrap());
         match env.fps {
             FpsWhy::Unknown => {}
@@ -688,7 +715,7 @@ fn about_card(ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
             FpsWhy::Denied if env.fps_allowed => small(ui, "FPS is allowed. Sign out of Windows and back in to start it; until then sessions are recorded without frame rates.", pal().text2),
             FpsWhy::Denied => {
                 crate::pages::prefs::divider(ui);
-                let why = "Sessions are being recorded without frame rates: Windows only lets accounts in its Performance Log Users group count a game's frames. Cinder can add your account (Windows asks for permission). Programs you run can then read Windows' performance records too, and it takes effect the next time you sign in.";
+                let why = "Sessions are being recorded without frame rates: Windows only lets accounts in its Performance Log Users group count a game's frames. Cinder can add your account (Windows asks for permission). Programs you run can then read Windows' performance records too, and your account stays in the group until you take it out, also after uninstalling Cinder. It takes effect the next time you sign in.";
                 ui.label(RichText::new("Frame rates need a one-time permission").font(medium(BODY)).color(pal().text));
                 small(ui, why, pal().text3);
                 if button(ui, None, "Allow FPS…", Kind::Primary).clicked() {
@@ -805,11 +832,11 @@ fn game_page(state: &mut SessionsUi, ui: &mut Ui, data: &mut Shared, env: &Env, 
     card(ui, |ui| {
         card_title(ui, icon::GAME_CONTROLLER, name.unwrap_or("A game that's no longer in the library"), "");
         let played: u64 = past.iter().map(|s| s.secs()).sum::<u64>() + live.map_or(0, |l| env.now.saturating_sub(l.s.start));
-        let last = if live.is_some() { "Now".to_string() } else { past.first().map_or("Never, as far as Cinder saw".to_string(), |s| date(s.when, env.today)) };
+        let last = if live.is_some() { "Now".to_string() } else { past.first().map_or("No session kept".to_string(), |s| date(s.when, env.today)) };
         let rows = [("Time played", if count == 0 { "None recorded".to_string() } else { span(played) }), ("Sessions", count.to_string()), ("Last played", last)];
         crate::pages::kv_rows(ui, &rows);
         ui.add_space(6.0);
-        ui.add(egui::Label::new(RichText::new("Counted from the sessions Cinder recorded: time played while Cinder was closed isn't in it.").font(regular(SMALL)).color(pal().text3)).wrap());
+        ui.add(egui::Label::new(RichText::new(format!("Counted from the sessions kept here: time played while Cinder was closed isn't in it, and only the newest {} sessions of all games are kept.", crate::sessions::KEEP)).font(regular(SMALL)).color(pal().text3)).wrap());
     });
     ui.add_space(GAP);
     // the session that's open: the one asked for if it is this game's, else nothing until one is picked
@@ -836,14 +863,19 @@ fn game_page(state: &mut SessionsUi, ui: &mut Ui, data: &mut Shared, env: &Env, 
     // the open session as it is filed (a live one with its figures so far), and its graphs
     let is_live = live.is_some_and(|l| chosen == Some(l.s.id));
     let dir = sessions.dir();
+    // the file of a session that has just closed may still be an older copy (`Recorder::last`)
+    let graphs = |id: u64| match sessions.last.as_ref().filter(|d| d.id == id) {
+        Some(d) => Some(Ok(d.clone())),
+        None => state.graphs(ui.ctx(), dir.as_deref(), id),
+    };
     let picked: Option<(Session, Graphs)> = match live.filter(|_| is_live) {
         Some(l) => Some((Session { fps: l.detail.frames.stats(), end: env.now, ..l.s.clone() }, Some(Ok(Arc::new(l.graphs()))))),
-        None => past.iter().find(|s| chosen == Some(s.id)).map(|s| ((*s).clone(), state.graphs(ui.ctx(), dir.as_deref(), s.id))),
+        None => past.iter().find(|s| chosen == Some(s.id)).map(|s| ((*s).clone(), graphs(s.id))),
     };
     if let Some((a, a_graphs)) = picked {
         // what it can be compared with: this game's other sessions, or every game's
         let others: Vec<&Session> = sessions.list.iter().rev().filter(|s| s.id != a.id && (state.any_game || s.game == id)).collect();
-        let b: Option<(Session, Graphs)> = state.compare.and_then(|c| others.iter().find(|s| s.id == c)).map(|s| ((*s).clone(), state.graphs(ui.ctx(), dir.as_deref(), s.id)));
+        let b: Option<(Session, Graphs)> = state.compare.and_then(|c| others.iter().find(|s| s.id == c)).map(|s| ((*s).clone(), graphs(s.id)));
         ui.add_space(GAP);
         session_card(state, ui, &a, is_live, &others, b.as_ref().map(|b| &b.0), env);
         ui.add_space(GAP);
@@ -934,7 +966,7 @@ fn fps_card(ui: &mut Ui, a: &Session, env: &Env) {
             ui.add(egui::Label::new(RichText::new(fps_missing(a.fps_why)).font(regular(BODY)).color(pal().text2)).wrap());
         });
     };
-    let foot = "1% low: 99 in 100 frames were at least this fast. 0.1% low: 999 in 1000 were. Lows and percentiles are within 1.5%; waits of over a second between frames (loading screens) aren't counted as frames.";
+    let foot = "1% low: 99 in 100 frames were at least this fast. 0.1% low: 999 in 1000 were. Lows and percentiles are within 1.5%; waits of over a second between frames (loading screens) aren't counted as frames. Counted from about 20 seconds into the session.";
     lines_card(ui, icon::GAUGE, "Frame rate", &format!("from {} frames", num(fps.frames as f32, 0)), &fps_lines(Some(fps)), env.fahrenheit, foot);
 }
 
@@ -942,16 +974,16 @@ fn readings_card(ui: &mut Ui, a: &Session, env: &Env) {
     lines_card(ui, icon::THERMOMETER, "Averages and peaks", "", &reading_lines(a), env.fahrenheit, "From Cinder's sensor readings while the game ran. A reading this PC doesn't have says so.");
 }
 
-/// Each core's average usage over the session as a strip of bars, the way the Overview draws the cores' usage now.
-/// Drawn (and `true`) only where the PC reported per-core usage. A core that reported nothing is a hollow bar, not
-/// an empty one: that would read as 0%.
+/// Each thread's average usage over the session as a strip of bars, the way the Overview draws their usage now; they
+/// are named and numbered (from 0) as on the Processor tab. Drawn (and `true`) only where the PC reported per-thread
+/// usage. A thread that reported nothing is a hollow bar, not an empty one: that would read as 0%.
 fn cores_card(ui: &mut Ui, cores: &[Option<f32>]) -> bool {
     let Some((busiest, top)) = cores.iter().enumerate().filter_map(|(i, c)| Some((i, (*c)?))).max_by(|a, b| a.1.total_cmp(&b.1)) else { return false };
     let pct = |c: &Option<f32>| c.map_or("not reported".to_string(), |v| format!("{}%", num(v, 0)));
     card(ui, |ui| {
-        card_title(ui, icon::CPU, "Each core's usage", "average over the session");
+        card_title(ui, icon::CPU, "Each thread's usage", "average over the session");
         let (strip, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
-        let said = format!("Each core's average usage: {}", cores.iter().enumerate().map(|(i, c)| format!("core {} {}", i + 1, pct(c))).collect::<Vec<_>>().join(", "));
+        let said = format!("Each thread's average usage: {}", cores.iter().enumerate().map(|(i, c)| format!("thread {i} {}", pct(c))).collect::<Vec<_>>().join(", "));
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, &said));
         let n = cores.len() as f32;
         // a processor with very many cores gets thinner bars with thinner gaps, never a strip wider than its card
@@ -968,16 +1000,16 @@ fn cores_card(ui: &mut Ui, cores: &[Option<f32>]) -> bool {
                 }
                 None => _ = p.rect_stroke(bar, 3, Stroke::new(1.0, pal().border), egui::StrokeKind::Inside),
             }
-            ui.interact(bar, ui.scope_id().with(("core", i)), Sense::hover()).on_hover_text(format!("Core {}: {}", i + 1, pct(c)));
+            ui.interact(bar, ui.scope_id().with(("core", i)), Sense::hover()).on_hover_text(format!("Thread {i}: {}", pct(c)));
         }
         ui.add_space(6.0);
         let silent = cores.iter().filter(|c| c.is_none()).count();
         let hollow = match silent {
             0 => String::new(),
-            1 => " The hollow bar is a core that reported nothing.".to_string(),
-            _ => format!(" The {silent} hollow bars are cores that reported nothing."),
+            1 => " The hollow bar is a thread that reported nothing.".to_string(),
+            _ => format!(" The {silent} hollow bars are threads that reported nothing."),
         };
-        ui.add(egui::Label::new(RichText::new(format!("{} cores, in the system's order. The busiest: core {}, {}% on average.{hollow}", cores.len(), busiest + 1, num(top, 0))).font(regular(SMALL)).color(pal().text3)).wrap());
+        ui.add(egui::Label::new(RichText::new(format!("{} threads, in the system's order. The busiest: thread {busiest}, {}% on average.{hollow}", cores.len(), num(top, 0))).font(regular(SMALL)).color(pal().text3)).wrap());
     });
     true
 }
@@ -989,7 +1021,7 @@ fn compare_card(ui: &mut Ui, a: &Session, b: &Session, env: &Env) {
         card_title(ui, icon::SCALES, "Side by side", "");
         let changed = changes(a, b);
         if changed.is_empty() {
-            ui.add(egui::Label::new(RichText::new("Same hardware, driver, system and tune in both sessions, as far as they were recorded.").font(regular(BODY)).color(pal().text2)).wrap());
+            ui.add(egui::Label::new(RichText::new(unchanged(a, b)).font(regular(BODY)).color(pal().text2)).wrap());
         } else {
             ui.label(RichText::new("What changed between them").font(semibold(SMALL)).color(pal().text3));
             for line in &changed {
@@ -997,7 +1029,7 @@ fn compare_card(ui: &mut Ui, a: &Session, b: &Session, env: &Env) {
             }
         }
         if a.retuned || b.retuned {
-            ui.add(egui::Label::new(RichText::new("The tune was changed during one of these sessions: its name above is the one it started with.").font(regular(SMALL)).color(pal().text3)).wrap());
+            ui.add(egui::Label::new(RichText::new("The tune was changed during one of these sessions: they are compared by the tune each one started with.").font(regular(SMALL)).color(pal().text3)).wrap());
         }
         ui.add_space(6.0);
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -1259,7 +1291,7 @@ fn hardware_card(ui: &mut Ui, a: &Session) {
         ];
         crate::pages::kv_rows(ui, &rows);
         ui.add_space(4.0);
-        ui.add(egui::Label::new(RichText::new("The drive's figures are everything read and written on it while the game ran, by any program.").font(regular(SMALL)).color(pal().text3)).wrap());
+        ui.add(egui::Label::new(RichText::new("The drive's figures are everything read and written on it, by any program, from about 20 seconds into the session.").font(regular(SMALL)).color(pal().text3)).wrap());
     });
 }
 
@@ -1367,24 +1399,27 @@ mod tests {
         let lines = fps_lines(Some(few));
         assert_eq!((lines[0].value, lines[1].value, lines[1].missing, lines[2].missing), (Some(60.0), None, "Too few frames", "Too few frames"));
         // a reading the PC never reported, and a part that doesn't say when it is held back
-        let s = Session { stats: [("gpu_temp".to_string(), crate::sessions::Stat { min: 60.0, avg: 68.0, max: 74.0, n: 9 })].into(), held: [Held { can: why::THERMAL | why::POWER, why: why::POWER, secs: Some(90.0) }, Held::default()], start: 1000, end: 1600, ..Default::default() };
+        let s = Session { stats: [("gpu_temp".to_string(), crate::sessions::Stat { min: 60.0, avg: 68.0, max: 74.0, n: 9 })].into(), held: [Held { can: why::THERMAL | why::POWER, why: why::POWER, secs: Some(90.0), ..Default::default() }, Held::default()], start: 1000, end: 1600, ..Default::default() };
         let lines: Vec<Line> = reading_lines(&s).into_iter().chain(held_lines(&s, false)).collect();
         let line = |label: &str| lines.iter().find(|l| l.label == label).unwrap();
         assert_eq!((line("Graphics card temperature, peak").value, line("Graphics card power, average").value, line("Graphics card power, average").missing), (Some(74.0), None, "Not reported"));
         assert_eq!((line("Processor held back").value, line("Graphics card held back").value, line("Graphics card held back").missing), (Some(90.0), None, "Can't be told on this PC"));
         assert_eq!(held_text(&s.held[0], s.secs(), CANT_TELL), "About 1 min (15% of the session): power limit");
+        // read for half of the session only (another card was shown for the rest): the share is of that half
+        assert_eq!(held_text(&Held { of: 300.0, ..s.held[0] }, s.secs(), CANT_TELL), "About 1 min (30% of the time with readings): power limit");
+        assert_eq!(held_text(&Held { of: 590.0, ..s.held[0] }, s.secs(), CANT_TELL), "About 1 min (15% of the session): power limit");
         assert_eq!(held_text(&s.held[1], s.secs(), CANT_TELL), "Can't be told on this PC");
-        assert_eq!(held_text(&Held { can: why::THERMAL, why: 0, secs: Some(0.0) }, 600, CANT_TELL), "None of: temperature (the reasons this PC reports)");
+        assert_eq!(held_text(&Held { can: why::THERMAL, why: 0, secs: Some(0.0), ..Default::default() }, 600, CANT_TELL), "None of: temperature (the reasons this PC reports)");
         // Windows knows only that a thermal zone of the PC limited, which may not be the processor's doing: the time
         // is filed under the zone, and a session without any says "not reported", not that the PC can't tell
-        let zone = Session { held: [Held { can: why::THERMAL | why::CURRENT, why: why::THERMAL, secs: Some(40.0) }, Held::default()], start: 1000, end: 1400, ..Default::default() };
+        let zone = Session { held: [Held { can: why::THERMAL | why::CURRENT, why: why::THERMAL, secs: Some(40.0), ..Default::default() }, Held::default()], start: 1000, end: 1400, ..Default::default() };
         let cpu = |s: &Session, windows| held_lines(s, windows).into_iter().next().map(|l| (l.label, l.value, l.missing)).unwrap();
         assert_eq!((cpu(&zone, true), cpu(&Session::default(), true)), (("Limited by a thermal zone of this PC", Some(40.0), "Not reported"), ("Limited by a thermal zone of this PC", None, "Not reported")));
         assert_eq!((cpu(&zone, false).0, held_lines(&zone, true)[1].label), ("Processor held back", "Graphics card held back"));
         assert_eq!((cpu_held(true), cpu_held(false)), (("Limited by a thermal zone of this PC", "Not reported"), ("Processor held back", "Can't be told on this PC")));
         assert_eq!(held_text(&zone.held[0], zone.secs(), cpu_held(true).1), "About 40 s (10% of the session): temperature");
         // held back in the one reading that had it: not "none of"
-        assert_eq!(held_text(&Held { can: why::THERMAL, why: why::THERMAL, secs: Some(0.0) }, 600, CANT_TELL), "About 0 s (0% of the session): temperature");
+        assert_eq!(held_text(&Held { can: why::THERMAL, why: why::THERMAL, secs: Some(0.0), ..Default::default() }, 600, CANT_TELL), "About 0 s (0% of the session): temperature");
         // a card that reports its fan as a share of full speed only (NVIDIA): that is what the session has
         let fan = |stats: &[(&str, f32)]| {
             let s = Session { stats: stats.iter().map(|(k, max)| (k.to_string(), crate::sessions::Stat { min: 0.0, avg: *max / 2.0, max: *max, n: 9 })).collect(), ..Default::default() };
@@ -1392,7 +1427,7 @@ mod tests {
         };
         assert_eq!((fan(&[("gpu_fan_pct", 58.0)]), fan(&[("gpu_fan", 1650.0), ("gpu_fan_pct", 58.0)]), fan(&[])), ((Some(58.0), true), (Some(1650.0), false), (None, false)));
         // a zero filed without the reasons it covers isn't "none"
-        assert_eq!(held_text(&Held { can: 0, why: 0, secs: Some(0.0) }, 600, CANT_TELL), "Can't be told on this PC");
+        assert_eq!(held_text(&Held { can: 0, why: 0, secs: Some(0.0), ..Default::default() }, 600, CANT_TELL), "Can't be told on this PC");
     }
 
     #[test]
@@ -1403,6 +1438,25 @@ mod tests {
         // the driver and the tune differ; the display is known for one only, so nothing is said about it
         assert_eq!(changes(&a, &b), ["Graphics driver: example 1.0 → example 1.1", "Graphics tune: Stock → Quiet"]);
         assert!(changes(&a, &a).is_empty());
+        let same = "Same hardware, driver, system and tune in both sessions";
+        assert!(unchanged(&a, &Session { labels: ["Stock".into(), "Stock".into()], ..Default::default() }).contains("can't be told"), "Balanced is a name that can be saved over");
+
+        // two unsaved graphics tunes are both called "Tuned", and a preset saved over keeps its name: told apart by
+        // their settings
+        let on = |cpu: &str, gpu: &str, tune_ids| Session { labels: [cpu.into(), gpu.into()], tune_ids, ..Default::default() };
+        let (first, second) = (on("Balanced", "Tuned", [1, 2]), on("Balanced", "Tuned", [1, 3]));
+        assert_eq!(changes(&first, &second), ["Graphics tune: Tuned in both, with different settings"]);
+        assert_eq!(changes(&first, &on("Balanced", "Tuned", [4, 2])), ["Processor profile: Balanced in both, with different settings"]);
+        // the same settings are the same tune, also when they were saved under a name in between
+        assert!(changes(&first, &on("Balanced", "Quiet", [1, 2])).is_empty() && unchanged(&first, &on("Balanced", "Quiet", [1, 2])).starts_with(same));
+        // sessions of an older Cinder kept the name alone: two names are two tunes, one name says nothing for sure
+        let old = |gpu: &str| on("Stock", gpu, [0; 2]);
+        assert_eq!(changes(&old("Stock"), &old("Quiet")), ["Graphics tune: Stock → Quiet"]);
+        assert!(changes(&old("Tuned"), &old("Tuned")).is_empty() && unchanged(&old("Tuned"), &old("Tuned")).contains("Whether the tune was the same can't be told"));
+        assert!(unchanged(&old("Stock"), &old("Stock")).starts_with(same));
+        // one that was changed halfway wasn't the same tune, whatever it started with
+        let retuned = Session { retuned: true, ..first.clone() };
+        assert!(!unchanged(&first, &retuned).contains("tune"));
     }
 
     #[test]
@@ -1436,13 +1490,19 @@ mod tests {
             // closing Cinder writes the running game down as it stands; only a crash or a kill loses its last minute
             assert!(has(&t, "when Cinder is closed is kept up to that moment") && has(&t, "the last minute at most is lost") && !has(&t, "kept up to its last minute"), "{width}: {t:?}");
             assert!(!has(&t, "Playing now") && !has(&t, "isn't recognised") && !has(&t, "0 FPS"), "{width}: {t:?}");
+            // …and nothing about frame rates, whatever the counter last said: the card would say sessions are recorded
+            for why in [FpsWhy::Denied, FpsWhy::Ran, FpsWhy::Waiting, FpsWhy::Failed(1450)] {
+                let t = tab(&mut state, &mut data, &env(false, why));
+                assert!(has(&t, "aren't being recorded. Turn on"), "{width}: {t:?}");
+                assert!(!["Sessions are being recorded", "Frame rates are recorded", "sessions are recorded without", "Allow FPS"].iter().any(|s| has(&t, s)), "{width}: {t:?}");
+            }
             // on, nothing yet, on Linux: the empty state says when a session starts, and why there are no frame rates
             let t = tab(&mut state, &mut data, &env(true, FpsWhy::Linux));
             assert!(has(&t, "No sessions recorded yet. One starts once a game in the library has been running for 15 seconds") && has(&t, "No game from the library is running.") && has(&t, "Frame rates aren't recorded on Linux"), "{width}: {t:?}");
             assert!(!has(&t, "aren't being recorded. Turn on") && !has(&t, "Allow FPS"), "{width}: {t:?}");
             // Windows, not allowed yet: the one-time permission, with its button; allowed but not signed in again; refused
             let t = tab(&mut state, &mut data, &env(true, FpsWhy::Denied));
-            assert!(has(&t, "Frame rates need a one-time permission") && has(&t, "Allow FPS…") && has(&t, "Performance Log Users"), "{width}: {t:?}");
+            assert!(has(&t, "Frame rates need a one-time permission") && has(&t, "Allow FPS…") && has(&t, "Performance Log Users") && has(&t, "until you take it out, also after uninstalling Cinder."), "{width}: {t:?}");
             let t = tab(&mut state, &mut data, &Env { fps_allowed: true, ..env(true, FpsWhy::Denied) });
             assert!(has(&t, "FPS is allowed. Sign out of Windows and back in") && !has(&t, "Allow FPS…"), "{width}: {t:?}");
             assert!(has(&tab(&mut state, &mut data, &env(true, FpsWhy::Failed(1450))), "Windows refused to count frames (code 1450)"));
@@ -1497,6 +1557,13 @@ mod tests {
             let t = tab(&mut state, &mut data, &env(true, FpsWhy::Ran));
             assert!(has(&t, "Clear all sessions?") && has(&t, "all 7 recorded sessions") && has(&t, "can't be undone") && has(&t, "being recorded right now stays"), "{width}: {t:?}");
             assert!(state.asking.is_some() && data.sessions.list.len() == 7);
+
+            // the game the list is filtered by loses its history: the list goes back to every game's, as its box says
+            (state.asking, state.of_game) = (None, Some("example-quest-ii".into()));
+            assert!(has(&tab(&mut state, &mut data, &env(true, FpsWhy::Ran)), "3 sessions"));
+            data.sessions.forget(|s| s.game == "example-quest-ii");
+            let t = tab(&mut state, &mut data, &env(true, FpsWhy::Ran));
+            assert!(has(&t, "All games") && has(&t, "4 sessions") && !has(&t, "No sessions match these filters."), "{width}: {t:?}");
         }
     }
 
@@ -1509,7 +1576,7 @@ mod tests {
             // a game with nothing recorded, and one the library no longer has
             let (mut state, mut data) = (SessionsUi::default(), Shared::default());
             let t = view(&mut state, &mut data, &env(true, FpsWhy::Linux), "example-racing-4", Some("Example Racing 4"));
-            assert!(has(&t, "Example Racing 4") && has(&t, "None recorded") && has(&t, "Never, as far as Cinder saw") && has(&t, "No sessions recorded for this game yet"), "{width}: {t:?}");
+            assert!(has(&t, "Example Racing 4") && has(&t, "None recorded") && has(&t, "No session kept") && has(&t, "only the newest 500 sessions of all games are kept") && has(&t, "No sessions recorded for this game yet"), "{width}: {t:?}");
             let t = view(&mut state, &mut data, &env(false, FpsWhy::Linux), "gone", None);
             assert!(has(&t, "no longer in the library") && has(&t, "aren't being recorded") && has(&t, "No sessions recorded for this game."), "{width}: {t:?}");
 
@@ -1541,10 +1608,16 @@ mod tests {
             state.details.lock().unwrap().clear();
             assert!(has(&view(&mut state, &mut data, &on, "example-racing-4", Some("Example Racing 4")), "couldn't be read (it wasn't saved)"));
 
+            // one that closed a moment ago: its graphs come from memory, not from a file that is still being written
+            data.sessions.last = details.iter().find(|d| d.id == racing[0].id).cloned().map(Arc::new);
+            let t = view(&mut state, &mut data, &on, "example-racing-4", Some("Example Racing 4"));
+            assert!(has(&t, "Hotspot") && !has(&t, "couldn't be read") && state.details.lock().unwrap().is_empty(), "{width}: {t:?}");
+            data.sessions.last = None;
+
             // the session whole: figures, frame rates, every graph, throttling, what it ran on
             *state.details.lock().unwrap() = details.iter().cloned().map(|d| (d.id, Some(Ok(Arc::new(d))))).collect();
             let t = view(&mut state, &mut data, &on, "example-racing-4", Some("Example Racing 4"));
-            for what in ["Frame rate", "from 6,000 frames", "0.1% low", "Frame time, 99.9th percentile", "Averages and peaks", "Graphics card hotspot, peak", "Busiest core's usage, average", "Processor's hottest core, peak", "Each core's usage", "20 cores, in the system's order. The busiest: core 1, ", "Usage", "Temperature", "Power", "Clock", "Memory", "Hotspot", "Start", "End", "Throttling", "None of: temperature, power limit (the reasons this PC reports)", "None recorded.", "What it ran on", "Example Radeon RX 7900 XTX", "amdgpu 6.18", "Quiet undervolt", "3840×2160 @ 144 Hz", "Example SSD 2TB", "GB", "Compare with", "Delete this session"] {
+            for what in ["Frame rate", "from 6,000 frames", "0.1% low", "Frame time, 99.9th percentile", "Averages and peaks", "Graphics card hotspot, peak", "Busiest core's usage, average", "Processor's hottest core, peak", "Each thread's usage", "20 threads, in the system's order. The busiest: thread 0, ", "Usage", "Temperature", "Power", "Clock", "Memory", "Hotspot", "Start", "End", "Throttling", "None of: temperature, power limit (the reasons this PC reports)", "None recorded.", "What it ran on", "Example Radeon RX 7900 XTX", "amdgpu 6.18", "Quiet undervolt", "3840×2160 @ 144 Hz", "Example SSD 2TB", "GB", "aren't counted as frames. Counted from about 20 seconds into the session.", "by any program, from about 20 seconds into the session.", "Compare with", "Delete this session"] {
                 assert!(has(&t, what), "{width}: no {what:?} in {t:?}");
             }
             assert!(!has(&t, "Not reported") && !has(&t, "Not recorded") && !has(&t, "Cut short") && !has(&t, "hollow"), "{width}: {t:?}");
@@ -1567,11 +1640,11 @@ mod tests {
             for what in ["Cut short: Cinder stopped while the game was running", "FPS not recorded: Linux has no reliable way", "Not reported", "Can't be told on this PC", "Not reported during this session.", "Not recorded", "Not known", "Not reported on this PC", "This game has no other session to compare with yet.", "Processor held back"] {
                 assert!(has(&t, what), "{width}: no {what:?} in {t:?}");
             }
-            // a PC that reports no per-core usage has no card for it; one whose core went silent says so, never 0%
-            assert!(!has(&t, "Each core's usage"), "{width}: {t:?}");
+            // a PC that reports no per-thread usage has no card for it; one whose thread went silent says so, never 0%
+            assert!(!has(&t, "Each thread's usage"), "{width}: {t:?}");
             data.sessions.list.last_mut().unwrap().cores = vec![Some(31.0), None, Some(64.4), Some(12.0)];
             let t = view(&mut state, &mut data, &on, "example-bare", Some("Example Bare"));
-            assert!(has(&t, "4 cores, in the system's order. The busiest: core 3, 64% on average. The hollow bar is a core that reported nothing."), "{width}: {t:?}");
+            assert!(has(&t, "4 threads, in the system's order. The busiest: thread 2, 64% on average. The hollow bar is a thread that reported nothing."), "{width}: {t:?}");
             assert!(!has(&t, "0 FPS") && !has(&t, "0 °C") && !has(&t, "0 W") && !has(&t, "0 MB"), "nothing missing is shown as zero: {t:?}");
 
             // two sessions side by side: figures with their differences, what changed, both lines in each graph
@@ -1619,6 +1692,36 @@ mod tests {
         out.textures_delta.clear();
         assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == "Clear this game's history")));
         assert!(app.sessions_ui.asking.is_none(), "drawing the button asks nothing");
+    }
+
+    #[test]
+    fn an_added_program_is_named_after_its_folder() {
+        let dir = crate::tune::TestDir::new("sessions-add");
+        let exe = dir.join("Example Quest/Binaries/Win64/Quest-Win64-Shipping.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        let mut act = vec![Act::Add(Seen { pid: 1, name: "Quest-Win64-Shipping.exe".into(), exe: Some(exe) })];
+        // once: egui draws the first frame twice where the desktop says light or dark, and a second `run` would make
+        // a toast of an answer that's already in
+        let once = |ui: &mut Ui| {
+            if !act.is_empty() {
+                run(&mut app, ui, std::mem::take(&mut act));
+            }
+        };
+        ctx.run_ui(Default::default(), once).textures_delta.clear();
+        let added = app.sessions_ui.added.clone();
+        let began = std::time::Instant::now();
+        let id = loop {
+            let answer = added.lock().unwrap().take();
+            if let Some(answer) = answer {
+                break answer.unwrap();
+            }
+            assert!(began.elapsed().as_secs() < 20, "no answer");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(app.lib.lock().unwrap().get(&id).unwrap().name, "Example Quest");
     }
 
     #[test]

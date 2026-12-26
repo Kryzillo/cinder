@@ -1,9 +1,9 @@
 //! Linux: CPU, memory, drives and network from /proc and /sys; graphics from amdgpu, i915/xe and nouveau sysfs, NVML
-//! for NVIDIA; everything else hwmon has. `CINDER_FAKE_ROOT` points every /sys and /proc read at a fake tree, for the
-//! hardware simulations the tests and beta testers run.
+//! for NVIDIA; everything else hwmon has. `CINDER_FAKE_ROOT` points this file's /sys and /proc reads at a fake tree, for
+//! the hardware simulations the tests and beta testers run (tune.rs, which the root helper shares, reads the real ones).
 
 use crate::nvml::{self, Nvml};
-use crate::sampler::{AMD_CPU_ONLY, Core, Dimm, Disk, DiskStat, Info, NVIDIA_CAN, Sample, Sensor, Throttle, amd_can, amd_cpu_why, amd_limit, m, nvidia_limit, why, why_chip};
+use crate::sampler::{AMD_CPU_ONLY, AMD_LIMIT_C, Core, Dimm, Disk, DiskStat, Info, Sample, Sensor, Throttle, amd_can, amd_cpu_why, amd_limit, m, nvidia_sample, why, why_chip};
 use crate::tune::{asleep, by_label, is_apu};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -19,7 +19,17 @@ pub mod health;
 mod throttle;
 pub mod volumes;
 
+#[cfg(test)]
+thread_local! {
+    /// A fake tree for the test on this thread alone, before CINDER_FAKE_ROOT (which is one for the whole process).
+    static TEST_ROOT: std::cell::Cell<Option<&'static Path>> = const { std::cell::Cell::new(None) };
+}
+
 fn root() -> &'static Path {
+    #[cfg(test)]
+    if let Some(fake) = TEST_ROOT.get() {
+        return fake;
+    }
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| std::env::var_os("CINDER_FAKE_ROOT").map_or_else(|| PathBuf::from("/"), PathBuf::from))
 }
@@ -98,6 +108,16 @@ fn gpu_names(dev: &Path) -> (String, String, String) {
     (name.unwrap_or_else(fallback), vendor, format!("{ven}:{did} rev {rev} · board {sv}:{sd}").to_lowercase())
 }
 
+/// Puts the names a driver has for its cards (`name`, by PCI address) in place of the ID list's: the list tells
+/// versions of a card apart that are one name to NVIDIA's driver, and its OpenGL answers with the driver's.
+fn driver_names(gpus: &mut [(String, String)], name: impl Fn(&str) -> Option<String>) {
+    for (key, listed) in gpus {
+        if let Some(n) = name(key) {
+            *listed = n;
+        }
+    }
+}
+
 fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
@@ -120,7 +140,6 @@ fn is_pci(k: &str) -> bool {
     b.len() == 12 && b[4] == b':' && b[7] == b':' && b[10] == b'.'
 }
 
-/// Every PCI graphics card, cards before integrated graphics.
 /// An AMD graphics card (not integrated graphics) that GPU tuning can work with.
 /// shortcut: found once per run; a card plugged in while Cinder runs (eGPU) shows after a restart
 pub fn amd_graphics_card() -> bool {
@@ -128,6 +147,7 @@ pub fn amd_graphics_card() -> bool {
     *FOUND.get_or_init(|| find_gpus().iter().any(|f| f.driver == "amdgpu" && !f.integrated))
 }
 
+/// Every PCI graphics card, cards before integrated graphics.
 fn find_gpus() -> Vec<Found> {
     let mut out: Vec<Found> = Vec::new();
     for e in fs::read_dir(sys("/sys/class/drm")).into_iter().flatten().flatten() {
@@ -158,23 +178,39 @@ fn find_gpus() -> Vec<Found> {
     out
 }
 
+/// Each client's render engine time and cycles so far (0 for the one its driver doesn't count), by client id.
+type Clients = HashMap<u64, (u64, u64)>;
+
 /// Intel graphics busy time from DRM fdinfo: their drivers have no busy-% file, so this adds up the render engine
 /// time of every client of the card. Only this user's processes are readable, which covers games.
 #[derive(Default)]
 struct Busy {
-    /// pid -> fd numbers that point at /dev/dri, rescanned every few passes.
+    /// pid -> fd numbers that point at /dev/dri, looked for again every few seconds.
     fds: HashMap<u32, Vec<String>>,
-    prev: Option<(u64, u64, u64, Instant)>,
-    pass: u64,
+    scanned: Option<Instant>,
+    /// A client of this card has had a time or cycle count. Until one does nothing is known about the card's load:
+    /// older kernels give none, and newer ones not for every chip.
+    counted: bool,
+    /// The clients as last read, the card's own cycle count and when.
+    prev: Option<(Clients, u64, Instant)>,
+}
+
+/// What the clients in both readings did in between: one that ended takes nothing back, and one first seen now
+/// doesn't bring along everything it did before.
+fn grown(was: &Clients, now: &Clients) -> (u64, u64) {
+    now.iter().filter_map(|(id, n)| Some((n, was.get(id)?))).fold((0, 0), |sum, (n, w)| (sum.0 + n.0.saturating_sub(w.0), sum.1 + n.1.saturating_sub(w.1)))
 }
 
 impl Busy {
     fn percent(&mut self, pci: &str) -> f32 {
-        let rescan = self.pass % 5 == 0;
-        self.pass += 1;
-        let (mut ns, mut cycles, mut total, mut seen) = (0u64, 0u64, 0u64, HashSet::new());
+        let now = Instant::now();
+        let rescan = self.scanned.is_none_or(|t| now.duration_since(t).as_secs() >= 5);
+        if rescan {
+            self.scanned = Some(now);
+        }
+        let (mut clients, mut total) = (Clients::new(), 0u64);
         let mut alive = HashSet::new();
-        for e in fs::read_dir("/proc").into_iter().flatten().flatten() {
+        for e in fs::read_dir(sys("/proc")).into_iter().flatten().flatten() {
             let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
             alive.insert(pid);
             if rescan || !self.fds.contains_key(&pid) {
@@ -184,7 +220,7 @@ impl Busy {
             }
             for fd in &self.fds[&pid] {
                 let Ok(info) = fs::read_to_string(e.path().join("fdinfo").join(fd)) else { continue };
-                let (mut client, mut mine, mut c_ns, mut c_cyc, mut c_tot) = (None, false, 0, 0, 0);
+                let (mut client, mut mine, mut counts, mut c_ns, mut c_cyc, mut c_tot) = (None, false, false, 0, 0, 0);
                 for line in info.lines() {
                     let Some((k, v)) = line.split_once(':') else { continue };
                     let v = v.trim();
@@ -192,38 +228,50 @@ impl Busy {
                     match k {
                         "drm-pdev" => mine = v.eq_ignore_ascii_case(pci),
                         "drm-client-id" => client = Some(n),
-                        "drm-engine-render" => c_ns = n,
+                        "drm-engine-render" => (c_ns, counts) = (n, true),
                         "drm-cycles-rcs" => c_cyc = n,
-                        "drm-total-cycles-rcs" => c_tot = n,
+                        "drm-total-cycles-rcs" => (c_tot, counts) = (n, true),
                         _ => {}
                     }
                 }
-                if mine && client.is_none_or(|c| seen.insert(c)) {
-                    ns += c_ns;
-                    cycles += c_cyc;
+                if mine {
+                    // one client open through several fds has one id
+                    let id = client.unwrap_or_else(|| (pid as u64) << 32 | fd.parse::<u32>().unwrap_or(0) as u64);
+                    clients.insert(id, (c_ns, c_cyc));
                     total = total.max(c_tot);
+                    self.counted |= counts;
                 }
             }
         }
         self.fds.retain(|p, _| alive.contains(p));
-        let now = Instant::now();
-        let out = match self.prev {
-            // xe counts GPU cycles against a timestamp; i915 counts nanoseconds
-            Some((pc, pt, _, _)) if total > pt && cycles >= pc => (cycles - pc) as f32 / (total - pt) as f32 * 100.0,
-            Some((_, _, pns, t)) if total == 0 => ns.saturating_sub(pns) as f32 / now.duration_since(t).as_nanos().max(1) as f32 * 100.0,
-            _ => f32::NAN,
-        };
-        self.prev = Some((cycles, total, ns, now));
+        let out = self.prev.as_ref().filter(|_| self.counted).map_or(f32::NAN, |(was, pt, at)| {
+            let (ns, cycles) = grown(was, &clients);
+            match total {
+                // xe counts GPU cycles against a timestamp; i915 counts nanoseconds
+                0 => ns as f32 / now.duration_since(*at).as_nanos().max(1) as f32 * 100.0,
+                _ if total > *pt => cycles as f32 / (total - pt) as f32 * 100.0,
+                _ => f32::NAN,
+            }
+        });
+        self.prev = Some((clients, total, now));
         out.clamp(0.0, 100.0)
     }
 }
 
 enum Kind {
-    Amd { edge: Option<PathBuf>, hot: Option<PathBuf>, mem: Option<PathBuf>, sclk: Option<PathBuf>, mclk: Option<PathBuf> },
+    /// `limits`: the card's own temperature limits, as `AMD_LIMIT_C` lists them.
+    Amd { edge: Option<PathBuf>, hot: Option<PathBuf>, mem: Option<PathBuf>, sclk: Option<PathBuf>, mclk: Option<PathBuf>, limits: [f32; 3] },
     Nvidia(Option<(Nvml, nvml::Device)>),
     Intel { act: Option<PathBuf>, temp: Option<PathBuf>, vram_temp: Option<PathBuf>, busy: Busy },
     /// nouveau, radeon and virtual GPUs: whatever hwmon has.
     Other,
+}
+
+/// An AMD card's temperature limits from its hwmon folder (the driver answers without waking the card). The usual one
+/// stands in where a card gives none (an APU's graphics), or a figure above the usual or too low to be a limit.
+fn amd_limits(hw: &Path) -> [f32; 3] {
+    let [hot, edge, mem] = AMD_LIMIT_C;
+    [(2, hot), (1, edge), (3, mem)].map(|(n, usual)| Some(num(hw.join(format!("temp{n}_crit"))) / 1000.0).filter(|c| (60.0..=usual).contains(c)).unwrap_or(usual))
 }
 
 struct Gpu {
@@ -245,7 +293,9 @@ struct Gpu {
 
 impl Gpu {
     fn open(f: Found, safe: bool) -> Gpu {
-        let hw = if asleep(&f.dev) { None } else { crate::tune::hwmon(&f.dev) };
+        // also for a card that's asleep: the drivers' labels are fixed texts, so looking them up doesn't wake it, and
+        // nothing opens it again once it's awake
+        let hw = crate::tune::hwmon(&f.dev);
         let h = hw.clone().unwrap_or_default();
         let kind = match f.driver.as_str() {
             "amdgpu" => Kind::Amd {
@@ -254,6 +304,7 @@ impl Gpu {
                 mem: by_label(&h, "temp", "mem"),
                 sclk: by_label(&h, "freq", "sclk"),
                 mclk: by_label(&h, "freq", "mclk"),
+                limits: amd_limits(&h),
             },
             "nvidia" if !safe => Kind::Nvidia(Nvml::load().and_then(|n| n.by_pci(&f.key).map(|d| (n, d)))),
             "nvidia" => Kind::Nvidia(None),
@@ -300,11 +351,22 @@ impl Gpu {
         }
     }
 
+    /// The temperatures (`m` indexes) this card gives while it's awake.
+    fn temps(&self) -> Vec<usize> {
+        let has = match &self.kind {
+            Kind::Amd { edge, hot, mem, .. } => [edge.is_some(), hot.is_some(), mem.is_some()],
+            Kind::Intel { temp, vram_temp, .. } => [temp.is_some(), false, vram_temp.is_some()],
+            Kind::Nvidia(nv) => [nv.is_some(), false, false],
+            Kind::Other => [self.hw.as_ref().is_some_and(|h| h.join("temp1_input").exists()), false, false],
+        };
+        [m::GPU_EDGE, m::GPU_HOT, m::GPU_MEMT].into_iter().zip(has).filter(|t| t.1).map(|t| t.0).collect()
+    }
+
     /// Fills the GPU metrics of `s`.
     fn sample(&mut self, s: &mut Sample) {
         self.amd_bits = None;
         if asleep(&self.f.dev) {
-            s.gpu_asleep = true;
+            (s.gpu_asleep, s.asleep_temps) = (true, self.temps());
             return;
         }
         let v = &mut s.v;
@@ -312,7 +374,7 @@ impl Gpu {
         let t = |p: &Option<PathBuf>| p.as_ref().map_or(f32::NAN, |p| num(p) / 1000.0);
         let dev = &self.f.dev;
         match &mut self.kind {
-            Kind::Amd { edge, hot, mem, sclk, mclk } => {
+            Kind::Amd { edge, hot, mem, sclk, mclk, limits } => {
                 v[m::GPU_EDGE] = t(edge);
                 v[m::GPU_HOT] = t(hot);
                 v[m::GPU_MEMT] = t(mem);
@@ -331,23 +393,12 @@ impl Gpu {
                 self.amd_bits = fs::read(dev.join("gpu_metrics")).ok().and_then(|b| self.amd.bits(&b));
                 if let Some((bits, known)) = self.amd_bits {
                     let own = if self.f.integrated { !AMD_CPU_ONLY } else { u64::MAX };
-                    let (now, chip) = amd_limit(bits & own, v);
+                    let (now, chip) = amd_limit(bits & own, v, *limits);
                     (s.gpu_thr, s.gpu_limit) = (Throttle { can: amd_can(known & own), now }, chip);
                 }
             }
             Kind::Nvidia(Some((nv, d))) => {
-                v[m::GPU_EDGE] = nv.temp(*d);
-                (v[m::GPU_USE], v[m::GPU_MEM_BUSY]) = nv.util(*d);
-                v[m::GPU_SCLK] = nv.clock_mhz(*d, nvml::GRAPHICS);
-                v[m::GPU_MCLK] = nv.clock_mhz(*d, nvml::MEM);
-                v[m::GPU_W] = nv.power_w(*d);
-                v[m::GPU_FAN_PCT] = nv.fan_pct(*d);
-                v[m::VRAM] = nv.memory_gb(*d).0;
-                s.gpu_cap_w = nv.power_cap_w(*d);
-                if let Some(bits) = nv.limit_reasons(*d) {
-                    let (now, chip) = nvidia_limit(bits, v[m::GPU_USE]);
-                    (s.gpu_thr, s.gpu_limit) = (Throttle { can: NVIDIA_CAN, now }, chip);
-                }
+                nvidia_sample(nv, *d, s);
                 return; // the proprietary driver has no hwmon
             }
             Kind::Nvidia(None) => return,
@@ -389,7 +440,48 @@ impl Gpu {
     }
 }
 
-/// The battery, while it's powering the machine.
+/// The physical network adapters: those with a device behind them, by name.
+fn nics() -> Vec<String> {
+    let mut nics: Vec<String> = fs::read_dir(sys("/sys/class/net")).into_iter().flatten().flatten()
+        .filter(|e| e.path().join("device").exists())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    nics.sort();
+    nics
+}
+
+/// Each logical processor's idle and total time from /proc/stat, by its number plus one (0 is all of them together).
+/// One that's switched off (SMT off, a parked core) has no line there and is None: every row keeps its own number.
+fn cpu_times(stat: &str) -> Vec<Option<(u64, u64)>> {
+    let mut out = Vec::new();
+    for l in stat.lines().take_while(|l| l.starts_with("cpu")) {
+        let mut f = l.split_ascii_whitespace();
+        let i = match f.next().and_then(|n| n.strip_prefix("cpu")) {
+            Some("") => 0,
+            Some(n) => match n.parse::<usize>() {
+                Ok(n) => n + 1,
+                Err(_) => continue,
+            },
+            None => continue,
+        };
+        let f: Vec<u64> = f.take(8).map(|x| x.parse().unwrap_or(0)).collect();
+        if out.len() <= i {
+            out.resize(i + 1, None);
+        }
+        out[i] = Some((f.get(3).unwrap_or(&0) + f.get(4).unwrap_or(&0), f.iter().sum()));
+    }
+    out
+}
+
+/// Each one's usage between two `cpu_times`, in the same places: NaN for one that wasn't on both times.
+fn cpu_usage(was: &[Option<(u64, u64)>], now: &[Option<(u64, u64)>]) -> Vec<f32> {
+    now.iter().enumerate().map(|(i, n)| match (was.get(i).copied().flatten(), n) {
+        (Some((pi, pt)), &Some((idle, tot))) if tot > pt => 100.0 * (1.0 - (idle - pi.min(idle)) as f32 / (tot - pt) as f32),
+        _ => f32::NAN,
+    }).collect()
+}
+
+/// A battery, while it's powering the machine.
 fn battery_w(bat: &Path) -> f32 {
     if rd(bat.join("status")).as_deref() != Some("Discharging") {
         return f32::NAN;
@@ -412,9 +504,15 @@ pub struct Sampler {
     /// zenpower's core + SoC power, for Ryzens without a readable energy counter.
     svi2: Vec<PathBuf>,
     gpu: Option<Gpu>,
+    /// The graphics cards' names by device, for `sensors`: looking one up reads whole ID lists.
+    gpu_names: Vec<(PathBuf, String)>,
+    /// The device whose link files `gpu_link` reads.
+    gpu_port: Option<PathBuf>,
+    gpu_link: String,
     fan_hw: Option<PathBuf>,
     fans: Vec<u8>,
-    battery: Option<PathBuf>,
+    /// Some laptops have two and drain one after the other.
+    batteries: Vec<PathBuf>,
     disks: Vec<(String, Option<PathBuf>)>,
     /// Each drive's name and key as found, and for how many looks in a row /sys/block has held others (`drives_look`).
     disk_ids: Vec<(String, String)>,
@@ -426,7 +524,7 @@ pub struct Sampler {
     dimm_sensors: Vec<PathBuf>,
     dimm_temps: Vec<f32>,
     nics: Vec<String>,
-    prev_stat: Vec<(u64, u64)>,
+    prev_stat: Vec<Option<(u64, u64)>>,
     prev_energy: Option<(f64, Instant)>,
     /// Each drive's counters (its stat line) as last read, for its rates; None where they couldn't be read.
     prev_disk: Option<(Vec<Option<[u64; 17]>>, Instant)>,
@@ -456,14 +554,26 @@ impl Sampler {
         }).collect();
         let cpu_hw = chips.iter().find(|(_, n)| ["coretemp", "k10temp", "zenpower"].contains(&n.as_str())).map(|c| c.0.clone());
         let stat = rd(sys("/proc/stat")).unwrap_or_default();
-        let threads = stat.lines().filter(|l| l.starts_with("cpu") && !l.starts_with("cpu ")).count();
+        // a row for each one the PC has, those switched off included, so a row's place is always the processor's number
+        let online = cpu_times(&stat);
+        let threads = online.iter().skip(1).flatten().count();
         let list = |p: &str| crate::tune::cpulist(&rd(sys(p)).unwrap_or_default());
+        let rows = list("/sys/devices/system/cpu/present").into_iter().max().map_or(0, |last| last + 1).max(online.len().saturating_sub(1));
         let (p, e) = (list("/sys/devices/cpu_core/cpus"), list("/sys/devices/cpu_atom/cpus"));
-        let kinds: Vec<u8> = (0..threads).map(|c| if p.contains(&c) { 1 } else if e.contains(&c) { 2 } else { 0 }).collect();
-        let core_ids: Vec<Option<String>> = (0..threads).map(|c| rd(sys(&format!("/sys/devices/system/cpu/cpu{c}/topology/core_id")))).collect();
+        let kinds: Vec<u8> = (0..rows).map(|c| if p.contains(&c) { 1 } else if e.contains(&c) { 2 } else { 0 }).collect();
+        // (socket, core): the kernel numbers the cores of every socket from 0
+        let topology = |c: usize, f: &str| rd(sys(&format!("/sys/devices/system/cpu/cpu{c}/topology/{f}")));
+        let core_ids: Vec<Option<(String, String)>> = (0..rows).map(|c| Some((topology(c, "physical_package_id").unwrap_or_default(), topology(c, "core_id")?))).collect();
+        // each socket has a coretemp chip of its own, whose device carries the socket's number (so does its package
+        // sensor's label, but older Xeons have no such sensor)
+        let sockets: Vec<&PathBuf> = chips.iter().filter(|(_, n)| n == "coretemp").map(|c| &c.0).collect();
         let core_temps = core_ids
             .iter()
-            .map(|id| cpu_hw.as_ref().zip(id.as_ref()).and_then(|(hw, id)| by_label(hw, "temp", &format!("Core {id}"))))
+            .map(|id| {
+                let (socket, core) = id.as_ref()?;
+                let hw = if sockets.len() > 1 { *sockets.iter().find(|h| fs::canonicalize(h.join("device")).is_ok_and(|d| d.ends_with(format!("coretemp.{socket}"))))? } else { cpu_hw.as_ref()? };
+                by_label(hw, "temp", &format!("Core {core}"))
+            })
             .collect();
         // Tdie before Tctl: early Ryzen X chips add an offset to Tctl
         let pkg_temp = cpu_hw.as_ref().and_then(|hw| labelled(hw, "temp", &["Package id 0", "Tdie", "Tctl"]));
@@ -480,11 +590,13 @@ impl Sampler {
         let ccd_temps: Vec<PathBuf> = cpu_hw.as_ref().map_or_else(Vec::new, |hw| (1..=12).filter_map(|i| by_label(hw, "temp", &format!("Tccd{i}"))).collect());
         let svi2: Vec<PathBuf> = cpu_hw.as_ref().map_or_else(Vec::new, |hw| ["SVI2_P_Core", "SVI2_P_SoC"].iter().filter_map(|l| by_label(hw, "power", l)).collect());
         let rapl = fs::read_dir(sys("/sys/class/powercap")).ok().and_then(|d| {
-            d.flatten().map(|e| e.path()).find(|z| z.join("energy_uj").exists() && rd(z.join("name")).is_some_and(|n| n.starts_with("package")))
+            // shortcut: the first socket's only (they're listed in no order); add the others' if a multi-socket PC ever matters
+            d.flatten().map(|e| e.path()).filter(|z| z.join("energy_uj").exists() && rd(z.join("name")).is_some_and(|n| n.starts_with("package"))).min_by_key(|z| rd(z.join("name")))
         });
         let rapl_range = rapl.as_ref().map_or(0.0, |z| num(z.join("max_energy_range_uj")) as f64);
 
         let found = find_gpus();
+        let names: Vec<(String, String, String)> = found.iter().map(|f| gpu_names(&f.dev)).collect(); // reads whole ID lists
         let chosen = pref.and_then(|k| found.iter().find(|f| f.key == k)).or(found.first()).cloned();
         let gpu = chosen.map(|f| Gpu::open(f, safe));
         let heat_counted = ["package", "core"].iter().any(|k| sys(&format!("/sys/devices/system/cpu/cpu0/thermal_throttle/{k}_throttle_count")).exists());
@@ -506,41 +618,32 @@ impl Sampler {
         let throttle_notes = [cpu_note, gpu.as_ref().map_or_else(|| "No graphics card found.".into(), Gpu::throttle_note)];
         let fan_hw = chips.iter().find(|(_, n)| n.starts_with("nct67")).map(|c| c.0.clone());
         let fans: Vec<u8> = (1..=8).filter(|n| fan_hw.as_ref().is_some_and(|h| h.join(format!("fan{n}_input")).exists())).collect();
-        let battery = fs::read_dir(sys("/sys/class/power_supply")).ok().and_then(|d| {
-            d.flatten().map(|e| e.path()).find(|p| rd(p.join("type")).as_deref() == Some("Battery") && rd(p.join("scope")).as_deref() != Some("Device"))
-        });
+        let batteries = fs::read_dir(sys("/sys/class/power_supply")).into_iter().flatten().flatten().map(|e| e.path())
+            .filter(|p| rd(p.join("type")).as_deref() == Some("Battery") && rd(p.join("scope")).as_deref() != Some("Device"))
+            .collect();
         let blocks = block_names(&sys("/sys/block"));
         let disk_temp = |b: &str| -> Option<PathBuf> {
-            // not a spinning hard drive's: reading it (drivetemp) can restart some drives' spin-down timer, every 10 s
+            // not a spinning hard drive's: reading it (drivetemp) can restart some drives' spin-down timer, every 10th pass
             if rd(sys("/sys/block").join(b).join("queue/rotational")).as_deref() == Some("1") {
                 return None;
             }
-            let dev = sys("/sys/block").join(b).join("device");
-            // SATA drives (drivetemp) keep theirs a level down, in device/hwmon/hwmonN; NVMe in device/hwmonN
-            crate::tune::hwmon(&dev)
-                .or_else(|| fs::read_dir(&dev).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("hwmon"))))
-                .map(|h| h.join("temp1_input"))
+            drive_hwmon(&sys("/sys/block").join(b)).map(|h| h.join("temp1_input"))
         };
         let disks: Vec<(String, Option<PathBuf>)> = blocks.iter().map(|b| (b.clone(), disk_temp(b))).collect();
         let links = blocks.iter().map(|b| if b.starts_with("nvme") { nvme_link(&sys("/sys/block").join(b)) } else { None }).collect();
         let dimm_sensors = chips.iter().filter(|(_, n)| n == "spd5118" || n == "jc42").map(|(h, _)| h.join("temp1_input")).collect();
         let (dimms, dimm_slots) = dimms_from_udev(&rd(sys("/run/udev/data/+dmi:id")).unwrap_or_default());
-        let mut nics: Vec<String> = fs::read_dir(sys("/sys/class/net")).into_iter().flatten().flatten()
-            .filter(|e| e.path().join("device").exists())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        nics.sort();
 
         let osr: HashMap<String, String> = rd(sys("/etc/os-release")).or_else(|| rd(sys("/usr/lib/os-release"))).unwrap_or_default().lines()
             .filter_map(|l| l.split_once('=').map(|(k, v)| (k.to_string(), v.trim_matches('"').to_string())))
             .collect();
         let n_cores = core_ids.iter().flatten().collect::<HashSet<_>>().len();
-        let (pc, ec) = (core_ids.iter().zip(&kinds).filter(|(_, k)| **k == 1).map(|(i, _)| i).collect::<HashSet<_>>().len(), core_ids.iter().zip(&kinds).filter(|(_, k)| **k == 2).count());
+        let (pc, ec) = (core_ids.iter().zip(&kinds).filter(|(_, k)| **k == 1).filter_map(|(i, _)| i.as_ref()).collect::<HashSet<_>>().len(), core_ids.iter().zip(&kinds).filter(|(i, k)| i.is_some() && **k == 2).count());
         let cpu_cores = if ec > 0 { format!("{n_cores} cores ({pc}P + {ec}E) · {threads} threads") } else { format!("{n_cores} cores · {threads} threads") };
         let dmi = |f: &str| rd(sys(&format!("/sys/class/dmi/id/{f}"))).unwrap_or_default();
         let g = gpu.as_ref();
-        let (mut gpu_name, gpu_vendor, gpu_ids) = g.map_or(("No graphics card found".into(), String::new(), String::new()), |g| gpu_names(&g.f.dev));
-        let mut vram_total_gb = g.filter(|g| !asleep(&g.f.dev)).map_or(f32::NAN, |g| num(g.f.dev.join("mem_info_vram_total")) / 1073741824.0);
+        let (mut gpu_name, gpu_vendor, gpu_ids) = g.map_or(("No graphics card found".into(), String::new(), String::new()), |g| found.iter().position(|f| f.key == g.f.key).map_or_else(Default::default, |i| names[i].clone()));
+        let mut vram_total_gb = g.map_or(f32::NAN, |g| num(g.f.dev.join("mem_info_vram_total")) / 1073741824.0);
         let mut gpu_driver = g.map(|g| driver_version(&g.f.driver)).unwrap_or_default();
         if let Some(Gpu { kind: Kind::Nvidia(Some((nv, d))), .. }) = g {
             gpu_name = nv.name(*d).unwrap_or(gpu_name);
@@ -566,26 +669,28 @@ impl Sampler {
         }
         // The link the GPU negotiated with the CPU is on the first device below the root port
         // (RDNA3 cards sit behind their own PCIe switch, which always reports full speed).
-        let gpu_link = g.and_then(|g| {
+        let gpu_port = g.and_then(|g| {
             g.f.dev.ancestors().find(|a| a.parent().and_then(Path::parent).and_then(Path::file_name).is_some_and(|n| n.to_string_lossy().starts_with("pci"))).map(Path::to_path_buf)
         });
-        let info = Info {
+        let mut info = Info {
             cpu_name: crate::sampler::cpu_name(&model),
             cpu_cores,
             cpu_limit_c: cpu_limit,
             cpu_limit_est,
-            cpu_max_mhz: (0..threads).map(|c| num(sys(&format!("/sys/devices/system/cpu/cpu{c}/cpufreq/cpuinfo_max_freq"))) / 1000.0).fold(f32::NAN, f32::max),
+            cpu_max_mhz: (0..rows).map(|c| num(sys(&format!("/sys/devices/system/cpu/cpu{c}/cpufreq/cpuinfo_max_freq"))) / 1000.0).fold(f32::NAN, f32::max),
             gpu_name,
             gpu_vendor,
             gpu_ids,
             gpu_driver,
             gpu_dev: g.map(|g| g.f.dev.clone()),
-            gpu_link,
+            gpu_integrated: g.is_some_and(|g| g.f.integrated),
             vbios: g.and_then(|g| rd(g.f.dev.join("vbios_version"))).unwrap_or_default(),
             vram_total_gb,
             vram_vendor: g.and_then(|g| rd(g.f.dev.join("mem_info_vram_vendor"))).map(|v| capitalize(&v)).unwrap_or_default(),
-            gpus: found.iter().map(|f| (f.key.clone(), format!("{}{}", gpu_names(&f.dev).0, if f.integrated { " (integrated)" } else { "" }))).collect(),
+            gpus: found.iter().zip(&names).map(|(f, n)| (f.key.clone(), format!("{}{}", n.0, if f.integrated { " (integrated)" } else { "" }))).collect(),
             gpu_key: g.map(|g| g.f.key.clone()).unwrap_or_default(),
+            gpu_models: Vec::new(),
+            gpu_makers: [found.iter().any(|f| f.driver == "amdgpu" && !f.integrated), found.iter().any(|f| rd(f.dev.join("vendor")).as_deref() == Some("0x10de"))],
             board: format!("{} {}", dmi("board_vendor").replace("ASUSTeK COMPUTER INC.", "ASUS"), dmi("board_name")).trim().to_string(),
             bios: format!("{} ({})", dmi("bios_version"), dmi("bios_date")),
             os: {
@@ -607,11 +712,14 @@ impl Sampler {
             },
             dimms,
             dimm_slots,
-            nics: nics.clone(),
             fan_headers: fans.clone(),
+            fan_ctl: fans.iter().copied().filter(|n| fan_hw.as_ref().is_some_and(|h| h.join(format!("pwm{n}")).exists())).collect(),
             missing,
             throttle_notes,
         };
+        if let Some(Gpu { kind: Kind::Nvidia(Some((nv, _))), .. }) = g {
+            driver_names(&mut info.gpus, |key| nv.name(nv.by_pci(key)?));
+        }
         let s = Sampler {
             // identical drives end in "#2", "#3" in the list: the check compares each with its own key
             disk_ids: info.disks.iter().map(|d| (d.name.clone(), d.key.split('#').next().unwrap_or_default().to_string())).collect(),
@@ -625,15 +733,18 @@ impl Sampler {
             rapl_range,
             svi2,
             gpu,
+            gpu_names: found.into_iter().zip(names).map(|(f, n)| (f.dev, n.0)).collect(),
+            gpu_port,
+            gpu_link: String::new(),
             fan_hw,
             fans,
-            battery,
+            batteries,
             disks,
             links,
             disk_links: Vec::new(),
             dimm_sensors,
             dimm_temps: Vec::new(),
-            nics,
+            nics: nics(),
             prev_stat: Vec::new(),
             prev_energy: None,
             prev_disk: None,
@@ -652,12 +763,22 @@ impl Sampler {
         (s, info)
     }
 
-    /// Takes over the drive counters `old` last read, when the hardware is found again in the middle of a run: the
-    /// second in between is then measured like any other (operations, response times and busy time, not the bytes
-    /// alone), instead of being a first reading.
+    /// Takes over the counters `old` last read, when the hardware is found again in the middle of a run: the second in
+    /// between is then measured like any other (for the drives: operations, response times and busy time, not the bytes
+    /// alone), instead of being a first reading. With them the processor's throttling event that's going on, and the
+    /// fan speeds held until their next read, which is up to a minute away behind a hidden window.
     pub fn carry(&mut self, old: &Sampler) {
         if let Some((prev, at)) = &old.prev_disk {
             self.prev_disk = Some((carried(prev, &old.disk_ids, &self.disk_ids), *at));
+        }
+        self.cpu_heat = old.cpu_heat;
+        self.prev_stat.clone_from(&old.prev_stat);
+        (self.nics, self.prev_net) = (old.nics.clone(), old.prev_net); // (other adapters now: `sample` starts over)
+        if self.fan_hw == old.fan_hw {
+            self.fan_rpm = old.fan_rpm;
+        }
+        if self.rapl == old.rapl {
+            self.prev_energy = old.prev_energy;
         }
     }
 
@@ -666,22 +787,16 @@ impl Sampler {
         self.gpu.as_ref().and_then(Gpu::nv_tune)
     }
 
-    /// `read_fans` is off while the window is hidden: a case-fan read makes the Super I/O driver refresh every
-    /// register once its 1.5 s cache expires, which on ASUS boards goes through ACPI and costs ~45 ms of CPU.
+    /// `read_fans` is off in most passes (`sampler::reads_fans`): a case-fan read makes the
+    /// Super I/O driver refresh every register once its 1.5 s cache expires, which on ASUS boards goes through ACPI and
+    /// costs about 60 ms of CPU.
     /// `helper_cpu_w` is CPU power from the root helper, for when the energy counter is root-only.
     pub fn sample(&mut self, read_fans: bool, helper_cpu_w: Option<f32>) -> Sample {
         let now = Instant::now();
         let mut s = Sample { t: crate::sampler::clock(now), ..Sample::default() };
 
-        // CPU usage per logical CPU from /proc/stat (index 0 = all)
-        let stat: Vec<(u64, u64)> = rd(sys("/proc/stat")).unwrap_or_default().lines().take_while(|l| l.starts_with("cpu")).map(|l| {
-            let f: Vec<u64> = l.split_ascii_whitespace().skip(1).take(8).map(|x| x.parse().unwrap_or(0)).collect();
-            (f.get(3).unwrap_or(&0) + f.get(4).unwrap_or(&0), f.iter().sum())
-        }).collect();
-        let usage: Vec<f32> = stat.iter().enumerate().map(|(i, &(idle, tot))| {
-            let (pi, pt) = self.prev_stat.get(i).copied().unwrap_or((idle, tot));
-            if tot > pt { 100.0 * (1.0 - (idle - pi.min(idle)) as f32 / (tot - pt) as f32) } else { f32::NAN }
-        }).collect();
+        let stat = cpu_times(&rd(sys("/proc/stat")).unwrap_or_default());
+        let usage = cpu_usage(&self.prev_stat, &stat);
         self.prev_stat = stat;
         let v = &mut s.v;
         v[m::CPU_USE] = usage.first().copied().unwrap_or(f32::NAN);
@@ -736,7 +851,7 @@ impl Sampler {
             self.cpu_throttling = self.cpu_heat.step(self.cpu_throttle, self.cpu_throttle_ms.unwrap_or(0), v[m::CPU_TEMP] >= self.cpu_limit - 3.0);
             s.cpu_thr = Throttle { can: why::THERMAL, now: if self.cpu_throttling { why::THERMAL } else { 0 } };
         }
-        s.cpu_throttle = self.cpu_throttle;
+        s.cpu_throttle = self.heat_counted.then_some(self.cpu_throttle);
         s.cpu_throttle_ms = self.cpu_throttle_ms;
         s.cpu_hot = self.cpu_throttling;
 
@@ -783,7 +898,7 @@ impl Sampler {
         // drives: everything comes from each one's stat line. The counters are the kernel's own: reading them sends
         // the drive nothing, so a sleeping hard drive stays asleep.
         let io: Vec<Option<[u64; 17]>> = self.disks.iter().map(|(b, _)| read_stat(&sys("/sys/block"), b)).collect();
-        // NVMe temperatures are SMART queries that wake the drive: every 10 s is plenty. The same for the links and
+        // NVMe temperatures are SMART queries that wake the drive: every 10th pass is plenty. The same for the links and
         // memory temperatures.
         if self.tick % 10 == 0 {
             self.disk_temps = self.disks.iter().map(|(_, t)| t.as_ref().map_or(f32::NAN, |p| num(p) / 1000.0)).collect();
@@ -796,6 +911,13 @@ impl Sampler {
                 DRIVES_CHANGED.store(true, Relaxed);
             }
         }
+        // never a sleeping card's link: newer kernels power the card up to read it, older ones read nonsense
+        if s.gpu_asleep {
+            self.gpu_link.clear();
+        } else if self.tick.is_multiple_of(10) {
+            self.gpu_link = self.gpu_port.as_deref().map_or_else(String::new, link_at);
+        }
+        s.gpu_link = self.gpu_link.clone();
         s.disk_temps = self.disk_temps.clone();
         s.disk_links = self.disk_links.clone();
         s.dimm_temps = self.dimm_temps.clone();
@@ -811,6 +933,12 @@ impl Sampler {
             s.disk_stat = io.iter().map(|n| disk_delta(None, n.as_ref(), 1.0).1).collect();
         }
         self.prev_disk = Some((io, now));
+        // an adapter plugged in or pulled out (a dock, a USB one) starts the measuring over, so what a new one has
+        // moved so far doesn't read as traffic of this second
+        let nics = nics();
+        if nics != self.nics {
+            (self.nics, self.prev_net) = (nics, None);
+        }
         let (mut rx, mut tx) = (0.0, 0.0);
         for n in &self.nics {
             // f64: these counters outgrow f32 precision after ~100 GB
@@ -818,7 +946,7 @@ impl Sampler {
             rx += bytes("rx_bytes");
             tx += bytes("tx_bytes");
         }
-        if let Some((prx, ptx, pt)) = self.prev_net {
+        if let (Some((prx, ptx, pt)), false) = (self.prev_net, self.nics.is_empty()) {
             let dt = now.duration_since(pt).as_secs_f64().max(0.05);
             v[m::NET_RX] = ((rx - prx).max(0.0) / 1e6 / dt) as f32;
             v[m::NET_TX] = ((tx - ptx).max(0.0) / 1e6 / dt) as f32;
@@ -835,7 +963,7 @@ impl Sampler {
             parts.push(("GPU".to_string(), v[m::GPU_W]));
         }
         parts.retain(|p| p.1.is_finite());
-        let bat = self.battery.as_ref().map_or(f32::NAN, |b| battery_w(b));
+        let bat = self.batteries.iter().map(|b| battery_w(b)).filter(|w| w.is_finite()).reduce(|a, b| a + b).unwrap_or(f32::NAN);
         let sum: f32 = parts.iter().map(|p| p.1).sum();
         if bat.is_finite() {
             parts.push(("Rest of system".to_string(), (bat - sum).max(0.0)));
@@ -852,23 +980,38 @@ impl Sampler {
     pub fn sensors(&self) -> Vec<Sensor> {
         const KINDS: [(&str, f32, &str); 8] = [("temp", 1000.0, "°C"), ("fan", 1.0, "RPM"), ("in", 1000.0, "V"), ("curr", 1000.0, "A"), ("power", 1e6, "W"), ("energy", 1e6, "J"), ("freq", 1e6, "MHz"), ("humidity", 1000.0, "%")];
         let mut out = Vec::new();
-        for h in hwmons() {
+        let mut chips: Vec<(PathBuf, String)> = hwmons().into_iter().filter_map(|h| {
             let name = rd(h.join("name")).unwrap_or_default();
-            // a spinning hard drive's (see disk_temp): listed, it would be read every 30 s, hidden window included
+            // a spinning hard drive's (see disk_temp): listed, it would be read again and again, hidden window included
             if name == "drivetemp" && spinning(&h) {
-                continue;
+                return None;
             }
-            let model = rd(h.join("device/model")).filter(|m| !m.is_empty());
+            let model = || rd(h.join("device/model")).filter(|m| !m.is_empty()).unwrap_or_else(|| h.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default());
             let chip = match name.as_str() {
                 "coretemp" | "k10temp" | "zenpower" => format!("Processor ({name})"),
-                "amdgpu" | "nouveau" | "i915" | "xe" | "radeon" => format!("Graphics ({name})"),
-                "nvme" => format!("NVMe · {}", model.unwrap_or_else(|| h.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default())),
+                "amdgpu" | "nouveau" | "i915" | "xe" | "radeon" => {
+                    let known = fs::canonicalize(h.join("device")).ok().and_then(|dev| self.gpu_names.iter().find(|g| g.0 == dev));
+                    format!("Graphics ({})", known.map_or_else(|| gpu_names(&h.join("device")).0, |g| g.1.clone()))
+                }
+                "nvme" => format!("NVMe · {}", model()),
+                "drivetemp" => format!("SATA · {}", model()),
                 n if n.starts_with("nct67") || n.starts_with("it87") => format!("Motherboard ({name})"),
                 "acpitz" => "ACPI thermal zone".into(),
                 n if n.starts_with("iwlwifi") => "Wi-Fi".into(),
                 n if n.starts_with("BAT") => "Battery".into(),
                 _ => name.clone(),
             };
+            Some((h, chip))
+        }).collect();
+        // several of one name (two drives of a model, memory modules, two sockets) each say which device they are
+        let names: Vec<String> = chips.iter().map(|c| c.1.clone()).collect();
+        for (h, chip) in &mut chips {
+            if names.iter().filter(|n| *n == chip).count() > 1 {
+                let dev = fs::canonicalize(h.join("device")).unwrap_or_else(|_| h.clone());
+                *chip += &format!(" · {}", dev.file_name().unwrap_or_default().to_string_lossy());
+            }
+        }
+        for (h, chip) in chips {
             let pm = fs::canonicalize(h.join("device")).ok().map(|d| d.join("power/runtime_status")).filter(|p| p.exists());
             let mut files: Vec<String> = fs::read_dir(&h).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
             files.sort_by_key(|f| {
@@ -940,7 +1083,7 @@ fn pretty(label: &str) -> String {
         "mem" => "Memory",
         "vddgfx" => "Core voltage",
         "vddnb" => "SoC voltage",
-        "PPT" => "Board power",
+        "PPT" => "Power", // the board's on newer cards, the chip's on older ones, an APU's with its processor
         "sclk" => "Core clock",
         "mclk" => "Memory clock",
         "SYSTIN" => "System",
@@ -1000,8 +1143,12 @@ pub fn attach_console() {}
 
 /// Local time as [year, month, day, hour, minute, second].
 pub fn local_time() -> [u32; 6] {
-    // SAFETY: localtime_r fills the zeroed struct it's given
+    unsafe extern "C" {
+        fn tzset(); // the libc crate has it for Windows only
+    }
+    // SAFETY: tzset takes nothing; localtime_r fills the zeroed struct it's given
     unsafe {
+        tzset(); // localtime_r alone stays in the zone the PC was in when Cinder started
         let t = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&t, &mut tm);
@@ -1009,16 +1156,37 @@ pub fn local_time() -> [u32; 6] {
     }
 }
 
-pub fn uptime_s() -> u64 {
-    rd("/proc/uptime").and_then(|u| u.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(0.0) as u64
+/// How many seconds local time is ahead of Unix time at `t`: where clocks change it isn't the same all year.
+pub fn local_offset(t: i64) -> i64 {
+    // SAFETY: localtime_r fills the zeroed struct it's given
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&(t as libc::time_t), &mut tm);
+        tm.tm_gmtoff as i64
+    }
 }
 
-/// A desktop notification. Runs on its own thread so a slow notification daemon never stalls sampling.
+pub fn uptime_s() -> u64 {
+    rd(sys("/proc/uptime")).and_then(|u| u.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(0.0) as u64
+}
+
+pub const NO_NOTIFY: &str = "Alerts need the notify-send program, which isn't installed or didn't answer. It comes with the libnotify package.";
+
+fn notify_failed(r: &std::io::Result<std::process::ExitStatus>) -> bool {
+    !r.as_ref().is_ok_and(|s| s.success())
+}
+
+/// A desktop notification. Runs on its own thread so a slow notification daemon never stalls sampling. The log says
+/// once when they don't work.
 pub fn notify(title: &str, body: &str, urgent: bool) {
     let (title, body) = (title.to_string(), body.to_string());
     std::thread::spawn(move || {
         let urgency = if urgent { "critical" } else { "normal" };
-        let _ = std::process::Command::new("notify-send").args(["-a", "Cinder", "-i", crate::settings::APP_ID, "-u", urgency, &title, &body]).status();
+        let r = std::process::Command::new("notify-send").args(["-a", "Cinder", "-i", crate::settings::APP_ID, "-u", urgency, &title, &body]).status();
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if notify_failed(&r) && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            crate::diag::log(NO_NOTIFY);
+        }
     });
 }
 
@@ -1028,8 +1196,12 @@ pub fn open(path: &Path) {
     std::thread::spawn(move || std::process::Command::new("xdg-open").arg(p).status()); // reaped, so no zombie
 }
 
-/// Ask a process to quit (SIGTERM).
-pub fn end_process(pid: u32) -> std::io::Result<()> {
+/// Ask a process to quit (SIGTERM). `start`: when it started, as the list had it. Its pid may be another program's by
+/// now, and that one is left alone.
+pub fn end_process(pid: u32, start: u64) -> std::io::Result<()> {
+    if crate::procs::started(pid) != Some(start) {
+        return Err(std::io::Error::other("it has already closed"));
+    }
     let pid = libc::pid_t::try_from(pid).map_err(|_| std::io::Error::other("bad process id"))?;
     // SAFETY: plain syscall
     if unsafe { libc::kill(pid, libc::SIGTERM) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
@@ -1045,7 +1217,9 @@ pub fn autostart_enabled() -> bool {
 
 pub fn set_autostart(on: bool) -> std::io::Result<()> {
     if on {
-        let exe = std::env::current_exe()?;
+        // the installed copy, also from the download it was installed from: that one may be deleted
+        let installed = crate::setup::install_dir().join("cinder");
+        let exe = if installed.exists() { installed } else { crate::setup::program()? };
         crate::settings::save_atomic(&autostart_path(), crate::settings::desktop_entry(&exe).as_bytes())
     } else {
         match fs::remove_file(autostart_path()) {
@@ -1061,6 +1235,20 @@ fn nvme_link(block: &Path) -> Option<PathBuf> {
     let dev = block.join("device");
     let subsys = fs::read_dir(&dev).into_iter().flatten().flatten().map(|e| e.path().join("device"));
     std::iter::once(dev.join("device")).chain(subsys).find(|p| p.join("current_link_speed").exists())
+}
+
+/// The hwmon folder of the drive at `block` (/sys/block/nvme0n1). SATA drives (drivetemp) keep theirs in
+/// device/hwmon/hwmonN, NVMe drives in device/hwmonN. With native multipath an NVMe drive's device is its subsystem,
+/// and the folder is in one of the controllers listed there.
+fn drive_hwmon(block: &Path) -> Option<PathBuf> {
+    let starting = |dir: &Path, with: &str| -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(with)).map(|e| e.path()).collect();
+        v.sort();
+        v
+    };
+    let dev = block.join("device");
+    let own = |d: &Path| crate::tune::hwmon(d).or_else(|| starting(d, "hwmon").into_iter().find(|p| !p.ends_with("hwmon")));
+    own(&dev).or_else(|| starting(&dev, "nvme").iter().find_map(|c| own(c)))
 }
 
 /// A PCI device's link, as `pcie_link` words it.
@@ -1103,12 +1291,26 @@ fn dimms_from_udev(db: &str) -> (Vec<Dimm>, u32) {
     (dimms, n_slots)
 }
 
-/// The whole drives under `blocks` (/sys/block), by name: NVMe, SATA and USB (sd), SD and eMMC (mmcblk) and virtual
-/// disks; never the stacked or made-up devices (dm, md, loop, zram), which would count their drives' work twice.
+/// Whether a name under /sys/block is a whole drive's: NVMe, SATA and USB (sd), SD and eMMC (mmcblk) and virtual
+/// disks. Never an eMMC's boot areas (mmcblk0boot0), or the hidden twin of an NVMe drive under native multipath
+/// (nvme0c0n1), which would show one drive twice and count its work twice.
+pub(crate) fn is_drive(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    if let Some(n) = name.strip_prefix("mmcblk") {
+        return digits(n);
+    }
+    if let Some(n) = name.strip_prefix("nvme") {
+        return n.split_once('n').is_some_and(|(ctrl, ns)| digits(ctrl) && digits(ns));
+    }
+    ["sd", "vd", "xvd"].iter().any(|p| name.starts_with(p))
+}
+
+/// The whole drives under `blocks` (/sys/block), by name; never the stacked or made-up devices (dm, md, loop, zram),
+/// which would count their drives' work twice.
 fn block_names(blocks: &Path) -> Vec<String> {
     let mut blocks: Vec<String> = fs::read_dir(blocks).into_iter().flatten().flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| ["nvme", "sd", "mmcblk", "vd", "xvd"].iter().any(|p| n.starts_with(p)))
+        .filter(|n| is_drive(n))
         .collect();
     blocks.sort();
     blocks
@@ -1291,7 +1493,7 @@ fn drive_counters() {
     add("mmcblk0", &[("stat", "1 2 3 4 5 6 7 8 9 10 11\n")]);
     add("vda", &[]);
     add("xvda", &[("stat", "not a stat line\n")]);
-    for other in ["dm-0", "md0", "loop0", "zram0", "sr0", "nbd0"] {
+    for other in ["dm-0", "md0", "loop0", "zram0", "sr0", "nbd0", "mmcblk0boot0", "mmcblk0boot1", "mmcblk0rpmb", "nvme0c0n1"] {
         add(other, &[("stat", line)]);
     }
     assert_eq!(block_names(&blocks), ["mmcblk0", "nvme0n1", "sda", "vda", "xvda"]);
@@ -1394,7 +1596,7 @@ pub fn curl() -> std::process::Command {
     std::process::Command::new("curl")
 }
 
-/// Physical network adapters (the same set the sampler counts), with their addresses and link details.
+/// Physical network adapters (the same set as `nics`, which the sampler counts), with their addresses and link details.
 pub fn net_adapters() -> Vec<crate::net::Adapter> {
     let addrs = if_addresses();
     // default routes: "Iface Destination Gateway ..." with addresses as little-endian hex
@@ -1574,12 +1776,16 @@ fn laptop_ryzens() {
 
 static SCHEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); // 0 unknown, 1 dark, 2 light
 static NEXT_ASK: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+thread_local!(pub static ASKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }); // calls by this test
 
 /// The desktop's light/dark preference from the desktop portal, None until known. Asked on a thread: every 10 s
 /// while the portal answers, once a minute while it doesn't. The first ask waits up to 300 ms, so the window
 /// normally opens in the right colours without a slow portal holding it up.
 pub fn desktop_light() -> Option<bool> {
     use std::sync::atomic::Ordering::Relaxed;
+    #[cfg(test)]
+    ASKED.set(ASKED.get() + 1);
     let ask = {
         let mut next = NEXT_ASK.lock().unwrap();
         let due = next.is_none_or(|t| Instant::now() >= t);
@@ -1641,7 +1847,30 @@ fn parse_scheme(s: &str) -> Option<bool> {
 // ---- single instance ----
 
 fn socket_path() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from).join(format!("{}.sock", crate::settings::APP_ID))
+    socket_in(std::env::var_os("XDG_RUNTIME_DIR"))
+}
+
+/// In a folder only this user can write to: whoever answers there counts as a running Cinder.
+fn socket_in(runtime: Option<std::ffi::OsString>) -> PathBuf {
+    runtime.filter(|d| !d.is_empty()).map_or_else(crate::settings::cache_dir, PathBuf::from).join(format!("{}.sock", crate::settings::APP_ID))
+}
+
+/// Makes this launch the running Cinder, long before its window can answer others. False: another copy already is.
+pub fn claim() -> bool {
+    static HELD: std::sync::OnceLock<crate::update::Lock> = std::sync::OnceLock::new(); // until Cinder ends, however it ends
+    match claim_at(&socket_path().with_extension("lock")) {
+        Ok(Some(f)) => HELD.set(f).is_ok(),
+        Ok(None) => true,
+        Err(()) => false,
+    }
+}
+
+/// The lock on `path`, Ok(None) where there can't be one (nothing to wait for), Err while another copy has it.
+fn claim_at(path: &Path) -> Result<Option<crate::update::Lock>, ()> {
+    match crate::update::lock(path) {
+        None if fs::OpenOptions::new().write(true).open(path).is_ok() => Err(()),
+        f => Ok(f),
+    }
 }
 
 /// If Cinder is already running, ask it to show its window and return true.
@@ -1654,6 +1883,7 @@ pub fn forward_to_running() -> bool {
 /// Listen for later launches; each one sets `flag` and wakes the UI.
 pub fn listen(ctx: egui::Context, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     let path = socket_path();
+    let _ = path.parent().map(fs::create_dir_all);
     let _ = fs::remove_file(&path);
     if let Ok(listener) = std::os::unix::net::UnixListener::bind(&path) {
         std::thread::spawn(move || {
@@ -1668,6 +1898,533 @@ pub fn listen(ctx: egui::Context, flag: std::sync::Arc<std::sync::atomic::Atomic
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
+    /// A made-up system for the test on this thread: every read through `sys` goes there until it's dropped.
+    struct Fake(&'static Path);
+
+    impl Fake {
+        fn new(name: &str) -> Fake {
+            let root = std::env::temp_dir().join(format!("cinder-test-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let fake = Fake(Box::leak(root.canonicalize().unwrap().into_boxed_path()));
+            super::TEST_ROOT.set(Some(fake.0));
+            fake
+        }
+
+        fn at(&self, file: &str) -> PathBuf {
+            let path = self.0.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            path
+        }
+
+        fn put(&self, file: &str, text: &str) {
+            std::fs::write(self.at(file), text).unwrap();
+        }
+
+        fn link(&self, file: &str, to: impl AsRef<Path>) {
+            std::os::unix::fs::symlink(to, self.at(file)).unwrap();
+        }
+
+        fn gone(&self, dir: &str) {
+            std::fs::remove_dir_all(self.0.join(dir)).unwrap();
+        }
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            super::TEST_ROOT.set(None);
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+
+    #[test]
+    fn one_cinder_at_a_time() {
+        let f = Fake::new("claim");
+        let lock = f.at("run/cinder.lock");
+        let first = super::claim_at(&lock).unwrap();
+        assert!(first.is_some());
+        assert!(super::claim_at(&lock).is_err(), "a second launch while the first is still starting");
+        drop(first); // it ended or crashed
+        assert!(matches!(super::claim_at(&lock), Ok(Some(_))));
+        // no folder to keep a lock in: nothing to wait for
+        f.put("file", "");
+        assert!(super::claim_at(&f.0.join("file/cinder.lock")).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_running_cinder_is_only_looked_for_where_no_other_user_can_answer() {
+        let own = crate::settings::cache_dir();
+        assert_eq!(super::socket_in(Some("/run/user/1000".into())), Path::new("/run/user/1000").join(format!("{}.sock", crate::settings::APP_ID)));
+        for unset in [None, Some("".into())] {
+            assert_eq!(super::socket_in(unset).parent(), Some(own.as_path()), "never the shared temp folder");
+        }
+    }
+
+    #[test]
+    fn a_notification_that_cant_be_shown_is_noticed() {
+        use std::os::unix::process::ExitStatusExt;
+        assert!(super::notify_failed(&Err(std::io::ErrorKind::NotFound.into())));
+        assert!(super::notify_failed(&Ok(std::process::ExitStatus::from_raw(1 << 8))));
+        assert!(!super::notify_failed(&Ok(std::process::ExitStatus::from_raw(0))));
+    }
+
+    #[test]
+    fn only_the_process_that_was_listed_is_ended() {
+        let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let start = crate::procs::started(child.id()).unwrap();
+        // the same number, but listed for a process from another time
+        let refused = super::end_process(child.id(), start + 1);
+        let runs_on = child.try_wait().unwrap().is_none();
+        let ended = super::end_process(child.id(), start);
+        if ended.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait().unwrap();
+        assert_eq!((refused.unwrap_err().to_string().as_str(), runs_on), ("it has already closed", true));
+        assert_eq!((ended.is_ok(), std::os::unix::process::ExitStatusExt::signal(&status)), (true, Some(libc::SIGTERM)));
+        assert!(super::end_process(child.id(), start).is_err(), "nothing has its number now");
+    }
+
+    /// In a process of its own: other tests read the time while this one changes the zone.
+    #[test]
+    fn the_time_follows_a_new_time_zone() {
+        if std::env::var_os("CINDER_ZONE_CHILD").is_none() {
+            let test = ["--exact", "sys::linux::tests::the_time_follows_a_new_time_zone"];
+            let out = std::process::Command::new(std::env::current_exe().unwrap()).args(test).env("CINDER_ZONE_CHILD", "1").env("TZ", "UTC0").output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        let minutes = || {
+            let t = super::local_time();
+            t[3] * 60 + t[4]
+        };
+        let utc = minutes();
+        // SAFETY: this process runs only this test
+        unsafe { std::env::set_var("TZ", "XXX-5") }; // five hours ahead
+        let moved = (minutes() + 24 * 60 - utc) % (24 * 60);
+        assert!((300..=301).contains(&moved), "moved by {moved} minutes");
+    }
+
+    #[test]
+    fn fan_headers_that_only_measure_a_speed_are_told_apart() {
+        // (what the driver gives for an nct6776: five speeds, three controls)
+        let f = Fake::new("fan-headers");
+        f.put("sys/class/hwmon/hwmon2/name", "nct6776\n");
+        for n in 1..=5 {
+            f.put(&format!("sys/class/hwmon/hwmon2/fan{n}_input"), "900\n");
+        }
+        for n in 1..=3 {
+            f.put(&format!("sys/class/hwmon/hwmon2/pwm{n}"), "128\n");
+        }
+        let info = super::Sampler::new(None, true).1;
+        assert_eq!((info.fan_headers, info.fan_ctl), (vec![1, 2, 3, 4, 5], vec![1, 2, 3]));
+    }
+
+    /// A graphics card of the made-up system: its device folder under `key`, which /sys/class/drm lists.
+    fn add_card(f: &Fake, key: &str, driver: &str, files: &[(&str, &str)]) -> String {
+        let dev = format!("sys/devices/pci0000:00/{key}");
+        f.link("sys/class/drm/card1/device", f.0.join(&dev));
+        f.link(&format!("{dev}/driver"), format!("/sys/bus/pci/drivers/{driver}"));
+        for (file, text) in files {
+            f.put(&format!("{dev}/{file}"), text);
+        }
+        dev
+    }
+
+    /// A new sampler's first two samples, long enough apart for rates, with whatever `between` changes.
+    fn two_samples(between: impl Fn()) -> (super::Sampler, super::Info, super::Sample) {
+        let (mut s, info) = super::Sampler::new(None, true);
+        s.sample(true, None);
+        between();
+        let now = again(&mut s, None);
+        (s, info, now)
+    }
+
+    fn again(s: &mut super::Sampler, helper_cpu_w: Option<f32>) -> super::Sample {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        s.sample(true, helper_cpu_w)
+    }
+
+    /// A drive plugged in or pulled out has the hardware found again, in the middle of whatever is going on.
+    #[test]
+    fn a_throttling_event_and_the_fan_speeds_cross_the_hardware_found_again() {
+        use super::m::{CPU_USE, FAN1, NET_RX};
+        let f = Fake::new("carry");
+        let stat = |busy: u64| f.put("proc/stat", &format!("cpu {busy} 0 0 800 0 0 0 0 0 0\ncpu0 {busy} 0 0 800 0 0 0 0 0 0\n"));
+        stat(100);
+        f.put("sys/devices/system/cpu/present", "0");
+        for (file, text) in [("name", "coretemp"), ("temp1_label", "Package id 0"), ("temp1_input", "100000"), ("temp1_crit", "100000")] {
+            f.put(&format!("sys/class/hwmon/hwmon0/{file}"), text);
+        }
+        f.put("sys/class/hwmon/hwmon2/name", "nct6798");
+        f.put("sys/class/hwmon/hwmon2/fan1_input", "900");
+        f.put("sys/class/net/eth0/device/x", "");
+        for way in ["rx", "tx"] {
+            f.put(&format!("sys/class/net/eth0/statistics/{way}_bytes"), "1000");
+        }
+        let count = "sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_count";
+        f.put(count, "7");
+        let (old, _, now) = two_samples(|| f.put(count, "8"));
+        assert!(now.cpu_hot && now.v[FAN1] == 900.0, "the event has started");
+        let mut new = super::Sampler::new(None, true).0;
+        new.carry(&old);
+        for busy in [200, 300] {
+            // it goes on, so its counter stands still; the window is hidden, so the fans aren't read
+            stat(busy);
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            let now = new.sample(false, None);
+            assert!(now.cpu_hot && now.cpu_thr.now == super::why::THERMAL);
+            assert_eq!([FAN1, CPU_USE, NET_RX].map(|i| now.v[i]), [900.0, 100.0, 0.0]);
+        }
+    }
+
+    #[test]
+    fn a_pc_that_reports_nothing_reads_as_nothing() {
+        let _f = Fake::new("empty");
+        let (_, info, s) = two_samples(|| ());
+        assert!(s.v.iter().all(|x| x.is_nan()), "{:?}", s.v);
+        assert!(s.ram_total_gb.is_nan() && s.swap_total_gb.is_nan() && s.gpu_cap_w.is_nan() && s.power_parts.is_empty() && s.cores.is_empty() && !s.cpu_locked && !s.gpu_asleep);
+        assert_eq!((info.gpu_name.as_str(), info.gpus.len(), info.disks.len()), ("No graphics card found", 0, 0));
+    }
+
+    #[test]
+    fn processor_power_follows_its_energy_counter() {
+        use super::m::{CPU_W, TOTAL_W};
+        let f = Fake::new("energy");
+        let zone = "sys/class/powercap/intel-rapl:0";
+        let energy = |uj: u64| f.put(&format!("{zone}/energy_uj"), &uj.to_string());
+        f.put(&format!("{zone}/name"), "package-0\n");
+        f.put(&format!("{zone}/max_energy_range_uj"), "262143328850\n");
+        // a joule before the counter's end to a joule after its start: two joules, not minus 262 kJ
+        energy(262_142_328_850);
+        let (mut s, _, now) = two_samples(|| energy(1_000_000));
+        assert!(now.v[CPU_W] > 0.0 && now.v[CPU_W] < 34.0 && now.v[TOTAL_W] == now.v[CPU_W], "{}", now.v[CPU_W]);
+        // it started over (after a resume): no reading for that second, then right again
+        energy(200_000_000_000);
+        again(&mut s, None);
+        energy(1000);
+        assert!(again(&mut s, None).v[CPU_W].is_nan());
+        energy(1_001_000);
+        assert!(again(&mut s, None).v[CPU_W] > 0.0);
+        // only root may read it: said to be locked, never 0 W, and the background service's figure stands in
+        std::fs::remove_file(f.0.join(format!("{zone}/energy_uj"))).unwrap();
+        let locked = again(&mut s, None);
+        assert!(locked.cpu_locked && locked.v[CPU_W].is_nan() && locked.v[TOTAL_W].is_nan());
+        let helped = again(&mut s, Some(42.0));
+        assert_eq!((helped.cpu_locked, helped.v[CPU_W]), (false, 42.0));
+    }
+
+    #[test]
+    fn throttle_events_are_only_counted_where_the_processor_counts_them() {
+        let f = Fake::new("events");
+        // AMD's processors and virtual machines have no such counters: that's no count, not a count of none
+        assert_eq!(two_samples(|| ()).2.cpu_throttle, None);
+        let count = "sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_count";
+        f.put(count, "0");
+        assert_eq!(two_samples(|| ()).2.cpu_throttle, Some(0));
+        f.put(count, "7");
+        assert_eq!(two_samples(|| ()).2.cpu_throttle, Some(7));
+    }
+
+    #[test]
+    fn processor_power_is_the_first_sockets_whatever_the_order() {
+        let f = Fake::new("zones");
+        for zone in 0..2 {
+            f.put(&format!("sys/class/powercap/intel-rapl:{zone}/energy_uj"), "1");
+        }
+        // the folder lists the second socket's before the first's
+        let listed: Vec<PathBuf> = std::fs::read_dir(f.0.join("sys/class/powercap")).unwrap().map(|e| e.unwrap().path()).collect();
+        std::fs::write(listed[0].join("name"), "package-1\n").unwrap();
+        std::fs::write(listed[1].join("name"), "package-0\n").unwrap();
+        assert_eq!(super::Sampler::new(None, true).0.rapl.as_ref(), Some(&listed[1]));
+    }
+
+    #[test]
+    fn a_graphics_card_that_vanishes_reads_as_nothing() {
+        use super::m::*;
+        let f = Fake::new("vanish");
+        f.put("proc/meminfo", "MemTotal: 16777216 kB\nMemAvailable: 4194304 kB\n");
+        let dev = add_card(&f, "0000:03:00.0", "amdgpu", &[("gpu_busy_percent", "97"), ("mem_info_vram_used", "2147483648"), ("mem_info_vram_total", "17179869184"), ("hwmon/hwmon3/name", "amdgpu"), ("hwmon/hwmon3/temp1_label", "edge"), ("hwmon/hwmon3/temp1_input", "61000"), ("hwmon/hwmon3/power1_average", "210000000"), ("hwmon/hwmon3/fan1_input", "1400")]);
+        let (mut s, info, now) = two_samples(|| ());
+        assert_eq!((now.v[GPU_USE], now.v[GPU_EDGE], now.v[GPU_W], now.v[GPU_FAN], now.v[VRAM], now.v[TOTAL_W], info.vram_total_gb), (97.0, 61.0, 210.0, 1400.0, 2.0, 210.0, 16.0));
+        assert_eq!((now.v[RAM], now.ram_total_gb), (12.0, 16.0));
+        f.gone(&dev);
+        let now = again(&mut s, None);
+        assert_eq!(now.v.iter().enumerate().filter(|(_, x)| x.is_finite()).map(|(i, _)| i).collect::<Vec<_>>(), [RAM], "{:?}", now.v);
+        assert!(now.gpu_cap_w.is_nan() && now.gpu_thr.can == 0 && !now.gpu_asleep);
+    }
+
+    #[test]
+    fn whose_graphics_cards_are_here_is_read_from_the_hardware() {
+        let f = Fake::new("makers");
+        let makers = || super::Sampler::new(None, true).1.gpu_makers;
+        assert_eq!(makers(), [false, false]);
+        // a Ryzen's integrated graphics aren't a Radeon card
+        let dev = add_card(&f, "0000:c4:00.0", "amdgpu", &[("vendor", "0x1002\n"), ("gpu_metrics", "\0\0\u{2}\u{1}")]);
+        assert_eq!(makers(), [false, false]);
+        f.link("sys/class/drm/card2/device", f.0.join("sys/devices/pci0000:00/0000:02:00.0"));
+        f.put("sys/devices/pci0000:00/0000:02:00.0/vendor", "0x10de\n");
+        assert_eq!(makers(), [false, true]);
+        f.put(&format!("{dev}/gpu_metrics"), "\0\0\u{1}\u{3}");
+        assert_eq!(makers(), [true, true]);
+    }
+
+    #[test]
+    fn the_self_test_checks_the_card_thats_shown() {
+        let f = Fake::new("self-test");
+        let edge = |c: &'static str| [("hwmon/hwmon3/name", "amdgpu"), ("hwmon/hwmon3/temp1_label", "edge"), ("hwmon/hwmon3/temp1_input", c)];
+        add_card(&f, "0000:03:00.0", "amdgpu", &edge("61000"));
+        f.link("sys/class/drm/card2/device", f.0.join("sys/devices/pci0000:00/0000:07:00.0"));
+        f.link("sys/devices/pci0000:00/0000:07:00.0/driver", "/sys/bus/pci/drivers/amdgpu");
+        edge("43000").iter().for_each(|(file, text)| f.put(&format!("sys/devices/pci0000:00/0000:07:00.0/{file}"), text));
+        // the first card unless another was picked; one that's gone since counts as none picked
+        for (gpu, read) in [(None, "61.0"), (Some("0000:07:00.0"), "43.0"), (Some("0000:09:00.0"), "61.0")] {
+            let (_, text) = crate::diag::self_test(gpu, true);
+            let line = format!("PASS {} = {read}\n", super::m::NAMES[super::m::GPU_EDGE]);
+            assert!(text.contains(&line), "{gpu:?}: {text}");
+        }
+    }
+
+    #[test]
+    fn total_power_counts_each_part_once() {
+        use super::m::{CPU_W, GPU_W, TOTAL_W};
+        let f = Fake::new("total");
+        // integrated graphics report the power of the chip they share with the processor
+        add_card(&f, "0000:c4:00.0", "amdgpu", &[("gpu_metrics", "\0\0\u{2}\u{1}"), ("hwmon/hwmon3/power1_average", "15000000")]);
+        let (mut s, info, now) = two_samples(|| ());
+        assert!(info.gpus[0].1.ends_with(" (integrated)"), "{:?}", info.gpus);
+        assert_eq!((now.v[GPU_W], now.v[TOTAL_W], now.power_parts), (15.0, 15.0, vec![("Processor".to_string(), 15.0)]));
+        // with the processor's own figure there, theirs is part of it
+        s.rapl = Some(f.0.join("sys/class/powercap/none"));
+        let now = again(&mut s, Some(20.0));
+        assert_eq!((now.v[CPU_W], now.v[TOTAL_W]), (20.0, 20.0));
+    }
+
+    #[test]
+    fn both_batteries_of_a_laptop_count() {
+        let f = Fake::new("batteries");
+        let bat = |n: u8, status: &str, uw: &str| {
+            for (file, text) in [("type", "Battery"), ("status", status), ("power_now", uw)] {
+                f.put(&format!("sys/class/power_supply/BAT{n}/{file}"), text);
+            }
+        };
+        bat(0, "Not charging", "0");
+        bat(1, "Discharging", "12000000");
+        // a wireless mouse's isn't the laptop's
+        for (file, text) in [("type", "Battery"), ("scope", "Device"), ("status", "Discharging"), ("power_now", "3000000")] {
+            f.put(&format!("sys/class/power_supply/hidpp_battery_0/{file}"), text);
+        }
+        let (mut s, _, now) = two_samples(|| ());
+        assert_eq!((now.v[super::m::TOTAL_W], now.power_parts), (12.0, vec![("Rest of system".to_string(), 12.0)]));
+        bat(0, "Discharging", "5000000");
+        assert_eq!(again(&mut s, None).v[super::m::TOTAL_W], 17.0);
+        // on the charger the batteries say nothing about what the PC draws
+        bat(0, "Charging", "30000000");
+        bat(1, "Full", "0");
+        assert!(again(&mut s, None).v[super::m::TOTAL_W].is_nan());
+    }
+
+    #[test]
+    fn traffic_counts_an_adapter_plugged_in_later() {
+        use super::m::{NET_RX, NET_TX};
+        let f = Fake::new("nics");
+        let nic = |name: &str, rx: u64, tx: u64| {
+            f.put(&format!("sys/class/net/{name}/device/uevent"), "");
+            f.put(&format!("sys/class/net/{name}/statistics/rx_bytes"), &rx.to_string());
+            f.put(&format!("sys/class/net/{name}/statistics/tx_bytes"), &tx.to_string());
+        };
+        f.put("sys/class/net/lo/statistics/rx_bytes", "5000"); // no device behind it
+        let (mut s, _, now) = two_samples(|| ());
+        assert!(now.v[NET_RX].is_nan() && now.v[NET_TX].is_nan(), "no adapter: no figure, not 0");
+        nic("wlan0", 1_000_000, 0);
+        again(&mut s, None);
+        assert_eq!(again(&mut s, None).v[NET_RX], 0.0);
+        // a dock's adapter with traffic behind it: nothing is made of that, and its next megabytes count
+        nic("usb0", 900_000_000, 7_000_000);
+        assert!(again(&mut s, None).v[NET_RX].is_nan());
+        nic("usb0", 910_000_000, 9_000_000);
+        let now = again(&mut s, None);
+        assert!(now.v[NET_RX] > 0.0 && now.v[NET_RX] <= 10.0 / 0.06 && now.v[NET_TX] > 0.0, "{} {}", now.v[NET_RX], now.v[NET_TX]);
+        // pulled out again: the others go on
+        f.gone("sys/class/net/usb0");
+        assert!(again(&mut s, None).v[NET_RX].is_nan());
+        assert_eq!(again(&mut s, None).v[NET_RX], 0.0);
+    }
+
+    #[test]
+    fn a_processor_thats_off_leaves_the_others_their_own_readings() {
+        let f = Fake::new("offline");
+        // a Steam Deck with SMT off: 1, 3, 5 and 7 have no line in /proc/stat and no topology or clock
+        f.put("sys/devices/system/cpu/present", "0-7\n");
+        let stat = |lines: &[(&str, u64, u64)]| f.put("proc/stat", &(lines.iter().map(|(n, busy, idle)| format!("{n} {busy} 0 0 {idle} 0 0 0 0 0 0\n")).collect::<String>() + "intr 1\n"));
+        for c in [0, 2, 4, 6] {
+            f.put(&format!("sys/devices/system/cpu/cpu{c}/topology/core_id"), &(c / 2).to_string());
+            f.put(&format!("sys/devices/system/cpu/cpu{c}/topology/physical_package_id"), "0");
+            f.put(&format!("sys/devices/system/cpu/cpu{c}/cpufreq/scaling_cur_freq"), &format!("{}", 1_000_000 + c * 100_000));
+        }
+        stat(&[("cpu", 400, 400), ("cpu0", 100, 100), ("cpu2", 100, 100), ("cpu4", 100, 100), ("cpu6", 100, 100)]);
+        let (mut s, info, now) = two_samples(|| stat(&[("cpu", 500, 700), ("cpu0", 100, 200), ("cpu2", 125, 175), ("cpu4", 150, 150), ("cpu6", 125, 175)]));
+        assert_eq!(info.cpu_cores, "4 cores · 4 threads");
+        assert_eq!((now.cores.len(), now.threads(), now.v[super::m::CPU_USE]), (8, 4, 25.0));
+        let usage = |s: &super::Sample| s.cores.iter().map(|c| c.usage.is_finite().then_some(c.usage)).collect::<Vec<_>>();
+        assert_eq!(usage(&now), [Some(0.0), None, Some(25.0), None, Some(50.0), None, Some(25.0), None]);
+        assert_eq!((now.cores[4].mhz, now.cores[6].mhz), (1400.0, 1600.0));
+        assert!(now.cores[1].mhz.is_nan() && now.v[super::m::CPU_MHZ] == 1300.0);
+        // one more goes off while Cinder runs, and one comes on: nobody is measured against another's counters
+        stat(&[("cpu", 600, 1000), ("cpu0", 200, 200), ("cpu1", 9000, 10), ("cpu4", 150, 250), ("cpu6", 200, 200)]);
+        assert_eq!(usage(&again(&mut s, None)), [Some(100.0), None, None, None, Some(0.0), None, Some(75.0), None]);
+        // a kernel without the list of present ones: as many rows as the highest number that's on
+        std::fs::remove_file(f.0.join("sys/devices/system/cpu/present")).unwrap();
+        assert_eq!(super::Sampler::new(None, true).0.kinds.len(), 7);
+    }
+
+    #[test]
+    fn cores_are_counted_and_read_by_socket() {
+        let f = Fake::new("sockets");
+        f.put("sys/devices/system/cpu/present", "0-3\n");
+        f.put("proc/stat", "cpu 1 0 0 1\ncpu0 1 0 0 1\ncpu1 1 0 0 1\ncpu2 1 0 0 1\ncpu3 1 0 0 1\n");
+        // four sockets of one core each, as virtual machines often have them: every core is its socket's core 0
+        for c in 0..4 {
+            f.put(&format!("sys/devices/system/cpu/cpu{c}/topology/core_id"), "0");
+            f.put(&format!("sys/devices/system/cpu/cpu{c}/topology/physical_package_id"), &c.to_string());
+        }
+        for socket in 0..2 {
+            for (file, text) in [("name", "coretemp".to_string()), ("temp1_label", format!("Package id {socket}")), ("temp1_input", format!("{}", 50_000 + socket * 20_000)), ("temp2_label", "Core 0".into()), ("temp2_input", format!("{}", 45_000 + socket * 20_000))] {
+                f.put(&format!("sys/class/hwmon/hwmon{socket}/{file}"), &text);
+            }
+            let dev = format!("sys/devices/platform/coretemp.{socket}");
+            f.put(&format!("{dev}/modalias"), "platform:coretemp");
+            f.link(&format!("sys/class/hwmon/hwmon{socket}/device"), f.0.join(dev));
+        }
+        let (_, info, now) = two_samples(|| ());
+        assert_eq!(info.cpu_cores, "4 cores · 4 threads");
+        assert_eq!([now.cores[0].temp, now.cores[1].temp, now.v[super::m::CPU_TEMP], now.v[super::m::CPU_HOT]], [45.0, 65.0, 50.0, 65.0]);
+        assert!(now.cores[2].temp.is_nan(), "a socket with no sensor chip doesn't borrow another's");
+        // two older Xeons: no package sensor, but every core's is there, so a stress test still has its heat limit
+        for socket in 0..2 {
+            for file in ["temp1_label", "temp1_input"] {
+                std::fs::remove_file(f.0.join(format!("sys/class/hwmon/hwmon{socket}/{file}"))).unwrap();
+            }
+        }
+        let (_, _, now) = two_samples(|| ());
+        assert_eq!([now.cores[0].temp, now.cores[1].temp, now.v[super::m::CPU_HOT]], [45.0, 65.0, 65.0]);
+        assert!(now.v[super::m::CPU_TEMP].is_nan() && now.cores[2].temp.is_nan());
+        assert!(!crate::stress::blind(crate::stress::Kind::Cpu, &now));
+    }
+
+    #[test]
+    fn every_chip_on_the_sensors_page_has_a_name_of_its_own() {
+        let f = Fake::new("chips");
+        f.put("usr/share/hwdata/pci.ids", "1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t13c0  Granite Ridge [Radeon Graphics]\n\t744c  Navi 31 [Radeon RX 7900 XTX]\n");
+        let chip = |n: u32, name: &str, dev: &str, files: &[(&str, &str)]| {
+            f.put(&format!("sys/class/hwmon/hwmon{n}/name"), name);
+            f.put(&format!("sys/class/hwmon/hwmon{n}/temp1_input"), "40000");
+            for (file, text) in files {
+                f.put(&format!("{dev}/{file}"), text);
+            }
+            f.link(&format!("sys/class/hwmon/hwmon{n}/device"), f.0.join(dev));
+        };
+        let gpu = |did| [("vendor", "0x1002\n"), ("device", did)];
+        chip(0, "amdgpu", "sys/devices/pci0000:00/0000:03:00.0", &gpu("0x744c\n"));
+        chip(1, "amdgpu", "sys/devices/pci0000:00/0000:7c:00.0", &gpu("0x13c0\n"));
+        for n in 0..2 {
+            chip(2 + n, "nvme", &format!("sys/devices/pci0000:00/nvme/nvme{n}"), &[("model", "Example SSD 1TB")]);
+            chip(4 + n, "spd5118", &format!("sys/devices/i2c-0/0-005{}", 1 + n * 2), &[("modalias", "")]);
+        }
+        chip(6, "drivetemp", "sys/devices/ata1/0:0:0:0", &[("model", "Example SATA SSD"), ("block/sda/queue/rotational", "0")]);
+        chip(7, "drivetemp", "sys/devices/ata2/1:0:0:0", &[("model", "Example HDD"), ("block/sdb/queue/rotational", "1")]);
+        chip(8, "BAT0", "sys/devices/battery/BAT0", &[("type", "Battery")]);
+        let chips: Vec<String> = super::Sampler::new(None, true).0.sensors().into_iter().map(|s| s.chip).collect();
+        assert_eq!(chips, ["Graphics (Radeon RX 7900 XTX)", "Graphics (Radeon Graphics)", "NVMe · Example SSD 1TB · nvme0", "NVMe · Example SSD 1TB · nvme1", "spd5118 · 0-0051", "spd5118 · 0-0053", "SATA · Example SATA SSD", "Battery"]);
+        assert_eq!((super::pretty("PPT"), super::pretty("edge")), ("Power · PPT".to_string(), "Edge".to_string()), "what the figure covers differs from card to card");
+    }
+
+    #[test]
+    fn the_sensors_page_takes_a_cards_name_from_the_hardware_search() {
+        let f = Fake::new("names");
+        f.put("usr/share/hwdata/pci.ids", "1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t744c  Navi 31 [Radeon RX 7900 XTX]\n");
+        let dev = add_card(&f, "0000:03:00.0", "amdgpu", &[("vendor", "0x1002\n"), ("device", "0x744c\n")]);
+        f.put("sys/class/hwmon/hwmon0/name", "amdgpu");
+        f.put("sys/class/hwmon/hwmon0/temp1_input", "40000");
+        f.link("sys/class/hwmon/hwmon0/device", f.0.join(dev));
+        let s = super::Sampler::new(None, true).0;
+        // the ID lists aren't read a second time
+        f.gone("usr/share/hwdata");
+        assert_eq!(s.sensors()[0].chip, "Graphics (Radeon RX 7900 XTX)");
+    }
+
+    /// Two passes over `proc`, a little apart, with whatever `between` changes.
+    fn intel_usage(busy: &mut super::Busy, between: impl Fn()) -> [f32; 2] {
+        let first = busy.percent("0000:00:02.0");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        between();
+        [first, busy.percent("0000:00:02.0")]
+    }
+
+    #[test]
+    fn intel_usage_is_unknown_where_the_driver_counts_nothing() {
+        let f = Fake::new("busy-none");
+        f.link("proc/100/fd/5", "/dev/dri/renderD128");
+        let client = "pos:\t0\nflags:\t02100002\nmnt_id:\t9\n";
+        // a kernel whose driver tells programs' files nothing (5.15), and one that names the card and the client but
+        // counts no time for this chip: not a steady 0 %
+        for info in [client.to_string(), format!("{client}drm-driver:\ti915\ndrm-pdev:\t0000:00:02.0\ndrm-client-id:\t7\n")] {
+            f.put("proc/100/fdinfo/5", &info);
+            let read = intel_usage(&mut super::Busy::default(), || ());
+            assert!(read.iter().all(|x| x.is_nan()), "{read:?} from {info}");
+        }
+        // another card's client says nothing about this one either
+        f.put("proc/100/fdinfo/5", "drm-pdev:\t0000:03:00.0\ndrm-client-id:\t7\ndrm-engine-render:\t5000 ns\n");
+        assert!(intel_usage(&mut super::Busy::default(), || ())[1].is_nan());
+    }
+
+    #[test]
+    fn intel_usage_adds_up_only_what_grew() {
+        let f = Fake::new("busy");
+        let i915 = |pid: u32, client: u32, ns: u64| {
+            if !f.0.join(format!("proc/{pid}/fd/5")).is_symlink() {
+                f.link(&format!("proc/{pid}/fd/5"), "/dev/dri/renderD128");
+            }
+            f.put(&format!("proc/{pid}/fdinfo/5"), &format!("drm-pdev:\t0000:00:02.0\ndrm-client-id:\t{client}\ndrm-engine-render:\t{ns} ns\n"));
+        };
+        let hour = 3_600_000_000_000;
+        i915(100, 1, hour);
+        i915(200, 2, 5 * hour);
+        let mut busy = super::Busy::default();
+        // the busiest program so far closes, and one that has been drawing for an hour is first seen: the reading is
+        // what the remaining one did (5 ms), neither 0 nor 100 %
+        let [first, read] = intel_usage(&mut busy, || {
+            f.gone("proc/200");
+            i915(300, 3, hour);
+            i915(100, 1, hour + 5_000_000);
+        });
+        assert!(first.is_nan() && read > 0.0 && read < 26.0, "{first} {read}");
+        assert_eq!(super::grown(&[(1, (1000, 0)), (2, (5000, 0))].into(), &[(1, (1500, 0)), (3, (9000, 0))].into()), (500, 0));
+        assert_eq!(super::grown(&[(1, (0, 40))].into(), &[(1, (0, 70))].into()), (0, 30));
+
+        // a program known from an earlier pass opens the card: seen at the next look at its files, five seconds after
+        // the last, not at every pass
+        f.put("proc/400/comm", "game");
+        busy.percent("0000:00:02.0");
+        i915(400, 4, hour);
+        busy.percent("0000:00:02.0");
+        assert!(!busy.prev.as_ref().unwrap().0.contains_key(&4));
+        busy.scanned = busy.scanned.and_then(|t| t.checked_sub(std::time::Duration::from_secs(5)));
+        busy.percent("0000:00:02.0");
+        assert!(busy.prev.as_ref().unwrap().0.contains_key(&4));
+
+        // xe: cycles against the card's own count
+        let xe = |cycles: u64, total: u64| f.put("proc/100/fdinfo/5", &format!("drm-pdev:\t0000:00:02.0\ndrm-client-id:\t1\ndrm-cycles-rcs:\t{cycles}\ndrm-total-cycles-rcs:\t{total}\n"));
+        f.gone("proc/300");
+        f.gone("proc/400");
+        xe(1_000, 10_000);
+        let read = intel_usage(&mut super::Busy::default(), || xe(1_250, 11_000));
+        assert_eq!(read[1], 25.0);
+    }
+
     #[test]
     fn portal_color_scheme() {
         assert_eq!(super::parse_scheme("v v u 1\n"), Some(false));
@@ -1676,6 +2433,15 @@ mod tests {
         assert_eq!(super::parse_scheme("(<<<uint32 0>>>,)"), Some(true));
         assert_eq!(super::parse_scheme(""), None);
         assert_eq!(super::parse_scheme("v u 7"), None);
+    }
+
+    #[test]
+    fn nvidia_cards_go_by_their_drivers_names() {
+        let card = |key: &str, name: &str| (key.to_string(), name.to_string());
+        let mut gpus = [card("0000:01:00.0", "GeForce RTX 3080"), card("0000:02:00.0", "GeForce RTX 3080 Lite Hash Rate"), card("0000:00:02.0", "UHD Graphics 770 (integrated)")];
+        // (the driver knows its own cards only)
+        super::driver_names(&mut gpus, |key| (key != "0000:00:02.0").then(|| "NVIDIA GeForce RTX 3080".into()));
+        assert_eq!(gpus.map(|g| g.1), ["NVIDIA GeForce RTX 3080", "NVIDIA GeForce RTX 3080", "UHD Graphics 770 (integrated)"]);
     }
 
     #[test]
@@ -1750,6 +2516,58 @@ mod tests {
         }
     }
 
+    /// A laptop's card that was powered down when Cinder started: found whole, left alone while it sleeps, and read
+    /// like any other once it's awake.
+    #[test]
+    fn a_card_asleep_at_the_start_reads_once_its_awake() {
+        use super::{Found, Gpu, Kind, Sample, m};
+        let f = Fake::new("asleep");
+        for (file, text) in [("temp1_label", "edge"), ("temp1_input", "41000"), ("temp2_label", "junction"), ("temp2_input", "48000"), ("power1_average", "12000000"), ("fan1_input", "900")] {
+            f.put(&format!("card/hwmon/hwmon3/{file}"), text);
+        }
+        f.put("card/power/runtime_status", "suspended\n");
+        let open = |driver: &str| Gpu::open(Found { key: "0000:03:00.0".into(), dev: f.0.join("card"), card: f.0.join("card"), driver: driver.into(), integrated: false }, true);
+        let mut g = open("amdgpu");
+        let mut s = Sample::default();
+        g.sample(&mut s);
+        assert!(s.gpu_asleep && s.v.iter().all(|x| x.is_nan()), "{:?}", s.v);
+        // it has no memory temperature, awake or not
+        assert_eq!(s.asleep_temps, [m::GPU_EDGE, m::GPU_HOT]);
+        f.put("card/power/runtime_status", "active\n");
+        let mut s = Sample::default();
+        g.sample(&mut s);
+        assert_eq!((s.gpu_asleep, s.v[m::GPU_EDGE], s.v[m::GPU_HOT], s.v[m::GPU_W], s.v[m::GPU_FAN]), (false, 41.0, 48.0, 12.0, 900.0));
+        assert!(s.asleep_temps.is_empty());
+        // NVIDIA's without its driver library gives none, asleep or awake; nouveau's has the one
+        assert!(matches!(open("nvidia").kind, Kind::Nvidia(None)) && open("nvidia").temps().is_empty());
+        assert_eq!(open("nouveau").temps(), [m::GPU_EDGE]);
+    }
+
+    /// The card's link is read with its other readings, and never while it sleeps.
+    #[test]
+    fn a_sleeping_cards_link_is_left_alone() {
+        let f = Fake::new("link");
+        let dev = add_card(&f, "0000:00:01.0/0000:03:00.0", "amdgpu", &[("max_link_speed", "16.0 GT/s PCIe"), ("max_link_width", "16")]);
+        let link = |speed: &str, width: &str| {
+            f.put(&format!("{dev}/current_link_speed"), speed);
+            f.put(&format!("{dev}/current_link_width"), width);
+        };
+        link("2.5 GT/s PCIe", "16");
+        let (mut s, _, now) = two_samples(|| ());
+        assert_eq!(now.gpu_link, "PCIe 4.0 ×16 · running at 1.0 ×16 now");
+        // asleep: gone at once, and what a powered-down card answers with isn't read when the links' turn comes
+        f.put(&format!("{dev}/power/runtime_status"), "suspended\n");
+        link("Unknown", "63");
+        assert_eq!(again(&mut s, None).gpu_link, "");
+        s.tick = 10;
+        let now = again(&mut s, None);
+        assert_eq!((now.gpu_asleep, now.gpu_link.as_str()), (true, ""));
+        f.put(&format!("{dev}/power/runtime_status"), "active\n");
+        link("16.0 GT/s PCIe", "16");
+        s.tick = 20;
+        assert_eq!(again(&mut s, None).gpu_link, "PCIe 4.0 ×16");
+    }
+
     /// A fake amdgpu card: its firmware's throttle bits reach the sample as reasons, and a table without them leaves
     /// "not reported", never "not throttling".
     #[test]
@@ -1784,6 +2602,15 @@ mod tests {
         assert!(note.starts_with("Read from"), "{note}");
         fs::write(hw.join("temp2_input"), "108000").unwrap();
         assert_eq!(read(false).0, Throttle { can: all, now: why::THERMAL | why::POWER });
+        // hot, but short of the limit: the stuck flag still counts for nothing, unless the card's own limit is that low
+        fs::write(hw.join("temp2_input"), "104000").unwrap();
+        assert_eq!(read(false).0.now, why::POWER);
+        for (crit, now) in [("105000", why::THERMAL | why::POWER), ("0", why::POWER), ("255000", why::POWER), ("", why::POWER)] {
+            fs::write(hw.join("temp2_crit"), crit).unwrap();
+            assert_eq!(read(false).0.now, now, "a limit of {crit:?}");
+        }
+        fs::write(hw.join("temp1_crit"), "90000").unwrap();
+        assert_eq!(super::amd_limits(&hw), [110.0, 90.0, 108.0]);
         // an APU's graphics (v2.3): the bits about its processor cores aren't the graphics' reasons, but stay for the
         // processor's side
         table(2, 3, 136, 120, 1 << 46 | 1 << 21 | 1 << 4);
@@ -1814,6 +2641,13 @@ mod tests {
         pci("nvme1n1/device/nvme1/device", "8.0 GT/s PCIe");
         std::fs::create_dir_all(dir.join("nvme1n1/device/nvme1n1")).unwrap();
         std::fs::create_dir_all(dir.join("sda/device/scsi_disk")).unwrap();
+        // their temperature: beside the controller (under the subsystem's for the second), a level down for SATA's
+        for hwmon in ["nvme0n1/device/hwmon1", "nvme1n1/device/nvme1/hwmon2", "sda/device/hwmon/hwmon3"] {
+            std::fs::create_dir_all(dir.join(hwmon)).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("sdb/device/scsi_disk/hwmon4")).unwrap(); // some other device's, further down
+        let temps = ["nvme0n1", "nvme1n1", "sda", "sdb"].map(|b| super::drive_hwmon(&dir.join(b)).and_then(|h| Some(h.file_name()?.to_string_lossy().into_owned())));
+        assert_eq!(temps.each_ref().map(|t| t.as_deref()), [Some("hwmon1"), Some("hwmon2"), Some("hwmon3"), None]);
         let found: Vec<String> = ["nvme0n1", "nvme1n1", "sda"].iter().map(|b| super::nvme_link(&dir.join(b)).map_or_else(String::new, |d| super::link_at(&d))).collect();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(found, ["PCIe 4.0 ×4", "PCIe 4.0 ×4 · running at 3.0 ×4 now", ""]);

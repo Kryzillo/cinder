@@ -150,7 +150,7 @@ pub fn launchers() -> &'static [Launcher] {
 /// The launchers Cinder doesn't read on this system: their install records are in formats it can't open (databases,
 /// encrypted files) or couldn't be checked. Their games can be added by hand.
 pub fn not_read() -> &'static str {
-    if cfg!(windows) { "the EA app, Ubisoft Connect, Battle.net, Rockstar Games, Riot, Amazon Games and itch" } else { "Lutris, Bottles, itch and games added to Heroic by hand" }
+    if cfg!(windows) { "Heroic, Legendary, the EA app, Ubisoft Connect, Battle.net, Rockstar Games, Riot, Amazon Games and itch" } else { "Lutris, Bottles, itch, and Amazon games or games added by hand in Heroic" }
 }
 
 /// One launcher's line on the page.
@@ -256,10 +256,10 @@ fn shared(dir: &str, home: &str, windows: bool) -> bool {
             || holds(dir, home, true)
             || holds(r"\windows", rest, true)
             || [r"\program files", r"\program files (x86)", r"\programdata", r"\users", r"\games"].contains(&rest)
-            || under_home(&["desktop", "documents", "downloads", "appdata", r"appdata\local", r"appdata\roaming", r"appdata\local\programs", "games"])
+            || under_home(&["desktop", "documents", "downloads", "appdata", r"appdata\local", r"appdata\roaming", r"appdata\local\programs", "games", r"onedrive\desktop", r"onedrive\documents"])
     } else {
         const SYSTEM: [&str; 27] = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/var", "/opt", "/tmp", "/proc", "/sys", "/dev", "/run", "/mnt", "/media", "/home", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/local", "/usr/local/bin", "/usr/share", "/usr/games", "/var/lib", "/run/media", "/srv"];
-        dir.len() <= 1 || holds(dir, home, false) || SYSTEM.contains(&dir) || under_home(&[".local", ".local/bin", ".local/share", ".config", ".cache", ".var", ".var/app", "Desktop", "Documents", "Downloads", "Games"])
+        dir.len() <= 1 || holds(dir, home, false) || SYSTEM.contains(&dir) || under_home(&[".local", ".local/bin", ".local/share", ".config", ".cache", ".var", ".var/app", "Desktop", "Documents", "Downloads", "Games", "Applications", "AppImages", "bin"])
     }
 }
 
@@ -282,7 +282,8 @@ struct Manual {
     /// The folder as it was typed, when that differs.
     typed: Option<PathBuf>,
     exe: Option<PathBuf>,
-    /// The program sits in a folder it shares with others (/usr/bin): only the program itself is the game.
+    /// The program sits in a folder it shares with others (/usr/bin), or is an AppImage: only the program itself is
+    /// the game.
     only_exe: bool,
 }
 
@@ -331,18 +332,11 @@ fn parse(bytes: &[u8]) -> Result<Overlay, String> {
 /// Reads games.json. A file that can't be read is set aside, never overwritten; when even that fails nothing is
 /// saved this run (no path comes back).
 fn load(path: PathBuf) -> (Overlay, Option<String>, Option<PathBuf>) {
-    let read = match std::fs::metadata(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Overlay::default(), None, Some(path)),
-        Err(e) => Err(e.to_string()),
-        Ok(m) if !m.is_file() => Err("it isn't a file".into()),
-        Ok(m) if m.len() > MAX_FILE => Err(format!("it is {} MB, far larger than Cinder writes", m.len() >> 20)),
-        Ok(_) => std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| parse(&b)),
-    };
-    match read {
+    match crate::settings::read_saved(&path, MAX_FILE).and_then(|b| b.map_or(Ok(Overlay::default()), |b| parse(&b))) {
         Ok(o) => (o, None, Some(path)),
         Err(e) => {
             let aside = path.with_extension("bad.json");
-            let moved = std::fs::rename(&path, &aside).is_ok();
+            let moved = crate::settings::set_aside(&path, &aside, std::fs::rename);
             // the reason only: the file holds folder names
             crate::diag::log(&format!("game library: the saved additions are unreadable ({e})"));
             let kept = if moved { format!("The old file was kept as {}.", aside.display()) } else { "The old file couldn't be set aside, so it's left as it is and nothing is saved until Cinder is restarted.".into() };
@@ -357,6 +351,8 @@ pub struct Checked {
     typed: PathBuf,
     exe: Option<PathBuf>,
     only_exe: bool,
+    /// What the game is called when the user gives it no name; empty when nothing in the path names it.
+    name: String,
 }
 
 /// Whether a typed or pasted path can be a game: an existing folder that is one program's own, or a program file.
@@ -381,23 +377,22 @@ pub fn check(path: &Path, home: &Path) -> Result<Checked, String> {
     })?;
     let real = canonical(&typed);
     let (dir, exe) = if meta.is_dir() { (real, None) } else { (real.parent().map(Path::to_path_buf).unwrap_or_default(), Some(real)) };
-    let only_exe = shared(&key_of(&dir), &key_of(home), cfg!(windows));
+    // an AppImage is a whole program in one file, and people keep many of them in one folder
+    let appimage = exe.as_ref().and_then(|e| e.extension()).is_some_and(|x| x.eq_ignore_ascii_case("appimage"));
+    let only_exe = appimage || shared(&key_of(&dir), &key_of(home), cfg!(windows));
     if only_exe && exe.is_none() {
         return Err("That folder holds more than one program. Pick the game's own folder, or its program file.".into());
     }
-    Ok(Checked { dir, typed, exe, only_exe })
+    // unnamed: the folder's name, or the program's when no folder is the game's own. A folder an engine builds into
+    // (Binaries\Win64), or usr/bin in an unpacked AppImage, names no game: the one around it does
+    const BUILD: [&str; 8] = ["binaries", "win64", "win32", "wingdk", "linux", "bin", "x64", "usr"];
+    let own = dir.ancestors().take_while(|d| !shared(&key_of(d), &key_of(home), cfg!(windows)));
+    let folder = own.filter_map(Path::file_name).find(|n| !BUILD.contains(&n.to_string_lossy().to_ascii_lowercase().as_str()));
+    let name = folder.filter(|_| !only_exe).or(exe.as_deref().and_then(Path::file_stem)).map(|n| clamp(&n.to_string_lossy())).unwrap_or_default();
+    Ok(Checked { dir, typed, exe, only_exe, name })
 }
 
 // ---------------------------------------------------------------- the library
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-enum Want {
-    #[default]
-    Nothing,
-    /// A look now, not at the worker's next turn: a scan if a launcher's files changed since the last one.
-    IfChanged,
-    Scan,
-}
 
 #[derive(Default)]
 pub struct Library {
@@ -424,7 +419,8 @@ pub struct Library {
     writer: Option<std::thread::JoinHandle<()>>,
     save_error: Arc<Mutex<Option<String>>>,
     worker: Option<std::thread::Thread>,
-    want: Want,
+    /// The worker's next look is a scan, whether a launcher's files changed or not.
+    scan: bool,
 }
 
 /// The one library, held by the window (`App::lib`) and the session detector (`Control::lib`).
@@ -488,7 +484,7 @@ impl Library {
         }
         // several Steam games in one folder: which of them a program there belongs to, only Steam says. On Linux
         // its reaper names the game (`by_steam`), so the path names none and one game is never two sessions.
-        // Windows has no reaper: there the first by name stands.
+        // Windows has no reaper: there the first by name stands, unless Steam names another (`sessions::matched`).
         if steam > 1 && !all && !win {
             return None;
         }
@@ -532,9 +528,7 @@ impl Library {
             return Err("The library can't hold more added games.".into());
         }
         let given = clamp(name);
-        // unnamed: the folder's name, or the program's when its folder isn't its own
-        let own = if c.only_exe { at.file_stem() } else { c.dir.file_name() };
-        let name = if given.is_empty() { own.map(|s| clamp(&s.to_string_lossy())).unwrap_or_default() } else { given };
+        let name = if given.is_empty() { c.name } else { given };
         if name.is_empty() {
             return Err("Give the game a name.".into());
         }
@@ -570,7 +564,9 @@ impl Library {
         if hidden {
             self.overlay.hidden.insert(id);
         } else {
-            self.overlay.hidden.remove(&id);
+            // under any id it went by, as in `rename`: one of those would hide it again
+            let alias = &self.alias;
+            self.overlay.hidden.retain(|k| *k != id && alias.get(k) != Some(&id));
         }
         self.changed();
     }
@@ -608,21 +604,27 @@ impl Library {
 
     /// Asks the worker for a scan now (the Rescan button).
     pub fn rescan(&mut self) {
-        self.ask(Want::Scan);
-    }
-
-    /// Asks the worker to scan if a launcher's files changed since the last scan (the page, while it's open).
-    pub fn refresh(&mut self) {
-        self.ask(Want::IfChanged);
-    }
-
-    fn ask(&mut self, want: Want) {
-        let Some(worker) = &self.worker else { return };
-        self.want = self.want.max(want);
-        if want == Want::Scan && !self.scanning {
+        if self.worker.is_none() {
+            return;
+        }
+        self.scan = true;
+        if !self.scanning {
             (self.scanning, self.rev) = (true, self.rev + 1);
         }
-        worker.unpark();
+        self.refresh();
+    }
+
+    /// Asks the worker to look now, not at its next turn: it scans if a launcher's files changed since the last scan
+    /// (the page, while it's open).
+    pub fn refresh(&mut self) {
+        if let Some(worker) = &self.worker {
+            worker.unpark();
+        }
+    }
+
+    /// Cinder is closing: the write that is still going on, if any, to wait for. (Each waits for the one before it.)
+    pub fn closing(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        self.writer.take()
     }
 
     /// The user's choices changed: the list follows, and the file is written (on a thread of its own).
@@ -741,6 +743,12 @@ pub fn add_while(lib: &Lib, name: String, path: PathBuf, to: Option<String>, wan
 
 // ---------------------------------------------------------------- scanning
 
+/// A launcher's file, unless it is larger than `max`: then it isn't the launcher's, and it isn't read at all.
+fn read_small(path: &Path, max: u64) -> Option<Vec<u8>> {
+    std::fs::metadata(path).ok().filter(|m| m.len() <= max)?;
+    std::fs::read(path).ok()
+}
+
 /// Every launcher's games with their folders resolved, each launcher's state, and the files to watch.
 fn scan_all(env: &Env) -> (Vec<Game>, Vec<Status>, Vec<PathBuf>) {
     let (mut found, mut status, mut watch) = (Vec::new(), Vec::new(), Vec::new());
@@ -778,16 +786,16 @@ fn spawn_with(lib: Lib, env: Env, path: PathBuf, every: Duration) {
         let (overlay, load_error, path) = load(path);
         {
             let mut l = lock(&lib);
-            (l.overlay, l.load_error, l.path, l.worker, l.want) = (overlay, load_error, path, Some(std::thread::current()), Want::Scan);
+            (l.overlay, l.load_error, l.path, l.worker, l.scan) = (overlay, load_error, path, Some(std::thread::current()), true);
             (l.scanning, l.rev) = (true, l.rev + 1);
         }
         // what a scan would read differently: the watched files' dates, and GOG's list in the registry
         let look = |watch: &[PathBuf]| (fingerprint(watch), gog::stamp(&env));
         let (mut watch, mut print) = (Vec::new(), look(&[]));
         loop {
-            let want = std::mem::take(&mut lock(&lib).want);
+            let scan = std::mem::take(&mut lock(&lib).scan);
             let now = look(&watch);
-            if want == Want::Scan || now != print {
+            if scan || now != print {
                 {
                     let mut l = lock(&lib);
                     (l.scanning, l.rev) = (true, l.rev + 1);
@@ -801,7 +809,7 @@ fn spawn_with(lib: Lib, env: Env, path: PathBuf, every: Duration) {
                 (l.found, l.status, l.mounts, l.scanned, l.scanning) = (found, status, mounts, true, false);
                 l.rebuild();
             }
-            // an `ask` between the take above and here leaves its wake-up for this park
+            // a `refresh` between the take above and here leaves its wake-up for this park
             std::thread::park_timeout(every);
         }
     };
@@ -841,6 +849,12 @@ pub(crate) mod tests {
         fs::write(path, content).unwrap();
     }
 
+    /// The bytes this thread has read from files so far, where Linux counts them: a file that is too large must not
+    /// be read at all, not read and then dropped. Always 0 on Windows.
+    pub fn bytes_read() -> u64 {
+        fs::read_to_string("/proc/thread-self/io").ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("rchar: ")?.parse().ok())).unwrap_or(0)
+    }
+
     fn game(id: &str, dir: &str, steam_app: Option<u32>) -> Game {
         Game { id: id.into(), name: format!("Example {id}"), dir: dir.into(), steam_app, ..Default::default() }
     }
@@ -859,6 +873,19 @@ pub(crate) mod tests {
         if let Some(w) = lock(lib).writer.take() {
             w.join().unwrap();
         }
+    }
+
+    #[test]
+    fn a_game_changed_just_before_closing_is_saved() {
+        let path = scratch("closing").join("games.json");
+        let app = crate::app::App::build(&egui::Context::default(), false, None);
+        // a disk that takes its time over the write before this one
+        *lock(&app.lib) = Library { path: Some(path.clone()), writer: Some(std::thread::spawn(|| std::thread::sleep(Duration::from_millis(500)))), ..Default::default() };
+        lock(&app.lib).untie(Path::new("/games/Example Rogue"));
+        assert!(!path.exists());
+        app.closing();
+        assert!(path.exists(), "waited for");
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     /// For the live checks (live.rs): the real worker over the launchers' own files under `home`, which it only
@@ -1015,10 +1042,10 @@ pub(crate) mod tests {
 
     #[test]
     fn folders_many_programs_share_are_not_games() {
-        for (dir, yes) in [("/", true), ("/usr/bin", true), ("/home", true), ("/home/alex", true), ("/home/alex/.local/share", true), ("/home/alex/Games", true), ("/opt", true), ("/opt/example", false), ("/home/alex/Games/Example", false), ("/mnt/games/Example", false), ("/home/alex/.local/share/example", false), ("/home/alexandra", false)] {
+        for (dir, yes) in [("/", true), ("/usr/bin", true), ("/home", true), ("/home/alex", true), ("/home/alex/.local/share", true), ("/home/alex/Games", true), ("/home/alex/Applications", true), ("/home/alex/AppImages", true), ("/home/alex/bin", true), ("/home/alex/Applications/Example", false), ("/opt", true), ("/opt/example", false), ("/home/alex/Games/Example", false), ("/mnt/games/Example", false), ("/home/alex/.local/share/example", false), ("/home/alexandra", false)] {
             assert_eq!(shared(dir, "/home/alex", false), yes, "{dir}");
         }
-        for (dir, yes) in [("c:", true), (r"c:\windows", true), (r"c:\windows\system32", true), (r"d:\program files", true), (r"c:\users", true), (r"c:\users\alex", true), (r"c:\users\alex\desktop", true), (r"c:\users\alex\appdata\local", true), (r"d:\games", true), (r"d:\games\example", false), (r"c:\program files\example", false), (r"c:\users\alex\appdata\local\example", false), (r"c:\windowsapps\example", false)] {
+        for (dir, yes) in [("c:", true), (r"c:\windows", true), (r"c:\windows\system32", true), (r"d:\program files", true), (r"c:\users", true), (r"c:\users\alex", true), (r"c:\users\alex\desktop", true), (r"c:\users\alex\onedrive\desktop", true), (r"c:\users\alex\onedrive\documents", true), (r"c:\users\alex\onedrive\example", false), (r"c:\users\alex\appdata\local", true), (r"d:\games", true), (r"d:\games\example", false), (r"c:\program files\example", false), (r"c:\users\alex\appdata\local\example", false), (r"c:\windowsapps\example", false)] {
             assert_eq!(shared(dir, r"c:\users\alex", true), yes, "{dir}");
         }
     }
@@ -1095,6 +1122,12 @@ pub(crate) mod tests {
         lib.overlay.names.insert("steam:1234580".into(), "Old".into());
         lib.rename(&id, "");
         assert_eq!((name(&lib).as_str(), lib.overlay.names.len()), ("Example Rogue Deluxe", 0), "an empty name takes them all away");
+        // hidden under the launcher's own id before it was added by hand: showing it brings it back all the same
+        lib.overlay.hidden.insert("steam:1234580".into());
+        lib.rebuild();
+        assert!(lib.get(&id).unwrap().hidden);
+        lib.hide(&id, false);
+        assert!(!lib.get(&id).unwrap().hidden && lib.overlay.hidden.is_empty());
         // the folder above games is refused, by name: as a game, and as part of one
         let above = lib.add_manual("Everything", &root).unwrap_err();
         assert!(above.contains("also holds “") && above.contains("Pick the game's own folder"), "{above}");
@@ -1114,7 +1147,7 @@ pub(crate) mod tests {
         assert_eq!((lib.by_steam(10).map(|g| g.name.as_str()), lib.by_steam(70).map(|g| g.name.as_str())), (Some("Example Strike"), Some("Example Life")));
         // which of them a program in the folder belongs to, only Steam says: on Linux its reaper names the game
         // (`by_steam`), so the path names none and one game is never two sessions. Windows has no reaper: the
-        // first by name stands.
+        // first by name stands here.
         let by = |lib: &Library, dir: &str| lib.by_path(&Path::new(dir).join("engine")).map(|g| g.id.clone());
         assert_eq!(by(&lib, "/games/steamapps/common/Example Engine").as_deref(), cfg!(windows).then_some("steam:70"));
         assert_eq!(by(&lib, "/games/steamapps/common/Example Quest").as_deref(), Some("steam:80"), "a folder of one game's own");
@@ -1177,6 +1210,27 @@ pub(crate) mod tests {
         assert_eq!(lib.get(&id).map(|g| g.name.as_str()), Some("example-solo"), "named after the program");
         assert_eq!(lib.by_path(&home.join("example-solo")).map(|g| g.id.clone()), Some(id));
         assert_eq!(lib.by_path(&home.join("tools/example-tool")), None, "its neighbours are not the game");
+        // an AppImage is a whole program in one file: the ones beside it are other programs, whatever the folder
+        for folder in ["Applications", "Emulators"] {
+            let [one, two] = ["example-one.AppImage", "example-two.appimage"].map(|file| home.join(folder).join(file));
+            put(&one, "");
+            put(&two, "");
+            for (path, name) in [(&one, "example-one"), (&two, "example-two")] {
+                let id = lib.insert("", check(path, &home).ok().unwrap(), None).unwrap();
+                assert_eq!(lib.by_path(path).map(|g| (g.id.clone(), g.name.as_str())), Some((id, name)), "{folder}");
+            }
+        }
+        // an unnamed game isn't named after the folders its engine builds into
+        let quest = root.join("Example Quest");
+        put(&quest.join("Binaries").join("Win64").join("Quest-Win64-Shipping.exe"), "");
+        let id = lib.insert("", check(&quest.join("Binaries").join("Win64").join("Quest-Win64-Shipping.exe"), &home).ok().unwrap(), None).unwrap();
+        assert_eq!(lib.get(&id).map(|g| g.name.as_str()), Some("Example Quest"));
+        // nor after a folder many programs share: with no folder of its own between them, the program's name it is
+        for (file, name) in [("Games/Win64/Example Racer.exe", "Example Racer"), ("Games/Example Emulator/usr/bin/emulator", "Example Emulator"), ("Games/usr/bin/example-player", "example-player")] {
+            put(&home.join(file), "");
+            assert_eq!(check(&home.join(file), &home).ok().unwrap().name, name, "{file}");
+        }
+        assert_eq!(check(&home.join("Games/Win64"), &home).ok().unwrap().name, "", "a folder alone has no program to name it");
         // a link to the folder is the same game
         #[cfg(unix)]
         {
@@ -1338,13 +1392,23 @@ pub(crate) mod tests {
         // Heroic's first install: the list it hadn't written until now
         if cfg!(target_os = "linux") {
             fs::create_dir_all(home.join("Games").join("Example Rogue")).unwrap();
-            put(&root.join("installed"), serde_json::json!({"rogue": {"app_name": "rogue", "install_path": home.join("Games").join("Example Rogue"), "title": "Example Rogue"}}).to_string());
+            // (one more is on a drive that isn't there)
+            let away = root.join("mnt").join("Heroic").join("Example Tactics");
+            put(&root.join("installed"), serde_json::json!({"rogue": {"app_name": "rogue", "install_path": home.join("Games").join("Example Rogue"), "title": "Example Rogue"}, "tactics": {"app_name": "tactics", "install_path": away, "title": "Example Tactics"}}).to_string());
             let list = home.join(".config").join("heroic").join("legendaryConfig").join("legendary").join("installed.json");
             fs::create_dir_all(list.parent().unwrap()).unwrap();
             fs::rename(root.join("installed"), &list).unwrap();
             wait(&lib, "the scan after Heroic's first install", |l| names(l) == ["Example Game", "Example Quest", "Example Rogue"]);
+            fs::create_dir_all(&away).unwrap();
+            wait(&lib, "the scan after that drive came back", |l| names(l) == ["Example Game", "Example Quest", "Example Rogue", "Example Tactics"]);
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_isnt_read_is_named() {
+        // Heroic is read on Linux only, and its Amazon games aren't
+        assert!(not_read().contains(if cfg!(windows) { "Heroic, Legendary" } else { "Amazon games" }), "{}", not_read());
     }
 
     #[test]
@@ -1381,6 +1445,7 @@ pub(crate) mod tests {
             assert!(overlay == Overlay::default() && error.contains("couldn't be read") && error.contains("games.bad.json"), "{n}: {error}");
             assert_eq!((path, fs::read(root.join("games.bad.json")).unwrap()), (Some(file.clone()), bytes.to_vec()), "{n}");
             assert!(!file.exists(), "{n}");
+            assert_eq!(fs::read_dir(&root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("games.bad")).count(), n + 1, "the ones kept before are still there");
         }
         // a file that can't be moved is left alone, and nothing is saved over it
         fs::create_dir_all(file.join("in the way")).unwrap();

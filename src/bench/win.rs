@@ -6,9 +6,10 @@
 /// and on Linux wherever the file keeps its name. (`bench::sweep` removes a leftover one by this name.)
 pub const FOLDER: &str = "Cinder benchmark";
 
-/// CreateFile's flags for the benchmark's file: past the cache, each write on the drive before it returns, and gone
-/// when its last handle closes (FILE_FLAG_NO_BUFFERING, _WRITE_THROUGH, _DELETE_ON_CLOSE).
-pub const DIRECT: u32 = 0x2000_0000 | 0x8000_0000;
+/// CreateFile's flags for the benchmark's file: past the system's cache, and gone when its last handle closes
+/// (FILE_FLAG_NO_BUFFERING, _DELETE_ON_CLOSE). Not _WRITE_THROUGH: the drive's own write cache works as it does for
+/// other programs, as with O_DIRECT on Linux, and each test ends with one flush that is part of its time.
+pub const DIRECT: u32 = 0x2000_0000;
 pub const DELETE_ON_CLOSE: u32 = 0x0400_0000;
 /// GENERIC_READ | GENERIC_WRITE | DELETE: what the first handle asks for.
 pub const ACCESS: u32 = 0x8000_0000 | 0x4000_0000 | 0x0001_0000;
@@ -27,13 +28,6 @@ pub fn extent_disks(b: &[u8]) -> Vec<u32> {
     disks.sort_unstable();
     disks.dedup();
     disks
-}
-
-/// The bytes a drive has read and written since Windows started, from a DISK_PERFORMANCE answer (BytesRead, then
-/// BytesWritten, 8 bytes each); `None` when the answer is short or makes no sense.
-pub fn perf_bytes(b: &[u8]) -> Option<[u64; 2]> {
-    let at = |o: usize| b.get(o..o + 8).map(|x| i64::from_le_bytes(x.try_into().unwrap_or_default())).filter(|v| *v >= 0);
-    Some([at(0)? as u64, at(8)? as u64])
 }
 
 /// Why a volume can't be benchmarked, from GetDriveType's answer and whether the volume is read-only.
@@ -72,6 +66,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn writes_may_use_the_drives_own_cache() {
+        // FILE_FLAG_WRITE_THROUGH: Linux's handles don't ask for it either, so the two systems' figures compare
+        assert_eq!((DIRECT | DELETE_ON_CLOSE) & 0x8000_0000, 0);
+        // FILE_FLAG_NO_BUFFERING: still past the system's cache
+        assert_eq!(DIRECT & 0x2000_0000, 0x2000_0000);
+    }
+
+    #[test]
     fn a_path_names_its_drive_letter() {
         assert_eq!(letter(r"d:\Games\x").as_deref(), Some("D:\\"));
         assert_eq!(letter("C:").as_deref(), Some("C:\\"));
@@ -104,20 +106,6 @@ mod tests {
         assert_eq!(extent_disks(&short), [3]);
         assert_eq!(extent_disks(&[]), Vec::<u32>::new());
         assert_eq!(extent_disks(&[1, 0, 0]), Vec::<u32>::new());
-    }
-
-    #[test]
-    fn a_drives_counters_are_read_from_windows_answer() {
-        // DISK_PERFORMANCE is 88 bytes: BytesRead, BytesWritten, then times and counts
-        let mut b = [0u8; 88];
-        b[..8].copy_from_slice(&123_456_789_012i64.to_le_bytes());
-        b[8..16].copy_from_slice(&98_765i64.to_le_bytes());
-        b[16..24].copy_from_slice(&7i64.to_le_bytes());
-        assert_eq!(perf_bytes(&b), Some([123_456_789_012, 98_765]));
-        // short or nonsense answers give no counter, never a zero
-        assert_eq!(perf_bytes(&b[..12]), None);
-        b[8..16].copy_from_slice(&(-1i64).to_le_bytes());
-        assert_eq!(perf_bytes(&b), None);
     }
 
     #[test]

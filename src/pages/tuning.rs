@@ -14,7 +14,7 @@ use egui::{Align, Align2, CursorIcon, Layout, Rect, RichText, Sense, Shape, Stro
 use egui_phosphor::regular as icon;
 use serde_json::{Value, json};
 
-/// The editable tune. `None` = stock (the key is left out of gpu-tune.json).
+/// The editable tune. `None` = stock (the key is left out of tune.json).
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Tune {
     pub power_w: Option<i64>,
@@ -121,10 +121,8 @@ impl Tune {
         c
     }
 
-    fn gpu_only(&self) -> Cfg {
-        let mut c = self.to_cfg(&Cfg::new());
-        c.retain(|k, _| tune::GPU_KEYS.contains(&k.as_str()) || tune::NV_KEYS.contains(&k.as_str()));
-        c
+    fn gpu_only(&self, makers: [bool; 2]) -> Cfg {
+        gpu_part(self.to_cfg(&Cfg::new()), makers)
     }
 
     /// Names of the settings that differ from `other`, for the unsaved-changes bar.
@@ -152,8 +150,8 @@ impl Tune {
         out
     }
 
-    fn stock_gpu(&self) -> Tune {
-        self.with_gpu(&Tune::default())
+    fn stock_gpu(&self, makers: [bool; 2]) -> Tune {
+        self.with_gpu(&Tune::default(), makers)
     }
 
     pub(super) fn stock_cpu(&self) -> Tune {
@@ -170,22 +168,23 @@ impl Tune {
         Tune { cpu_pl1_w: c.cpu_pl1_w, cpu_pl2_w: c.cpu_pl2_w, cpu_p_max: c.cpu_p_max, cpu_e_max: c.cpu_e_max, cpu_turbo: c.cpu_turbo, cpu_epp: c.cpu_epp.clone(), ..self.clone() }
     }
 
-    /// This tune with `g`'s GPU settings (a preset only holds those).
-    fn with_gpu(&self, g: &Tune) -> Tune {
+    /// This tune with `g`'s GPU settings (a preset only holds those) for the cards of `makers`.
+    fn with_gpu(&self, g: &Tune, [amd, nv]: [bool; 2]) -> Tune {
+        let (a, n) = (if amd { g } else { self }, if nv { g } else { self });
         Tune {
-            power_w: g.power_w,
-            sclk_max: g.sclk_max,
-            sclk_min: g.sclk_min,
-            mclk_max: g.mclk_max,
-            voltage_offset_mv: g.voltage_offset_mv,
-            profile: g.profile,
-            zero_rpm: g.zero_rpm,
-            fan_min_pwm: g.fan_min_pwm,
-            fan_curve: g.fan_curve.clone(),
-            nv_power_w: g.nv_power_w,
-            nv_core_offset: g.nv_core_offset,
-            nv_mem_offset: g.nv_mem_offset,
-            nv_fan_curve: g.nv_fan_curve.clone(),
+            power_w: a.power_w,
+            sclk_max: a.sclk_max,
+            sclk_min: a.sclk_min,
+            mclk_max: a.mclk_max,
+            voltage_offset_mv: a.voltage_offset_mv,
+            profile: a.profile,
+            zero_rpm: a.zero_rpm,
+            fan_min_pwm: a.fan_min_pwm,
+            fan_curve: a.fan_curve.clone(),
+            nv_power_w: n.nv_power_w,
+            nv_core_offset: n.nv_core_offset,
+            nv_mem_offset: n.nv_mem_offset,
+            nv_fan_curve: n.nv_fan_curve.clone(),
             ..self.clone()
         }
     }
@@ -208,17 +207,56 @@ pub struct TuneUi {
     pub cpu: super::cputune::CpuUi,
 }
 
-#[allow(unused_imports)] // for the Stress test page, which labels its results with it
+impl TuneUi {
+    /// Another graphics card is to be shown: what was set for this one and not applied mustn't be offered for that one.
+    pub fn drop_gpu_edits(&mut self) {
+        if let (Some(draft), Some(base)) = (&mut self.draft, &self.base) {
+            *draft = draft.with_gpu(base, [true; 2]);
+        }
+    }
+}
+
 pub use super::cputune::cpu_label;
 
-/// A short name for the graphics part of a tune, for what's filed with it: "Stock", the saved preset it matches (the
-/// one the Presets card marks), or "Tuned" for settings that were never saved under a name.
-pub fn gpu_label(saved: &Cfg, presets: &[Preset]) -> String {
-    if !tune::has_gpu(saved) {
+/// The settings in `c` for the graphics cards of `makers`.
+fn gpu_part(mut c: Cfg, [amd, nv]: [bool; 2]) -> Cfg {
+    c.retain(|k, _| (amd && tune::GPU_KEYS.contains(&k.as_str())) || (nv && tune::NV_KEYS.contains(&k.as_str())));
+    c
+}
+
+/// The makers ([AMD, NVIDIA]) whose graphics settings Stock and the presets are about: the shown card's. The other
+/// maker's card keeps its tune, unless it's no longer in the PC: nothing else would clear what was saved for it. (Not
+/// looked for at the address in the tune: a card can move to another, and a preset never applied has none.)
+pub fn makers(data: &Shared) -> [bool; 2] {
+    makers_of((data.nv.is_some(), data.tune.is_some()), data.info.gpu_makers.into())
+}
+
+/// `nv`, `amd`: whose card can be read. The page is the NVIDIA card's when there is one; with neither, no card is ruled out.
+/// (AMD's Windows driver can tune integrated graphics too: they aren't in `amd_here`, but have a tune to keep.)
+fn makers_of((nv, amd): (bool, bool), (amd_here, nv_here): (bool, bool)) -> [bool; 2] {
+    [!(nv && (amd || amd_here)), nv || !(amd && nv_here)]
+}
+
+/// A short name for the graphics part of a tune (of `makers`' cards), for what's filed with it: "Stock", the saved
+/// preset it matches (the one the Presets card marks), or "Tuned" for settings that were never saved under a name.
+pub fn gpu_label(saved: &Cfg, presets: &[Preset], [amd, nv]: [bool; 2]) -> String {
+    let makers = [amd, nv && tune::nv_on(saved)]; // NVIDIA's count only while NVIDIA tuning is on
+    let gpu = Tune::from_cfg(saved).gpu_only(makers);
+    if gpu.is_empty() {
         return "Stock".into();
     }
-    let gpu = Tune::from_cfg(saved).gpu_only();
-    presets.iter().find(|p| p.cfg == gpu).map_or_else(|| "Tuned".into(), |p| p.name.clone())
+    presets.iter().find(|p| gpu_part(p.cfg.clone(), makers) == gpu).map_or_else(|| "Tuned".into(), |p| p.name.clone())
+}
+
+/// A fingerprint of a tune's processor settings and one of its graphics settings, to tell two tunes apart that go by
+/// one name (unsaved graphics settings are all "Tuned", and a preset can be saved over). Never 0, which stands for
+/// "not known". Taken from the settings as Cinder reads them, so a file written another way is the same tune.
+pub fn tune_ids(saved: &Cfg) -> [u64; 2] {
+    let tune = Tune::from_cfg(saved);
+    let mut gpu = tune.gpu_only([true; 2]);
+    // NVIDIA's count only while NVIDIA tuning is on
+    gpu.retain(|k, _| tune::nv_on(saved) || !tune::NV_KEYS.contains(&k.as_str()));
+    [tune.cpu_only(), gpu].map(|part| crate::drivekey::fnv1a(Value::Object(part).to_string().as_bytes()).max(1))
 }
 
 fn profile_label(name: &str) -> &str {
@@ -253,18 +291,23 @@ fn src_label(s: Src) -> &'static str {
     }
 }
 
+/// "Preset 3": the first number nothing in `list` has, as saving under a name in use replaces what's there.
+fn free_name(prefix: &str, list: &[Preset]) -> String {
+    (1..=list.len() + 1).map(|n| format!("{prefix} {n}")).find(|name| list.iter().all(|p| p.name != *name)).unwrap_or_default()
+}
+
 pub fn header_actions(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     let Some(draft) = app.tuning.draft.clone() else { return };
     match app.tuning.tab {
-        0 if data.tune.is_none() && !nv_shown(app, data) => {}
+        0 if !gpu_editor(app, data) => {}
         1 if data.cpu.is_none() => {}
         0 => {
             if button(ui, Some(icon::ARROW_COUNTER_CLOCKWISE), "Stock settings", Kind::Secondary).on_hover_text("Load the GPU's stock settings into the editor").clicked() {
-                app.tuning.draft = Some(draft.stock_gpu());
+                app.tuning.draft = Some(draft.stock_gpu(makers(data)));
             }
             if button(ui, Some(icon::BOOKMARK_SIMPLE), "Save as preset", Kind::Ghost).clicked() {
                 app.tuning.naming = true;
-                app.tuning.preset_name = format!("Preset {}", app.settings.presets.len() + 1);
+                app.tuning.preset_name = free_name("Preset", &app.settings.presets);
             }
         }
         1 => {
@@ -273,7 +316,7 @@ pub fn header_actions(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             }
             if button(ui, Some(icon::BOOKMARK_SIMPLE), "Save as profile", Kind::Ghost).clicked() {
                 app.tuning.naming = true;
-                app.tuning.preset_name = format!("Profile {}", app.settings.cpu_presets.len() + 1);
+                app.tuning.preset_name = free_name("Profile", &app.settings.cpu_presets);
             }
         }
         _ => {
@@ -285,7 +328,7 @@ pub fn header_actions(app: &mut App, ui: &mut Ui, data: &mut Shared) {
 }
 
 fn load(app: &mut App, data: &Shared) {
-    // an unreadable file still gets an editor; applying replaces it
+    // an unreadable file still gets an editor; applying sets it aside
     let saved = data.tune_saved.as_ref().map(Tune::from_cfg).unwrap_or_default();
     let clean = app.tuning.draft.is_none() || app.tuning.draft == app.tuning.base;
     if clean && app.tuning.base.as_ref() != Some(&saved) {
@@ -295,7 +338,7 @@ fn load(app: &mut App, data: &Shared) {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
-    app.setup_banner(ui);
+    app.setup_banner(ui, data.helper.is_some());
     load(app, data);
     let Some(mut t) = app.tuning.draft.clone() else { return };
     if cfg!(windows) {
@@ -306,8 +349,8 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         } else {
             app.tuning.tab = 1;
         }
-        if app.tuning.tab == 0 && data.nv.is_none() && app.settings.amd_tuning {
-            let note = "Experimental on Windows: tried on one card so far. If games crash or the screen flickers, click Stock settings, then Apply.";
+        if app.tuning.tab == 0 && data.nv.is_none() && app.settings.amd_tuning && gpu_editor(app, data) {
+            let note = "Experimental on Windows: tried on one card so far. If games crash or the screen flickers, click Stock settings, then Apply. Each time Cinder applies a tune, also when it starts, everything set on AMD Software's Tuning page is reset first.";
             ui.label(RichText::new(format!("{} {note}", icon::WARNING)).font(regular(BODY)).color(pal().warn));
         }
     } else {
@@ -315,7 +358,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     }
     ui.add_space(GAP);
     if let Err(e) = &data.tune_saved {
-        ui.label(RichText::new(format!("{} {e}. Applying will replace the file.", icon::WARNING)).font(regular(BODY)).color(pal().warn));
+        ui.label(RichText::new(format!("{} {e}. Applying starts a new file with only what is set here; the old one is kept beside it as tune.bad.json.", icon::WARNING)).font(regular(BODY)).color(pal().warn));
         ui.add_space(8.0);
     }
     match app.tuning.tab {
@@ -327,7 +370,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     if app.tuning.draft.is_some() {
         app.tuning.draft = Some(t);
     }
-    preset_dialog(app, ui);
+    preset_dialog(app, ui, data);
     rename_dialog(app, ui);
 }
 
@@ -346,18 +389,65 @@ pub(super) fn split(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(
     }
 }
 
-pub(super) fn empty(ui: &mut Ui, title: &str, body: &str) {
-    card(ui, |ui| {
-        ui.label(RichText::new(title).font(semibold(TITLE)).color(pal().text));
-        ui.label(RichText::new(body).font(regular(BODY)).color(pal().text2));
-    });
-}
-
 const NO_NV: &str = "NVIDIA tuning is on, but the graphics card Cinder is showing isn't an NVIDIA card it can read. If you picked another card under Settings > Troubleshooting > Graphics card, pick the NVIDIA card there to tune it; its saved tune stays applied meanwhile. Otherwise check that NVIDIA's driver is installed, then restart Cinder.";
 
-/// The card shown is an NVIDIA one and NVIDIA tuning (alpha) is on.
-fn nv_shown(app: &App, data: &Shared) -> bool {
-    app.settings.nvidia_tuning && data.nv.is_some()
+/// The Graphics tab shows the tune to edit, not a notice in its place (NVIDIA tuning is off, its background task on
+/// Windows needs setting up, or the saved tune is another card's): the header's buttons mustn't work on settings
+/// nobody sees.
+fn gpu_editor(app: &App, data: &Shared) -> bool {
+    match &data.nv {
+        Some(nv) => {
+            let set_up = !cfg!(windows) || crate::nvtask::setup_state(data.helper.as_ref().unwrap_or(&Value::Null), tune::unix_now()) == crate::nvtask::Setup::Running;
+            set_up && app.settings.nvidia_tuning && !data.tune_saved.as_ref().is_ok_and(|saved| tune::nv_other_card(saved, nv))
+        }
+        None => data.tune.is_some() && amd_other(data).is_none(),
+    }
+}
+
+/// What the background service couldn't do with the `part` of the tune its words start with.
+fn problems<'a>(data: &'a Shared, part: &'a str) -> impl Iterator<Item = &'a str> {
+    data.helper.iter().flat_map(|h| h["errors"].as_array().into_iter().flatten()).filter_map(Value::as_str).filter(move |e| e.starts_with(part))
+}
+
+fn show_problems(ui: &mut Ui, data: &Shared, part: &str, setup_needed: bool) {
+    for e in problems(data, part) {
+        ui.label(RichText::new(format!("{} {e}", icon::WARNING)).font(regular(SMALL)).color(pal().warn));
+        ui.add_space(4.0);
+    }
+    if setup_needed && problems(data, part).next().is_some() {
+        set_up_again(ui);
+    }
+}
+
+/// Said at "Apply again" while clocks and voltage are held back after a crash.
+pub(super) const HOLD_ENDS: &str = "This also puts back the graphics card's clock and voltage settings, which are held at stock after a crash.";
+
+/// "Apply again", beside a text that says so: with nothing changed in the editor there's no bar with Apply under the page.
+/// `again` is `can_apply_again`'s answer. True when clicked.
+pub(super) fn apply_again(ui: &mut Ui, data: &Shared, again: Option<bool>) -> bool {
+    // it's always the whole tune that is applied, whatever the text beside the button is about
+    if again.is_some() && data.helper.as_ref().is_some_and(|h| h["safe_start"] == true) {
+        ui.label(RichText::new(format!("{} {HOLD_ENDS}", icon::WARNING)).font(regular(SMALL)).color(pal().warn));
+    }
+    again.is_some_and(|free| ui.add_enabled_ui(free, |ui| button(ui, Some(icon::ARROW_CLOCKWISE), "Apply again", Kind::Secondary)).inner.clicked())
+}
+
+/// None while the editor has unsaved changes (the bar under the page applies them), else whether Cinder is free to.
+pub(super) fn can_apply_again(app: &App) -> Option<bool> {
+    (app.tuning.draft == app.tuning.base).then_some(app.busy.is_none())
+}
+
+/// Under settings the background service refused: one from before an update may not know what this version offers.
+pub(super) fn set_up_again(ui: &mut Ui) {
+    let text = "Cinder's background service has to be set up again before it can do everything this version offers. Click Set up… above, then apply again.";
+    ui.label(RichText::new(text).font(regular(SMALL)).color(pal().text3));
+    ui.add_space(4.0);
+}
+
+/// The AMD card on the Graphics tab when the saved tune was made for another one, with that tune.
+fn amd_other(data: &Shared) -> Option<(&Cfg, &State)> {
+    let (saved, st) = (data.tune_saved.as_ref().ok()?, data.tune.as_ref()?);
+    (data.nv.is_none() && tune::amd_other_card(saved, &st.id)).then_some((saved, st))
 }
 
 fn gpu_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
@@ -377,11 +467,31 @@ fn gpu_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
         } else {
             empty(ui, "No NVIDIA card to tune", NO_NV)
         };
+        // the card shown is an NVIDIA one whose driver answers, but it sleeps, and asking for its controls would wake it
+        #[cfg(not(windows))]
+        if data.info.gpu_driver.starts_with("NVIDIA") && data.now.gpu_asleep {
+            return if app.settings.nvidia_tuning { asleep(ui) } else { nvidia_off(ui) };
+        }
+        // or one whose driver doesn't
+        #[cfg(not(windows))]
+        if let Some(why) = data.info.missing.iter().find(|m| m.starts_with("NVIDIA")) {
+            return empty(ui, "Can't read the NVIDIA card", &format!("{why}."));
+        }
         #[cfg(not(windows))]
         return if app.settings.nvidia_tuning && data.tune_saved.as_ref().is_ok_and(|c| c.contains_key("nv_pci")) { empty(ui, "No NVIDIA card to tune", NO_NV) } else { nothing_on_linux(ui, data) };
     };
-    presets(app, ui, t);
+    if let Some((saved, st)) = amd_other(data) {
+        return amd_other_card(app, ui, saved, st);
+    }
+    if another_card_shown(data) {
+        let note = format!("These controls are for {}, but Cinder is showing another card. To see this one's readings here, pick it under Settings > Troubleshooting > Graphics card.", data.tune_card);
+        ui.label(RichText::new(format!("{} {note}", icon::WARNING)).font(regular(BODY)).color(pal().warn));
+        ui.add_space(GAP);
+    }
+    show_problems(ui, data, "GPU: ", app.setup_needed);
+    presets(app, ui, data, t);
     ui.add_space(GAP);
+    let (again, mut clicked) = (can_apply_again(app), false);
     let (f, setup_needed, drag) = (app.settings.fahrenheit, app.setup_needed, &mut app.tuning.drag);
     let t = std::cell::RefCell::new(t);
     split(
@@ -391,15 +501,33 @@ fn gpu_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
             // Windows has no background service to guard the tune
             if cfg!(target_os = "linux") {
                 ui.add_space(GAP);
-                guard_card(ui, &mut t.borrow_mut(), data, setup_needed);
+                clicked = guard_card(ui, &mut t.borrow_mut(), data, setup_needed, again);
             }
         },
         |ui| fan_card(ui, &mut t.borrow_mut(), &st, data, f, drag),
     );
+    if clicked {
+        app.apply_tune(ui.ctx());
+    }
+}
+
+#[cfg(not(windows))]
+fn asleep(ui: &mut Ui) {
+    empty(ui, "The graphics card is asleep", "It's powered down to save energy, and reading its controls would wake it. They show up here as soon as something uses the card, such as a game.");
+}
+
+fn nvidia_off(ui: &mut Ui) {
+    empty(ui, "NVIDIA tuning is off", "It's new and still being tested. To try it, turn on NVIDIA tuning (alpha) in Settings, under Graphics tuning.");
 }
 
 #[cfg(not(windows))]
 fn nothing_on_linux(ui: &mut Ui, data: &Shared) {
+    if data.info.gpu_key.is_empty() {
+        return empty(ui, "No graphics card found", "Cinder couldn't find a graphics card on this PC. The processor and case fans have their own tabs.");
+    }
+    if data.tune_asleep {
+        return asleep(ui);
+    }
     if crate::tune::overdrive_off() && crate::sys::amd_graphics_card() {
         let how = std::fs::read_to_string(crate::setup::BOOT_OPTION).unwrap_or_default();
         let arg = how.split_whitespace().nth(1).unwrap_or("amdgpu.ppfeaturemask=0xfff7ffff");
@@ -411,29 +539,25 @@ fn nothing_on_linux(ui: &mut Ui, data: &Shared) {
         return empty(ui, "GPU tuning is off", &body);
     }
     let body = if data.info.gpu_vendor.contains("AMD") || data.info.gpu_name.contains("AMD") {
-        format!("Your {} doesn't offer clock or power controls to Linux. It can still be monitored on the other pages.", data.info.gpu_name)
+        format!("Cinder has no clock or power controls for your {}: it tunes graphics cards, not graphics built into a processor, and some older cards don't offer any. It can still be monitored on the other pages.", data.info.gpu_name)
     } else {
-        format!("GPU tuning works with AMD Radeon graphics cards. Your {} can still be monitored on the other pages.", data.info.gpu_name)
+        format!("GPU tuning works with AMD Radeon graphics cards and, in alpha, with NVIDIA cards on NVIDIA's own driver. Your {} can still be monitored on the other pages.", data.info.gpu_name)
     };
     empty(ui, "Nothing to tune on this graphics card", &body)
 }
 
 fn nvidia_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune, nv: &NvState) {
     if !app.settings.nvidia_tuning {
-        return empty(ui, "NVIDIA tuning is off", "It's new and still being tested. To try it, turn on NVIDIA tuning (alpha) in Settings, under Graphics tuning.");
+        return nvidia_off(ui);
     }
     ui.label(RichText::new(format!("{} NVIDIA tuning is in alpha. {NV_WARNING}", icon::WARNING)).font(regular(BODY)).color(pal().warn));
-    // what the background service couldn't do last time it applied the tune
-    let errors = data.helper.as_ref().and_then(|h| h["errors"].as_array()).into_iter().flatten().filter_map(Value::as_str).filter(|e| e.starts_with("NVIDIA: "));
-    for e in errors.take(3) {
-        ui.label(RichText::new(format!("{} {e}", icon::WARNING)).font(regular(SMALL)).color(pal().warn));
-    }
+    show_problems(ui, data, "NVIDIA: ", app.setup_needed);
     ui.add_space(GAP);
     #[cfg(windows)]
     if nv_task_card(app, ui, data) {
         return;
     }
-    presets(app, ui, t);
+    presets(app, ui, data, t);
     ui.add_space(GAP);
     let (f, drag) = (app.settings.fahrenheit, &mut app.tuning.drag);
     let t = std::cell::RefCell::new(t);
@@ -464,16 +588,50 @@ fn nv_other_card(app: &mut App, ui: &mut Ui, saved: &Cfg, nv: &NvState) {
                 cfg.retain(|k, _| !tune::NV_KEYS.contains(&k.as_str()));
             }
             nv_gate(&mut cfg, Some(nv), app.settings.nvidia_tuning);
-            match settings::save_atomic(&settings::tune_path(), serde_json::to_string_pretty(&Value::Object(cfg)).unwrap_or_default().as_bytes()) {
-                Ok(()) => {
-                    (app.tuning.base, app.tuning.draft) = (None, None); // loaded again from the new file
-                    app.ctl.refresh_tune.store(true, std::sync::atomic::Ordering::Release);
-                    app.apply_tune(&ctx);
-                }
-                Err(e) => app.toast(format!("Couldn't save the tune: {e}"), false),
-            }
+            save_and_apply(app, &ctx, cfg);
         }
     });
+}
+
+/// The saved AMD tune was made for another card, and what was stable there can crash this one: nothing of it is applied
+/// or shown as this card's until the user picks.
+fn amd_other_card(app: &mut App, ui: &mut Ui, saved: &Cfg, st: &State) {
+    let ctx = ui.ctx().clone();
+    card(ui, |ui| {
+        ui.label(RichText::new("The saved tune is for another graphics card").font(semibold(TITLE)).color(pal().text));
+        let body = "Its clocks, voltage, power and fan settings were made for a different card than the one in this PC now, so they aren't applied. What was stable on that card can crash this one: starting from stock is the safe choice. If this is the card you tuned after all, use the saved tune.";
+        ui.label(RichText::new(body).font(regular(BODY)).color(pal().text2));
+        ui.add_space(12.0);
+        ui.add_enabled_ui(app.busy.is_none(), |ui| {
+            ui.horizontal(|ui| {
+                let stock = button(ui, None, "Start from stock settings", Kind::Primary).clicked();
+                if !button(ui, None, "Use the saved tune for this card", Kind::Secondary).clicked() && !stock {
+                    return;
+                }
+                save_and_apply(app, &ctx, for_this_card(saved, st, !stock));
+            });
+        });
+    });
+}
+
+/// Saves `cfg` as the tune in place of the one for another card, and applies it.
+fn save_and_apply(app: &mut App, ctx: &egui::Context, cfg: Cfg) {
+    match settings::save_atomic(&settings::tune_path(), serde_json::to_string_pretty(&Value::Object(cfg)).unwrap_or_default().as_bytes()) {
+        Ok(()) => {
+            (app.tuning.base, app.tuning.draft) = (None, None); // loaded again from the new file
+            app.ctl.refresh_tune.store(true, std::sync::atomic::Ordering::Release);
+            app.apply_tune(ctx);
+        }
+        Err(e) => app.toast(format!("Couldn't save the tune: {e}"), false),
+    }
+}
+
+/// `saved` for the card `st` is of: with its AMD settings (`keep`) or without them.
+fn for_this_card(saved: &Cfg, st: &State, keep: bool) -> Cfg {
+    let mut cfg = saved.clone();
+    cfg.retain(|k, _| k != "amd_id" && (keep || !tune::GPU_KEYS.contains(&k.as_str())));
+    amd_gate(&mut cfg, Some(st));
+    cfg
 }
 
 /// Windows: NVIDIA's settings need an administrator, so a background task applies them. Shows how to set it up, and
@@ -505,7 +663,8 @@ fn nv_task_card(app: &mut App, ui: &mut Ui, data: &Shared) -> bool {
     true
 }
 
-/// A control this card's driver doesn't offer (older NVIDIA drivers lack clock offsets and fan control).
+/// A control this card's driver doesn't offer (older NVIDIA drivers lack clock offsets and fan control, AMD's Linux
+/// driver has no fan control for older cards).
 fn unavailable(ui: &mut Ui, label: &str) {
     setting_row(ui, label, "", |ui| {
         ui.label(RichText::new("Not offered by this driver").font(regular(SMALL)).color(pal().text3));
@@ -518,9 +677,9 @@ fn nv_power_card(ui: &mut Ui, t: &mut Tune, nv: &NvState, data: &Shared) {
         ui.add_space(10.0);
         match nv.power_range {
             Some((lo, hi)) => {
-                let mut v = t.nv_power_w.or(nv.power_w).unwrap_or(hi).clamp(lo, hi);
+                let mut v = t.nv_power_w.or(nv.power_default).or(nv.power_w).unwrap_or(hi).clamp(lo, hi);
                 let stock = nv.power_default.map_or("—".into(), |s| s.to_string());
-                let hint = format!("Stock {stock} W · drawing {} W now", num(data.now.v[m::GPU_W], 0));
+                let hint = format!("{}Stock {stock} W · drawing {} W now", in_force(t.nv_power_w, nv.power_w, v, " W"), num(data.now.v[m::GPU_W], 0));
                 if slider_row(ui, "Power limit", &mut v, (lo, hi), 5, nv.power_default, "W", &hint) {
                     t.nv_power_w = Some(v);
                 }
@@ -538,8 +697,9 @@ fn nv_power_card(ui: &mut Ui, t: &mut Tune, nv: &NvState, data: &Shared) {
                 unavailable(ui, label);
                 continue;
             };
-            let mut v = field.or(now).unwrap_or(0).clamp(lo, hi);
-            if slider_row(ui, label, &mut v, (lo, hi), step, Some(0), "MHz", hint) {
+            let mut v = field.unwrap_or(0).clamp(lo, hi);
+            let hint = format!("{}{hint}", in_force(*field, now, v, " MHz"));
+            if slider_row(ui, label, &mut v, (lo, hi), step, Some(0), "MHz", &hint) {
                 *field = Some(v);
             }
         }
@@ -572,29 +732,37 @@ fn nv_fan_card(ui: &mut Ui, t: &mut Tune, nv: &NvState, data: &Shared, f: bool, 
     });
 }
 
-fn presets(app: &mut App, ui: &mut Ui, t: &mut Tune) {
+fn presets(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
+    let makers = makers(data);
     card(ui, |ui| {
         card_title(ui, icon::BOOKMARKS_SIMPLE, "Presets", "GPU settings · load one, then apply");
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            let current = t.gpu_only();
+            let current = t.gpu_only(makers);
             if chip(ui, "Stock", current.is_empty(), false).0.clicked() {
-                *t = t.stock_gpu();
+                *t = t.stock_gpu(makers);
             }
-            let mut remove = None;
+            let (mut remove, mut other) = (None, None);
             for (i, p) in app.settings.presets.iter().enumerate() {
-                let (r, x) = chip(ui, &p.name, current == p.cfg, true);
+                let part = gpu_part(p.cfg.clone(), makers);
+                let others = part.is_empty() && !p.cfg.is_empty(); // only settings for the other maker's card
+                let (r, x) = chip(ui, &p.name, current == part && !others, true);
                 if x {
                     remove = Some(i);
+                } else if r.clicked() && others {
+                    other = Some(format!("“{}” was saved for your other graphics card, so nothing was loaded", p.name));
                 } else if r.clicked() {
-                    *t = t.with_gpu(&Tune::from_cfg(&p.cfg));
+                    *t = t.with_gpu(&Tune::from_cfg(&p.cfg), makers);
                 }
             }
             if let Some(i) = remove {
                 let p = app.settings.presets.remove(i);
                 app.sync_settings();
                 app.toast(format!("Deleted preset “{}”", p.name), true);
+            }
+            if let Some(why) = other {
+                app.toast_unlogged(why);
             }
             if app.settings.presets.is_empty() {
                 ui.label(RichText::new("Save your current settings as a preset to switch between tunes quickly.").font(regular(SMALL)).color(pal().text3));
@@ -646,19 +814,59 @@ pub fn slider_row(ui: &mut Ui, label: &str, value: &mut i64, range: (i64, i64), 
     *value != before
 }
 
+/// For the hint of a slider that's at stock while the card still has another value, which Apply changes.
+fn in_force(set: Option<i64>, now: Option<i64>, shown: i64, unit: &str) -> String {
+    now.filter(|now| set.is_none() && *now != shown).map_or(String::new(), |now| format!("In force: {now}{unit} · "))
+}
+
+/// Under a control that's back at stock (not `set`) before that's applied, where Cinder doesn't know what stock is.
+fn stock_after_apply(ui: &mut Ui, data: &Shared, set: bool, key: &str) {
+    if !set && data.tune_saved.as_ref().is_ok_and(|saved| saved.contains_key(key)) {
+        ui.label(RichText::new("Shown as it is now. Apply puts it back to stock.").font(regular(SMALL)).color(pal().text3));
+    }
+}
+
+/// The controls are for another graphics card than the one Cinder is showing.
+pub(super) fn another_card_shown(data: &Shared) -> bool {
+    let (tuned, shown) = (&data.tune_key, &data.info.gpu_key);
+    !tuned.is_empty() && !shown.is_empty() && tuned != shown
+}
+
+/// The readings to show with the card's controls: none when they're another card's.
+fn card_readings(data: &Shared) -> [f32; m::N] {
+    let mut v = data.now.v;
+    if another_card_shown(data) {
+        for i in [m::GPU_W, m::GPU_SCLK, m::GPU_FAN, m::GPU_FAN_PCT, m::GPU_HOT] {
+            v[i] = f32::NAN;
+        }
+    }
+    v
+}
+
+/// The core clock's maximum is a clock, not an offset from the card's own (RX 9000 on Windows).
+fn max_is_clock(st: &State) -> bool {
+    st.sclk_range.is_some_and(|r| r.0 >= 0)
+}
+
+/// How high the minimum core clock may go: within its own range (`lo`, `hi`) and not above the maximum that's set.
+fn min_clock_top(st: &State, t: &Tune, (lo, hi): (i64, i64)) -> i64 {
+    t.sclk_max.or(st.sclk_max).filter(|_| max_is_clock(st)).map_or(hi, |max| hi.min(max).max(lo))
+}
+
 fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared) {
+    let now = card_readings(data);
     card(ui, |ui| {
-        card_title(ui, icon::LIGHTNING, "Power & clocks", "");
+        card_title(ui, icon::LIGHTNING, "Power & clocks", &data.tune_card);
         ui.add_space(10.0);
         if let Some((lo, hi)) = st.power_range {
-            let mut v = t.power_w.or(st.power_w).unwrap_or(lo).clamp(lo, hi);
+            let mut v = t.power_w.or(st.power_default).or(st.power_w).unwrap_or(lo).clamp(lo, hi);
             let stock = st.power_default;
-            let now = num(data.now.v[m::GPU_W], 0);
+            let watts = num(now[m::GPU_W], 0);
             // AMD's Windows driver only takes a percentage of the card's stock limit
             let (unit, step, hint) = if cfg!(windows) {
-                ("%", 1, format!("Relative to the card's stock limit · drawing {now} W now"))
+                ("%", 1, format!("{}Relative to the card's stock limit · drawing {watts} W now", in_force(t.power_w, st.power_w, v, "%")))
             } else {
-                ("W", 5, format!("Stock {} W · drawing {now} W now", stock.map_or("—".into(), |s| s.to_string())))
+                ("W", 5, format!("{}Stock {} W · drawing {watts} W now", in_force(t.power_w, st.power_w, v, " W"), stock.map_or("—".into(), |s| s.to_string())))
             };
             if slider_row(ui, "Power limit", &mut v, (lo, hi), step, stock, unit, &hint) {
                 t.power_w = Some(v);
@@ -666,43 +874,55 @@ fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared) {
             ui.add_space(14.0);
         }
         if let Some((lo, hi)) = st.sclk_range {
-            let mut v = t.sclk_max.or(st.sclk_max).unwrap_or(hi).clamp(lo, hi);
-            let hint = format!("Running at {} MHz now", num(data.now.v[m::GPU_SCLK], 0));
             // RX 9000 on Windows: an offset from the card's own maximum
-            let label = if lo < 0 { "Core clock offset" } else { "Max core clock" };
+            let offset = lo < 0;
+            let mut v = t.sclk_max.or(if offset { Some(0) } else { st.sclk_max }).unwrap_or(hi).clamp(lo, hi);
+            let hint = format!("{}Running at {} MHz now", in_force(t.sclk_max, st.sclk_max, v, " MHz"), num(now[m::GPU_SCLK], 0));
+            let label = if offset { "Core clock offset" } else { "Max core clock" };
             if slider_row(ui, label, &mut v, (lo, hi), 10, None, "MHz", &hint) {
                 t.sclk_max = Some(v);
+                if max_is_clock(st) {
+                    t.sclk_min = t.sclk_min.map(|min| min.min(v)); // the driver takes no minimum above it
+                }
             }
+            stock_after_apply(ui, data, t.sclk_max.is_some() || offset, "sclk_max");
             ui.add_space(14.0);
         }
         if let Some((lo, hi)) = st.sclk_min_range {
+            let hi = min_clock_top(st, t, (lo, hi));
             let mut v = t.sclk_min.or(st.sclk_min).unwrap_or(lo).clamp(lo, hi);
             if slider_row(ui, "Min core clock", &mut v, (lo, hi), 10, None, "MHz", "Raising it can smooth out stutter, at the cost of power at idle.") {
                 t.sclk_min = Some(v);
             }
+            stock_after_apply(ui, data, t.sclk_min.is_some(), "sclk_min");
             ui.add_space(14.0);
         }
         if let Some((lo, hi)) = st.mclk_range {
             let mut v = t.mclk_max.or(st.mclk_max).unwrap_or(hi).clamp(lo, hi);
-            // Linux reports GDDR6 at 1/16 of its data rate; Windows' MHz don't map to Gbps the same way
-            let hint = if cfg!(windows) { String::new() } else { format!("{} Gbps effective", num(v as f32 * 16.0 / 1000.0, 1)) };
+            // Linux reports GDDR6 at 1/16 of its data rate; Windows' MHz don't map to Gbps the same way, nor do those of
+            // the cards with HBM (Radeon VII, Radeon Pro 5600M)
+            let hbm = ["100266a", "10027360"].iter().any(|id| st.id.starts_with(id));
+            let hint = if cfg!(windows) || hbm { String::new() } else { format!("{} Gbps effective", num(v as f32 * 16.0 / 1000.0, 1)) };
             if slider_row(ui, "Max memory clock", &mut v, (lo, hi), 5, None, "MHz", &hint) {
                 t.mclk_max = Some(v);
             }
+            stock_after_apply(ui, data, t.mclk_max.is_some(), "mclk_max");
             ui.add_space(14.0);
         }
         if let Some((lo, hi)) = st.vo_range {
             // RX 6000 and 7000 on Windows: the highest voltage itself rather than an offset
             let absolute = lo > 0;
-            let mut v = t.voltage_offset_mv.or(st.voltage_offset_mv).unwrap_or(if absolute { hi } else { 0 }).clamp(lo, hi);
+            let mut v = t.voltage_offset_mv.or(if absolute { st.voltage_offset_mv } else { Some(0) }).unwrap_or(hi).clamp(lo, hi);
             let (label, stock, hint) = if absolute {
                 ("Max voltage", None, "Lower values undervolt. Too low can crash games; step down 10 mV at a time.")
             } else {
                 ("Voltage offset", Some(0), "Negative values undervolt. Too far can crash games; step down 10 mV at a time.")
             };
-            if slider_row(ui, label, &mut v, (lo, hi), 5, stock, "mV", hint) {
+            let hint = format!("{}{hint}", in_force(t.voltage_offset_mv, st.voltage_offset_mv, v, " mV"));
+            if slider_row(ui, label, &mut v, (lo, hi), 5, stock, "mV", &hint) {
                 t.voltage_offset_mv = Some(v);
             }
+            stock_after_apply(ui, data, t.voltage_offset_mv.is_some() || !absolute, "voltage_offset_mv");
             ui.add_space(14.0);
         }
         if st.profiles.is_empty() {
@@ -729,17 +949,21 @@ fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared) {
 }
 
 fn fan_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, f: bool, drag: &mut Option<(u8, usize)>) {
+    let now = card_readings(data);
     card(ui, |ui| {
-        let ty = card_title(ui, icon::FAN, "GPU fan", "");
+        let ty = card_title_beside(ui, icon::FAN, "GPU fan", &data.tune_card, 130.0);
         let p = ui.painter();
         let r = ui.max_rect();
-        p.text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("{} RPM · {}%", num(data.now.v[m::GPU_FAN], 0), num(data.now.v[m::GPU_FAN_PCT], 0)), medium(BODY), pal().text2);
+        p.text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("{} RPM · {}%", num(now[m::GPU_FAN], 0), num(now[m::GPU_FAN_PCT], 0)), medium(BODY), pal().text2);
         ui.add_space(10.0);
+        if st.fan_curve.is_empty() && st.zero_rpm.is_none() && st.fan_min_range.is_none() {
+            return unavailable(ui, "Fan control"); // RX 6000 and older on Linux
+        }
         if !st.fan_curve.is_empty() {
             let (temps, pcts) = (st.fan_temp_range.unwrap_or((25, 100)), st.fan_pct_range.unwrap_or((15, 100)));
             // a curve with another point count (old file, preset from another GPU) can't be applied: start from the GPU's
             let mut pts = t.fan_curve.clone().filter(|p| p.len() == st.fan_curve.len()).unwrap_or_else(|| curve_seed(&st.fan_curve, temps, pcts));
-            let (hot, pct) = (data.now.v[m::GPU_HOT], data.now.v[m::GPU_FAN_PCT]);
+            let (hot, pct) = (now[m::GPU_HOT], now[m::GPU_FAN_PCT]);
             let c = Curve {
                 key: 0,
                 temps,
@@ -751,9 +975,10 @@ fn fan_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, f: bool, drag:
             if curve_editor(ui, &mut pts, &c, f, drag) {
                 t.fan_curve = Some(pts);
             }
+            stock_after_apply(ui, data, t.fan_curve.is_some(), "fan_curve");
             ui.add_space(14.0);
         }
-        if st.zero_rpm.is_some() || cfg!(target_os = "linux") {
+        if st.zero_rpm.is_some() {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -767,6 +992,7 @@ fn fan_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, f: bool, drag:
                     }
                 });
             });
+            stock_after_apply(ui, data, t.zero_rpm.is_some(), "zero_rpm");
             ui.add_space(14.0);
         }
         if let Some((lo, hi)) = st.fan_min_range {
@@ -774,6 +1000,7 @@ fn fan_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, f: bool, drag:
             if slider_row(ui, "Minimum fan speed", &mut v, (lo, hi), 1, None, "%", "The fans never spin slower than this while running.") {
                 t.fan_min_pwm = Some(v);
             }
+            stock_after_apply(ui, data, t.fan_min_pwm.is_some(), "fan_min_pwm");
         }
     });
 }
@@ -802,10 +1029,12 @@ pub fn setting_row(ui: &mut Ui, label: &str, hint: &str, control: impl FnOnce(&m
 
 fn fans_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
     // headers with a fan on them, plus any already set up (a stopped fan still needs its rule shown)
-    let spinning = |n: &u8| data.now.v.get(m::FAN1 + *n as usize - 1).is_some_and(|r| *r > 0.0);
-    let mut headers: Vec<u8> = data.info.fan_headers.iter().copied().filter(|n| spinning(n) || t.fans.contains_key(n)).collect();
+    let mut headers: Vec<u8> = data.info.fan_headers.iter().copied().filter(|n| super::has_fan(data, *n) || t.fans.contains_key(n)).collect();
     headers.extend(t.fans.keys().filter(|n| !headers.contains(n)).collect::<Vec<_>>());
     headers.sort_unstable();
+    if headers.is_empty() && !data.info.fan_headers.is_empty() {
+        return empty(ui, "No case fan reports a speed right now", "A fan is listed here once its header on the motherboard reads a speed.");
+    }
     if headers.is_empty() {
         return empty(ui, "No case fans found", "Case-fan control needs the motherboard's fan controller (nct6775 driver).");
     }
@@ -813,7 +1042,7 @@ fn fans_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
     let f = app.settings.fahrenheit;
     ui.label(
         RichText::new(format!(
-            "Custom fans go to 100% if the CPU reaches {} or the GPU {}, or if a temperature can't be read. Whenever Cinder's service stops, they go back to the motherboard.",
+            "Custom fans go to 100% if the CPU reaches {} or the GPU {}, or if a temperature their curve follows can't be read. When you pick Motherboard again, or Cinder's service stops, a fan goes back to the motherboard. One that had a fixed speed before Cinder runs at full speed instead, until the PC restarts.",
             temp(lo_c, f),
             temp(lo_g, f)
         ))
@@ -821,6 +1050,7 @@ fn fans_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
         .color(pal().text2),
     );
     ui.add_space(12.0);
+    show_problems(ui, data, "case fan", app.setup_needed);
     let names: Vec<String> = headers.iter().map(|&n| app.settings.fan_name(n)).collect();
     let (drag, renaming) = (&mut app.tuning.drag, &mut app.tuning.renaming);
     let mut each = |ui: &mut Ui, i: usize| {
@@ -846,6 +1076,8 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
     let v = &data.now.v;
     let rpm = v.get(m::FAN1 + n as usize - 1).copied().unwrap_or(f32::NAN);
     let live = data.helper.as_ref().and_then(|h| h["fans"][n.to_string()].as_i64());
+    // (one with a rule from another board keeps the choice, to take the rule off again)
+    let speed_only = !data.info.fan_ctl.contains(&n) && !t.fans.contains_key(&n);
     card(ui, |ui| {
         let ty = card_title_beside(ui, icon::FAN, name, &format!("Header {n}"), 150.0);
         let r = ui.max_rect();
@@ -862,7 +1094,9 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
                 Some(FanRule::Fixed(_)) => 1,
                 Some(FanRule::Curve(..)) => 2,
             };
-            if segmented(ui, &format!("fan-mode-{n}"), &mut mode, &["Motherboard", "Fixed", "Curve"]) {
+            if speed_only {
+                ui.label(RichText::new("The motherboard has no speed control for this header.").font(regular(SMALL)).color(pal().text3));
+            } else if segmented(ui, &format!("fan-mode-{n}"), &mut mode, &["Motherboard", "Fixed", "Curve"]) {
                 match mode {
                     0 => {
                         t.fans.remove(&n);
@@ -883,10 +1117,16 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
                 }
             });
         });
+        if speed_only {
+            return;
+        }
         ui.add_space(12.0);
         match t.fans.get_mut(&n) {
             None => {
-                ui.label(RichText::new("The motherboard's own fan curve (set in the BIOS) controls this fan.").font(regular(SMALL)).color(pal().text3));
+                // (the page's warning says what the fan does until then)
+                let stuck = problems(data, &format!("case fan {n}: {}", tune::FAN_NOT_BACK)).next().is_some();
+                let text = if stuck { "The motherboard doesn't control this fan yet. Restart the PC to hand it back." } else { "The motherboard's own fan curve (set in the BIOS) controls this fan." };
+                ui.label(RichText::new(text).font(regular(SMALL)).color(pal().text3));
             }
             Some(FanRule::Fixed(p)) => {
                 slider_row(ui, "Speed", p, (0, 100), 1, None, "%", "Runs at this speed all the time.");
@@ -900,7 +1140,7 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
                     });
                 });
                 ui.add_space(10.0);
-                let (cpu, gpu) = (v[m::CPU_TEMP], v[m::GPU_EDGE]);
+                let (cpu, gpu) = (v[m::CPU_TEMP], fan_gpu_c(data.helper.as_ref(), live.is_some(), v[m::GPU_EDGE]));
                 let markers = match src {
                     Src::Cpu => vec![("CPU", cpu)],
                     Src::Gpu => vec![("GPU", gpu)],
@@ -915,6 +1155,28 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
     });
 }
 
+/// The graphics card temperature for a case fan's curve: what the background service, when it runs the fan (`live`), last
+/// followed. That's the hottest card's, not always the one shown. None while all of them sleep or can't be read.
+fn fan_gpu_c(helper: Option<&Value>, live: bool, shown: f32) -> f32 {
+    let fresh = helper.filter(|h| live && h["at"].as_u64().is_some_and(|at| tune::unix_now().abs_diff(at) <= 3));
+    match fresh.and_then(|h| h.get("gpu_c")) {
+        Some(c) => c.as_f64().filter(|c| *c > 0.0).map_or(f32::NAN, |c| c as f32),
+        None => shown,
+    }
+}
+
+/// A name dialog's text box; true when Enter was pressed in it. It takes the focus when nothing has it (a widget
+/// behind the dialog loses it). Taking it every frame would undo Enter before it's noticed here, and keep Tab from the
+/// dialog's buttons.
+fn name_box(ui: &mut Ui, edit: egui::TextEdit) -> bool {
+    let edit = ui.add(edit.desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)).font(regular(BODY)));
+    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if ui.memory(|m| m.focused().is_none()) {
+        edit.request_focus();
+    }
+    enter
+}
+
 fn rename_dialog(app: &mut App, ui: &mut Ui) {
     let Some((n, mut text)) = app.tuning.renaming.take() else { return };
     let resp = modal("fan-name").show(ui.ctx(), |ui| {
@@ -923,9 +1185,7 @@ fn rename_dialog(app: &mut App, ui: &mut Ui) {
         ui.add_space(4.0);
         ui.label(RichText::new("For example “AIO radiator” or “Rear exhaust”. Leave it empty for the default name.").font(regular(BODY)).color(pal().text2));
         ui.add_space(14.0);
-        let edit = ui.add(egui::TextEdit::singleline(&mut text).char_limit(40).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)).font(regular(BODY)));
-        edit.request_focus();
-        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let enter = name_box(ui, egui::TextEdit::singleline(&mut text).char_limit(40));
         ui.add_space(18.0);
         let mut done = None;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1112,7 +1372,8 @@ fn curve_editor(ui: &mut Ui, pts: &mut [[i64; 2]], cv: &Curve, f: bool, drag: &m
     pts != before.as_slice()
 }
 
-fn guard_card(ui: &mut Ui, t: &mut Tune, data: &Shared, setup_needed: bool) {
+/// True when its "Apply again" was clicked (`again`: see `apply_again`).
+fn guard_card(ui: &mut Ui, t: &mut Tune, data: &Shared, setup_needed: bool, again: Option<bool>) -> bool {
     card(ui, |ui| {
         ui.horizontal(|ui| {
             card_title(ui, icon::SHIELD_CHECK, "Tune guard", "");
@@ -1126,18 +1387,28 @@ fn guard_card(ui: &mut Ui, t: &mut Tune, data: &Shared, setup_needed: bool) {
         ui.add_space(4.0);
         ui.label(RichText::new("Checks every 10 seconds that the GPU and CPU still have your settings and puts them back if they were dropped, for example by a resume from sleep. After a GPU reset it leaves clocks and voltage at stock, as they most likely caused it.").font(regular(SMALL)).color(pal().text2));
         ui.add_space(8.0);
-        let status = match &data.helper {
-            _ if setup_needed => "Starts working after setup.".to_string(),
-            None => "Background service not running.".to_string(),
-            Some(h) if h["guard_paused"].as_bool() == Some(true) => "Paused: the tune kept reverting. Apply again to retry.".to_string(),
-            Some(h) if h["guard"].as_bool() == Some(true) => match h["restores"].as_u64().unwrap_or(0) {
-                0 => "Watching. Nothing has needed fixing since boot.".to_string(),
-                n => format!("Restored your tune {n} time{} since boot (last: {}).", if n == 1 { "" } else { "s" }, h["last_drift"].as_str().unwrap_or("settings")),
-            },
-            Some(_) => "Off.".to_string(),
-        };
+        let wanted = data.tune_saved.as_ref().ok().and_then(|saved| saved.get("guard")?.as_bool()).unwrap_or(true);
+        let status = guard_status(data.helper.as_ref(), setup_needed, wanted);
         ui.label(RichText::new(status).font(regular(SMALL)).color(pal().text3));
-    });
+        let paused = data.helper.as_ref().is_some_and(|h| h["guard_paused"].as_bool() == Some(true));
+        paused && apply_again(ui, data, again)
+    })
+}
+
+/// What the tune guard is doing. `wanted`: the saved tune has it on.
+fn guard_status(helper: Option<&Value>, setup_needed: bool, wanted: bool) -> String {
+    match helper {
+        None if setup_needed => "Starts working after setup.".to_string(),
+        None => "Background service not running.".to_string(),
+        Some(h) if h["guard_paused"].as_bool() == Some(true) => "Paused: the tune kept reverting. Apply again to retry.".to_string(),
+        // (the service starts counting anew whenever the tune is applied)
+        Some(h) if h["guard"].as_bool() == Some(true) => match h["restores"].as_u64().unwrap_or(0) {
+            0 => "Watching. Nothing has needed fixing since the tune was last applied.".to_string(),
+            n => format!("Restored your tune {n} time{} since it was last applied (last: {}).", if n == 1 { "" } else { "s" }, h["last_drift"].as_str().unwrap_or("settings")),
+        },
+        Some(_) if wanted => "Nothing to watch: Cinder hasn't changed this card or the processor.".to_string(),
+        Some(_) => "Off.".to_string(),
+    }
 }
 
 /// Apply/Discard bar docked under the page (outside the scroll area, so it never covers a control) while the
@@ -1167,8 +1438,10 @@ pub fn footer(app: &mut App, ui: &mut Ui, data: &mut Shared) {
 fn apply(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
     let Some(draft) = app.tuning.draft.clone() else { return };
     let base = data.tune_saved.clone().unwrap_or_default();
-    let mut cfg = draft.to_cfg(&base);
-    nv_gate(&mut cfg, data.nv.as_ref(), app.settings.nvidia_tuning);
+    let cfg = cfg_to_save(&draft, &base, data, app.settings.nvidia_tuning);
+    if !keep_unreadable(&settings::tune_path(), data.tune_saved.is_ok()) {
+        return app.toast("The tune wasn't saved or applied: the old tune file can't be read, and Cinder couldn't keep a copy of it. Check that Cinder's settings folder isn't read-only.", false);
+    }
     // Windows with graphics tuning off: the editor holds only the processor's settings, so the file's graphics tune is kept
     let file = if cfg!(windows) && !crate::app::gpu_tuning() { with_cpu_of(tune::load_config(&settings::tune_path(), None).unwrap_or_default(), &cfg) } else { cfg.clone() };
     match settings::save_atomic(&settings::tune_path(), serde_json::to_string_pretty(&Value::Object(file)).unwrap_or_default().as_bytes()) {
@@ -1182,11 +1455,41 @@ fn apply(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
     }
 }
 
+/// Before Apply writes the tune at `path`: one that can't be read (`readable`: what the editor was loaded from could) is
+/// kept beside it, like Cinder's other files. False when that didn't work: then it must not be replaced.
+fn keep_unreadable(path: &std::path::Path, readable: bool) -> bool {
+    let fine = readable && tune::load_config(path, Some(tune::my_uid())).is_ok(); // it may have changed since
+    fine || !path.exists() || settings::set_aside(path, &path.with_extension("bad.json"), std::fs::rename)
+}
+
+/// The saved tune `base` with the editor's settings, each maker's named after its card.
+fn cfg_to_save(draft: &Tune, base: &Cfg, data: &Shared, nvidia: bool) -> Cfg {
+    let mut cfg = draft.to_cfg(base);
+    // with no NVIDIA settings saved, the card named is just the one shown at an earlier Apply: new ones are for this one
+    if nvidia && data.nv.is_some() && !tune::NV_KEYS.iter().any(|k| base.contains_key(*k)) {
+        cfg.remove("nv_pci");
+        cfg.remove("nv_id");
+    }
+    nv_gate(&mut cfg, data.nv.as_ref(), nvidia);
+    amd_gate(&mut cfg, data.tune.as_ref());
+    cfg
+}
+
 /// `file` with its processor settings replaced by `cfg`'s and everything else left alone.
 fn with_cpu_of(mut file: Cfg, cfg: &Cfg) -> Cfg {
     file.retain(|k, _| !tune::CPU_KEYS.contains(&k.as_str()));
     file.extend(tune::cpu_only(cfg));
     file
+}
+
+/// Names the card the AMD settings in `cfg` are for (`st`, the one here), so they aren't applied to one that's put in
+/// later. Settings made for another card stay that card's; without any there's no card to name.
+fn amd_gate(cfg: &mut Cfg, st: Option<&State>) {
+    if !tune::has_amd(cfg) {
+        cfg.remove("amd_id");
+    } else if let Some(st) = st.filter(|st| !st.id.is_empty() && !tune::amd_other_card(cfg, &st.id)) {
+        cfg.insert("amd_id".into(), Value::from(st.id.as_str()));
+    }
 }
 
 /// The root helper (and the Windows task) ignores NVIDIA settings unless the alpha switch was on when the tune was
@@ -1251,7 +1554,14 @@ pub fn nvidia_switched(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
     }
 }
 
-fn preset_dialog(app: &mut App, ui: &mut Ui) {
+/// Whether a profile or a preset may be saved under `name`. "Stock" is what test results and game sessions call the
+/// processor or the graphics card with no tune.
+fn name_ok(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty() && !name.eq_ignore_ascii_case("stock")
+}
+
+fn preset_dialog(app: &mut App, ui: &mut Ui, data: &Shared) {
     if !app.tuning.naming {
         return;
     }
@@ -1264,14 +1574,11 @@ fn preset_dialog(app: &mut App, ui: &mut Ui) {
         let what = if cpu { "Saves the processor's power limits, clock limits, boost and energy preference in the editor." } else { "Saves the power, clock, voltage and fan settings in the editor." };
         ui.label(RichText::new(what).font(regular(BODY)).color(pal().text2));
         ui.add_space(14.0);
-        let edit = ui.add(egui::TextEdit::singleline(&mut app.tuning.preset_name).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)).font(regular(BODY)));
-        edit.request_focus();
-        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let enter = name_box(ui, egui::TextEdit::singleline(&mut app.tuning.preset_name));
         ui.add_space(18.0);
         let mut done = None;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // "Stock" is what test results call the processor with no profile
-            let name_ok = !app.tuning.preset_name.trim().is_empty() && !(cpu && app.tuning.preset_name.trim().eq_ignore_ascii_case("stock"));
+            let name_ok = name_ok(&app.tuning.preset_name);
             if ui.add_enabled_ui(name_ok, |ui| button(ui, None, "Save", Kind::Primary)).inner.clicked() || (enter && name_ok) {
                 done = Some(true);
             }
@@ -1284,7 +1591,11 @@ fn preset_dialog(app: &mut App, ui: &mut Ui) {
     let save = resp.inner == Some(true);
     if save && let Some(d) = &app.tuning.draft {
         let name: String = app.tuning.preset_name.trim().chars().take(if cpu { 40 } else { usize::MAX }).collect();
-        let (list, cfg, what) = if cpu { (&mut app.settings.cpu_presets, d.cpu_only(), "profile") } else { (&mut app.settings.presets, d.gpu_only(), "preset") };
+        let (list, mut cfg, what) = if cpu { (&mut app.settings.cpu_presets, d.cpu_only(), "profile") } else { (&mut app.settings.presets, d.gpu_only(makers(data)), "preset") };
+        // saving over a preset leaves what it holds for the other maker's card
+        if !cpu && let Some(old) = list.iter().find(|p| p.name == name) {
+            cfg.extend(gpu_part(old.cfg.clone(), makers(data).map(|shown| !shown)));
+        }
         list.retain(|p| p.name != name);
         list.push(Preset { name: name.clone(), cfg });
         app.sync_settings();
@@ -1325,6 +1636,262 @@ mod tests {
         assert_eq!(curve_seed(&st.fan_curve, (100, 25), (15, 100)).len(), 5); // a reversed range from a driver can't panic
     }
 
+    /// The bar with Apply is only there while something is changed in the editor.
+    #[test]
+    fn a_paused_guard_has_the_button_its_text_names() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        // (the button, and that it ends a hold after a crash)
+        let drawn = |paused: bool, held: bool, again: Option<bool>| {
+            let (mut t, mut data) = (Tune::default(), Shared::default());
+            data.helper = Some(json!({"guard": true, "guard_paused": paused, "safe_start": held}));
+            let mut out = ctx.run_ui(Default::default(), |ui| assert!(!guard_card(ui, &mut t, &data, false, again)));
+            out.textures_delta.clear();
+            ["Apply again", HOLD_ENDS].map(|what| out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().ends_with(what))))
+        };
+        assert_eq!([drawn(true, false, Some(true)), drawn(true, false, Some(false)), drawn(true, false, None), drawn(false, false, Some(true))], [[true, false], [true, false], [false; 2], [false; 2]]);
+        assert_eq!([drawn(true, true, Some(true)), drawn(true, true, None), drawn(false, true, Some(true))], [[true; 2], [false; 2], [false; 2]]);
+    }
+
+    /// An NVIDIA card can be tuned on Linux too, also when its controls can't be read right now.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_nvidia_card_without_controls_isnt_told_tuning_is_for_amd() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        let mut said = |on: bool, page: fn(&mut App, &mut Ui, &mut Shared), wants: &str| {
+            app.settings.nvidia_tuning = on;
+            let texts = crate::pages::tests::texts(&ctx, &mut app, page);
+            assert!(texts.iter().any(|t| t.contains(wants)) && !texts.iter().any(|t| t.contains("AMD Radeon") || t.contains("restart Cinder")), "{wants}: {texts:?}");
+        };
+        fn sleeping(data: &mut Shared) {
+            (data.info.gpu_driver, data.now.gpu_asleep) = ("NVIDIA 570.86".into(), true);
+        }
+        let asleep: fn(&mut App, &mut Ui, &mut Shared) = |app, ui, data| {
+            sleeping(data);
+            gpu_tab(app, ui, data, &mut Tune::default());
+        };
+        said(true, asleep, "The graphics card is asleep");
+        said(false, asleep, "NVIDIA tuning is off");
+        said(true, |app, ui, data| {
+            sleeping(data);
+            data.tune_saved = Ok(serde_json::from_value(json!({"nvidia_alpha": true, "nv_pci": "0000:01:00.0"})).unwrap());
+            gpu_tab(app, ui, data, &mut Tune::default());
+        }, "The graphics card is asleep");
+        said(true, |app, ui, data| {
+            data.info.missing = vec!["No CPU temperature driver".into(), "NVIDIA readings are off in safe mode".into()];
+            gpu_tab(app, ui, data, &mut Tune::default());
+        }, "NVIDIA readings are off in safe mode.");
+    }
+
+    /// On a PC with two cards the one that's tuned can be another than the one Cinder shows.
+    #[test]
+    fn the_tuned_card_is_named_beside_its_settings() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let (mut t, mut data) = (Tune::default(), Shared::default());
+        data.info.gpu_name = "Example Radeon RX 7900 XTX".into();
+        data.tune_card = "Example Radeon RX 7600".into();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            power_card(ui, &mut t, &State::default(), &data);
+            fan_card(ui, &mut t, &State::default(), &data, false, &mut None);
+        });
+        out.textures_delta.clear();
+        let named = out.shapes.iter().filter(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == data.tune_card)).count();
+        assert_eq!(named, 2);
+    }
+
+    #[test]
+    fn an_amd_tune_names_its_card() {
+        let old = State { id: "1002744c:1da2e471".into(), ..Default::default() };
+        let new = State { id: "10027550:1da2e489".into(), ..Default::default() };
+        let mut cfg: Cfg = serde_json::from_value(json!({"voltage_offset_mv": -75, "cpu_pl1_w": 125})).unwrap();
+        amd_gate(&mut cfg, None); // the card sleeps: named by a later Apply
+        assert!(!cfg.contains_key("amd_id"));
+        amd_gate(&mut cfg, Some(&old));
+        assert_eq!(cfg["amd_id"], "1002744c:1da2e471");
+        assert_eq!(gpu_label(&cfg, &[Preset { name: "Quiet".into(), cfg: serde_json::from_value(json!({"voltage_offset_mv": -75})).unwrap() }], [true; 2]), "Quiet");
+        // an Apply with another card in the PC (a processor setting, say) doesn't hand it the tune
+        amd_gate(&mut cfg, Some(&new));
+        assert!(tune::amd_other_card(&cfg, &new.id) && !tune::amd_other_card(&cfg, &old.id));
+        // the user's choice does, or starts over; the processor's settings stay
+        let kept = for_this_card(&cfg, &new, true);
+        assert!(!tune::amd_other_card(&kept, &new.id) && kept.len() == 3 && kept["voltage_offset_mv"] == -75);
+        assert_eq!(Value::Object(for_this_card(&cfg, &new, false)), json!({"cpu_pl1_w": 125}));
+        // back at stock there's no card to name
+        cfg.remove("voltage_offset_mv");
+        amd_gate(&mut cfg, Some(&old));
+        assert_eq!(Value::Object(cfg), json!({"cpu_pl1_w": 125}));
+    }
+
+    #[test]
+    fn the_graphics_tab_shows_what_the_card_has() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        // a card without fan files, whose saved tune is its own
+        let page: fn(&mut App, &mut Ui, &mut Shared) = |app, ui, data| {
+            data.tune = Some(State { id: "100273bf:1da2e471".into(), mclk_range: Some((97, 1500)), mclk_max: Some(1000), ..Default::default() });
+            data.tune_saved = Ok(serde_json::from_value(json!({"mclk_max": 1000, "amd_id": "100273bf:1da2e471"})).unwrap());
+            app.tuning.draft = Some(Tune::default());
+            header_actions(app, ui, data);
+            gpu_tab(app, ui, data, &mut Tune::default());
+        };
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, page);
+        let has = |drawn: &[String], what: &str| drawn.iter().any(|t| t.contains(what));
+        assert!(has(&drawn, "Fan control") && !has(&drawn, "Zero RPM") && has(&drawn, "Stock settings"), "{drawn:?}");
+        assert_eq!(has(&drawn, "16.0 Gbps"), !cfg!(windows), "{drawn:?}");
+        // a Radeon VII's HBM isn't GDDR6
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |_, ui, data| power_card(ui, &mut Tune::default(), &State { id: "100266af:1002081e".into(), mclk_range: Some((351, 1200)), mclk_max: Some(1000), ..Default::default() }, data));
+        assert!(has(&drawn, "Max memory clock") && !has(&drawn, "Gbps"), "{drawn:?}");
+        // another card's tune: only the question, no editor
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
+            data.tune = Some(State { id: "10027550:1da2e489".into(), mclk_range: Some((97, 1500)), ..Default::default() });
+            data.tune_saved = Ok(serde_json::from_value(json!({"mclk_max": 1000, "amd_id": "100273bf:1da2e471"})).unwrap());
+            app.tuning.draft = Some(Tune::default());
+            header_actions(app, ui, data);
+            gpu_tab(app, ui, data, &mut Tune::default());
+        });
+        assert!(has(&drawn, "Use the saved tune for this card") && !has(&drawn, "Max memory clock") && !drawn.iter().any(|t| t == "Stock settings"), "{drawn:?}");
+    }
+
+    /// Under a setting an older background service refused, as on the Processor tab.
+    #[test]
+    fn a_graphics_setting_the_service_refused_leads_to_set_up_when_thats_needed() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        app.settings.nvidia_tuning = true;
+        for setup_needed in [false, true] {
+            app.setup_needed = setup_needed;
+            let amd = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
+                data.tune = Some(State { power_range: Some((100, 300)), ..Default::default() });
+                data.helper = Some(json!({"errors": ["GPU: power_w=320 rejected (allowed 100..300)"]}));
+                gpu_tab(app, ui, data, &mut Tune::default());
+            });
+            let nvidia = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
+                data.nv = Some(NvState::default());
+                data.helper = Some(json!({"errors": ["NVIDIA: power_w=320 rejected (allowed 100..300)", "GPU: x"]}));
+                gpu_tab(app, ui, data, &mut Tune::default());
+            });
+            for drawn in [amd, nvidia] {
+                let count = |what: &str| drawn.iter().filter(|t| t.contains(what)).count();
+                assert_eq!((count("power_w=320 rejected"), count("Click Set up… above, then apply again.")), (1, setup_needed as usize), "{drawn:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_case_fan_the_service_cant_set_is_named() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
+            data.helper = Some(json!({"errors": ["CPU: x", "case fan 2: Cinder couldn't set its speed and keeps trying: No space left on device", 7], "fans": {}}));
+            fans_tab(app, ui, data, &mut Tune { fans: [(2, FanRule::Fixed(40))].into(), ..Default::default() });
+        });
+        assert!(drawn.iter().any(|t| t.contains("case fan 2: Cinder couldn't set its speed")) && !drawn.iter().any(|t| t.contains("CPU: x")), "{drawn:?}");
+    }
+
+    #[test]
+    fn the_guards_status_is_the_running_services() {
+        let on = |restores: u64| json!({"guard": true, "guard_paused": false, "restores": restores, "last_drift": "fan curve"});
+        // (the service's status, setup needed, the saved tune has the guard on)
+        for (helper, setup, wanted, want) in [
+            (None, true, true, "Starts working after setup."),
+            (None, false, true, "Background service not running."),
+            // after an update the service from before runs on until Set up
+            (Some(on(0)), true, true, "Watching. Nothing has needed fixing since the tune was last applied."),
+            (Some(on(1)), false, true, "Restored your tune 1 time since it was last applied (last: fan curve)."),
+            (Some(json!({"guard": true, "guard_paused": true})), true, true, "Paused: the tune kept reverting. Apply again to retry."),
+            // stock settings: the switch is on, but there's nothing to put back
+            (Some(json!({"guard": false})), false, true, "Nothing to watch: Cinder hasn't changed this card or the processor."),
+            (Some(json!({"guard": false})), false, false, "Off."),
+        ] {
+            assert_eq!(guard_status(helper.as_ref(), setup, wanted), want);
+        }
+    }
+
+    #[test]
+    fn set_up_again_isnt_called_a_first_setup() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        app.setup_needed = true;
+        for (running, title) in [(false, "Finish setting up Cinder"), (true, "Set up Cinder again")] {
+            let mut out = ctx.run_ui(Default::default(), |ui| app.setup_banner(ui, running));
+            out.textures_delta.clear();
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == title)), "{title}");
+        }
+    }
+
+    #[test]
+    fn a_case_fan_that_isnt_back_on_the_motherboard_isnt_said_to_be() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
+            (data.info.fan_headers, data.info.fan_ctl) = (vec![1, 2], vec![1, 2]);
+            (data.now.v[m::FAN1], data.now.v[m::FAN1 + 1]) = (900.0, 2100.0);
+            data.helper = Some(json!({"errors": [format!("case fan 2: {}, so it stays at full speed until the PC restarts", tune::FAN_NOT_BACK)], "fans": {}}));
+            fans_tab(app, ui, data, &mut Tune::default());
+        });
+        let count = |what: &str| drawn.iter().filter(|t| t.contains(what)).count();
+        assert_eq!(["stays at full speed", "doesn't control this fan yet", "own fan curve (set in the BIOS) controls this fan"].map(count), [1; 3], "{drawn:?}");
+        // a header the BIOS ran at a fixed speed is given back at full speed: nothing else says why that fan is loud
+        assert_eq!(count("One that had a fixed speed before Cinder runs at full speed"), 1, "{drawn:?}");
+    }
+
+    #[test]
+    fn a_case_fans_curve_marks_the_temperature_the_service_follows() {
+        let now = tune::unix_now();
+        let c = |helper: Value, live: bool| fan_gpu_c(Some(&helper), live, 45.0);
+        assert_eq!(c(json!({"at": now, "gpu_c": 80.5}), true), 80.5);
+        // it had no temperature, or every card sleeps
+        assert!(c(json!({"at": now, "gpu_c": null}), true).is_nan() && c(json!({"at": now, "gpu_c": 0.0}), true).is_nan());
+        // an earlier version of the service, one that stopped, or one that doesn't run this fan: the shown card's
+        assert_eq!([c(json!({"at": now}), true), c(json!({"at": now - 60, "gpu_c": 80.5}), true), c(json!({"at": now, "gpu_c": 80.5}), false), fan_gpu_c(None, false, 45.0)], [45.0; 4]);
+    }
+
+    #[test]
+    fn what_the_service_couldnt_set_on_the_card_is_on_the_graphics_tab() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
+            data.helper = Some(json!({"errors": ["CPU: x", "GPU: power_w=600 rejected (allowed 200..400)", "case fan 2: y"]}));
+            data.tune = Some(State { power_range: Some((200, 400)), ..Default::default() });
+            gpu_tab(app, ui, data, &mut Tune::default());
+        });
+        let has = |what: &str| drawn.iter().any(|t| t.contains(what));
+        assert!(has("GPU: power_w=600 rejected") && !has("CPU: x") && !has("case fan 2"), "{drawn:?}");
+    }
+
+    #[test]
+    fn a_header_without_a_speed_control_only_shows_its_speed() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        fn page(app: &mut App, ui: &mut Ui, data: &mut Shared, rule: Option<FanRule>) {
+            (data.info.fan_headers, data.info.fan_ctl) = (vec![2, 4], vec![2]);
+            (data.now.v[m::FAN1 + 1], data.now.v[m::FAN1 + 3]) = (900.0, 640.0);
+            fans_tab(app, ui, data, &mut Tune { fans: rule.map(|r| (4, r)).into_iter().collect(), ..Default::default() });
+        }
+        let count = |drawn: &[String], what: &str| drawn.iter().filter(|t| t.contains(what)).count();
+        let what = ["640 RPM", "Rename", "Curve", "no speed control for this header", "a temperature their curve follows can't be read"];
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| page(app, ui, data, None));
+        assert_eq!(what.map(|w| count(&drawn, w)), [1, 2, 1, 1, 1], "{drawn:?}");
+        // a rule saved for it, on another board perhaps, can still be taken off
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| page(app, ui, data, Some(FanRule::Fixed(40))));
+        assert_eq!(what.map(|w| count(&drawn, w)), [1, 2, 2, 0, 1], "{drawn:?}");
+    }
+
+    #[test]
+    fn case_fans_without_a_speed_arent_blamed_on_the_driver() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        let still = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
+            (data.info.fan_headers, data.now.v[m::FAN1]) = (vec![1], 0.0);
+            fans_tab(app, ui, data, &mut Tune::default());
+        });
+        assert_eq!(still, ["No case fan reports a speed right now", "A fan is listed here once its header on the motherboard reads a speed."]);
+        let none = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| fans_tab(app, ui, data, &mut Tune::default()));
+        assert!(none.iter().any(|t| t.contains("nct6775")), "{none:?}");
+    }
+
     #[test]
     fn nvidia_settings_round_trip() {
         let saved: Cfg = serde_json::from_value(json!({"nvidia_alpha": true, "nv_pci": "0000:01:00.0", "nv_power_w": 300, "nv_core_offset_mhz": 120,
@@ -1333,11 +1900,415 @@ mod tests {
         assert_eq!((t.nv_power_w, t.nv_core_offset, t.nv_mem_offset), (Some(300), Some(120), Some(-50)));
         assert_eq!(t.to_cfg(&saved), saved); // unknown keys (the switch, the card) kept
         // presets carry NVIDIA settings; stock drops them
-        assert_eq!(t.gpu_only().len(), 5);
-        assert_eq!(t.stock_gpu().to_cfg(&Cfg::new()), Cfg::new());
+        assert_eq!(t.gpu_only([true; 2]).len(), 5);
+        assert_eq!(t.stock_gpu([true; 2]).to_cfg(&Cfg::new()), Cfg::new());
         // a curve the helper would refuse isn't loaded into the editor
         let bad: Cfg = serde_json::from_value(json!({"nv_fan_curve": [[60, 35], [30, 55]]})).unwrap();
         assert_eq!(Tune::from_cfg(&bad).nv_fan_curve, None);
+    }
+
+    #[test]
+    fn stock_and_presets_leave_the_other_makers_card_alone() {
+        // ((NVIDIA, AMD card read), (AMD, NVIDIA card in the PC)) -> whose settings the page is about
+        for (read, here, want) in [
+            ((true, true), (true, true), [false, true]),
+            ((false, true), (true, true), [true, false]),
+            // one card, and one that took the place of the other maker's: what was saved for that one goes too
+            ((true, false), (false, true), [true, true]),
+            ((false, true), (true, false), [true, true]),
+            // the Radeon can't be read (asleep, or its tuning is switched off), but it's there
+            ((true, false), (true, true), [false, true]),
+            // integrated graphics that can be tuned
+            ((true, true), (false, true), [false, true]),
+            // no card that can be tuned is shown: the tune is still in force on whichever has it
+            ((false, false), (true, true), [true, true]),
+        ] {
+            assert_eq!(makers_of(read, here), want, "{read:?} {here:?}");
+        }
+        let obj = |v: Value| -> Cfg { serde_json::from_value(v).unwrap() };
+        let t = Tune { power_w: Some(250), voltage_offset_mv: Some(-50), nv_power_w: Some(300), cpu_pl1_w: Some(125), ..Default::default() };
+        let (amd, nv) = ([true, false], [false, true]);
+        assert_eq!(t.stock_gpu(nv), Tune { nv_power_w: None, ..t.clone() });
+        assert_eq!(t.stock_gpu(amd), Tune { power_w: None, voltage_offset_mv: None, ..t.clone() });
+        // presets from before 1.0 can hold both makers' settings
+        let both = Tune::from_cfg(&obj(json!({"power_w": 200, "nv_power_w": 280})));
+        assert_eq!(t.with_gpu(&both, nv), Tune { nv_power_w: Some(280), ..t.clone() });
+        assert_eq!(t.with_gpu(&both, amd), Tune { power_w: Some(200), voltage_offset_mv: None, ..t.clone() });
+        // the names go by the same part
+        let presets = [Preset { name: "Both".into(), cfg: obj(json!({"power_w": 250, "voltage_offset_mv": -50, "nv_power_w": 280})) }, Preset { name: "Cool".into(), cfg: obj(json!({"nv_power_w": 300})) }];
+        let saved = obj(json!({"power_w": 250, "voltage_offset_mv": -50, "nv_power_w": 300, "nvidia_alpha": true}));
+        assert_eq!([amd, nv, [true; 2]].map(|m| gpu_label(&saved, &presets, m)), ["Both", "Cool", "Tuned"]);
+        assert_eq!(gpu_label(&obj(json!({"power_w": 250})), &presets, nv), "Stock");
+    }
+
+    #[test]
+    fn the_headers_buttons_only_work_on_settings_that_are_shown() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        app.tuning.draft = Some(Tune::default());
+        let nv = |pci: &str| Some(NvState { pci: pci.into(), ..Default::default() });
+        let amd = |id: &str| Some(State { id: id.into(), ..Default::default() });
+        let (me, now) = (env!("CARGO_PKG_VERSION"), tune::unix_now());
+        let running = json!({"nv_setup": me, "at": now});
+        // (NVIDIA tuning on, the NVIDIA card shown, the Radeon, the saved tune) -> there's a tune to edit on the page
+        let cards = [
+            (true, nv("0000:01:00.0"), None, json!({"nv_pci": "0000:01:00.0", "nv_power_w": 300}), true),
+            // the saved tune is for the other NVIDIA card: a click would have erased it
+            (true, nv("0000:02:00.0"), None, json!({"nv_pci": "0000:01:00.0", "nv_power_w": 300}), false),
+            (true, nv("0000:02:00.0"), amd("a"), json!({"nv_pci": "0000:01:00.0", "nv_power_w": 300, "power_w": 250}), false),
+            (false, nv("0000:01:00.0"), amd("a"), json!({"power_w": 250}), false),
+            (false, None, amd("a"), json!({"power_w": 250, "amd_id": "a"}), true),
+            (false, None, amd("a"), json!({"power_w": 250, "amd_id": "b"}), false),
+            (false, None, None, json!({"power_w": 250}), false),
+        ];
+        // Windows: NVIDIA's background task isn't set up, isn't running, is an older Cinder's or another account's, so
+        // the page only offers to set it up (Linux has no such task)
+        let task = [json!({}), json!({"nv_setup": me, "at": now - 600}), json!({"nv_setup": "0.1.0", "at": now}), json!({"nv_setup": me, "at": now, "nv_other": true})];
+        let task = task.map(|status| (status, (true, nv("0000:01:00.0"), None, json!({"nv_pci": "0000:01:00.0", "nv_power_w": 300}), !cfg!(windows))));
+        for (status, (on, nv, amd, saved, shown)) in cards.map(|case| (running.clone(), case)).into_iter().chain(task) {
+            let case = format!("{on} {nv:?} {amd:?} {saved} {status}");
+            app.settings.nvidia_tuning = on;
+            let mut data = Shared::default();
+            (data.nv, data.tune, data.tune_saved, data.helper) = (nv, amd, Ok(serde_json::from_value(saved).unwrap()), Some(status));
+            let mut out = ctx.run_ui(Default::default(), |ui| header_actions(&mut app, ui, &mut data));
+            out.textures_delta.clear();
+            let has = |what: &str| out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == what));
+            assert_eq!((has("Stock settings"), has("Save as preset")), (shown, shown), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_suggested_name_is_never_one_in_use() {
+        let named = |names: &[&str]| -> Vec<Preset> { names.iter().map(|n| Preset { name: n.to_string(), cfg: Cfg::new() }).collect() };
+        for (have, want) in [(&[][..], "Preset 1"), (&["Preset 2"], "Preset 1"), (&["Preset 1", "Preset 2"], "Preset 3"), (&["Quiet", "Preset 1", "Preset 3"], "Preset 2")] {
+            assert_eq!(free_name("Preset", &named(have)), want, "{have:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_nvidia_tune_is_saved_for_the_card_shown() {
+        let obj = |v: Value| -> Cfg { serde_json::from_value(v).unwrap() };
+        let (a, b, swapped) = (("0000:01:00.0", "10de2684:16f31043"), ("0000:02:00.0", "10de2206:38971462"), ("0000:01:00.0", "10de2206:38971462"));
+        let draft = Tune { nv_core_offset: Some(100), ..Default::default() };
+        let saved_for = |base: Value, nvidia: bool, shown: (&str, &str)| {
+            let mut data = Shared::default();
+            data.nv = Some(NvState { pci: shown.0.into(), id: shown.1.into(), ..Default::default() });
+            let cfg = cfg_to_save(&draft, &obj(base), &data, nvidia);
+            assert_eq!((cfg["nv_core_offset_mhz"].as_i64(), tune::nv_on(&cfg)), (Some(100), nvidia));
+            (cfg["nv_pci"].as_str().unwrap().to_string(), cfg["nv_id"].as_str().unwrap().to_string())
+        };
+        let own = |c: (&str, &str)| (c.0.to_string(), c.1.to_string());
+        // an Apply with card A shown named it, without any NVIDIA setting
+        let named = json!({"nvidia_alpha": true, "nv_pci": a.0, "nv_id": a.1, "cpu_pl1_w": 125});
+        assert_eq!(saved_for(named.clone(), true, b), own(b), "the second card is shown and tuned");
+        assert_eq!(saved_for(named.clone(), true, swapped), own(swapped), "another model in the same slot");
+        // settings saved for card A stay card A's, and with the switch off its name is left alone
+        assert_eq!(saved_for(json!({"nvidia_alpha": true, "nv_pci": a.0, "nv_id": a.1, "nv_power_w": 300}), true, b), own(a));
+        assert_eq!(saved_for(named, false, b), own(a));
+    }
+
+    #[test]
+    fn another_cards_readings_arent_shown_as_the_tuned_cards() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        fn page(app: &mut App, ui: &mut Ui, data: &mut Shared, shown: &str) {
+            data.info.gpus = vec![("0000:03:00.0".into(), "Example Radeon A".into()), ("0000:0a:00.0".into(), "Example Radeon B".into())];
+            (data.info.gpu_key, data.tune_key, data.tune_card) = (shown.into(), "0000:0a:00.0".into(), "Example Radeon B".into());
+            (data.now.v[m::GPU_W], data.now.v[m::GPU_SCLK], data.now.v[m::GPU_FAN], data.now.v[m::GPU_FAN_PCT], data.now.v[m::GPU_HOT]) = (87.0, 2345.0, 1234.0, 43.0, 71.0);
+            data.tune = Some(State { power_range: Some((100, 300)), sclk_range: Some((500, 3000)), fan_curve: FAN_CURVE_DEFAULT.to_vec(), ..Default::default() });
+            gpu_tab(app, ui, &*data, &mut Tune::default());
+        }
+        let readings = |drawn: &[String]| ["drawing 87 W", "2,345 MHz now", "1,234 RPM · 43%", "Hotspot 71 °C"].map(|r| drawn.iter().any(|t| t.contains(r)));
+        let note = |drawn: &[String]| drawn.iter().any(|t| t.contains("These controls are for Example Radeon B, but Cinder is showing another card"));
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| page(app, ui, data, "0000:0a:00.0"));
+        assert_eq!((readings(&drawn), note(&drawn)), ([true; 4], false), "{drawn:?}");
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| page(app, ui, data, "0000:03:00.0"));
+        assert_eq!((readings(&drawn), note(&drawn)), ([false; 4], true), "{drawn:?}");
+        // no card is known to be shown: nothing says it's another
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| page(app, ui, data, ""));
+        assert_eq!((readings(&drawn), note(&drawn)), ([true; 4], false), "{drawn:?}");
+    }
+
+    #[test]
+    fn the_minimum_core_clock_stays_under_the_maximum() {
+        use egui_kittest::kittest::Queryable;
+        let st = State { sclk_range: Some((500, 3000)), sclk_max: Some(2600), sclk_min_range: Some((500, 2900)), sclk_min: Some(500), ..Default::default() };
+        let set = |max: i64| Tune { sclk_max: Some(max), ..Default::default() };
+        let range = (500, 2900);
+        assert_eq!([set(2000), Tune::default(), set(3000), set(300)].map(|t| min_clock_top(&st, &t, range)), [2000, 2600, 2900, 500]);
+        // RX 9000: the maximum is an offset from a clock that isn't known here
+        let offset = State { sclk_range: Some((-500, 1000)), sclk_max: Some(0), ..st.clone() };
+        assert_eq!(min_clock_top(&offset, &set(-200), range), 2900);
+        // a maximum moved below a minimum that was set takes it along
+        for (st, min) in [(st, 1990), (offset, 2600)] {
+            let max = if max_is_clock(&st) { 2000 } else { 200 };
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 700.0)).build_ui_state(
+                move |ui, t: &mut Tune| {
+                    crate::theme::install(ui.ctx());
+                    power_card(ui, t, &st, &Shared::default());
+                },
+                Tune { sclk_max: Some(max), sclk_min: Some(2600), ..Default::default() },
+            );
+            h.get_by(|n| n.role() == egui::accesskit::Role::Slider && n.label().is_some_and(|l| l.ends_with("core clock") && l.starts_with("Max") || l == "Core clock offset")).focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::ArrowLeft);
+            h.run_steps(2);
+            assert_eq!(*h.state(), Tune { sclk_max: Some(max - 10), sclk_min: Some(min), ..Default::default() });
+        }
+    }
+
+    /// Stock is in the editor while the tune is still in force: the sliders show what Apply sets, or say that it's not known.
+    #[test]
+    fn after_stock_the_sliders_show_what_apply_sets() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let amd = State {
+            power_range: Some((200, 450)), power_default: Some(400), power_w: Some(430),
+            sclk_range: Some((500, 3000)), sclk_max: Some(2400),
+            vo_range: Some((-200, 0)), voltage_offset_mv: Some(-75), ..Default::default()
+        };
+        // Windows: the clock is an offset (RX 9000), the voltage isn't one (RX 6000 and 7000)
+        let offset = State { sclk_range: Some((-500, 1000)), sclk_max: Some(-200), vo_range: Some((700, 1150)), voltage_offset_mv: Some(1050), ..amd.clone() };
+        let nv = NvState { power_range: Some((100, 400)), power_default: Some(320), power_w: Some(250), core_range: Some((-200, 1000)), core_offset: Some(120), mem_range: Some((-500, 1500)), mem_offset: Some(500), ..Default::default() };
+        let set = Tune { power_w: Some(430), sclk_max: Some(2400), voltage_offset_mv: Some(-75), nv_power_w: Some(250), nv_core_offset: Some(120), nv_mem_offset: Some(500), ..Default::default() };
+        let shown = |st: Option<&State>, t: &Tune| -> Vec<i64> {
+            let (st, nv) = (st.cloned(), nv.clone());
+            let h = egui_kittest::Harness::builder().with_size(vec2(600.0, 700.0)).build_ui_state(
+                move |ui, t: &mut Tune| {
+                    crate::theme::install(ui.ctx());
+                    match &st {
+                        Some(st) => power_card(ui, t, st, &Shared::default()),
+                        None => nv_power_card(ui, t, &nv, &Shared::default()),
+                    }
+                },
+                t.clone(),
+            );
+            h.get_all_by(|n| n.role() == egui::accesskit::Role::Slider).map(|n| n.accesskit_node().numeric_value().unwrap() as i64).collect()
+        };
+        assert_eq!((shown(Some(&amd), &set), shown(None, &set)), (vec![430, 2400, -75], vec![250, 120, 500]));
+        // (the core clock's stock isn't known: it stays at what's in force)
+        assert_eq!((shown(Some(&amd), &Tune::default()), shown(None, &Tune::default())), (vec![400, 2400, 0], vec![320, 0, 0]));
+        assert_eq!(shown(Some(&offset), &Tune::default()), [400, 0, 1050]);
+        // and the page says so, for those only, and what's still in force
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        fn fill(data: &mut Shared) -> State {
+            data.tune_saved = Ok(serde_json::from_value(json!({"power_w": 430, "sclk_max": 2400, "voltage_offset_mv": -75, "zero_rpm": true})).unwrap());
+            State { power_range: Some((200, 450)), power_default: Some(400), power_w: Some(430), sclk_range: Some((500, 3000)), sclk_max: Some(2400), mclk_range: Some((97, 1500)), mclk_max: Some(1250), vo_range: Some((-200, 0)), voltage_offset_mv: Some(-75), zero_rpm: Some(true), ..Default::default() }
+        }
+        let count = |drawn: &[String], what: &str| drawn.iter().filter(|t| t.contains(what)).count();
+        let what = ["Apply puts it back to stock", if cfg!(windows) { "In force: 430% · " } else { "In force: 430 W · Stock 400 W" }, "In force: -75 mV · "];
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |_, ui, data| {
+            let st = fill(data);
+            power_card(ui, &mut Tune::default(), &st, data);
+            fan_card(ui, &mut Tune::default(), &st, data, false, &mut None);
+        });
+        assert_eq!(what.map(|w| count(&drawn, w)), [2, 1, 1], "{drawn:?}");
+        // nothing of it while the tune is in the editor
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |_, ui, data| {
+            let (st, mut t) = (fill(data), Tune::from_cfg(data.tune_saved.as_ref().unwrap()));
+            power_card(ui, &mut t, &st, data);
+            fan_card(ui, &mut t, &st, data, false, &mut None);
+        });
+        assert_eq!(what.map(|w| count(&drawn, w)), [0; 3], "{drawn:?}");
+    }
+
+    #[test]
+    fn a_tune_file_that_cant_be_read_is_kept_when_apply_replaces_it() {
+        use std::fs;
+        let d = tune::TestDir::new("unreadable-tune");
+        let (path, aside) = (d.join("tune.json"), d.join("tune.bad.json"));
+        assert!(keep_unreadable(&path, true) && keep_unreadable(&path, false) && !aside.exists(), "no file yet: nothing to keep");
+        // one comma short after an edit by hand
+        let damaged = r#"{"power_w": 300 "case_fans": {"2": 60}}"#;
+        fs::write(&path, damaged).unwrap();
+        assert!(tune::load_config(&path, Some(tune::my_uid())).is_err() && keep_unreadable(&path, false));
+        assert!(!path.exists() && fs::read_to_string(&aside).unwrap() == damaged);
+        // a good one is replaced as always, also by an editor that was loaded before the file was mended
+        fs::write(&path, "{}").unwrap();
+        assert!(keep_unreadable(&path, true) && path.exists());
+        assert!(keep_unreadable(&path, false) && !path.exists() && fs::read_to_string(&aside).unwrap() == "{}");
+        assert_eq!(fs::read_dir(&*d).unwrap().count(), 2, "the first copy is still there");
+        // good settings that others could have written: refused, and not lost
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(&path, r#"{"power_w": 300}"#).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+            assert!(keep_unreadable(&path, true) && fs::read_to_string(&aside).unwrap() == r#"{"power_w": 300}"#);
+        }
+        // no copy, no Apply
+        let _ = fs::remove_file(&aside);
+        fs::create_dir_all(aside.join("in the way")).unwrap();
+        fs::write(&path, damaged).unwrap();
+        assert!(!keep_unreadable(&path, false) && fs::read_to_string(&path).unwrap() == damaged);
+    }
+
+    #[test]
+    fn another_card_doesnt_get_edits_made_for_the_one_shown() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut h = window(0, |data| {
+            data.info.gpus = vec![("0000:01:00.0".into(), "Card A".into()), ("0000:02:00.0".into(), "Card B".into())];
+            data.info.gpu_key = "0000:01:00.0".into();
+        });
+        let saved = h.state().settings.gpu.clone();
+        h.state_mut().page = crate::app::Page::Settings;
+        h.set_size(vec2(1320.0, 4000.0));
+        h.run_steps(3);
+        let edited = Tune { nv_core_offset: Some(150), power_w: Some(250), cpu_pl1_w: Some(65), ..Default::default() };
+        let base = Tune { power_w: Some(300), ..Default::default() };
+        for (pick, left) in [("Card A", edited.clone()), ("Card B", Tune { cpu_pl1_w: Some(65), ..base.clone() })] {
+            (h.state_mut().tuning.base, h.state_mut().tuning.draft) = (Some(base.clone()), Some(edited.clone()));
+            h.get_by(|n| n.role() == Role::ComboBox && n.value().as_deref() == Some("Card A")).click();
+            h.run_steps(3);
+            h.get_by(|n| n.role() != Role::ComboBox && n.label().as_deref() == Some(pick)).click();
+            h.run_steps(3);
+            assert_eq!(h.state().tuning.draft, Some(left), "{pick}");
+        }
+        assert_eq!(h.state().settings.gpu.as_deref(), Some("0000:02:00.0"));
+        h.state_mut().settings.gpu = saved; // the tests share a home
+        h.state_mut().sync_settings();
+    }
+
+    /// The window itself on this page, with its buttons really clicked. It never gets as far as Apply.
+    fn window(tab: usize, fill: fn(&mut Shared)) -> egui_kittest::Harness<'static, App> {
+        // (the Processor tab's drop-down list has no name for screen readers, which the check stops at)
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1320.0, 1500.0)).with_accessibility_check(false).build_eframe(move |cc| {
+            let mut app = App::build(&cc.egui_ctx, false, None);
+            (app.page, app.tuning.tab) = (crate::app::Page::Tuning, tab);
+            fill(&mut app.shared.lock().unwrap());
+            app
+        });
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn a_name_dialog_takes_typing_enter_and_tab() {
+        use egui::{Event, Key};
+        use egui_kittest::kittest::Queryable;
+        let mut h = window(1, super::super::cputune::demo_data);
+        h.state_mut().settings.cpu_presets.clear();
+        let press = |h: &mut egui_kittest::Harness<App>, key: Key| {
+            h.key_press(key);
+            h.run_steps(3);
+        };
+        let saved = |h: &egui_kittest::Harness<App>| -> Vec<String> { h.state().settings.cpu_presets.iter().map(|p| p.name.clone()).collect() };
+        // opened with the mouse: the box has the focus, and Enter saves
+        h.get_by_label("Save as profile").click();
+        h.run_steps(3);
+        h.event(Event::Text(" quiet".into()));
+        h.run_steps(1);
+        press(&mut h, Key::Enter);
+        assert_eq!((saved(&h), h.state().tuning.naming), (vec!["Profile 1 quiet".to_string()], false));
+        // opened with the keyboard: the button behind the dialog gives the focus up. An empty name isn't saved, and typing goes on
+        h.get_by_label("Save as profile").focus();
+        h.run_steps(2);
+        press(&mut h, Key::Enter);
+        assert!(h.state().tuning.naming);
+        h.state_mut().tuning.preset_name.clear();
+        press(&mut h, Key::Enter);
+        assert!(h.state().tuning.naming && saved(&h).len() == 1);
+        h.event(Event::Text("Daily".into()));
+        h.run_steps(1);
+        // Tab goes on to the Save button
+        press(&mut h, Key::Tab);
+        h.event(Event::Text("no longer typed".into()));
+        press(&mut h, Key::Enter);
+        assert_eq!((saved(&h), h.state().tuning.naming), (vec!["Profile 1 quiet".into(), "Daily".to_string()], false));
+        // a fan's name
+        h.state_mut().tuning.renaming = Some((2, "AIO".into()));
+        h.run_steps(3);
+        h.event(Event::Text(" radiator".into()));
+        h.run_steps(1);
+        press(&mut h, Key::Enter);
+        assert_eq!((h.state().settings.fan_name(2).as_str(), h.state().tuning.renaming.is_none()), ("AIO radiator", true));
+        // the tests share a home: leave no settings behind in it
+        (h.state_mut().settings.cpu_presets, h.state_mut().settings.fan_names) = Default::default();
+        h.state_mut().sync_settings();
+    }
+
+    /// A Radeon on the page and an NVIDIA card beside it, each with a saved tune. (On Windows the tab needs the
+    /// experimental switches.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_headers_buttons_change_the_editor_for_the_card_shown() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = window(0, |data| {
+            data.tune = Some(State { id: "a".into(), power_w: Some(250), power_range: Some((200, 400)), ..Default::default() });
+            data.info.gpu_makers = [true; 2];
+        });
+        // (a name of this run's own: the log, which the tests share, outlives it)
+        let cool = format!("Cool {}", std::process::id());
+        h.state_mut().settings.presets = vec![Preset { name: cool.clone(), cfg: serde_json::from_value(json!({"nv_power_w": 280})).unwrap() }];
+        // a preset with nothing for this card doesn't put it at stock, whether no NVIDIA tune was ever applied or one
+        // was, for the address the card had then
+        for saved in [json!({"power_w": 250}), json!({"power_w": 250, "nvidia_alpha": true, "nv_pci": "0000:01:00.0", "nv_power_w": 300})] {
+            h.state().shared.lock().unwrap().tune_saved = Ok(serde_json::from_value(saved).unwrap());
+            h.run_steps(2);
+            h.get_by_label(&cool).click();
+            h.run_steps(3);
+            assert!(h.state().tuning.draft == h.state().tuning.base && h.state().tuning.draft.as_ref().unwrap().power_w == Some(250));
+        }
+        // the refusal names the preset, which can be anything: it's shown, and kept out of the log and the test report
+        let log = ["cinder.log.1", "cinder.log"].map(|f| std::fs::read_to_string(settings::log_dir().join(f)).unwrap_or_default()).concat();
+        assert!(h.query_all_by_label_contains("so nothing was loaded").next().is_some() && !log.contains(&cool));
+        for (name, want) in [("Preset 1", json!({"power_w": 250})), (cool.as_str(), json!({"power_w": 250, "nv_power_w": 280}))] {
+            h.get_by_label("Save as preset").click();
+            h.run_steps(3);
+            if name == cool {
+                h.state_mut().tuning.preset_name = name.into(); // saved over: its NVIDIA part stays
+            }
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            let presets = &h.state().settings.presets;
+            assert_eq!((presets.len(), presets[1].name.as_str(), &Value::Object(presets[1].cfg.clone())), (2, name, &want));
+        }
+        h.get_by_label("Stock settings").click();
+        h.run_steps(3);
+        assert_eq!(h.state().tuning.draft, Some(Tune { nv_power_w: Some(300), ..Default::default() }));
+        h.state_mut().settings.presets.clear();
+        h.state_mut().sync_settings();
+    }
+
+    #[test]
+    fn no_profile_or_preset_is_named_like_no_tune() {
+        assert_eq!(["", "  ", "Stock", " stock ", "Stock 2", "Quiet"].map(name_ok), [false, false, false, false, true, true]);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_missing_and_a_sleeping_card_are_said_as_that() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        let t = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
+            data.info.gpu_name = "No graphics card found".into();
+            gpu_tab(app, ui, data, &mut Tune::default());
+        })
+        .join("\n");
+        assert!(t.contains("Cinder couldn't find a graphics card on this PC.") && !t.contains("Your No graphics card"), "{t}");
+        // as the sampler found the card, which the page doesn't look up again at every frame
+        fn card<const ASLEEP: bool>(app: &mut App, ui: &mut Ui, data: &mut Shared) {
+            (data.info.gpu_key, data.tune_asleep) = ("0000:03:00.0".into(), ASLEEP);
+            gpu_tab(app, ui, data, &mut Tune::default());
+        }
+        let mut asleep = |page| crate::pages::tests::texts(&ctx, &mut app, page).iter().any(|t| t == "The graphics card is asleep");
+        assert!(asleep(card::<true>) && !asleep(card::<false>));
+    }
+
+    #[test]
+    fn a_tunes_fingerprint_is_its_settings() {
+        let ids = |v: Value| tune_ids(&serde_json::from_value(v).unwrap());
+        let stock = ids(json!({}));
+        assert!(stock[0] != 0 && stock[0] == stock[1]);
+        // two unsaved undervolts are two tunes, and the processor's part doesn't change with them
+        let (mild, deep) = (ids(json!({"voltage_offset_mv": -50, "zero_rpm": true, "cpu_turbo": false})), ids(json!({"voltage_offset_mv": -75, "zero_rpm": true, "cpu_turbo": false})));
+        assert!(mild[0] == deep[0] && mild[0] != stock[0] && mild[1] != deep[1] && deep[1] != stock[1]);
+        // what isn't either part's (case fans, the guard) and how the file writes a switch make no other tune
+        assert_eq!(ids(json!({"zero_rpm": 1, "cpu_turbo": false, "voltage_offset_mv": -50, "guard": false, "case_fans": {"1": 60}})), mild);
+        // NVIDIA's settings are the card's only while NVIDIA tuning is on
+        assert_eq!(ids(json!({"nv_power_w": 250})), stock);
+        assert_ne!(ids(json!({"nv_power_w": 250, "nvidia_alpha": true}))[1], stock[1]);
     }
 
     #[test]

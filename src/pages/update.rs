@@ -160,7 +160,7 @@ pub fn demo(app: &mut App, stage: Stage, file: bool) {
     app.update.set(View {
         latest: Some(if stage == Stage::UpToDate { crate::update::installed() } else { semver::Version::new(0, 21, 0) }),
         found: (!matches!(stage, Stage::Idle | Stage::UpToDate | Stage::Checking)).then(|| crate::update::demo_release(notes, file)),
-        checked: Some("14:05".into()),
+        checked: Some("2026-12-25 14:05:09".into()),
         stage,
     });
 }

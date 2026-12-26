@@ -4,8 +4,8 @@
 
 use crate::nvml::{self, Nvml};
 use crate::procs::Proc;
-use crate::sampler::{Core, Disk, Info, NVIDIA_CAN, Sample, Sensor, Throttle, adl_throttle, amd_limit, m, nvidia_limit, why_chip, zone_throttle};
-use std::collections::HashMap;
+use crate::sampler::{ADL_LIMIT_C, Core, Disk, Info, Sample, Sensor, Throttle, adl_throttle, amd_limit, m, nvidia_sample, why_chip, zone_throttle};
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -21,7 +21,8 @@ pub mod gameprocs;
 pub mod health;
 pub mod volumes;
 
-fn wide(s: &str) -> Vec<u16> {
+/// Text as Windows' calls take it: UTF-16, ended by a 0.
+pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
@@ -29,9 +30,16 @@ fn from_wide(w: &[u16]) -> String {
     String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(w.len())]).trim().to_string()
 }
 
-fn reg_str(root: HKEY, key: &str, value: &str) -> Option<String> {
+/// A text value of `key` under `root`; none when the key or the value isn't there, isn't text, or is empty.
+pub fn reg_str(root: HKEY, key: &str, value: &str) -> Option<String> {
     let (k, v) = (wide(key), wide(value));
-    let mut buf = vec![0u16; 512];
+    // a path can be long: ask how long first
+    let mut size = 0u32;
+    // SAFETY: no buffer is given, so only the size (in bytes) is written
+    if unsafe { RegGetValueW(root, k.as_ptr(), v.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), &mut size) } != 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; size as usize / 2 + 1];
     let mut size = (buf.len() * 2) as u32;
     // SAFETY: the buffer and its size in bytes match
     let r = unsafe { RegGetValueW(root, k.as_ptr(), v.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr().cast(), &mut size) };
@@ -123,20 +131,83 @@ impl Drop for Pdh {
     }
 }
 
+/// Logical processors in every processor group. sysinfo and the standard library count one group only: 64 at most.
+pub fn logical_processors() -> usize {
+    use windows_sys::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount};
+    // SAFETY: plain query; 0 when it fails
+    (unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) } as usize).max(1)
+}
+
+/// On a PC with several processor groups, moves the calling thread, number `n` of one per logical processor, to the
+/// group its number falls in. Left alone, threads can crowd into the group Cinder started in.
+pub fn join_group(n: usize) {
+    use windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY;
+    use windows_sys::Win32::System::Threading::{GetActiveProcessorCount, GetActiveProcessorGroupCount, GetCurrentThread, SetThreadGroupAffinity};
+    // SAFETY: plain queries
+    let sizes: Vec<u32> = (0..unsafe { GetActiveProcessorGroupCount() }).map(|g| unsafe { GetActiveProcessorCount(g) }).collect();
+    if let Some((group, mask)) = group_of(n, &sizes) {
+        let to = GROUP_AFFINITY { Mask: mask as usize, Group: group, Reserved: [0; 3] };
+        // SAFETY: the calling thread's own pseudo-handle and a struct that outlives the call
+        if unsafe { SetThreadGroupAffinity(GetCurrentThread(), &to, null_mut()) } == 0 {
+            crate::diag::log(&format!("thread {n} couldn't move to processor group {group}: {}", std::io::Error::last_os_error()));
+        }
+    }
+}
+
+/// The processor group that thread `n` belongs in and the mask of all its processors; None with a single group,
+/// where there's nothing to choose. `sizes`: each group's processors, which can differ.
+fn group_of(n: usize, sizes: &[u32]) -> Option<(u16, u64)> {
+    let mut left = u32::try_from(n).ok()?;
+    let g = sizes.iter().position(|size| {
+        let here = left < *size;
+        left -= if here { 0 } else { *size };
+        here
+    })?;
+    (sizes.len() > 1).then(|| (g as u16, u64::MAX >> (64 - sizes[g].clamp(1, 64))))
+}
+
+/// A per-processor counter's rows by their pair of numbers ("1,5": NUMA node or group, then the processor in it),
+/// which sorts them as Windows numbers the processors. The totals ("_Total", "0,_Total") are left out.
+fn per_core(rows: &[(String, f64)]) -> BTreeMap<(u32, u32), f64> {
+    rows.iter().filter_map(|(n, x)| n.split_once(',').and_then(|(a, b)| Some(((a.parse().ok()?, b.parse().ok()?), *x)))).collect()
+}
+
+/// Busy % from an "% Idle Time" counter, which can read a little outside 0 to 100.
+fn busy(idle: f64) -> f32 {
+    (100.0 - idle).clamp(0.0, 100.0) as f32
+}
+
+/// Each logical processor's usage (%) and clock (MHz), from the "% Idle Time", "% Processor Performance" and
+/// "Processor Frequency" counters. Performance is a percentage of that processor's own rated clock (130 = boosting
+/// to 1.3 times it), and a hybrid processor's kinds of core are rated differently; `base`, the average over all, is
+/// only for one Windows gives none for. `usage` is sysinfo's, for when the idle counter has nothing.
+fn core_loads(idle: &[(String, f64)], perf: &[(String, f64)], freq: &[(String, f64)], base: f32, usage: &[f32]) -> Vec<(f32, f32)> {
+    let (idle, perf, freq) = (per_core(idle), per_core(perf), per_core(freq));
+    let mut keys: Vec<(u32, u32)> = idle.keys().chain(perf.keys()).chain(freq.keys()).copied().collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let mhz = |k: &(u32, u32)| perf.get(k).map_or(f32::NAN, |p| *p as f32 * freq.get(k).map_or(base, |f| *f as f32) / 100.0);
+    if idle.is_empty() {
+        return (0..usage.len().max(keys.len())).map(|i| (usage.get(i).copied().unwrap_or(f32::NAN), keys.get(i).map_or(f32::NAN, mhz))).collect();
+    }
+    keys.iter().map(|k| (idle.get(k).map_or(f32::NAN, |x| busy(*x)), mhz(k))).collect()
+}
+
 /// "luid_0x00000000_0x0000D1E2" from a GPU counter instance name, upper-cased.
 fn luid_of(instance: &str) -> Option<String> {
     let i = instance.find("luid_")?;
     instance.get(i..i + 26).map(str::to_uppercase)
 }
 
-/// Busy % per GPU (by LUID), the busiest engine type like Task Manager: every process's use of an engine is summed
-/// first. `by_pid` keys by process instead.
+/// Busy % per GPU (by LUID), that of its busiest engine like Task Manager: every process's use of an engine is summed
+/// first. `by_pid` keys by process instead: its busiest engine on any card.
 fn engine_busy(rows: &[(String, f64)], by_pid: bool) -> HashMap<String, f64> {
     let mut per: HashMap<(String, String), f64> = HashMap::new();
     for (name, v) in rows {
         let key = if by_pid { name.strip_prefix("pid_").and_then(|r| r.split('_').next()).map(str::to_string) } else { luid_of(name) };
-        let (Some(key), Some(ty)) = (key, name.rsplit("engtype_").next()) else { continue };
-        *per.entry((key, ty.to_string())).or_default() += v;
+        // the rest of the name is one engine of one card (LUID, engine number and type): a card can have two of a type
+        let (Some(key), Some((_, engine))) = (key, name.split_once("_luid_")) else { continue };
+        *per.entry((key, engine.to_uppercase())).or_default() += v;
     }
     let mut out: HashMap<String, f64> = HashMap::new();
     for ((key, _), v) in per {
@@ -144,6 +215,11 @@ fn engine_busy(rows: &[(String, f64)], by_pid: bool) -> HashMap<String, f64> {
         *e = e.max(v.min(100.0));
     }
     out
+}
+
+/// GB of a card's own memory in use, from the "GPU Adapter Memory" rows; NaN when none is this card's.
+fn vram_used(rows: &[(String, f64)], luid: &str) -> f32 {
+    rows.iter().filter(|(n, _)| luid_of(n).as_deref() == Some(luid)).map(|(_, b)| *b as f32).reduce(|a, b| a + b).map_or(f32::NAN, |b| b / 1073741824.0)
 }
 
 // ---- graphics adapters ----
@@ -222,6 +298,11 @@ fn adapters() -> Vec<Adapter> {
     }
     out.sort_by_key(|a| (a.integrated, std::cmp::Reverse(a.vram_total)));
     out
+}
+
+/// `Info::gpu_makers` from each adapter's PCI vendor and whether it's integrated.
+fn gpu_makers(cards: impl Iterator<Item = (u32, bool)> + Clone) -> [bool; 2] {
+    [0x1002, 0x10de].map(|maker| cards.clone().any(|card| card == (maker, false)))
 }
 
 fn close_adapter(h: u32) {
@@ -442,10 +523,31 @@ impl Gpu {
         Gpu { a, vendor }
     }
 
+    /// The installed driver's version: NVIDIA's own number where its library answers, else Windows'.
+    fn driver(&self) -> String {
+        match &self.vendor {
+            Vendor::Nvidia(nv, _) => format!("NVIDIA {}", nv.driver_version()),
+            _ => self.a.driver.clone(),
+        }
+    }
+
+    /// Takes this card's entry from `found` and opens its library again. Gives its driver's version; None for a card
+    /// that isn't listed (its driver is still installing), which stays as it was until the next try.
+    fn reopen(&mut self, mut found: Vec<Adapter>, safe: bool) -> Option<String> {
+        self.vendor = Vendor::Basic; // closed first: NVML counts its sessions, and a second one would reuse the dead one
+        let listed = found.iter().position(|a| a.key == self.a.key);
+        if let Some(i) = listed {
+            close_adapter(std::mem::replace(&mut self.a, found.swap_remove(i)).handle);
+        }
+        found.iter().for_each(|a| close_adapter(a.handle));
+        self.vendor = Gpu::vendor(&self.a, safe);
+        listed.map(|_| self.driver())
+    }
+
     /// The maker's own library for this card, if it answers.
     fn vendor(a: &Adapter, safe: bool) -> Vendor {
         let vendor = match a.ids.0 {
-            0x10de if !safe => Nvml::load().and_then(|n| n.devices().into_iter().find(|d| d.2 == a.bus).map(|d| d.0).map(|d| Vendor::Nvidia(Box::new(n), d))),
+            0x10de if !safe => Self::nvidia(a.bus),
             0x8086 if !safe => crate::igcl::Igcl::open(a.bus).map(Vendor::Intel),
             0x1002 if !safe => adl::Adl::load().and_then(|l| l.index_on_bus(a.bus).map(|i| Vendor::Amd(l, i))),
             _ => None,
@@ -453,25 +555,26 @@ impl Gpu {
         vendor.unwrap_or(Vendor::Basic)
     }
 
+    /// NVIDIA's library and its card on PCI bus `bus`; the log says which step failed.
+    fn nvidia(bus: u32) -> Option<Vendor> {
+        let Some(nv) = Nvml::load() else {
+            crate::diag::log(if nvml_there() { "NVML: nvml.dll loaded but didn't start" } else { "NVML: nvml.dll wasn't found" });
+            return None;
+        };
+        let list = nv.devices();
+        let Some(d) = list.iter().find(|d| d.2 == bus).map(|d| d.0) else {
+            crate::diag::log(&format!("NVML: no card on bus {bus}; it lists {} on buses {:?}", list.len(), list.iter().map(|d| d.2).collect::<Vec<_>>()));
+            return None;
+        };
+        Some(Vendor::Nvidia(Box::new(nv), d))
+    }
+
     /// Fills the card's readings. An AMD card's throttle sensors come back as the reasons it can give and its
     /// throttle bits, for the caller to weigh once the card's load is known (that comes from Windows' counters).
     fn sample(&self, s: &mut Sample) -> Option<(u8, u64)> {
         let v = &mut s.v;
         match &self.vendor {
-            Vendor::Nvidia(nv, d) => {
-                v[m::GPU_EDGE] = nv.temp(*d);
-                (v[m::GPU_USE], v[m::GPU_MEM_BUSY]) = nv.util(*d);
-                v[m::GPU_SCLK] = nv.clock_mhz(*d, nvml::GRAPHICS);
-                v[m::GPU_MCLK] = nv.clock_mhz(*d, nvml::MEM);
-                v[m::GPU_W] = nv.power_w(*d);
-                v[m::GPU_FAN_PCT] = nv.fan_pct(*d);
-                v[m::VRAM] = nv.memory_gb(*d).0;
-                s.gpu_cap_w = nv.power_cap_w(*d);
-                if let Some(bits) = nv.limit_reasons(*d) {
-                    let (now, chip) = nvidia_limit(bits, v[m::GPU_USE]);
-                    (s.gpu_thr, s.gpu_limit) = (Throttle { can: NVIDIA_CAN, now }, chip);
-                }
-            }
+            Vendor::Nvidia(nv, d) => nvidia_sample(nv, *d, s),
             Vendor::Amd(l, i) => {
                 // Windows' own readings first: ADL replaces what it reports, and they stay if it stops answering
                 self.d3d(v);
@@ -524,6 +627,23 @@ impl Gpu {
     }
 }
 
+/// Whether NVIDIA's library is on this PC, in either of the places `Nvml::load` looks.
+fn nvml_there() -> bool {
+    nvml::driver_lib().is_some()
+}
+
+/// Why an NVIDIA card has only Windows' own readings, for the System page. `there`: whether its library is on this
+/// PC. Looking loads it, so safe mode doesn't.
+fn nvidia_missing(safe: bool, there: impl FnOnce() -> bool) -> &'static str {
+    if safe {
+        "NVIDIA readings are off in safe mode"
+    } else if there() {
+        "NVIDIA readings: the driver's library didn't start, or doesn't list this card. If the driver was just updated, restart the PC"
+    } else {
+        "NVIDIA readings need the NVIDIA driver's nvml.dll"
+    }
+}
+
 impl Drop for adl::Adl {
     fn drop(&mut self) {
         self.close();
@@ -534,11 +654,13 @@ impl Drop for adl::Adl {
 
 pub struct Sampler {
     sys: sysinfo::System,
-    nets: sysinfo::Networks,
     pdh: Option<Pdh>,
     perf: Option<Counter>,
     freq: Option<Counter>,
     core_perf: Option<Counter>,
+    core_freq: Option<Counter>,
+    core_idle: Option<Counter>,
+    paging: Option<Counter>,
     /// Every physical drive's read and write rate (PDH instances "0 C:", "1 D: E:"… and "_Total").
     disk_r: Option<Counter>,
     disk_w: Option<Counter>,
@@ -558,6 +680,10 @@ pub struct Sampler {
     links: Vec<Option<u32>>,
     disk_links: Vec<String>,
     tick: u64,
+    /// The graphics counters' own query: a row for every program and engine, collected only while the card's own
+    /// library leaves usage or VRAM out. `gpu_tick`: the pass it was last collected in.
+    gpu_pdh: Option<Pdh>,
+    gpu_tick: u64,
     gpu_busy: Option<Counter>,
     gpu_mem: Option<Counter>,
     /// Windows' thermal zones (the PC's firmware): why each is throttling and how far, where the PC has any.
@@ -568,7 +694,8 @@ pub struct Sampler {
     /// Metric index behind each entry of `sensors()`.
     sensor_idx: Vec<usize>,
     last: [f32; m::N],
-    prev_net: Option<Instant>,
+    /// When the network cards' counters were last read, and what they were.
+    prev_net: Option<(Instant, HashMap<u64, [u64; 2]>)>,
     /// P-core (1), E-core (2) or neither (0) for each logical processor, from Windows' efficiency classes.
     kinds: Vec<u8>,
 }
@@ -580,11 +707,16 @@ impl Sampler {
         let pdh = Pdh::new();
         let add = |p: &str| pdh.as_ref().and_then(|q| q.add(p));
         let (perf, freq, core_perf) = (add(r"\Processor Information(_Total)\% Processor Performance"), add(r"\Processor Information(_Total)\Processor Frequency"), add(r"\Processor Information(*)\% Processor Performance"));
+        // sysinfo's own usage counters stop at 64 processors
+        let (core_freq, core_idle) = (add(r"\Processor Information(*)\Processor Frequency"), add(r"\Processor Information(*)\% Idle Time"));
+        let paging = add(r"\Paging File(_Total)\% Usage");
         let (disk_r, disk_w) = (add(r"\PhysicalDisk(*)\Disk Read Bytes/sec"), add(r"\PhysicalDisk(*)\Disk Write Bytes/sec"));
         let disk_more = DISK_COUNTERS.map(|name| add(&format!(r"\PhysicalDisk(*)\{name}")));
-        let (gpu_busy, gpu_mem) = (add(r"\GPU Engine(*)\Utilization Percentage"), add(r"\GPU Adapter Memory(*)\Dedicated Usage"));
+        let gpu_pdh = Pdh::new();
+        let gpu_add = |p: &str| gpu_pdh.as_ref().and_then(|q| q.add(p));
+        let (gpu_busy, gpu_mem) = (gpu_add(r"\GPU Engine(*)\Utilization Percentage"), gpu_add(r"\GPU Adapter Memory(*)\Dedicated Usage"));
         let (zone_reasons, zone_limit) = (add(r"\Thermal Zone Information(*)\Throttle Reasons"), add(r"\Thermal Zone Information(*)\% Passive Limit"));
-        if let Some(q) = &pdh {
+        for q in [&pdh, &gpu_pdh].into_iter().flatten() {
             q.collect();
         }
 
@@ -594,7 +726,7 @@ impl Sampler {
         let mut missing = vec!["CPU temperature and power: Windows only shares them with a kernel driver, which this version doesn't install".to_string()];
         if let Some(g) = &gpu {
             match (g.a.ids.0, &g.vendor) {
-                (0x10de, Vendor::Basic) => missing.push(if safe { "NVIDIA readings are off in safe mode".into() } else { "NVIDIA readings need the NVIDIA driver's nvml.dll".into() }),
+                (0x10de, Vendor::Basic) => missing.push(nvidia_missing(safe, nvml_there).into()),
                 (0x8086, Vendor::Basic) => missing.push(if safe { "Intel graphics' own readings are off in safe mode".into() } else { "Temperature, power and fan speed of Intel graphics need a recent Intel graphics driver (Arc, or 11th-generation Core and newer)".into() }),
                 (0x1002, Vendor::Basic) => missing.push(if safe { "AMD readings are off in safe mode".into() } else { "AMD readings need AMD Software (the Radeon driver); if it's installed, a test report shows why they're missing".into() }),
                 _ => {}
@@ -605,7 +737,7 @@ impl Sampler {
         missing.push("Processor power limits and core voltage: Windows only shares them with a kernel driver, which this version doesn't install".into());
 
         let cpus = sys.cpus();
-        let threads = cpus.len();
+        let threads = logical_processors();
         let cores = System::physical_core_count().unwrap_or(threads);
         let hklm = HKEY_LOCAL_MACHINE;
         let nt = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
@@ -621,12 +753,11 @@ impl Sampler {
         let buses: Vec<(u32, bool)> = drives.iter().map(|(_, d, _)| drive_bus(&d.name).unwrap_or((0, false))).collect();
         let links = drives.iter().zip(&buses).map(|((n, ..), b)| if b.0 == 17 { nodes.get(n).and_then(|&node| pci_node(node)) } else { None }).collect();
         let (dimms, dimm_slots) = memory_modules();
-        let nets = sysinfo::Networks::new_with_refreshed_list();
         let g = gpu.as_ref();
-        let (gpu_name, gpu_driver) = match g {
-            Some(Gpu { vendor: Vendor::Nvidia(nv, d), a }) => (nv.name(*d).unwrap_or_else(|| a.name.clone()), format!("NVIDIA {}", nv.driver_version())),
-            Some(g) => (g.a.name.clone(), g.a.driver.clone()),
-            None => ("No graphics card found".into(), String::new()),
+        let gpu_name = match g {
+            Some(Gpu { vendor: Vendor::Nvidia(nv, d), a }) => nv.name(*d).unwrap_or_else(|| a.name.clone()),
+            Some(g) => g.a.name.clone(),
+            None => "No graphics card found".into(),
         };
         let all: Vec<&Adapter> = g.map(|g| &g.a).into_iter().chain(&found).collect();
         let mut info = Info {
@@ -638,14 +769,16 @@ impl Sampler {
             gpu_name,
             gpu_vendor: g.map_or("", |g| board_vendor(g.a.ids.2)).to_string(),
             gpu_ids: g.map(|g| format!("{:04x}:{:04x} rev {:02x} · board {:04x}:{:04x}", g.a.ids.0, g.a.ids.1, g.a.ids.4, g.a.ids.2, g.a.ids.3)).unwrap_or_default(),
-            gpu_driver,
+            gpu_driver: g.map(Gpu::driver).unwrap_or_default(),
             gpu_dev: None,
-            gpu_link: None,
+            gpu_integrated: g.is_some_and(|g| g.a.integrated),
             vbios: String::new(),
             vram_total_gb: g.map_or(f32::NAN, |g| g.a.vram_total as f32 / 1073741824.0),
             vram_vendor: String::new(),
             gpus: all.iter().map(|a| (a.key.clone(), format!("{}{}", a.name, if a.integrated { " (integrated)" } else { "" }))).collect(),
             gpu_key: g.map(|g| g.a.key.clone()).unwrap_or_default(),
+            gpu_models: all.iter().map(|a| format!("{:04x}:{:04x}", a.ids.0, a.ids.1)).collect(),
+            gpu_makers: gpu_makers(all.iter().map(|a| (a.ids.0, a.integrated))),
             board: format!("{} {}", breg("BaseBoardManufacturer"), breg("BaseBoardProduct")).trim().to_string(),
             bios: format!("{} ({})", breg("BIOSVersion"), breg("BIOSReleaseDate")),
             os: format!("{product} {}", reg_str(hklm, nt, "DisplayVersion").unwrap_or_default()).trim().to_string(),
@@ -657,18 +790,20 @@ impl Sampler {
             },
             dimms,
             dimm_slots,
-            nics: nets.iter().filter(|(_, n)| n.mac_address().0 != [0; 6]).map(|(name, _)| name.clone()).collect(),
             fan_headers: Vec::new(),
+            fan_ctl: Vec::new(),
             missing,
             throttle_notes: Default::default(),
         };
         let mut s = Sampler {
             sys,
-            nets,
             pdh,
             perf,
             freq,
             core_perf,
+            core_freq,
+            core_idle,
+            paging,
             disk_r,
             disk_w,
             disk_more,
@@ -681,6 +816,8 @@ impl Sampler {
             links,
             disk_links: Vec::new(),
             tick: 0,
+            gpu_pdh,
+            gpu_tick: 0,
             gpu_busy,
             gpu_mem,
             zone_reasons,
@@ -719,13 +856,11 @@ impl Sampler {
         (s, info)
     }
 
-    /// Opens the shown card's driver library again: after a driver update without a restart the old session answers
-    /// nothing. Only the library: the card shown, the history and the sensor list stay.
-    pub fn reopen_gpu(&mut self, safe: bool) {
-        if let Some(g) = &mut self.gpu {
-            g.vendor = Vendor::Basic; // closed first: NVML counts its sessions, and a second one would reuse the dead one
-            g.vendor = Gpu::vendor(&g.a, safe);
-        }
+    /// Finds the shown card again and opens its driver library: after a driver update without a restart the old
+    /// session answers nothing, and Windows has given the card another number (LUID), which its usage and VRAM go by.
+    /// The card shown, the history and the sensor list stay. Gives the version of the driver it has now.
+    pub fn reopen_gpu(&mut self, safe: bool) -> Option<String> {
+        self.gpu.as_mut()?.reopen(adapters(), safe)
     }
 
     /// shortcut: nothing is carried from `_old` when the hardware is found again in the middle of a run. The new
@@ -752,30 +887,26 @@ impl Sampler {
         }
         let pdh = self.pdh.as_ref();
         let val = |c: Option<Counter>| pdh.map_or(f32::NAN, |q| q.value(c));
+        let rows = |c: Option<Counter>| pdh.map_or_else(Vec::new, |q| q.array(c));
         let base = val(self.freq);
-        // per-core "% of base clock", e.g. 130 = boosting to 1.3× the rated frequency
-        let mut core_perf: Vec<((u32, u32), f64)> = pdh.map_or_else(Vec::new, |q| q.array(self.core_perf)).into_iter().filter_map(|(n, x)| {
-            let (a, b) = n.split_once(',')?;
-            Some(((a.parse().ok()?, b.parse().ok()?), x))
-        }).collect();
-        core_perf.sort_by_key(|c| c.0);
-        s.cores = self.sys.cpus().iter().enumerate().map(|(i, c)| Core {
+        let (idle, usage) = (rows(self.core_idle), self.sys.cpus().iter().map(|c| c.cpu_usage()).collect::<Vec<_>>());
+        s.cores = core_loads(&idle, &rows(self.core_perf), &rows(self.core_freq), base, &usage).into_iter().enumerate().map(|(i, (usage, mhz))| Core {
             mv: f32::NAN,
-            usage: c.cpu_usage(),
-            mhz: core_perf.get(i).map_or(f32::NAN, |p| p.1 as f32 * base / 100.0),
+            usage,
+            mhz,
             temp: f32::NAN,
             kind: self.kinds.get(i).copied().unwrap_or(0),
         }).collect();
         let v = &mut s.v;
-        v[m::CPU_USE] = self.sys.global_cpu_usage();
+        v[m::CPU_USE] = idle.iter().find(|r| r.0 == "_Total").map_or_else(|| self.sys.global_cpu_usage(), |r| busy(r.1));
         v[m::CPU_MHZ] = val(self.perf) * base / 100.0;
         v[m::CPU_MHZ_MAX] = s.cores.iter().map(|c| c.mhz).fold(f32::NAN, f32::max);
         let gib = 1073741824.0;
         s.ram_total_gb = self.sys.total_memory() as f32 / gib;
         v[m::RAM] = (self.sys.total_memory() - self.sys.available_memory()) as f32 / gib;
         s.swap_total_gb = self.sys.total_swap() as f32 / gib;
-        s.swap_used_gb = self.sys.used_swap() as f32 / gib;
-        let rows = |c: Option<Counter>| pdh.map_or_else(Vec::new, |q| q.array(c));
+        // not sysinfo's used_swap: that is memory promised to programs beyond what the RAM holds, not what is in the page file
+        s.swap_used_gb = s.swap_total_gb * val(self.paging) / 100.0;
         let (dr, dw) = (rows(self.disk_r), rows(self.disk_w));
         let mbs = |rows: &[(String, f64)], pick: &dyn Fn(&str) -> bool| rows.iter().find(|r| pick(&r.0)).map_or(f32::NAN, |r| r.1 as f32 / 1e6);
         v[m::DISK_R] = mbs(&dr, &|n| n == "_Total");
@@ -789,7 +920,7 @@ impl Sampler {
             let bytes = if spins { None } else { with_drive(d, disk_bytes).flatten() };
             crate::storage::pdh_stat(reads, writes, read_s, write_s, idle, queue, bytes)
         }).collect();
-        // a temperature is a SMART query: every 10 s is plenty, as on Linux, and never a hard drive's (see spins)
+        // a temperature is a SMART query: every 10th pass is plenty, as on Linux, and never a hard drive's (see spins)
         if self.tick % 10 == 0 {
             self.disk_temps = self.drives.iter().map(|&(d, spins)| if spins { f32::NAN } else { with_drive(d, |h| drive_temp(h).0).unwrap_or(f32::NAN) }).collect();
             self.disk_links = self.links.iter().map(|l| l.map_or_else(String::new, pci_link)).collect();
@@ -802,7 +933,7 @@ impl Sampler {
             // counters never list other numbers: the key says whether it is still the same drive.
             // shortcut: a spinning hard drive isn't asked (see `spins`), so one swapped for another under its number
             // goes unnoticed until Cinder restarts; ask them too once opening one is known to leave it asleep
-            let keys: Vec<String> = self.drives.iter().filter(|d| !d.1).map(|&(d, _)| physical_drive(d).map_or_else(String::new, |(disk, _)| disk.key)).collect();
+            let keys: Vec<String> = self.drives.iter().filter(|d| !d.1).map(|&(d, _)| with_drive(d, drive_ident).flatten().map_or_else(String::new, |x| x.key)).collect();
             (self.key_seen, self.key_moved) = drives_moved(self.key_seen.take(), self.key_moved, keys);
             if self.disk_moved >= 2 || self.key_moved >= 2 {
                 DRIVES_CHANGED.store(true, Relaxed);
@@ -811,13 +942,13 @@ impl Sampler {
         self.tick += 1;
         s.disk_temps = self.disk_temps.clone();
         s.disk_links = self.disk_links.clone();
-        self.nets.refresh(true);
-        if let Some(t) = self.prev_net {
-            let dt = now.duration_since(t).as_secs_f32().max(0.05);
-            v[m::NET_RX] = self.nets.iter().map(|(_, n)| n.received() as f32).sum::<f32>() / 1e6 / dt;
-            v[m::NET_TX] = self.nets.iter().map(|(_, n)| n.transmitted() as f32).sum::<f32>() / 1e6 / dt;
+        if let Some(net) = net_bytes() {
+            if let Some((t, was)) = &self.prev_net {
+                let dt = now.duration_since(*t).as_secs_f32().max(0.05);
+                [v[m::NET_RX], v[m::NET_TX]] = net_moved(was, &net).map(|b| b as f32 / 1e6 / dt);
+            }
+            self.prev_net = Some((now, net));
         }
-        self.prev_net = Some(now);
 
         let values = |c: Option<Counter>| -> Vec<f64> { pdh.map_or_else(Vec::new, |q| q.array(c)).into_iter().map(|z| z.1).collect() };
         (s.cpu_thr, s.cpu_limit) = zone_throttle(&values(self.zone_reasons), &values(self.zone_limit));
@@ -825,19 +956,24 @@ impl Sampler {
             let amd = g.sample(&mut s);
             let luid = g.a.luid.as_str();
             let v = &mut s.v;
-            if v[m::GPU_USE].is_nan() {
-                v[m::GPU_USE] = engine_busy(&pdh.map_or_else(Vec::new, |q| q.array(self.gpu_busy)), false).get(luid).map_or(f32::NAN, |x| *x as f32);
-                // NVIDIA's reasons were weighed before this load was known: an idle card's hold nothing back
-                if matches!(g.vendor, Vendor::Nvidia(..)) && v[m::GPU_USE] < 15.0 {
-                    (s.gpu_thr.now, s.gpu_limit) = (0, None);
+            if (v[m::GPU_USE].is_nan() || v[m::VRAM].is_nan()) && let Some(q) = &self.gpu_pdh {
+                q.collect();
+                // usage is the average since the last collection: after a pause that's no reading of this moment
+                let follows = self.gpu_tick + 1 == self.tick;
+                self.gpu_tick = self.tick;
+                if v[m::GPU_USE].is_nan() && follows {
+                    v[m::GPU_USE] = engine_busy(&q.array(self.gpu_busy), false).get(luid).map_or(f32::NAN, |x| *x as f32);
+                    // NVIDIA's reasons were weighed before this load was known: an idle card's hold nothing back
+                    if matches!(g.vendor, Vendor::Nvidia(..)) && v[m::GPU_USE] < 15.0 {
+                        (s.gpu_thr.now, s.gpu_limit) = (0, None);
+                    }
+                }
+                if v[m::VRAM].is_nan() {
+                    v[m::VRAM] = vram_used(&q.array(self.gpu_mem), luid);
                 }
             }
-            if v[m::VRAM].is_nan() {
-                let mem = pdh.map_or_else(Vec::new, |q| q.array(self.gpu_mem));
-                v[m::VRAM] = mem.iter().filter(|(n, _)| luid_of(n).as_deref() == Some(luid)).map(|(_, b)| *b as f32).sum::<f32>() / gib;
-            }
             if let Some((can, bits)) = amd {
-                let (now, chip) = amd_limit(bits, &s.v);
+                let (now, chip) = amd_limit(bits, &s.v, ADL_LIMIT_C);
                 (s.gpu_thr, s.gpu_limit) = (Throttle { can, now }, chip);
             }
         }
@@ -849,7 +985,13 @@ impl Sampler {
         }
         s.power_parts = parts;
         self.last = s.v;
+        add_seen(&mut self.sensor_idx, &s.v);
         s
+    }
+
+    /// How many entries `sensors()` has: one more once a reading that was missing at the start turns up.
+    pub fn sensor_count(&self) -> usize {
+        self.sensor_idx.len()
     }
 
     pub fn sensors(&self) -> Vec<Sensor> {
@@ -871,6 +1013,50 @@ impl Drop for Sampler {
     fn drop(&mut self) {
         for a in self.gpu.iter().map(|g| &g.a).chain(&self.others) {
             close_adapter(a.handle);
+        }
+    }
+}
+
+// ---- network ----
+
+/// Bytes received and sent by each network card since Windows started, by the adapter's LUID; None when Windows
+/// doesn't answer.
+fn net_bytes() -> Option<HashMap<u64, [u64; 2]>> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_ROW2};
+    let mut table = null_mut();
+    // SAFETY: Windows allocates the table, whose rows follow its count; it's read here and freed once
+    unsafe {
+        if GetIfTable2(&mut table) != 0 || table.is_null() {
+            return None;
+        }
+        let list = std::slice::from_raw_parts((&raw const (*table).Table).cast::<MIB_IF_ROW2>(), (*table).NumEntries as usize);
+        let rows: Vec<_> = list.iter().map(|r| (r.InterfaceAndOperStatusFlags._bitfield, r.PhysicalAddressLength > 0, r.InterfaceLuid.Value, [r.InOctets, r.OutOctets])).collect();
+        FreeMibTable(table.cast());
+        Some(net_cards(&rows))
+    }
+}
+
+/// Of the interface table's rows (flags, whether it has a hardware address, LUID, bytes), those of the network cards:
+/// a virtual switch's or a VPN's adapter carries the same bytes a second time, and so does a filter on a card.
+fn net_cards(rows: &[(u8, bool, u64, [u64; 2])]) -> HashMap<u64, [u64; 2]> {
+    // MIB_IF_ROW2's flags: bit 0 HardwareInterface, bit 1 FilterInterface
+    let card = |flags: u8| flags & 0b11 == 0b01;
+    // a PC whose drivers mark none as hardware: every adapter with a hardware address
+    let marked = rows.iter().any(|r| card(r.0));
+    rows.iter().filter(|r| if marked { card(r.0) } else { r.0 & 0b10 == 0 && r.1 }).map(|r| (r.2, r.3)).collect()
+}
+
+/// Bytes received and sent between two looks. An adapter that wasn't there before counts from now on: its counters
+/// are of the time since it last connected or Windows started, not of this second.
+fn net_moved(was: &HashMap<u64, [u64; 2]>, now: &HashMap<u64, [u64; 2]>) -> [u64; 2] {
+    now.iter().filter_map(|(id, n)| Some((n, was.get(id)?))).fold([0, 0], |sum, (n, w)| [0, 1].map(|k| sum[k] + n[k].saturating_sub(w[k])))
+}
+
+/// Adds the metrics that have a reading now to the Sensors page's list, at its end: the ones before keep their place.
+fn add_seen(idx: &mut Vec<usize>, v: &[f32; m::N]) {
+    for (.., i) in SENSORS {
+        if v[i].is_finite() && !idx.contains(&i) {
+            idx.push(i);
         }
     }
 }
@@ -967,22 +1153,40 @@ fn physical_drives() -> Vec<(u32, Disk, bool)> {
     (0..32).filter_map(|n| physical_drive(n).map(|(d, spins)| (n, d, spins))).collect()
 }
 
+/// What tells one drive from another: its size in bytes, model, bus (STORAGE_DEVICE_DESCRIPTOR's BusType) and key.
+struct Ident {
+    size: i64,
+    model: String,
+    bus: u32,
+    key: String,
+}
+
+/// An open drive's identity: two questions, neither of them SMART. None when it reports no size (an empty card reader).
+fn drive_ident(h: HANDLE) -> Option<Ident> {
+    use windows_sys::Win32::System::Ioctl::{IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, StorageDeviceProperty};
+    // DISK_GEOMETRY_EX: the size follows the 24-byte DISK_GEOMETRY
+    let mut geo = [0u8; 256];
+    let size = if ioctl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], &mut geo) { i64::from_le_bytes(geo[24..32].try_into().unwrap_or_default()) } else { 0 };
+    if size <= 0 {
+        return None;
+    }
+    let mut desc = [0u8; 1024];
+    let model = if storage_query(h, StorageDeviceProperty, &mut desc) { drive_model(&desc) } else { String::new() };
+    let bus = u32::from_le_bytes(desc[28..32].try_into().unwrap_or_default());
+    let key = crate::drivekey::windows_key(crate::drivekey::salt(), &desc, &model, size as u64);
+    Some(Ident { size, model, bus, key })
+}
+
 /// \\.\PhysicalDriveN as it is now, and whether it's left alone as a spinning hard drive is: it says it spins, or
 /// won't say (`health::may_spin`). An empty card reader reports no size: None.
 pub fn physical_drive(n: u32) -> Option<(Disk, bool)> {
-    use windows_sys::Win32::System::Ioctl::{IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, StorageDeviceProperty, StorageDeviceSeekPenaltyProperty};
+    use windows_sys::Win32::System::Ioctl::StorageDeviceSeekPenaltyProperty;
     with_drive(n, |h| {
-        // DISK_GEOMETRY_EX: the size follows the 24-byte DISK_GEOMETRY
-        let mut geo = [0u8; 256];
-        let size = if ioctl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], &mut geo) { i64::from_le_bytes(geo[24..32].try_into().unwrap_or_default()) } else { 0 };
-        let mut desc = [0u8; 1024];
-        let model = if storage_query(h, StorageDeviceProperty, &mut desc) { drive_model(&desc) } else { String::new() };
-        // STORAGE_DEVICE_DESCRIPTOR's BusType, and the question `spins` asks, again, to tell "no" from no answer
-        let bus = u32::from_le_bytes(desc[28..32].try_into().unwrap_or_default());
+        let Ident { size, model, bus, key } = drive_ident(h)?;
+        // the question `spins` asks, again, to tell "no" from no answer
         let spins = spins(h) || crate::health::may_spin(false, storage_query(h, StorageDeviceSeekPenaltyProperty, &mut [0u8; 12]), bus);
         let warn_c = if spins { None } else { drive_temp(h).1 };
-        let key = crate::drivekey::windows_key(crate::drivekey::salt(), &desc, &model, size.max(0) as u64);
-        (size > 0).then(|| (Disk { name: format!("Drive {n}"), model, size_gb: size as f32 / 1e9, warn_c, kind: "", key }, spins))
+        Some((Disk { name: format!("Drive {n}"), model, size_gb: size as f32 / 1e9, warn_c, kind: "", key }, spins))
     })
     .flatten()
 }
@@ -1024,32 +1228,32 @@ pub fn volume_guid(root: &str) -> Option<String> {
     (unsafe { GetVolumeNameForVolumeMountPointW(wide(root).as_ptr(), b.as_mut_ptr(), b.len() as u32) } != 0).then(|| from_wide(&b))
 }
 
+/// The numbers of the drives a lettered volume ("D:\") lies on: more than one for a spanned or striped volume, none
+/// for a network or optical drive, which is never opened.
+fn volume_disks(root: &str) -> Vec<u32> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS};
+    // DRIVE_REMOVABLE or DRIVE_FIXED
+    // SAFETY: a NUL-terminated path
+    if !matches!(unsafe { GetDriveTypeW(wide(root).as_ptr()) }, 2 | 3) {
+        return Vec::new();
+    }
+    let mut b = [0u8; 8 + 24 * 8];
+    let answered = open_device(&format!(r"\\.\{}", root.trim_end_matches('\\')), |h| ioctl(h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], &mut b)) == Some(true);
+    if answered { crate::bench::win::extent_disks(&b) } else { Vec::new() }
+}
+
 /// The lettered local volumes ("D:\") on "Drive N" (Info.disks' name), from each volume's disk extents.
 pub fn drive_letters(drive: &str) -> Vec<String> {
-    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS};
+    use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
     let Some(n) = drive.strip_prefix("Drive ").and_then(|n| n.parse().ok()) else { return Vec::new() };
     // SAFETY: plain query
     let mask = unsafe { GetLogicalDrives() };
     (b'A'..=b'Z')
         .map(|c| format!("{}:\\", c as char))
         .enumerate()
-        .filter(|(i, root)| {
-            // DRIVE_REMOVABLE or DRIVE_FIXED: network and optical drives are skipped before they're opened
-            // SAFETY: a NUL-terminated path
-            mask & (1 << i) != 0 && matches!(unsafe { GetDriveTypeW(wide(root).as_ptr()) }, 2 | 3) && {
-                let mut b = [0u8; 8 + 24 * 8];
-                open_device(&format!(r"\\.\{}", root.trim_end_matches('\\')), |h| ioctl(h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], &mut b)) == Some(true) && on_drive(&b, n)
-            }
-        })
+        .filter(|(i, root)| mask & (1 << i) != 0 && volume_disks(root).contains(&n))
         .map(|(_, root)| root)
         .collect()
-}
-
-/// Whether a VOLUME_DISK_EXTENTS answer has a piece on drive `n`: a count, then 24-byte DISK_EXTENTs from byte 8,
-/// each starting with its drive number.
-fn on_drive(b: &[u8], n: u32) -> bool {
-    let at = |o: usize| b.get(o..o + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap_or_default()));
-    (0..at(0).unwrap_or(0) as usize).take_while(|i| 8 + 24 * i < b.len()).any(|i| at(8 + 24 * i) == Some(n))
 }
 
 /// "Samsung SSD 980 PRO 2TB" from a STORAGE_DEVICE_DESCRIPTOR. NVMe and SATA drives put the whole name in the
@@ -1074,11 +1278,8 @@ fn drive_temp(h: HANDLE) -> (f32, Option<f32>) {
     if !storage_query(h, StorageDeviceTemperatureProperty, &mut b) {
         return (f32::NAN, None);
     }
-    // STORAGE_TEMPERATURE_DATA_DESCRIPTOR's WarningTemperature, InfoCount and first reading's Temperature, read as
-    // bytes: its BOOLEAN fields could hold values a Rust bool can't
-    let at = |o: usize| i16::from_le_bytes([b[o], b[o + 1]]) as f32;
-    let (warn, t) = (at(10), at(26));
-    (if at(12) > 0.0 && (1.0..=150.0).contains(&t) { t } else { f32::NAN }, (40.0..=110.0).contains(&warn).then_some(warn))
+    let [now, warn, _] = crate::health::win_temps(&b);
+    (now.unwrap_or(f32::NAN), warn)
 }
 
 /// Each disk's device node by its drive number (\\.\PhysicalDriveN), from the disk interfaces SetupAPI lists.
@@ -1159,18 +1360,23 @@ fn pci_link(node: u32) -> String {
     crate::sampler::pci_link_codes(|pid| pci_prop(node, pid))
 }
 
-/// Installed memory modules and slots, from the SMBIOS tables the firmware hands Windows (no administrator rights).
-fn memory_modules() -> (Vec<crate::sampler::Dimm>, u32) {
+/// The SMBIOS tables the firmware hands Windows (no administrator rights).
+fn smbios_table() -> Option<Vec<u8>> {
     use windows_sys::Win32::System::SystemInformation::{GetSystemFirmwareTable, RSMB};
     // SAFETY: a size query, then a buffer of that size
     let n = unsafe { GetSystemFirmwareTable(RSMB, 0, null_mut(), 0) };
     let mut b = vec![0u8; n as usize];
     if n < 8 || unsafe { GetSystemFirmwareTable(RSMB, 0, b.as_mut_ptr(), n) } != n {
-        return (Vec::new(), 0);
+        return None;
     }
     // RawSMBIOSData: version bytes and the table's length, then the table
     let len = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
-    crate::smbios::memory(b.get(8..8 + len).unwrap_or(&b[8..]))
+    Some(b.get(8..8 + len).unwrap_or(&b[8..]).to_vec())
+}
+
+/// Installed memory modules and slots.
+fn memory_modules() -> (Vec<crate::sampler::Dimm>, u32) {
+    smbios_table().map_or((Vec::new(), 0), |b| crate::smbios::memory(&b))
 }
 
 /// The drive number a PhysicalDisk counter instance starts with ("1 D: E:" → 1); "_Total" has none.
@@ -1217,6 +1423,7 @@ impl ProcSampler {
             let key = pid.as_u32().to_string();
             Proc {
                 pid: pid.as_u32(),
+                start: p.start_time(),
                 name: p.name().to_string_lossy().trim_end_matches(".exe").to_string(),
                 cpu: p.cpu_usage() / self.ncpu,
                 mem_mb: p.memory() as f32 / 1048576.0,
@@ -1263,6 +1470,21 @@ pub fn local_time() -> [u32; 6] {
     [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond].map(u32::from)
 }
 
+/// How many seconds local time is ahead of Unix time at `t`: where clocks change it isn't the same all year. The
+/// present one if Windows can't say.
+pub fn local_offset(t: i64) -> i64 {
+    use crate::history::{date_of, day_number};
+    use windows_sys::Win32::{Foundation::SYSTEMTIME, System::Time::SystemTimeToTzSpecificLocalTimeEx};
+    let ((y, mo, d), s) = (date_of(t.div_euclid(86400)), t.rem_euclid(86400));
+    let utc = SYSTEMTIME { wYear: y as u16, wMonth: mo as u16, wDay: d as u16, wHour: (s / 3600) as u16, wMinute: (s % 3600 / 60) as u16, wSecond: (s % 60) as u16, ..Default::default() };
+    let mut l = SYSTEMTIME::default();
+    // SAFETY: both structs outlive the call; no time zone given means the PC's own, by its rules for that year
+    if unsafe { SystemTimeToTzSpecificLocalTimeEx(null(), &utc, &mut l) } == 0 {
+        return crate::history::clock().1;
+    }
+    day_number(l.wYear.into(), l.wMonth.into(), l.wDay.into()) * 86400 + l.wHour as i64 * 3600 + l.wMinute as i64 * 60 + l.wSecond as i64 - t
+}
+
 pub fn uptime_s() -> u64 {
     // SAFETY: plain call
     unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() / 1000 }
@@ -1281,6 +1503,14 @@ pub fn quiet(exe: &str) -> std::process::Command {
     let mut c = std::process::Command::new(windir.join(exe));
     c.creation_flags(NO_WINDOW);
     c
+}
+
+/// What `c` prints, or None when it doesn't start or isn't done in `secs` seconds. It's asked from a thread of its own:
+/// a Windows service that doesn't answer mustn't hang the caller.
+pub fn output_within(mut c: std::process::Command, secs: u64) -> Option<std::process::Output> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(c.output()));
+    rx.recv_timeout(std::time::Duration::from_secs(secs)).ok()?.ok()
 }
 
 /// Windows' own curl (in System32 since Windows 10 1803), for the speed test.
@@ -1387,38 +1617,104 @@ pub fn notify(title: &str, body: &str, _urgent: bool) {
     });
 }
 
-/// Open a folder or file in File Explorer.
+/// Open a folder or file in File Explorer, or a web page in the browser.
 pub fn open(path: &Path) {
     let p = path.to_path_buf();
-    std::thread::spawn(move || quiet("explorer.exe").arg(p).status());
+    std::thread::spawn(move || {
+        if is_link(&p) { open_link(&p.to_string_lossy()) } else { drop(quiet("explorer.exe").arg(p).status()) }
+    });
 }
 
-/// Ask a program to close, like clicking its close button (taskkill without /F).
-pub fn end_process(pid: u32) -> std::io::Result<()> {
-    let out = quiet(r"System32\taskkill.exe").args(["/PID", &pid.to_string()]).output()?;
-    if out.status.success() { Ok(()) } else { Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())) }
+/// A web page, never a file: Windows' shell would run a program it is given.
+fn is_link(p: &Path) -> bool {
+    p.to_str().is_some_and(|s| s.starts_with("https://"))
+}
+
+/// Through the shell: explorer.exe opens the Documents folder instead when a link has a "=" in it. Call it on a
+/// thread of its own.
+fn open_link(url: &str) {
+    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+    let (verb, file) = (wide("open"), wide(url));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI, // done before the thread ends
+        lpVerb: verb.as_ptr(),
+        lpFile: file.as_ptr(),
+        nShow: windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    // SAFETY: the strings outlive the call, which wants COM on this thread
+    let opened = unsafe {
+        CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _);
+        ShellExecuteExW(&mut info) != 0
+    };
+    if !opened {
+        crate::diag::log(&format!("the browser didn't open: {}", std::io::Error::last_os_error()));
+    }
+}
+
+/// When the process that has this pid now started (`Proc::start`; 0 for one Windows won't open, there too).
+fn started(pid: u32) -> Option<u64> {
+    let (pid, mut sys) = (sysinfo::Pid::from_u32(pid), sysinfo::System::new());
+    sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&[pid]), true, sysinfo::ProcessRefreshKind::nothing());
+    sys.process(pid).map(|p| p.start_time())
+}
+
+/// Ask a program to close, like clicking its close button. One without a window can't be asked, so it's ended (/F).
+/// taskkill's own words aren't shown: they're in the display language and the console's character set.
+/// `start`: when it started, as the list had it. Its pid may be another program's by now, and that one is left alone.
+pub fn end_process(pid: u32, start: u64) -> std::io::Result<()> {
+    if started(pid) != Some(start) {
+        return Err(std::io::Error::other("it has already closed"));
+    }
+    let pid = pid.to_string();
+    for force in [&[][..], &["/F"]] {
+        if quiet(r"System32\taskkill.exe").args(["/PID", &pid]).args(force).output()?.status.success() {
+            return Ok(());
+        }
+    }
+    Err(std::io::Error::other("Windows didn't let Cinder end it. It may have ended already, be protected, or be running as administrator."))
 }
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// Where Windows keeps what the user switched off under Startup apps (Task Manager, Settings), beside the entries.
+const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
 pub fn autostart_enabled() -> bool {
-    reg_str(HKEY_CURRENT_USER, RUN_KEY, "Cinder").is_some()
+    let (k, v) = (wide(APPROVED_KEY), wide("Cinder"));
+    let (mut flag, mut size) = ([0u8; 64], 64u32);
+    // SAFETY: the buffer and its size in bytes match
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), v.as_ptr(), RRF_RT_REG_BINARY, null_mut(), flag.as_mut_ptr().cast(), &mut size) };
+    reg_str(HKEY_CURRENT_USER, RUN_KEY, "Cinder").is_some() && startup_allowed((r == 0).then(|| &flag[..(size as usize).min(64)]))
 }
 
-/// The same login item the installer's "Open at login" option writes.
+/// Whether Windows starts a login item with this flag: its first byte is odd once the user has switched it off, and
+/// there's no flag for one nobody has touched.
+fn startup_allowed(flag: Option<&[u8]>) -> bool {
+    flag.and_then(|f| f.first()).is_none_or(|b| b & 1 == 0)
+}
+
+/// The same login item the installer's "Open at login" option writes. Switched on, it also takes back a "disabled"
+/// from Startup apps, which would keep Windows from starting it.
 pub fn set_autostart(on: bool) -> std::io::Result<()> {
     let (key, name) = (wide(RUN_KEY), wide("Cinder"));
-    // SAFETY: wide strings with their byte length including the terminator
-    let r = unsafe {
-        if on {
-            let cmd = wide(&format!("\"{}\"", std::env::current_exe()?.display()));
-            RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, cmd.as_ptr().cast(), (cmd.len() * 2) as u32)
-        } else {
-            match RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) {
-                2 => 0, // ERROR_FILE_NOT_FOUND: already off
-                r => r,
-            }
+    let delete = |key: &str| {
+        // SAFETY: NUL-terminated strings
+        match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(key).as_ptr(), name.as_ptr()) } {
+            2 => 0, // ERROR_FILE_NOT_FOUND: already off
+            r => r,
         }
+    };
+    let r = if on {
+        let cmd = wide(&format!("\"{}\"", std::env::current_exe()?.display()));
+        // SAFETY: wide strings with their byte length including the terminator
+        match unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, cmd.as_ptr().cast(), (cmd.len() * 2) as u32) } {
+            0 => delete(APPROVED_KEY),
+            r => r,
+        }
+    } else {
+        delete(RUN_KEY)
     };
     if r == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(r as i32)) }
 }
@@ -1495,6 +1791,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_program_that_never_ends_is_not_waited_for() {
+        let mut slow = quiet(r"System32\ping.exe");
+        slow.args(["-n", "6", "127.0.0.1"]);
+        let asked = std::time::Instant::now();
+        assert!(output_within(slow, 1).is_none() && asked.elapsed().as_secs() < 4, "{:?}", asked.elapsed());
+        let mut quick = quiet(r"System32\cmd.exe");
+        quick.args(["/c", "echo", "here"]);
+        assert_eq!(String::from_utf8_lossy(&output_within(quick, 30).unwrap().stdout).trim(), "here");
+        assert!(output_within(quiet(r"System32\cinder-has-no-such-program.exe"), 30).is_none());
+    }
+
+    #[test]
+    fn a_driver_update_shows_its_version_once_the_card_is_back() {
+        let card = |key: &str, luid: &str, driver: &str| Adapter { handle: 0, luid: luid.into(), key: key.into(), name: "Example".into(), ids: (0x8086, 0x56a0, 0, 0, 0), bus: 3, integrated: false, vram_total: 0, driver: driver.into() };
+        let mut g = Gpu::open(card("0000:03:00.0", "LUID_A", "31.0.101.1"), true);
+        assert_eq!(g.driver(), "31.0.101.1");
+        let other = || card("0000:00:02.0", "LUID_B", "30.0.1.1");
+        // the new driver is still being installed: only the other card is listed
+        assert_eq!((g.reopen(vec![other()], true), g.driver()), (None, "31.0.101.1".into()));
+        assert_eq!(g.reopen(vec![other(), card("0000:03:00.0", "LUID_C", "32.0.101.2")], true).as_deref(), Some("32.0.101.2"));
+        assert_eq!((g.a.luid.as_str(), g.driver()), ("LUID_C", "32.0.101.2".into()));
+    }
+
+    #[test]
     fn drive_names_and_numbers() {
         let mut b = [0u8; 128];
         b[12..16].copy_from_slice(&64u32.to_le_bytes());
@@ -1537,15 +1857,191 @@ mod tests {
 
     #[test]
     fn volumes_on_a_drive() {
-        let mut b = [0u8; 8 + 24 * 2];
-        b[0] = 2; // a volume across drives 1 and 3
-        b[8] = 1;
-        b[32] = 3;
-        assert!(on_drive(&b, 1) && on_drive(&b, 3) && !on_drive(&b, 0));
-        b[0] = 200; // more pieces than the answer holds
-        assert!(on_drive(&b, 3) && !on_drive(&b, 2));
-        assert!(!on_drive(&[], 0));
         assert!(drive_letters("Drive x").is_empty());
+        // the volume these tests run from: its drive lists its letter, and a program on it is on that drive
+        let exe = std::env::current_exe().unwrap();
+        let root = crate::sessions::drive_letter(&exe.to_string_lossy()).unwrap();
+        let disks = volume_disks(&root);
+        assert!(!disks.is_empty() && disks.iter().all(|n| drive_letters(&format!("Drive {n}")).contains(&root)), "{root} {disks:?}");
+        assert_eq!(gameprocs::drive_of(&exe).is_some(), disks.len() == 1);
+        // the same drive, asked whole and asked only who it is
+        let n = disks[0];
+        let (disk, key) = (physical_drive(n).unwrap().0, with_drive(n, drive_ident).flatten().unwrap().key);
+        assert!(!key.is_empty() && disk.key == key);
+        assert!(volume_disks("0:\\").is_empty());
+    }
+
+    fn rows(list: &[(&str, f64)]) -> Vec<(String, f64)> {
+        list.iter().map(|(n, x)| (n.to_string(), *x)).collect()
+    }
+
+    #[test]
+    fn each_core_has_its_own_rated_clock() {
+        // a P-core and an E-core, both at 1.5 times their rated clock; the total's is the average of the two
+        let (perf, freq) = (rows(&[("0,1", 150.0), ("_Total", 150.0), ("0,0", 150.0), ("0,_Total", 150.0)]), rows(&[("0,0", 3500.0), ("0,1", 2600.0), ("0,_Total", 3050.0), ("_Total", 3050.0)]));
+        let idle = rows(&[("0,0", 90.0), ("0,1", 25.0), ("0,_Total", 57.5), ("_Total", 57.5)]);
+        assert_eq!(core_loads(&idle, &perf, &freq, 3050.0, &[1.0, 2.0]), [(10.0, 5250.0), (75.0, 3900.0)]);
+        // no rated clock for one of them: the average stands in; no performance figure: no clock
+        assert_eq!(core_loads(&idle, &perf, &freq[..1], 3050.0, &[])[1], (75.0, 4575.0));
+        let one = core_loads(&idle, &perf[..1], &freq, 3050.0, &[]);
+        assert!(one[0].1.is_nan() && one[1].1 == 3900.0, "matched by name, not by place in the list");
+        // no idle counter: sysinfo's usage, in the same order
+        assert_eq!(core_loads(&[], &perf, &freq, 3050.0, &[1.0, 2.0]), [(1.0, 5250.0), (2.0, 3900.0)]);
+        let bare = core_loads(&[], &[], &[], f32::NAN, &[7.0]);
+        assert!(bare.len() == 1 && bare[0].0 == 7.0 && bare[0].1.is_nan());
+        assert_eq!((busy(100.4), busy(-0.2)), (0.0, 100.0));
+    }
+
+    #[test]
+    fn every_processor_group_is_counted() {
+        // 128 threads in two groups, listed as Windows does: in no useful order ("0,10" before "0,2")
+        let mut names: Vec<(String, f64)> = (0..2).flat_map(|g| (0..64).map(move |n| (format!("{g},{n}"), if g == 1 { 100.0 } else { n as f64 }))).collect();
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+        let all = core_loads(&names, &[], &[], f32::NAN, &[0.0; 64]);
+        assert_eq!((all.len(), all[0].0, all[2].0, all[63].0, all[64].0, all[127].0), (128, 100.0, 98.0, 37.0, 0.0, 0.0));
+        // the first sample, before the idle counter has a value: sysinfo's 64, and nothing for the rest
+        let first = core_loads(&[], &[], &names, f32::NAN, &[5.0; 64]);
+        assert!(first.len() == 128 && first[63].0 == 5.0 && first[64].0.is_nan());
+
+        // the stress test's threads: one group's worth each, and nothing to choose with one group
+        assert_eq!((group_of(0, &[64, 64]), group_of(63, &[64, 64]), group_of(64, &[64, 64])), (Some((0, u64::MAX)), Some((0, u64::MAX)), Some((1, u64::MAX))));
+        assert_eq!((group_of(47, &[48, 16]), group_of(48, &[48, 16])), (Some((0, (1 << 48) - 1)), Some((1, 0xFFFF))));
+        assert_eq!((group_of(3, &[16]), group_of(64, &[48, 16]), group_of(0, &[])), (None, None, None));
+        // this PC: never fewer than the standard library's one group
+        assert!(logical_processors() >= std::thread::available_parallelism().unwrap().get());
+    }
+
+    #[test]
+    fn a_program_without_a_window_is_ended() {
+        let mut child = quiet(r"System32\ping.exe").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let start = ProcSampler::new().sample().iter().find(|p| p.pid == child.id()).map(|p| p.start).unwrap();
+        // the same number, but listed for a process from another time
+        let refused = end_process(child.id(), start + 1);
+        let runs_on = child.try_wait().unwrap().is_none();
+        let ended = end_process(child.id(), start);
+        let gone = wait_exit(child.id(), 5000);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!((refused.unwrap_err().to_string().as_str(), runs_on), ("it has already closed", true));
+        assert!(ended.is_ok() && gone, "{ended:?}");
+        // and the dialog says so first
+        assert!(crate::app::END_BODY.contains("no window") && crate::app::END_BODY.contains("ended at once"));
+        // a process that isn't there any more
+        assert_eq!(end_process(child.id(), start).unwrap_err().to_string(), "it has already closed");
+    }
+
+    #[test]
+    fn only_web_links_go_to_the_shell() {
+        assert!(is_link(Path::new("https://github.com/x/y/issues/new?title=a&body=b")));
+        for file in [r"C:\Users\alex\logs", r"C:\Windows\notepad.exe", "http://example.com", "file:///C:/x.exe", r"\\server\https://x", ""] {
+            assert!(!is_link(Path::new(file)), "{file}");
+        }
+    }
+
+    #[test]
+    fn a_login_item_can_be_switched_off_in_windows() {
+        assert!(startup_allowed(None) && startup_allowed(Some(&[])) && startup_allowed(Some(&[2, 0, 0, 0])) && startup_allowed(Some(&[6, 0])));
+        assert!(!startup_allowed(Some(&[3, 0, 0, 0, 0xDE, 0xAD])) && !startup_allowed(Some(&[7])));
+    }
+
+    /// The real login item, as Task Manager leaves it when it's disabled there. Changes this account's "Open at
+    /// login" and leaves it off: cargo test live_login_item -- --ignored
+    #[test]
+    #[ignore = "changes this account's login item"]
+    fn live_login_item() {
+        set_autostart(true).unwrap();
+        assert!(autostart_enabled());
+        let (key, name, off) = (wide(APPROVED_KEY), wide("Cinder"), [3u8, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        // SAFETY: NUL-terminated strings, and the value with its length
+        assert_eq!(unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_BINARY, off.as_ptr().cast(), off.len() as u32) }, 0);
+        assert!(!autostart_enabled(), "disabled in Task Manager");
+        set_autostart(true).unwrap();
+        assert!(autostart_enabled(), "switched on again in Cinder");
+        set_autostart(false).unwrap();
+        assert!(!autostart_enabled());
+    }
+
+    /// Opens a page with a query in this account's browser: cargo test live_open_link -- --ignored
+    #[test]
+    #[ignore = "opens the browser"]
+    fn live_open_link() {
+        open(Path::new("https://example.com/?title=a&body=b"));
+        std::thread::sleep(std::time::Duration::from_secs(8));
+    }
+
+    #[test]
+    fn network_traffic_counts_once() {
+        // a card, the virtual switch on it, a filter on the card (which reads as hardware too), and a loopback
+        let was = net_cards(&[(0b1, true, 1, [1000, 100]), (0b0, true, 2, [1000, 100]), (0b11, true, 3, [1000, 100]), (0b0, false, 4, [9, 9])]);
+        assert_eq!(was, HashMap::from([(1, [1000, 100])]));
+        let now = net_cards(&[(0b1, true, 1, [51_000, 300]), (0b0, true, 2, [51_000, 300]), (0b1, true, 5, [7_000_000, 7_000_000])]);
+        assert_eq!(net_moved(&was, &now), [50_000, 200], "a card plugged in just now is no spike");
+        // counters that started over are not a huge number, and a card that's gone is no traffic
+        assert_eq!((net_moved(&now, &was), net_moved(&was, &HashMap::new())), ([0, 0], [0, 0]));
+        // no adapter says it's hardware: those with a hardware address, still without the filters
+        assert_eq!(net_cards(&[(0b0, true, 2, [5, 6]), (0b10, true, 3, [5, 6]), (0b0, false, 4, [5, 6])]), HashMap::from([(2, [5, 6])]));
+    }
+
+    /// What this PC's own counters give, where there are no made-up rows to check: run on Windows only.
+    #[test]
+    fn a_sample_of_this_pc() {
+        let (mut sampler, info) = Sampler::new(None, true);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let s = sampler.sample(true, None);
+        assert_eq!(s.cores.len(), logical_processors());
+        assert!(info.cpu_cores.ends_with(&format!(" {} threads", s.cores.len())), "{}", info.cpu_cores);
+        let all = s.v[m::CPU_USE];
+        assert!((0.0..=100.0).contains(&all) && s.cores.iter().all(|c| (0.0..=100.0).contains(&c.usage)), "{all} {:?}", s.cores.iter().map(|c| c.usage).collect::<Vec<_>>());
+        // the page file's own counter, where Windows has it; never more than the file
+        let pct = sampler.pdh.as_ref().map_or(f32::NAN, |q| q.value(sampler.paging));
+        assert!(if pct.is_nan() { s.swap_used_gb.is_nan() } else { (s.swap_used_gb - s.swap_total_gb * pct / 100.0).abs() < 0.01 }, "{pct}% of {} is {}", s.swap_total_gb, s.swap_used_gb);
+        assert!(s.v[m::NET_RX] >= 0.0 && s.v[m::NET_TX] >= 0.0);
+        println!("cpu {all:.1} %, clocks {:?}, swap {} of {}, net {} {}", s.cores.iter().map(|c| c.mhz).collect::<Vec<_>>(), s.swap_used_gb, s.swap_total_gb, s.v[m::NET_RX], s.v[m::NET_TX]);
+    }
+
+    #[test]
+    fn vram_is_the_cards_own_or_unknown() {
+        let mem = rows(&[("luid_0x00000000_0x0000d1e2_phys_0", 1073741824.0), ("luid_0x00000000_0x0000D1E2_phys_1", 536870912.0), ("luid_0x00000000_0x0000AAAA_phys_0", 7e9)]);
+        assert_eq!(vram_used(&mem, "LUID_0X00000000_0X0000D1E2"), 1.5);
+        // no counter, or none for this card (its number changed with a driver update): unknown, never 0
+        assert!(vram_used(&[], "LUID_0X00000000_0X0000D1E2").is_nan() && vram_used(&mem[2..], "LUID_0X00000000_0X0000D1E2").is_nan());
+    }
+
+    #[test]
+    fn a_late_reading_gets_its_row() {
+        // a fan that stood still when Cinder started
+        let (mut idx, mut v) = (vec![m::CPU_USE, m::GPU_EDGE], [f32::NAN; m::N]);
+        (v[m::CPU_USE], v[m::GPU_EDGE]) = (5.0, 40.0);
+        add_seen(&mut idx, &v);
+        assert_eq!(idx, [m::CPU_USE, m::GPU_EDGE]);
+        v[m::GPU_FAN] = 900.0;
+        add_seen(&mut idx, &v);
+        // stopped again: the row stays, and there's one
+        v[m::GPU_FAN] = f32::NAN;
+        add_seen(&mut idx, &v);
+        v[m::GPU_FAN] = 950.0;
+        add_seen(&mut idx, &v);
+        assert_eq!(idx, [m::CPU_USE, m::GPU_EDGE, m::GPU_FAN]);
+    }
+
+    #[test]
+    fn integrated_graphics_arent_a_makers_card() {
+        for (cards, want) in [
+            // a GeForce beside a Ryzen's integrated graphics, and beside a Radeon
+            (&[(0x10de, false), (0x1002, true)][..], [false, true]),
+            (&[(0x10de, false), (0x1002, false)], [true, true]),
+            (&[(0x1002, false), (0x8086, true)], [true, false]),
+            (&[], [false, false]),
+        ] {
+            assert_eq!(gpu_makers(cards.iter().copied()), want, "{cards:x?}");
+        }
+    }
+
+    #[test]
+    fn nvidias_reason_fits_what_failed() {
+        assert!(nvidia_missing(false, || false).contains("need the NVIDIA driver's nvml.dll"));
+        assert!(nvidia_missing(false, || true).contains("didn't start") && !nvidia_missing(false, || true).contains("nvml.dll"));
+        assert!(nvidia_missing(true, || panic!("safe mode loaded nvml.dll")).contains("safe mode"));
     }
 
     #[test]
@@ -1554,12 +2050,17 @@ mod tests {
             ("pid_100_luid_0x00000000_0x0000d1e2_phys_0_eng_0_engtype_3D".to_string(), 30.0),
             ("pid_200_luid_0x00000000_0x0000D1E2_phys_0_eng_0_engtype_3D".to_string(), 25.0),
             ("pid_200_luid_0x00000000_0x0000D1E2_phys_0_eng_5_engtype_Video Decode".to_string(), 40.0),
+            // a second engine of a type isn't added to the first
+            ("pid_100_luid_0x00000000_0x0000D1E2_phys_0_eng_6_engtype_Video Decode".to_string(), 40.0),
             ("pid_300_luid_0x00000000_0x0000AAAA_phys_0_eng_0_engtype_3D".to_string(), 5.0),
+            // nor is a program's use of a second card
+            ("pid_400_luid_0x00000000_0x0000D1E2_phys_0_eng_7_engtype_Copy".to_string(), 30.0),
+            ("pid_400_luid_0x00000000_0x0000BBBB_phys_0_eng_7_engtype_Copy".to_string(), 20.0),
         ];
         let gpu = engine_busy(&rows, false);
         assert_eq!(gpu["LUID_0X00000000_0X0000D1E2"], 55.0); // 3D summed over processes beats video decode
         assert_eq!(gpu["LUID_0X00000000_0X0000AAAA"], 5.0);
         let procs = engine_busy(&rows, true);
-        assert_eq!((procs["100"], procs["200"]), (30.0, 40.0));
+        assert_eq!((procs["100"], procs["200"], procs["400"]), (40.0, 40.0, 30.0));
     }
 }

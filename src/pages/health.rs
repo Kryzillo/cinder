@@ -4,12 +4,12 @@
 
 use super::kv_rows;
 use crate::app::App;
-use crate::health::{Attr, Drive, Memory, NVME_FLAGS, STALE_S, Tally, Verdict, date, life_left, span};
+use crate::health::{Attr, Drive, Memory, NVME_FLAGS, STALE_S, Tally, Verdict, date, day_of, life_left, span};
 use crate::sampler::Shared;
 use crate::theme::*;
 use crate::widgets::*;
 use egui::accesskit::Role;
-use egui::{Align2, Color32, FontId, Label, Painter, Rect, RichText, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align2, Color32, FontId, Label, Rect, RichText, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use egui_phosphor::regular as icon;
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
@@ -37,6 +37,9 @@ struct Slot {
     asked: Option<Ask>,
     got: Option<(Ask, Saved)>,
 }
+
+/// Now (Unix seconds), and how many seconds local time is ahead of a Unix time, as the Activity page's own.
+type Clock = (u64, fn(i64) -> i64);
 
 /// The page's own state.
 #[derive(Default)]
@@ -73,7 +76,7 @@ pub fn header_actions(_app: &mut App, ui: &mut Ui, data: &mut Shared) {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
-    page(&mut app.health_ui, ui, data, app.settings.fahrenheit, crate::tune::unix_now());
+    page(&mut app.health_ui, ui, data, app.settings.fahrenheit, (crate::tune::unix_now(), crate::sys::local_offset));
 }
 
 /// Made-up drives and memory for the screenshots (see `health::demo`): the overview, or with `details` the worn
@@ -111,15 +114,15 @@ pub fn demo_saved(app: &mut App, range: usize, saved: bool) {
 
 /// The saved temperatures of `ask`'s drive over `back` seconds up to now: None while the worker reads them. Asks
 /// the worker when `ask` is new; what it read last for the same drive and range stays up meanwhile.
-fn saved(state: &HealthUi, ask: Ask, back: u64, now: u64, ctx: &egui::Context) -> Option<Result<Vec<(i64, f32)>, String>> {
+fn saved(state: &HealthUi, ask: Ask, back: u64, now: u64, data: &Shared, ctx: &egui::Context) -> Option<Result<Vec<(i64, f32)>, String>> {
     let mut slot = state.slot.lock().unwrap_or_else(|e| e.into_inner());
     // the tests put what they want drawn in the slot themselves: no thread, no files
     if slot.asked.as_ref() != Some(&ask) && !cfg!(test) {
         slot.asked = Some(ask.clone());
-        let (shared, ctx, ask) = (state.slot.clone(), ctx.clone(), ask.clone());
+        let (shared, ctx, ask, unsaved) = (state.slot.clone(), ctx.clone(), ask.clone(), data.storage.unsaved());
         let failed = ask.clone();
         let read = move || {
-            let got = crate::storage::temp_history(&ask.0, (now - back) as i64, now as i64).map(|points| points.iter().map(|p| (p.t, p.avg)).collect()).map_err(|e| format!("The saved temperatures couldn't be read: {e}."));
+            let got = crate::storage::temp_history(&ask.0, (now - back) as i64, now as i64, unsaved).map(|points| points.iter().map(|p| (p.t, p.avg)).collect()).map_err(|e| format!("The saved temperatures couldn't be read: {e}."));
             let mut slot = shared.lock().unwrap_or_else(|e| e.into_inner());
             // the drive or the range may have changed while this was read: only what's still wanted is kept
             if slot.asked.as_ref() == Some(&ask) {
@@ -141,13 +144,13 @@ fn temps(state: &HealthUi, key: &str, data: &Shared, now: u64, ctx: &egui::Conte
     let range = state.range.min(RANGES.len() - 1);
     let back = RANGES[range].1;
     if range == 0 {
-        return match recent.first() {
-            Some(first) if recent.len() >= 2 => Temps::Graph(recent.iter().map(|p| p.1).collect(), format!("The last {}", span(now.saturating_sub(first.0 as u64).max(60)))),
-            _ => Temps::Nothing("No temperature graph yet: it fills in while Cinder runs, for drives whose temperature it samples.".into()),
+        return match by_second(recent) {
+            Some((first, vals)) => Temps::Graph(vals, format!("The last {}", span(now.saturating_sub(first as u64).max(60)))),
+            None => Temps::Nothing("No temperature graph yet: it fills in while Cinder runs, for drives whose temperature it samples.".into()),
         };
     }
     let on = data.storage.recording();
-    let saved = match saved(state, (key.to_string(), range, now / STEP), back, now, ctx) {
+    let saved = match saved(state, (key.to_string(), range, now / STEP), back, now, data, ctx) {
         None => return Temps::Nothing("Reading the saved temperatures…".into()),
         Some(Err(e)) => return Temps::Nothing(e),
         Some(Ok(saved)) => saved,
@@ -169,6 +172,24 @@ fn temps(state: &HealthUi, key: &str, data: &Shared, now: u64, ctx: &egui::Conte
     }
     let off = if on { "" } else { " Drive activity isn't being recorded now, so nothing new is saved." };
     Temps::Graph(vals, format!("The {}. Gaps are times Cinder wasn't open or wasn't recording.{off}", stretch(range)))
+}
+
+/// The last hour's samples (Unix seconds, °C) as one value per second, with the first one's time: a straight line from
+/// each to the next, and more than a minute without one is a gap (the PC slept). None when there are too few to draw.
+fn by_second(mut recent: Vec<(i64, f32)>) -> Option<(i64, Vec<f32>)> {
+    // samples from while the clock ran ahead have no place among the ones since
+    let newest = recent.last()?.0;
+    recent.retain(|p| p.0 <= newest && newest - p.0 <= RANGES[0].1 as i64);
+    recent.sort_by_key(|p| p.0);
+    let first = recent[0].0;
+    let mut vals = vec![f32::NAN; (newest - first) as usize + 1];
+    for (n, (t, c)) in recent.iter().enumerate() {
+        vals[(t - first) as usize] = *c;
+        if let Some((next, to)) = recent.get(n + 1).filter(|next| next.0 - t <= 60) {
+            (t + 1..*next).for_each(|s| vals[(s - first) as usize] = c + (to - c) * (s - t) as f32 / (next - t) as f32);
+        }
+    }
+    (vals.len() >= 2).then_some((first, vals))
 }
 
 /// A verdict's mark, word and colour.
@@ -200,8 +221,12 @@ fn bytes(n: u64) -> String {
     if gb >= 1000.0 { format!("{} TB", num((gb / 1000.0) as f32, 1)) } else { format!("{} GB", num(gb as f32, if gb < 10.0 { 1 } else { 0 })) }
 }
 
-/// How long ago a reading was taken, and whether that makes it stale.
+/// How long ago a reading was taken, and whether that makes it stale. One from the future was taken while the clock ran
+/// ahead: nobody knows when.
 fn read_age(at: u64, now: u64) -> (String, bool) {
+    if at > now + 90 {
+        return ("at an unknown time".into(), true);
+    }
     let age = now.saturating_sub(at);
     (if age < 90 { "just now".into() } else { format!("{} ago", span(age)) }, age > STALE_S)
 }
@@ -243,14 +268,6 @@ fn status(d: &Drive, now: u64) -> String {
     format!("{what} · read {age}{}", if stale { " (stale)" } else { "" })
 }
 
-/// One line of text starting at `left`, cut with "…" at `width`.
-fn cell(p: &Painter, left: f32, width: f32, y: f32, text: &str, font: FontId, color: Color32) {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
-    let g = p.layout_job(job);
-    p.galley(pos2(left, y - g.size().y / 2.0), g, color);
-}
-
 fn para(ui: &mut Ui, text: &str) {
     ui.add(Label::new(RichText::new(text).font(regular(BODY)).color(pal().text2)).wrap());
 }
@@ -275,8 +292,8 @@ fn titled(ui: &mut Ui, glyph: &str, name: &str, detail: &str, v: Verdict) {
     chip_at(ui.painter(), pos2(ui.max_rect().right(), ty), level, color);
 }
 
-/// Draws the page; gives each card's outline.
-fn page(state: &mut HealthUi, ui: &mut Ui, data: &Shared, f: bool, now: u64) -> Vec<Rect> {
+/// Draws the page; gives each card's outline. The clock is Unix time and how far local time is ahead of it.
+fn page(state: &mut HealthUi, ui: &mut Ui, data: &Shared, f: bool, (now, offset): Clock) -> Vec<Rect> {
     let h = &data.health;
     let mut cards = Vec::new();
     for problem in &h.problems {
@@ -292,7 +309,7 @@ fn page(state: &mut HealthUi, ui: &mut Ui, data: &Shared, f: bool, now: u64) -> 
         }
         ui.add_space(8.0);
         let (temps, range) = (temps(state, &d.key, data, now, ui.ctx()), Cell::new(state.range));
-        details(ui, &mut cards, d, (&temps, &range), live(&d.key), f, now);
+        details(ui, &mut cards, d, (&temps, &range), live(&d.key), f, (now, offset));
         state.range = range.get();
         return cards;
     }
@@ -327,7 +344,7 @@ fn page(state: &mut HealthUi, ui: &mut Ui, data: &Shared, f: bool, now: u64) -> 
         }
         ui.add_space(GAP);
     }
-    boxed(ui, &mut cards, |ui| memory_card(ui, &h.memory, &h.tally, h.read_at, now));
+    boxed(ui, &mut cards, |ui| memory_card(ui, &h.memory, &h.tally, h.read_at, (now, offset)));
     cards
 }
 
@@ -383,7 +400,7 @@ fn drive_row(ui: &mut Ui, d: &Drive, live: Option<f32>, f: bool, now: u64) -> (R
 }
 
 /// Whether the memory corrects errors, and its error counts or why there are none to show.
-fn memory_card(ui: &mut Ui, m: &Memory, tally: &Tally, read_at: u64, now: u64) {
+fn memory_card(ui: &mut Ui, m: &Memory, tally: &Tally, read_at: u64, (now, offset): Clock) {
     titled(ui, icon::MEMORY, "Memory", &format!("Read {}", read_age(read_at, now).0), m.verdict());
     let ecc = match m.ecc {
         Some(true) => format!("Yes ({})", m.ecc_kind),
@@ -402,7 +419,7 @@ fn memory_card(ui: &mut Ui, m: &Memory, tally: &Tally, read_at: u64, now: u64) {
             if tally.since > 0 {
                 // where the system counts only corrected errors, so does the tally: no zero for what isn't counted
                 let seen = if e.uncorrected.is_some() { both(tally.total[0], tally.total[1]) } else { format!("{} corrected", count(tally.total[0])) };
-                rows.push((format!("Seen by Cinder since {}", date((tally.since / 86400) as u32)), seen));
+                rows.push((format!("Seen by Cinder since {}", date(day_of(tally.since, offset(tally.since as i64)))), seen));
             }
         }
         None => rows.push(("Error counts".into(), NONE.into())),
@@ -423,7 +440,7 @@ fn memory_card(ui: &mut Ui, m: &Memory, tally: &Tally, read_at: u64, now: u64) {
 }
 
 /// An open drive: what it is and how fresh the reading is, its warnings explained, then every reading.
-fn details(ui: &mut Ui, cards: &mut Vec<Rect>, d: &Drive, (temps, range): (&Temps, &Cell<usize>), live: Option<f32>, f: bool, now: u64) {
+fn details(ui: &mut Ui, cards: &mut Vec<Rect>, d: &Drive, (temps, range): (&Temps, &Cell<usize>), live: Option<f32>, f: bool, (now, offset): Clock) {
     let r = &d.reading;
     boxed(ui, cards, |ui| {
         titled(ui, icon::HARD_DRIVE, title(d), &sub(d), d.verdict);
@@ -434,7 +451,9 @@ fn details(ui: &mut Ui, cards: &mut Vec<Rect>, d: &Drive, (temps, range): (&Temp
             Verdict::Unknown => format!("The drive's own verdict couldn't be read, so Cinder can't say how it's doing. Read {age} from {}.", r.source),
             _ => format!("Read {age} from {}.", r.source),
         });
-        if stale && r.at > 0 {
+        if stale && r.at > now {
+            notice(ui, icon::WARNING, pal().warn, "Stale: this PC's clock was changed after this reading, so Cinder can't say how old it is. Press Refresh to read the drive again.");
+        } else if stale && r.at > 0 {
             notice(ui, icon::WARNING, pal().warn, &format!("Stale: this reading is {} old, so it may no longer be true. A sleeping hard drive isn't woken for a new one.", span(now.saturating_sub(r.at))));
         }
         if let Some((state, why)) = r.gap.words() {
@@ -459,7 +478,7 @@ fn details(ui: &mut Ui, cards: &mut Vec<Rect>, d: &Drive, (temps, range): (&Temp
         });
     }
     ui.add_space(GAP);
-    let today = (now / 86400) as u32;
+    let today = day_of(now, offset(now as i64));
     let wear = |ui: &mut Ui, cards: &mut Vec<Rect>| {
         boxed(ui, cards, |ui| {
             card_title(ui, icon::HEARTBEAT, "Wear and lifetime", "");
@@ -654,13 +673,17 @@ mod tests {
     /// Draws the page at `width` as the app does (twice, the first pass sizing things): each text with where it
     /// was drawn, and the cards' outlines.
     fn draw(width: f32, state: &mut HealthUi, data: &Shared) -> (Vec<(String, Rect)>, Vec<Rect>) {
+        draw_at((NOW, |_| 0), width, state, data)
+    }
+
+    fn draw_at(clock: Clock, width: f32, state: &mut HealthUi, data: &Shared) -> (Vec<(String, Rect)>, Vec<Rect>) {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 6000.0))), ..Default::default() };
         // dropping an output with its font upload unapplied asserts in debug builds
-        ctx.run_ui(input(), |ui| drop(page(state, ui, data, false, NOW))).textures_delta.clear();
+        ctx.run_ui(input(), |ui| drop(page(state, ui, data, false, clock))).textures_delta.clear();
         let mut cards = Vec::new();
-        let mut out = ctx.run_ui(input(), |ui| cards = page(state, ui, data, false, NOW));
+        let mut out = ctx.run_ui(input(), |ui| cards = page(state, ui, data, false, clock));
         out.textures_delta.clear();
         let texts = out.shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).filter(|t| !t.0.trim().is_empty()).collect();
         (texts, cards)
@@ -798,6 +821,11 @@ mod tests {
         data.health.tally = Tally { total: [3, 0], since: NOW - 86400, ..Default::default() };
         let (t, _) = draw(1100.0, &mut HealthUi::default(), &data);
         assert!(has(&t, "Not counted") && has(&t, "Windows stops the PC") && t.iter().any(|x| x.0 == "3 corrected") && !has(&t, "not corrected"), "{t:?}");
+        // the date is this PC's own: NOW is the morning of 15 January in UTC, and still the 14th in Alaska
+        assert!(has(&t, "Seen by Cinder since 14 Jan 2027") && has(&draw_at((NOW, |_| -9 * 3600), 1100.0, &mut HealthUi::default(), &data).0, "Seen by Cinder since 13 Jan 2027"), "{t:?}");
+        // where the clocks went forward since, it is by that day's time: 23:00 on the 13th, an hour later by today's
+        let forward: Clock = (NOW, |t| if t < NOW as i64 - 3600 { -9 * 3600 } else { -8 * 3600 });
+        assert!(has(&draw_at(forward, 1100.0, &mut HealthUi::default(), &data).0, "Seen by Cinder since 13 Jan 2027"));
         // unsupported, permission-restricted and failed readings, each in its own words, on the row and in the details
         for (gap, state, why) in [
             (Gap::Unsupported("This drive has no self-check (SMART), so it reports nothing about its health.".into()), "Not available", "has no self-check"),
@@ -825,6 +853,11 @@ mod tests {
         inside(&t, &cards, "stale details");
         assert!(has(&t, "Stale: this reading is 3 hours old"), "{t:?}");
         assert!(!has(&draw(1100.0, &mut HealthUi::default(), &one(Reading { at: NOW - 1700, failing: Some(false), ..Default::default() })).0, "stale"));
+        // one stamped by a clock that ran ahead: never "just now", and no made-up age
+        let ahead = one(Reading { at: NOW + 5 * 3600, source: "Windows", failing: Some(false), ..Default::default() });
+        assert!(has(&draw(1100.0, &mut HealthUi::default(), &ahead).0, "No warnings · read at an unknown time (stale)"));
+        let (t, _) = draw(1100.0, &mut HealthUi { open: Some("example".into()), ..Default::default() }, &ahead);
+        assert!(has(&t, "Read at an unknown time from Windows.") && has(&t, "Stale: this PC's clock was changed after this reading") && !has(&t, "minutes old") && !has(&t, "just now"), "{t:?}");
         // the saved history couldn't be read: its notice heads the page
         let mut data = demo_data();
         data.health.problems = vec!["The saved drive health history couldn't be read (expected value at line 1 column 1), so wear over time starts again from today. The old file was kept as /home/alex/.config/cinder/drive-health.bad.json.".into()];
@@ -870,6 +903,32 @@ mod tests {
     }
 
     #[test]
+    fn the_last_hours_graph_leaves_a_gap_where_nothing_was_read() {
+        // a minute of samples, 39 minutes of sleep, another minute: as wide on the graph as it was in time
+        let (t, line) = (NOW as i64 - 2460, |from: i64, c: f32| (0..=60).map(move |s| (from + s, c)));
+        let (first, vals) = by_second(line(t, 40.0).chain(line(t + 2400, 50.0)).collect()).unwrap();
+        assert_eq!((first, vals.len(), vals.iter().filter(|v| v.is_nan()).count()), (t, 2461, 2339));
+        assert!(vals[..=60].iter().all(|v| *v == 40.0) && vals[61..2400].iter().all(|v| v.is_nan()) && vals[2400..].iter().all(|v| *v == 50.0));
+        // samples up to a minute apart, however unevenly, are one line; two in the same second are one value
+        let (_, vals) = by_second(vec![(t, 40.0), (t, 41.0), (t + 1, 42.0), (t + 6, 43.0), (t + 66, 44.0)]).unwrap();
+        assert_eq!((vals.len(), vals[0], vals[1], vals[6], vals[36], vals[66]), (67, 41.0, 42.0, 43.0, 43.5, 44.0));
+        // the clock was set back five hours: only what came since, and never a graph from the future
+        let (first, vals) = by_second(line(t + 5 * 3600, 60.0).chain(line(t, 40.0)).collect()).unwrap();
+        assert_eq!((first, vals), (t, vec![40.0; 61]));
+        assert!(by_second(Vec::new()).is_none() && by_second(vec![(t, 40.0), (t, 40.0)]).is_none());
+        // and the page draws it as that
+        let mut data = demo_data();
+        let key = data.health.drives[0].key.clone();
+        let disk = crate::sampler::Disk { name: "nvme0n1".into(), key: key.clone(), ..Default::default() };
+        data.storage = Default::default();
+        for s in (0..60).chain(2400..2460) {
+            data.storage.feed_for_tests(&crate::sampler::Sample { t: s as f64, disk_temps: vec![40.0], ..Default::default() }, std::slice::from_ref(&disk), t + s);
+        }
+        let Temps::Graph(vals, under) = temps(&HealthUi::default(), &key, &data, NOW, &egui::Context::default()) else { panic!("no graph") };
+        assert!(vals[1000].is_nan() && vals[10] == 40.0 && under == "The last 41 minutes", "{under}");
+    }
+
+    #[test]
     fn long_names_and_many_warnings_stay_in_their_cards() {
         let mut data = demo_data();
         let d = &mut data.health.drives[1];
@@ -894,6 +953,7 @@ mod tests {
         assert_eq!([count(0), count(999), count(1000), count(1_234_567), count(u64::MAX)], ["0", "999", "1,000", "1,234,567", "18,446,744,073,709,551,615"]);
         assert_eq!([bytes(0), bytes(4_500_000_000), bytes(512_000_000_000), bytes(38_400_000_000_000), bytes(2_048_000_000_000_000)], ["0.0 GB", "4.5 GB", "512 GB", "38.4 TB", "2,048.0 TB"]);
         assert_eq!([read_age(NOW, NOW), read_age(NOW - 89, NOW), read_age(NOW - 240, NOW), read_age(NOW - STALE_S, NOW), read_age(NOW - STALE_S - 1, NOW), read_age(NOW + 5, NOW)], [("just now".to_string(), false), ("just now".into(), false), ("4 minutes ago".into(), false), ("30 minutes ago".into(), false), ("30 minutes ago".into(), true), ("just now".into(), false)]);
+        assert_eq!([read_age(NOW + 90, NOW), read_age(NOW + 5 * 3600, NOW)], [("just now".to_string(), false), ("at an unknown time".into(), true)]);
         assert_eq!([life_text(40.0), life_text(6.4), life_text(1.2), life_text(0.5), life_text(0.05)], ["More than 10 years (estimate)", "About 6 years (estimate)", "About a year (estimate)", "About 6 months (estimate)", "About a month or less (estimate)"]);
         let attr = |raw: Option<u64>, unit: &'static str| Attr { raw, unit, ..Default::default() };
         assert_eq!([reading_of(&attr(Some(76_680_000_000), "ms"), false), reading_of(&attr(Some(309_150), "mK"), false), reading_of(&attr(Some(64), "sectors"), false), reading_of(&attr(Some(1880), ""), false), reading_of(&attr(Some(5), "?"), false), reading_of(&attr(None, ""), false)], ["21,300 h", "36 °C", "64 sectors", "1,880", "5", NONE]);

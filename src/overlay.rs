@@ -1,8 +1,8 @@
 //! The in-game overlay. SteamOS's Performance Overlay is MangoHud, which takes a user layout for any of
-//! Steam's overlay levels from ~/.config/MangoHud/presets.conf; desktop-mode games started with
-//! `mangohud %command%` read MangoHud.conf. Both get the layout designed on the Game overlay page.
+//! Steam's overlay levels from MangoHud/presets.conf in ~/.config (or $XDG_CONFIG_HOME); desktop-mode games started
+//! with `mangohud %command%` read MangoHud.conf there. Both get the layout designed on the Game overlay page.
 
-use crate::settings::{home, save_atomic};
+use crate::settings::{config_dir, save_atomic};
 use crate::tune::STATUS_FILE;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -199,8 +199,9 @@ impl Overlay {
     }
 
     /// The MangoHud options for this layout, one per line, in drawing order.
-    /// `gpu_power` is the GPU's hwmon power file (as a glob), for the total.
-    pub fn options(&self, fahrenheit: bool, gpu_power: Option<&str>) -> Vec<String> {
+    /// `gpu_power` is the GPU's hwmon power file (as a glob), for the total; `integrated`: that GPU shares the
+    /// processor's chip, so its power isn't added to the processor's.
+    pub fn options(&self, fahrenheit: bool, gpu_power: Option<&str>, integrated: bool) -> Vec<String> {
         let c = &self.colors;
         let mut o = vec![
             "legacy_layout=0".to_string(),
@@ -234,16 +235,24 @@ impl Overlay {
                 o.push(format!("{id}=0"));
             }
         }
-        let status = format!("awk -F'\"cpu_w\":' 'FNR==NR{{c=$2+0;next}}{{g=$1/1e6}}END{{printf \"%.0f W\",c+g}}' {STATUS_FILE}");
+        // `k` and `h`: the processor's and the GPU's power could be read. A hyphen when they couldn't: MangoHud's font has
+        // no dash. The GPU's file goes first, as the helper's status doesn't end in a line break
+        let power = |gpu: &str, when: &str, watts: &str| {
+            format!("exec=cat {gpu}{STATUS_FILE} 2>/dev/null | awk -F'\"cpu_w\":' '{{if($2~/^[0-9]/){{k=1;c=$2}}else if($1~/^[0-9]/){{h=1;g=$1/1e6}}}}END{{if({when})printf \"%.0f W\",{watts};else printf \"-\"}}'")
+        };
+        let gpu = gpu_power.filter(|p| safe_path(p)).map(|p| format!("{p} "));
         for r in self.rows.iter().filter(|r| r.on) {
             match (r.id.as_str(), &r.sensor) {
                 ("cpu_power", _) => {
                     o.push("custom_text=CPU power".into());
-                    o.push(format!("exec={status}"));
+                    o.push(power("", "k", "c"));
                 }
+                // without the card's power it would be the processor's alone: the page says why the line is missing
+                ("total_power", _) if gpu.is_none() && !integrated => {}
                 ("total_power", _) => {
+                    let (when, watts) = if integrated { ("k||h", "(k?c:g)") } else { ("k&&h", "c+g") };
                     o.push("custom_text=Total power".into());
-                    o.push(format!("exec={status}{}", gpu_power.filter(|p| safe_path(p)).map_or(String::new(), |p| format!(" {p}"))));
+                    o.push(power(gpu.as_deref().unwrap_or(""), when, watts));
                 }
                 ("sensor", Some(s)) if safe_path(&s.path) && s.div.is_finite() && s.div > 0.0 => {
                     let (fmt, conv) = match s.unit.as_str() {
@@ -269,55 +278,87 @@ impl Overlay {
     }
 }
 
-pub fn presets_path() -> PathBuf {
-    home().join(".config/MangoHud/presets.conf")
+/// MangoHud's folder. It follows $XDG_CONFIG_HOME, as Cinder's own settings do.
+fn folder() -> PathBuf {
+    config_dir().with_file_name("MangoHud")
 }
 
-pub fn desktop_path() -> PathBuf {
-    home().join(".config/MangoHud/MangoHud.conf")
+/// In MangoHud's folder: the layouts for Steam's overlay levels, and the one for desktop-mode games.
+fn paths(folder: &Path) -> [PathBuf; 2] {
+    ["presets.conf", "MangoHud.conf"].map(|name| folder.join(name))
 }
 
 fn ours(path: &Path) -> bool {
     fs::read_to_string(path).is_ok_and(|s| s.starts_with(MARK) || s.starts_with(OLD_MARK))
 }
 
-/// A file Cinder didn't write is set aside, not overwritten.
-fn keep_foreign(path: &Path) -> std::io::Result<()> {
-    if path.exists() && !ours(path) {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+/// A file Cinder didn't write is set aside, not overwritten. True when there was one.
+fn keep_foreign(path: &Path) -> std::io::Result<bool> {
+    let foreign = path.exists() && !ours(path);
+    if foreign {
+        let t = crate::tune::unix_now();
         fs::rename(path, path.with_extension(format!("conf.bak-{t}")))?;
     }
-    Ok(())
+    Ok(foreign)
 }
 
 /// Whether the overlay files are in place.
 pub fn written() -> bool {
-    ours(&presets_path())
+    ours(&paths(&folder())[0])
 }
 
-/// Write the layout for Steam's chosen overlay level and for desktop-mode games.
-pub fn write(o: &Overlay, fahrenheit: bool, gpu_power: Option<&str>) -> std::io::Result<()> {
-    let lines = o.options(fahrenheit, gpu_power).join("\n");
+/// Whether Cinder's files are from before 1.0, whose power lines read "0 W" when there was no reading.
+pub fn outdated() -> bool {
+    paths(&folder()).iter().any(|p| ours(p) && fs::read_to_string(p).is_ok_and(|s| s.contains("'FNR==NR{c=$2+0;next}")))
+}
+
+/// Both files' text: the layout for Steam's chosen overlay level, and for desktop-mode games.
+fn bodies(o: &Overlay, fahrenheit: bool, gpu_power: Option<&str>, integrated: bool) -> [String; 2] {
+    let lines = o.options(fahrenheit, gpu_power, integrated).join("\n");
     let level = o.level.clamp(1, 4);
     let head = format!("{MARK}. Change it on Cinder's Game overlay page; edits made here get replaced.\n");
-    for (path, body) in [
-        (presets_path(), format!("{head}# Steam's Performance Overlay, level {level}. Other levels keep Steam's layouts.\n[preset {level}]\n{lines}\n")),
-        (desktop_path(), format!("{head}# Desktop-mode games with the launch option: mangohud %command%\n{lines}\n")),
-    ] {
-        keep_foreign(&path)?;
-        save_atomic(&path, body.as_bytes())?;
-    }
-    Ok(())
+    [
+        format!("{head}# Steam's Performance Overlay, level {level}. Other levels keep Steam's layouts.\n[preset {level}]\n{lines}\n"),
+        format!("{head}# Desktop-mode games with the launch option: mangohud %command%\n{lines}\n"),
+    ]
 }
 
-/// Put Steam's own layouts back.
-pub fn remove() -> std::io::Result<()> {
-    for p in [presets_path(), desktop_path()] {
-        if ours(&p) {
-            fs::remove_file(&p)?;
+/// Write the layout. True when a MangoHud file of the user's own was set aside for it; `remove` puts that back.
+pub fn write(o: &Overlay, fahrenheit: bool, gpu_power: Option<&str>, integrated: bool) -> std::io::Result<bool> {
+    let mut aside = false;
+    for (path, body) in paths(&folder()).iter().zip(bodies(o, fahrenheit, gpu_power, integrated)) {
+        aside |= keep_foreign(path)?;
+        save_atomic(path, body.as_bytes())?;
+    }
+    Ok(aside)
+}
+
+/// Bring the files in place up to date with a setting they depend on. One that isn't Cinder's (any more) stays as it is.
+pub fn refresh(o: &Overlay, fahrenheit: bool, gpu_power: Option<&str>, integrated: bool) -> std::io::Result<()> {
+    for (path, body) in paths(&folder()).iter().zip(bodies(o, fahrenheit, gpu_power, integrated)) {
+        if ours(path) {
+            save_atomic(path, body.as_bytes())?;
         }
     }
     Ok(())
+}
+
+/// Put Steam's own layouts back, and the MangoHud files that were set aside.
+pub fn remove() -> std::io::Result<()> {
+    paths(&folder()).iter().try_for_each(|p| remove_at(p))
+}
+
+fn remove_at(path: &Path) -> std::io::Result<()> {
+    if !ours(path) {
+        return Ok(());
+    }
+    // the newest of the copies `keep_foreign` made
+    let name = format!("{}.bak-", path.file_name().unwrap_or_default().to_string_lossy());
+    let set_aside = |e: fs::DirEntry| Some((e.file_name().to_str()?.strip_prefix(&name)?.parse::<u64>().ok()?, e.path()));
+    match path.parent().and_then(|d| fs::read_dir(d).ok()).into_iter().flatten().flatten().filter_map(set_aside).max() {
+        Some((_, kept)) => fs::rename(kept, path),
+        None => fs::remove_file(path),
+    }
 }
 
 /// The GPU's board power file as a boot-proof glob, e.g. /sys/devices/…/0000:03:00.0/hwmon/hwmon*/power1_average.
@@ -339,7 +380,7 @@ mod tests {
 
     #[test]
     fn default_layout_options() {
-        let o = Overlay::default().options(false, Some("/sys/devices/pci0000:00/0000:03:00.0/hwmon/hwmon*/power1_average"));
+        let o = Overlay::default().options(false, Some("/sys/devices/pci0000:00/0000:03:00.0/hwmon/hwmon*/power1_average"), false);
         let has = |l: &str| o.iter().any(|x| x == l);
         assert!(has("legacy_layout=0") && has("position=top-left") && has("background_alpha=0.50") && has("gpu_color=2E9762"));
         // lines in order, each followed by its readings
@@ -347,7 +388,7 @@ mod tests {
         assert!(at("gpu_stats") < at("gpu_temp") && at("gpu_power") < at("cpu_stats") && at("cpu_temp") < at("custom_text=CPU power"));
         assert!(at("fps") < at("frametime") && at("frametime") < at("frame_timing"));
         assert!(!has("gpu_mem_temp") && !has("core_load") && !has("gpu_stats=0") && !has("temp_fahrenheit"));
-        assert!(o[at("custom_text=CPU power") + 1].starts_with("exec=awk -F'\"cpu_w\":'"));
+        assert!(o[at("custom_text=CPU power") + 1].starts_with("exec=cat /run/cinder/status.json 2>/dev/null | awk -F'\"cpu_w\":'"));
     }
 
     #[test]
@@ -359,14 +400,66 @@ mod tests {
         ov.rows.push(sensor("/sys/devices/platform/nct6775.656/hwmon/hwmon*/temp1_input", "Liquid\n#exec=rm -rf ~"));
         ov.rows.push(sensor("/sys/x/$(reboot)/temp1_input", "Bad"));
         ov.horizontal = true;
-        let o = ov.options(true, Some("/sys/devices/gpu/hwmon/hwmon*/power1_average"));
+        let o = ov.options(true, Some("/sys/devices/gpu/hwmon/hwmon*/power1_average"), false);
         for l in ["gpu_stats=0", "cpu_stats=0", "fps=0", "frame_timing=0", "horizontal", "temp_fahrenheit", "time", "custom_text=Liquidexec=rm -rf ~"] {
             assert!(o.contains(&l.to_string()), "missing {l}: {o:?}");
         }
         assert!(o.iter().any(|l| l.ends_with("{printf \"%.0f°F\", $1/1000*1.8+32}' /sys/devices/platform/nct6775.656/hwmon/hwmon*/temp1_input")));
-        assert!(o.iter().any(|l| l.ends_with("/run/cinder/status.json /sys/devices/gpu/hwmon/hwmon*/power1_average")));
+        assert!(o.iter().any(|l| l.starts_with("exec=cat /sys/devices/gpu/hwmon/hwmon*/power1_average /run/cinder/status.json ")));
         assert!(!o.iter().any(|l| l.contains("reboot") || l.contains("Bad")));
         assert!(o.iter().all(|l| !l.contains('\n')));
+    }
+
+    /// The power lines, run as MangoHud runs them, on what the helper and the graphics driver can leave in their files.
+    #[cfg(unix)]
+    #[test]
+    fn power_lines_show_a_reading_or_a_hyphen() {
+        let dir = crate::tune::TestDir::new("overlay-power");
+        let (status, gpu) = (dir.join("status.json"), dir.join("power1_average"));
+        let mut ov = Overlay::default();
+        ov.rows.iter_mut().for_each(|r| r.on = matches!(r.id.as_str(), "cpu_power" | "total_power"));
+        let file = "/sys/devices/gpu/power1_average";
+        // the text the line `label` shows; None when the layout leaves it out
+        let shown = |label: &str, gpu_power: Option<&str>, integrated: bool| {
+            let o = ov.options(false, gpu_power, integrated);
+            let at = o.iter().position(|l| *l == format!("custom_text={label}"))?;
+            let line = o[at + 1].strip_prefix("exec=").unwrap().replace(STATUS_FILE, status.to_str().unwrap()).replace(file, gpu.to_str().unwrap());
+            let out = std::process::Command::new("sh").args(["-c", &line]).output().unwrap();
+            assert!(out.stderr.is_empty(), "{line}: {}", String::from_utf8_lossy(&out.stderr));
+            Some(String::from_utf8(out.stdout).unwrap())
+        };
+        // (the service's figure, the GPU's): the processor's line, a card's total, integrated graphics' total
+        for (cpu_w, gpu_uw, want) in [
+            (Some("45.4"), Some("200000000\n"), ["45 W", "245 W", "45 W"]),
+            (Some("null"), Some("15000000\n"), ["-", "-", "15 W"]),
+            (Some("45.4"), None, ["45 W", "-", "45 W"]),
+            (Some("null"), None, ["-", "-", "-"]),
+            (None, Some("15000000\n"), ["-", "-", "15 W"]),
+            (None, None, ["-", "-", "-"]),
+        ] {
+            let _ = (fs::remove_file(&status), fs::remove_file(&gpu));
+            if let Some(w) = cpu_w {
+                fs::write(&status, format!("{{\"boost\":7,\"cpu_w\":{w},\"fans\":[1200]}}")).unwrap();
+            }
+            if let Some(uw) = gpu_uw {
+                fs::write(&gpu, uw).unwrap();
+            }
+            let got = [shown("CPU power", None, false), shown("Total power", Some(file), false), shown("Total power", Some(file), true)];
+            assert_eq!(got.map(Option::unwrap), want, "{cpu_w:?} {gpu_uw:?}");
+        }
+        // a card whose power has no file: the processor's alone is no total. Integrated graphics are in it already
+        fs::write(&status, "{\"cpu_w\":45.4}").unwrap();
+        assert_eq!((shown("Total power", None, false), shown("Total power", None, true).as_deref()), (None, Some("45 W")));
+    }
+
+    #[test]
+    fn the_files_follow_the_unit_and_sit_in_mangohuds_folder() {
+        let body = |f: bool| bodies(&Overlay::default(), f, None, false);
+        assert!(body(true).iter().all(|b| b.contains("\ntemp_fahrenheit\n")) && body(false).iter().all(|b| !b.contains("temp_fahrenheit")));
+        assert!(body(true)[0].contains("\n[preset 1]\n"));
+        // beside Cinder's own folder, which is in $XDG_CONFIG_HOME when that is set
+        assert_eq!(folder().parent(), config_dir().parent());
+        assert_eq!(paths(Path::new("/x/MangoHud")), [Path::new("/x/MangoHud/presets.conf"), Path::new("/x/MangoHud/MangoHud.conf")]);
     }
 
     #[test]
@@ -389,17 +482,30 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let p = dir.join("MangoHud.conf");
         fs::write(&p, "fps\n").unwrap();
-        keep_foreign(&p).unwrap();
+        assert!(keep_foreign(&p).unwrap());
         assert!(!p.exists());
         let kept: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
         assert_eq!(kept.len(), 1);
         assert_eq!(fs::read_to_string(kept[0].path()).unwrap(), "fps\n");
         fs::write(&p, format!("{MARK}\nfps\n")).unwrap();
-        keep_foreign(&p).unwrap();
+        assert!(!keep_foreign(&p).unwrap());
         assert!(p.exists());
         fs::write(&p, format!("{OLD_MARK}. Change it on HW Stats' Game overlay page\nfps\n")).unwrap();
         keep_foreign(&p).unwrap();
         assert!(p.exists(), "files written before the rename are still ours");
+        // Remove puts the newest set-aside copy back, and only in place of a file of Cinder's
+        fs::write(dir.join("MangoHud.conf.bak-99"), "older\n").unwrap();
+        fs::write(dir.join("MangoHud.conf.bak-copy"), "not Cinder's\n").unwrap();
+        remove_at(&p).unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "fps\n");
+        remove_at(&p).unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "fps\n", "the user's own file stays");
+        fs::write(&p, format!("{MARK}\n")).unwrap();
+        remove_at(&p).unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "older\n");
+        fs::write(&p, format!("{MARK}\n")).unwrap();
+        remove_at(&p).unwrap();
+        assert!(!p.exists(), "no other copy of Cinder's making is left");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

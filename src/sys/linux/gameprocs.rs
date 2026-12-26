@@ -42,12 +42,16 @@ fn program(pid: u32, dir: &Path) -> Option<Running> {
         return Some(Running { pid, name: exe.as_deref().and_then(name).unwrap_or_default(), steam_app: Some(app), ..Default::default() });
     }
     let first = String::from_utf8_lossy(cmdline.split(|b| *b == 0).next().unwrap_or_default()).into_owned();
+    let found = |exe: &Option<PathBuf>| exe.as_ref().is_some_and(|e| e.exists());
     if windows_path(&first) {
         // a Windows program inside Wine or Proton: `exe` is Wine's loader, the command line has the program's
-        // Windows path. Its working folder is the fallback, for a path whose drive can't be found.
+        // Windows path. Its working folder is the fallback, for a path that can't be found on this PC: one that can
+        // is where the program is, whatever folder it was started from.
         let prefix = environ(&fs::read(dir.join("environ")).unwrap_or_default(), "WINEPREFIX").map(PathBuf::from);
         let file = first.rsplit('\\').next().unwrap_or_default().to_string();
-        return Some(Running { pid, name: file, exe: wine_path(&first, prefix.as_deref()), cwd: fs::read_link(dir.join("cwd")).ok(), steam_app: None });
+        let exe = wine_path(&first, prefix.as_deref());
+        let cwd = if found(&exe) { None } else { fs::read_link(dir.join("cwd")).ok() };
+        return Some(Running { pid, name: file, exe, cwd, steam_app: None });
     }
     if exe.as_deref().and_then(name).is_some_and(|loader| WINE_LOADERS.contains(&loader.as_str())) {
         // Wine's loader with the program as it was started: `wine /games/Example/game.exe` keeps the path it was
@@ -56,7 +60,9 @@ fn program(pid: u32, dir: &Path) -> Option<Running> {
         let cwd = fs::read_link(dir.join("cwd")).ok();
         let given = PathBuf::from(first.replace('\\', "/"));
         let path = if given.is_absolute() { Some(given.clone()) } else { cwd.as_ref().map(|c| c.join(&given)) };
-        return Some(Running { pid, name: name(&given)?, exe: path.map(|p| fs::canonicalize(&p).unwrap_or(p)), cwd, steam_app: None });
+        let exe = path.map(|p| fs::canonicalize(&p).unwrap_or(p));
+        let cwd = cwd.filter(|_| !found(&exe));
+        return Some(Running { pid, name: name(&given)?, exe, cwd, steam_app: None });
     }
     let name = exe.as_deref().and_then(name).or_else(|| name(Path::new(&first)))?;
     Some(Running { pid, name, exe, ..Default::default() })
@@ -77,7 +83,9 @@ fn environ<'a>(block: &'a [u8], name: &str) -> Option<&'a str> {
 }
 
 /// Where a Windows path inside a Wine prefix is on this PC. Every drive is a link under the prefix's `dosdevices`;
-/// without the prefix only Z: can be told, which Wine sets up as the whole file system.
+/// without the prefix only Z: can be told, which Wine sets up as the whole file system. Links on the way to the
+/// program are followed, as the library knows a game by where it really is; one that is the program itself isn't:
+/// Proton's own programs (services.exe) are links out of the prefix, and what's in a prefix belongs to its game.
 fn wine_path(win: &str, prefix: Option<&Path>) -> Option<PathBuf> {
     let (drive, rest) = (win[..1].to_ascii_lowercase(), win[3..].replace('\\', "/"));
     let root = match prefix.map(|p| p.join(format!("dosdevices/{drive}:"))).and_then(|link| fs::canonicalize(link).ok()) {
@@ -85,47 +93,12 @@ fn wine_path(win: &str, prefix: Option<&Path>) -> Option<PathBuf> {
         None if drive == "z" => PathBuf::from("/"),
         None => return None,
     };
-    Some(root.join(rest))
+    let path = root.join(rest);
+    let folder = path.parent().and_then(|dir| fs::canonicalize(dir).ok());
+    Some(folder.zip(path.file_name()).map(|(dir, file)| dir.join(file)).unwrap_or(path))
 }
 
-/// The drive (its kernel name, as `Info::disks` names it: "nvme0n1") that holds `path`, when that can be told: a
-/// folder on one partition of one drive, straight or through one device-mapper layer (encryption). `None` for a
-/// network folder, a file system across several drives, or anything else that isn't one drive.
-pub fn drive_of(path: &Path) -> Option<String> {
-    let dev = mount_source(&fs::read_to_string(sys("/proc/self/mountinfo")).ok()?, path)?;
-    // "/dev/mapper/home" and "/dev/disk/by-uuid/..." are links to the kernel's name
-    let dev = fs::canonicalize(&dev).unwrap_or(PathBuf::from(dev));
-    whole_disk(&sys("/sys/class/block"), dev.strip_prefix("/dev").ok()?.to_str()?, 0)
-}
-
-/// The device mounted where `path` is: the mount with the longest mount point that holds it, the later one of two
-/// at the same place (it covers the earlier). `None` when that isn't a device (tmpfs, a network share, overlay).
-fn mount_source(mountinfo: &str, path: &Path) -> Option<String> {
-    // "36 35 98:0 /root /mount/point rw,noatime shared:1 - ext4 /dev/sda2 rw": spaces in names are written \040
-    let unescape = |s: &str| s.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\");
-    let mounts = mountinfo.lines().filter_map(|l| {
-        let (left, right) = l.split_once(" - ")?;
-        Some((PathBuf::from(unescape(left.split(' ').nth(4)?)), unescape(right.split(' ').nth(1)?)))
-    });
-    let (_, source) = mounts.filter(|(at, _)| path.starts_with(at)).max_by_key(|(at, _)| at.as_os_str().len())?;
-    source.starts_with("/dev/").then_some(source)
-}
-
-/// The whole drive a block device (`name`: "nvme0n1p3", "dm-0", "sda") is part of, from `block` (/sys/class/block).
-fn whole_disk(block: &Path, name: &str, depth: u8) -> Option<String> {
-    let dir = block.join(name);
-    if dir.join("partition").exists() {
-        // a partition's folder sits inside its drive's
-        return fs::canonicalize(&dir).ok()?.parent()?.file_name()?.to_str().map(String::from);
-    }
-    let below: Vec<String> = fs::read_dir(dir.join("slaves")).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
-    match below.as_slice() {
-        [] => dir.exists().then(|| name.to_string()),
-        // shortcut: one layer over one drive (LUKS, a single-drive LVM); RAID and multi-drive volumes name no drive
-        [one] if depth < 3 => whole_disk(block, one, depth + 1),
-        _ => None,
-    }
-}
+pub use super::volumes::drive_of;
 
 #[cfg(test)]
 mod tests {
@@ -162,6 +135,11 @@ mod tests {
                 }
             }
         };
+        let real_file = |dir: &Path, name: &str| {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join(name), "").unwrap();
+            fs::canonicalize(dir.join(name)).unwrap()
+        };
         // the prefix's drives: C: inside it, D: a second library, Z: everything
         let prefix = d.join("prefix");
         fs::create_dir_all(prefix.join("dosdevices")).unwrap();
@@ -170,6 +148,10 @@ mod tests {
         std::os::unix::fs::symlink("../drive_c", prefix.join("dosdevices/c:")).unwrap();
         std::os::unix::fs::symlink(d.join("library"), prefix.join("dosdevices/d:")).unwrap();
         std::os::unix::fs::symlink("/", prefix.join("dosdevices/z:")).unwrap();
+        // Proton's own programs in a prefix are links to its files elsewhere: they stay the prefix's
+        fs::create_dir_all(prefix.join("drive_c/windows/system32")).unwrap();
+        fs::write(d.join("services.exe"), "").unwrap();
+        std::os::unix::fs::symlink(d.join("services.exe"), prefix.join("drive_c/windows/system32/services.exe")).unwrap();
         let wineprefix = format!("WINEPREFIX={}", prefix.display());
         put(100, &["/home/alex/.steam/ubuntu12_32/reaper", "SteamLaunch", "AppId=1001", "--", "/games/Example Racing 4/racing"], Some("/home/alex/.steam/ubuntu12_32/reaper"), Some("/games/Example Racing 4"), &[]);
         put(101, &["/games/Example Racing 4/racing", "-fullscreen"], Some("/games/Example Racing 4/racing"), Some("/games/Example Racing 4"), &[]);
@@ -181,6 +163,14 @@ mod tests {
         put(204, &["/home/alex/Games/Heroic/Example Arena/arena.exe", "-windowed"], Some("/opt/wine-ge/bin/wine64-preloader"), Some("/home/alex/Games/Heroic/Example Arena"), &[]);
         put(205, &["bin\\arena.exe"], Some("/usr/bin/wine"), Some("/games/Example Arena"), &[]);
         put(206, &["launcher.exe"], Some("/usr/bin/wine-preloader"), None, &[]);
+        // through a link to a library on another drive, from a working folder above the program's (Unreal's games)
+        std::os::unix::fs::symlink(d.join("library"), d.join("link")).unwrap();
+        let rogue = real_file(&d.join("library/Example Rogue/Binaries/Win64"), "rogue.exe");
+        put(207, &[&format!("Z:{}\\Example Rogue\\Binaries\\Win64\\rogue.exe", d.join("link").to_string_lossy().replace('/', "\\"))], Some("/usr/bin/wine64-preloader"), Some("/games/Example Rogue"), &[&wineprefix]);
+        // another program, started from a game's folder in either way: it is where it is, not in that game
+        let tool = real_file(&d.join("tools"), "other.exe");
+        put(208, &[&format!("Z:{}", tool.to_string_lossy().replace('/', "\\"))], Some("/usr/bin/wine64-preloader"), Some("/games/Example Tactics"), &[]);
+        put(209, &[tool.to_str().unwrap()], Some("/usr/bin/wine"), Some("/games/Example Tactics"), &[]);
         put(300, &["/usr/bin/editor", "notes.txt"], Some("/usr/bin/editor"), Some("/home/alex"), &[]);
         put(2, &[], None, None, &[]);
         fs::write(proc.join("uptime"), "1 1").unwrap();
@@ -194,7 +184,7 @@ mod tests {
             Running { pid: 100, name: "reaper".into(), steam_app: Some(1001), ..Default::default() },
             plain(101, "racing", "/games/Example Racing 4/racing"),
             wine(200, "quest.exe", Some(real(&d.join("library")).join("Example Quest II/bin/quest.exe")), "/games/Example Quest II"),
-            wine(201, "services.exe", Some(real(&prefix.join("drive_c")).join("windows/system32/services.exe")), "/tmp"),
+            plain(201, "services.exe", &real(&prefix.join("drive_c")).join("windows/system32/services.exe").to_string_lossy()),
             wine(202, "tactics.exe", Some("/games/Example Tactics/tactics.exe".into()), "/games/Example Tactics"),
             // a drive the prefix doesn't have: only the working folder is left to go by
             wine(203, "setup.exe", None, "/media/disc"),
@@ -202,6 +192,9 @@ mod tests {
             wine(205, "arena.exe", Some("/games/Example Arena/bin/arena.exe".into()), "/games/Example Arena"),
             // no working folder to take a relative path from: its name is all there is
             Running { pid: 206, name: "launcher.exe".into(), ..Default::default() },
+            plain(207, "rogue.exe", rogue.to_str().unwrap()),
+            plain(208, "other.exe", tool.to_str().unwrap()),
+            plain(209, "other.exe", tool.to_str().unwrap()),
             plain(300, "editor", "/usr/bin/editor"),
         ];
         assert_eq!(got, want);
@@ -220,7 +213,7 @@ mod tests {
         let all = scan(Path::new("/proc"), crate::tune::my_uid());
         let me = all.iter().find(|p| p.pid == std::process::id()).expect("this test's own program is among the user's");
         assert_eq!(me.exe, std::env::current_exe().ok(), "its program file is read whole");
-        let wine: Vec<&Running> = all.iter().filter(|p| p.cwd.is_some()).collect();
+        let wine: Vec<&Running> = all.iter().filter(|p| p.cwd.is_some() || p.name.to_lowercase().ends_with(".exe")).collect();
         println!("{} programs: {} with a program file, {} started by Steam, {} inside Wine or Proton ({} of them found on this PC)", all.len(), all.iter().filter(|p| p.exe.is_some()).count(), all.iter().filter(|p| p.steam_app.is_some()).count(), wine.len(), wine.iter().filter(|p| p.exe.as_ref().is_some_and(|e| e.exists())).count());
         // from a folder to a whole drive: where one is named, it is one the kernel lists (a folder in memory names none)
         for dir in ["/", "/home", "/tmp"] {
@@ -228,48 +221,5 @@ mod tests {
             println!("{dir} is on: {drive:?}");
             assert!(drive.is_none_or(|d| Path::new("/sys/block").join(d).exists()));
         }
-    }
-
-    #[test]
-    fn a_games_folder_names_its_drive() {
-        let info = "22 1 259:8 / / rw,relatime shared:1 - btrfs /dev/nvme0n1p8 rw,ssd\n\
-                    30 22 0:27 / /tmp rw - tmpfs tmpfs rw\n\
-                    41 22 259:3 / /home rw - ext4 /dev/nvme0n1p3 rw\n\
-                    55 22 259:12 / /run/media/alex/Game\\040Drive rw - ext4 /dev/nvme1n1p1 rw\n\
-                    60 22 0:50 / /mnt/share rw - nfs server:/export rw\n\
-                    61 22 254:0 / /home/alex/vault rw - ext4 /dev/mapper/vault rw\n\
-                    70 22 8:1 / /mnt/old rw - ext4 /dev/sda1 rw\n\
-                    71 22 8:17 / /mnt/old rw - ext4 /dev/sdb1 rw\n";
-        let of = |p: &str| mount_source(info, Path::new(p));
-        assert_eq!(of("/home/alex/.steam/steamapps/common/Example").as_deref(), Some("/dev/nvme0n1p3"));
-        assert_eq!(of("/run/media/alex/Game Drive/SteamLibrary/Example").as_deref(), Some("/dev/nvme1n1p1"), "a space in the mount point");
-        assert_eq!(of("/usr/games/example").as_deref(), Some("/dev/nvme0n1p8"));
-        assert_eq!(of("/home/alex/vault/Example").as_deref(), Some("/dev/mapper/vault"), "the longest mount point wins");
-        assert_eq!(of("/mnt/old/Example").as_deref(), Some("/dev/sdb1"), "a later mount covers the one under it");
-        assert_eq!((of("/tmp/x"), of("/mnt/share/Example"), mount_source("", Path::new("/x")), of("relative/path")), (None, None, None, None));
-
-        // /sys/class/block as the kernel lays it out: links into each drive's folder, partitions inside it
-        let d = std::env::temp_dir().join(format!("cinder-test-{}-gamedrive", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        let block = d.join("class/block");
-        fs::create_dir_all(&block).unwrap();
-        for (disk, parts) in [("nvme0n1", &["nvme0n1p3", "nvme0n1p8"][..]), ("sda", &["sda1"]), ("sdb", &["sdb1"]), ("dm-0", &[]), ("dm-1", &[])] {
-            fs::create_dir_all(d.join("devices").join(disk).join("slaves")).unwrap();
-            std::os::unix::fs::symlink(d.join("devices").join(disk), block.join(disk)).unwrap();
-            for part in parts {
-                fs::create_dir_all(d.join("devices").join(disk).join(part)).unwrap();
-                fs::write(d.join("devices").join(disk).join(part).join("partition"), "1\n").unwrap();
-                std::os::unix::fs::symlink(d.join("devices").join(disk).join(part), block.join(part)).unwrap();
-            }
-        }
-        // dm-0: an encrypted partition of one drive; dm-1: a volume across two
-        fs::write(d.join("devices/dm-0/slaves/nvme0n1p3"), "").unwrap();
-        fs::write(d.join("devices/dm-1/slaves/sda1"), "").unwrap();
-        fs::write(d.join("devices/dm-1/slaves/sdb1"), "").unwrap();
-        let disk = |name: &str| whole_disk(&block, name, 0);
-        assert_eq!((disk("nvme0n1p8").as_deref(), disk("nvme0n1").as_deref(), disk("sda1").as_deref()), (Some("nvme0n1"), Some("nvme0n1"), Some("sda")));
-        assert_eq!(disk("dm-0").as_deref(), Some("nvme0n1"), "through the encryption layer");
-        assert_eq!((disk("dm-1"), disk("nvme9n1"), disk("")), (None, None, None), "two drives, or none, name no drive");
-        let _ = fs::remove_dir_all(&d);
     }
 }

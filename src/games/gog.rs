@@ -40,13 +40,17 @@ fn info(text: &str, id: &str) -> Option<Info> {
 pub fn scan_records(records: Vec<Record>) -> Scan {
     let mut scan = Scan { state: State::Found, ..Default::default() };
     for r in records {
-        let Some(dir) = r.path.as_deref().map(PathBuf::from).filter(|d| d.is_dir()) else { continue };
+        let Some(dir) = r.path.as_deref().map(PathBuf::from) else { continue };
         if r.depends_on.is_some() || !r.id.chars().all(|c| c.is_ascii_digit()) || r.id.is_empty() {
             continue;
         }
+        if !dir.is_dir() {
+            // on a drive that isn't there now: watched, so it shows when it is
+            scan.watch.push(dir);
+            continue;
+        }
         let file = dir.join(format!("goggame-{}.info", r.id));
-        let small = std::fs::metadata(&file).is_ok_and(|m| m.len() <= 4 << 20);
-        let (name, exe) = match std::fs::read(&file).ok().filter(|_| small).and_then(|b| info(&String::from_utf8_lossy(&b), &r.id)) {
+        let (name, exe) = match super::read_small(&file, 4 << 20).and_then(|b| info(&String::from_utf8_lossy(&b), &r.id)) {
             Some(Info::Dlc) => continue,
             Some(Info::Game(name, exe)) => (name, exe.map(|e| e.split(['/', '\\']).fold(dir.clone(), |p, piece| p.join(piece)))),
             // no file to say more: the registry's own word
@@ -149,7 +153,12 @@ mod tests {
             record("GOGPACKEXAMPLE", "Example Bundle", &quest),
             Record { path: None, ..record("1234567897", "Example Nowhere", &quest) },
         ];
+        // an info file far too large to be one isn't read: the registry's word stands
+        std::fs::File::create(bare.join("goggame-1234567894.info")).unwrap().set_len((4 << 20) + 1).unwrap();
+        let before = crate::games::tests::bytes_read();
         let found = scan_records(records);
+        assert!(crate::games::tests::bytes_read() - before < 4 << 20);
+        assert!(found.watch.contains(&tmp.join("gone")), "it may be on a drive that isn't there now: watched");
         let got: Vec<(&str, &str, Option<PathBuf>)> = found.games.iter().map(|g| (g.id.as_str(), g.name.as_str(), g.exe.clone())).collect();
         assert_eq!(got, [
             ("gog:1234567890", "Example Quest", Some(quest.join("bin").join("ExampleQuest.exe"))),

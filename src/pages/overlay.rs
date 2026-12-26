@@ -7,13 +7,14 @@ use super::tuning::{setting_row, slider_row};
 use crate::app::App;
 use crate::fps::Frames;
 use crate::overlay::{self, Overlay, PARTS, POSITIONS, ROWS, Row, SensorRef};
-use crate::sampler::{Shared, m};
+use crate::sampler::{Sensor, Shared, m};
 use crate::settings::Settings;
 use crate::theme::*;
 use crate::widgets::*;
 use egui::epaint::Mesh;
 use egui::{Color32, CursorIcon, FontId, Galley, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2};
 use egui_phosphor::regular as icon;
+use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -22,6 +23,9 @@ pub struct OverlayUi {
     /// Whether Cinder's overlay files are in place; None = look again.
     written: Option<bool>,
     screen: Option<Vec2>,
+    /// The temperature unit and the graphics card the overlay's files were last seen to go with (see `follow`).
+    unit: Option<bool>,
+    card: Option<std::path::PathBuf>,
     /// The window is too narrow for the side-by-side preview: show() puts it above the editor.
     stacked: bool,
     /// Windows: the FPS permission was given in this run; it counts from the next sign-in.
@@ -61,10 +65,10 @@ pub fn footer(app: &mut App, ui: &mut Ui, data: &Shared) {
     }
     let o = draft(app).clone();
     let dirty = o != app.settings.overlay;
-    if !dirty && (cfg!(windows) || written(app)) {
+    if !dirty && (cfg!(windows) || (written(app) && !app.settings.overlay_lost)) {
         return;
     }
-    let text = if dirty { "Unsaved overlay changes".to_string() } else { format!("Not applied yet: Steam's level {} shows its own layout", o.level) };
+    let text = if dirty { "Unsaved overlay changes".to_string() } else { "Not applied yet: games still show their old overlay, or none".to_string() };
     match save_bar(ui, "overlay-footer", &text, true, dirty) {
         Some(true) => apply(app, data, o),
         Some(false) => app.overlay.draft = Some(app.settings.overlay.clone()),
@@ -79,15 +83,58 @@ fn apply(app: &mut App, data: &Shared, o: Overlay) {
         app.sync_settings();
         return app.toast(if app.settings.overlay_on { "Overlay updated" } else { "Overlay saved. Turn it on at the top of this page to see it." }, true);
     }
-    let gpu = data.info.gpu_dev.as_deref().and_then(overlay::gpu_power_file);
-    match overlay::write(&o, app.settings.fahrenheit, gpu.as_deref()) {
-        Ok(()) => {
+    match overlay::write(&o, app.settings.fahrenheit, power_file(data).as_deref(), data.info.gpu_integrated) {
+        Ok(aside) => {
             app.overlay.written = Some(true);
-            app.toast(format!("Overlay set for Steam's level {}", o.level), true);
+            let kept = if aside { ". Your own MangoHud file is set aside until you click Remove" } else { "" };
+            app.toast(format!("Overlay set: level {} in Game Mode, mangohud %command% on the desktop{kept}", o.level), true);
             app.settings.overlay = o;
+            app.settings.overlay_lost = false;
             app.sync_settings();
         }
         Err(e) => app.toast(format!("Couldn't write the overlay: {e}"), false),
+    }
+}
+
+/// The file with the power of the graphics card shown, if its driver has one.
+fn power_file(data: &Shared) -> Option<String> {
+    data.info.gpu_dev.as_deref().and_then(overlay::gpu_power_file)
+}
+
+/// Runs on every pass. The overlay's files name the temperature unit and the graphics card, so Linux writes them again
+/// (with the applied layout) when Settings changes one; Windows' overlay follows by itself. The first card found leaves
+/// them alone unless an older Cinder wrote them, so a start doesn't undo what somebody edited in them. After damaged
+/// settings they hold the only copy of the user's layout, so they stay as they are until Apply.
+pub fn follow(app: &mut App, data: &Shared) {
+    // nothing is known about this PC before the first readings
+    if cfg!(windows) || data.info.cpu_name.is_empty() || app.settings.overlay_lost {
+        return;
+    }
+    let mut stale = app.overlay.unit.replace(app.settings.fahrenheit).is_some_and(|before| before != app.settings.fahrenheit);
+    if data.info.gpu_dev.is_some() && app.overlay.card != data.info.gpu_dev {
+        stale |= std::mem::replace(&mut app.overlay.card, data.info.gpu_dev.clone()).is_some() || overlay::outdated();
+    }
+    if stale && let Err(e) = overlay::refresh(&app.settings.overlay, app.settings.fahrenheit, power_file(data).as_deref(), data.info.gpu_integrated) {
+        app.toast(format!("Couldn't update the overlay: {e}"), false);
+    }
+}
+
+/// Linux: the driver of the card shown has no power file for MangoHud to read, so the layout's total stays out.
+fn no_total(data: &Shared) -> bool {
+    !cfg!(windows) && data.info.gpu_dev.is_some() && !data.info.gpu_integrated && power_file(data).is_none()
+}
+
+/// Linux: why a power line has nothing to show in games. `service`: Cinder's background service, which reads the
+/// processor's power, is running.
+fn power_note(id: &str, data: &Shared, service: bool) -> Option<&'static str> {
+    if cfg!(windows) || !matches!(id, "cpu_power" | "total_power") {
+        None
+    } else if id == "total_power" && no_total(data) {
+        Some("Left out in games: this graphics card's driver has no power reading that the overlay can use")
+    } else if id == "total_power" && data.info.gpu_integrated && power_file(data).is_some() {
+        None // an APU's graphics report the whole chip's power, which stands in without the service
+    } else {
+        (!service).then_some("Needs Cinder's background service, which isn't running now. If it isn't set up yet, the Overview page has the button")
     }
 }
 
@@ -97,10 +144,13 @@ fn mangohud_installed() -> bool {
         return true; // the screenshot tests show the editor; Windows draws the overlay itself
     }
     static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FOUND.get_or_init(|| {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        std::env::split_paths(&path).chain([std::path::PathBuf::from("/usr/bin")]).any(|d| d.join("mangohud").exists() || d.join("mangoapp").exists())
-    })
+    *FOUND.get_or_init(|| in_path(&["mangohud", "mangoapp"]))
+}
+
+/// Whether any of these programs is installed.
+pub fn in_path(programs: &[&str]) -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).chain([std::path::PathBuf::from("/usr/bin")]).any(|d| programs.iter().any(|p| d.join(p).exists()))
 }
 
 pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
@@ -185,7 +235,7 @@ fn where_card(ui: &mut Ui, o: &mut Overlay) -> bool {
         card_title(ui, icon::GAME_CONTROLLER, "Where it shows", "");
         ui.add_space(12.0);
         let mut i = (o.level.clamp(1, 4) - 1) as usize;
-        let hint = format!("Quick Access (···) › Performance › Performance Overlay Level {}. The other levels keep Steam's layouts.", i + 1);
+        let hint = format!("On a Steam Deck or SteamOS: Quick Access (···) › Performance › Performance Overlay Level {}. The other levels keep Steam's layouts.", i + 1);
         setting_row(ui, "Game Mode", &hint, |ui| {
             if segmented(ui, "ov-level", &mut i, &["Level 1", "Level 2", "Level 3", "Level 4"]) {
                 o.level = i as u8 + 1;
@@ -224,15 +274,15 @@ fn chip(ui: &mut Ui, label: &str, on: bool) -> bool {
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
-/// The name a picked sensor starts with: the user's fan names, and the drive model for NVMe.
+/// The name a picked sensor starts with: the user's fan names, and a drive's model for its temperature.
 fn sensor_label(chip: &str, label: &str, names: &Settings) -> String {
     if chip.starts_with("Motherboard")
         && let Some(n) = label.strip_prefix("Fan ").and_then(|n| n.parse::<u8>().ok())
     {
         return names.fan_name(n);
     }
-    match chip.strip_prefix("NVMe · ") {
-        Some(model) if label == "Composite" => model.to_string(),
+    match chip.strip_prefix("NVMe · ").or_else(|| chip.strip_prefix("SATA · ")) {
+        Some(model) if ["Drive · Composite", "Temperature 1"].contains(&label) => model.to_string(),
         _ => label.to_string(),
     }
 }
@@ -287,6 +337,11 @@ fn rows_card(ui: &mut Ui, o: &mut Overlay, data: &Shared, names: &Settings) {
                 indent.show(ui, |ui| ui.label(RichText::new(format!("{} · {}", s.chip, s.name)).font(regular(SMALL)).color(pal().text3)));
             }
             let id = o.rows[i].id.clone();
+            if o.rows[i].on
+                && let Some(why) = power_note(&id, data, Path::new(crate::tune::STATUS_FILE).exists())
+            {
+                indent.show(ui, |ui| ui.label(RichText::new(why).font(regular(SMALL)).color(pal().text3)));
+            }
             if o.rows[i].on && PARTS.iter().any(|p| p.0 == id && overlay::part_ok(p.1)) {
                 indent.show(ui, |ui| ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -310,7 +365,7 @@ fn rows_card(ui: &mut Ui, o: &mut Overlay, data: &Shared, names: &Settings) {
             o.rows.remove(i);
         }
         ui.add_space(10.0);
-        let hint = if data.sensors.is_empty() { "Reading sensors…" } else { "Add any sensor…" };
+        let hint = if !data.sensors.is_empty() { "Add any sensor…" } else if data.hist.is_empty() { "Reading sensors…" } else { "No sensors on this PC" };
         egui::ComboBox::from_id_salt("ov-add").icon(caret).selected_text(RichText::new(format!("{}  {hint}", icon::PLUS)).color(pal().text2)).width(340.0).height(420.0).show_ui(ui, |ui| {
             let mut last = "";
             for s in &data.sensors {
@@ -433,7 +488,7 @@ fn screen_px() -> Vec2 {
 
 #[cfg(not(windows))]
 fn screen_px_linux() -> Vec2 {
-    for e in std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten() {
+    for e in std::fs::read_dir(crate::sys::sys("/sys/class/drm")).into_iter().flatten().flatten() {
         let p = e.path();
         if std::fs::read_to_string(p.join("status")).is_ok_and(|s| s.trim() == "connected")
             && let Some(mode) = std::fs::read_to_string(p.join("modes")).ok().and_then(|m| m.lines().next().map(str::to_string))
@@ -501,7 +556,13 @@ fn lines(o: &Overlay, data: &Shared, f: bool, screen: Vec2, frames: &Frames) -> 
                 line("CPU", c.cpu, cells)
             }
             "cpu_power" => small("CPU power", format!("{} W", n0(v[m::CPU_W]))),
-            "total_power" => small("Total power", format!("{} W", n0(v[m::TOTAL_W]))),
+            "total_power" if no_total(data) => continue,
+            "total_power" => {
+                // what games show (`Overlay::options`), not `TOTAL_W`: on battery that's the whole laptop's draw,
+                // and with only one of the two readable it's that one's alone
+                let whole = if v[m::CPU_W].is_finite() { v[m::CPU_W] } else { v[m::GPU_W] };
+                small("Total power", format!("{} W", n0(if data.info.gpu_integrated { whole } else { v[m::CPU_W] + v[m::GPU_W] })))
+            }
             "vram" => {
                 let mut cells = vec![(n1(v[m::VRAM]), "GiB")];
                 cells.extend(parts("vram").map(|_| (n0(v[m::GPU_MCLK]), "MHz")));
@@ -532,7 +593,10 @@ fn lines(o: &Overlay, data: &Shared, f: bool, screen: Vec2, frames: &Frames) -> 
             "time" => line({ let [.., h, mi, sec] = crate::sys::local_time(); format!("{h:02}:{mi:02}:{sec:02}") }, c.text, vec![]),
             _ => {
                 let Some(s) = &r.sensor else { continue };
-                let x = data.sensors.iter().find(|x| x.chip == s.chip && x.label == s.name).map_or(f32::NAN, |x| x.value);
+                // by its file, which is what a game's overlay reads; Windows' readings have none and go by name
+                let file = Path::new(&s.path).file_name();
+                let picked = |x: &&Sensor| if s.path.is_empty() { x.chip == s.chip && x.label == s.name } else { x.path.file_name() == file && x.stable_path().as_deref() == Some(&s.path) };
+                let x = data.sensors.iter().find(picked).map_or(f32::NAN, |x| x.value);
                 let value = match s.unit.as_str() {
                     "°C" => deg(x),
                     "V" => format!("{} V", if x.is_finite() { format!("{x:.2}") } else { "–".into() }),
@@ -851,7 +915,9 @@ fn preview_card(app: &mut App, ui: &mut Ui, data: &Shared) {
         }
         ui.add_space(10.0);
         let note = if wide { "Scroll sideways to see all of it. " } else { "" };
-        ui.label(RichText::new(format!("{note}FPS and frame times are examples; everything else is live from this PC.")).font(regular(SMALL)).color(pal().text3));
+        // MangoHud also shows what the game itself reports, which Cinder can't know here
+        let made_up = if cfg!(windows) { "FPS and frame times" } else { "FPS, frame times, the game's memory and the graphics API and Proton versions" };
+        ui.label(RichText::new(format!("{note}{made_up} are examples; everything else is live from this PC.")).font(regular(SMALL)).color(pal().text3));
     });
 }
 
@@ -865,7 +931,123 @@ mod tests {
         s.fan_names.insert("2".into(), "AIO radiator".into());
         assert_eq!(sensor_label("Motherboard (nct6798)", "Fan 2", &s), "AIO radiator");
         assert_eq!(sensor_label("Motherboard (nct6798)", "Fan 4", &s), "Fan 4");
-        assert_eq!(sensor_label("NVMe · Samsung SSD 980 PRO 2TB", "Composite", &s), "Samsung SSD 980 PRO 2TB");
+        assert_eq!(sensor_label("NVMe · Samsung SSD 980 PRO 2TB", "Drive · Composite", &s), "Samsung SSD 980 PRO 2TB");
+        assert_eq!(sensor_label("SATA · Example SSD 1TB · 2:0:0:0", "Temperature 1", &s), "Example SSD 1TB · 2:0:0:0");
         assert_eq!(sensor_label("Graphics (amdgpu)", "Hotspot · junction", &s), "Hotspot · junction");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn power_lines_say_why_games_dont_show_them() {
+        let dir = crate::tune::TestDir::new("power-note");
+        std::fs::create_dir_all(dir.join("amd/hwmon/hwmon3")).unwrap();
+        std::fs::create_dir_all(dir.join("nvidia")).unwrap();
+        std::fs::write(dir.join("amd/hwmon/hwmon3/power1_average"), "9000000\n").unwrap();
+        let data = |card: &str, integrated: bool| {
+            let mut d = Shared::default();
+            (d.info.gpu_dev, d.info.gpu_integrated) = (Some(dir.join(card)), integrated);
+            d
+        };
+        let total = Overlay { rows: vec![Row { id: "total_power".into(), on: true, sensor: None }], ..Default::default() };
+        let previewed = |d: &Shared| lines(&total, d, false, vec2(1920.0, 1080.0), &example_frames()).into_iter().map(|l| l.cells[0].0.clone()).collect::<Vec<_>>();
+        // a card with a power file, one without, and integrated graphics, whose power is in the processor's
+        for (d, readable) in [(data("amd", false), true), (data("nvidia", false), false), (data("nvidia", true), true)] {
+            assert_eq!(power_note("total_power", &d, true).is_none(), readable);
+            assert_eq!(previewed(&d).len(), readable as usize, "the preview shows what games show");
+            assert_eq!(power_note("cpu_power", &d, true), None);
+            assert!(power_note("cpu_power", &d, false).is_some_and(|t| t.contains("background service")));
+            assert_eq!((power_note("fps", &d, false), power_note("gpu_stats", &d, false)), (None, None));
+        }
+        // on battery the PC's own total is all that the laptop draws, which no game's overlay shows
+        for (card, integrated, cpu, want) in [("amd", false, 10.0, "15 W"), ("amd", false, f32::NAN, "– W"), ("amd", true, 10.0, "10 W"), ("amd", true, f32::NAN, "5 W")] {
+            let mut d = data(card, integrated);
+            (d.now.v[m::CPU_W], d.now.v[m::GPU_W], d.now.v[m::TOTAL_W]) = (cpu, 5.0, 30.0);
+            assert_eq!(previewed(&d), [want], "{card}, integrated: {integrated}, processor: {cpu}");
+        }
+        // without the service: an APU's own figure is there, a card's total still needs the processor's
+        let total = |card: &str, integrated: bool| power_note("total_power", &data(card, integrated), false);
+        assert_eq!(total("amd", true), None);
+        assert!([total("amd", false), total("nvidia", true)].iter().all(|t| t.is_some_and(|t| t.contains("background service"))));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_overlay_in_place_follows_the_unit_and_the_card() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        app.settings = Settings::default();
+        app.settings.overlay.rows.iter_mut().filter(|r| r.id == "total_power").for_each(|r| r.on = true);
+        let file = crate::settings::config_dir().with_file_name("MangoHud").join("MangoHud.conf");
+        let read = || std::fs::read_to_string(&file).unwrap();
+        let mut data = Shared::default();
+        (data.info.gpu_dev, data.info.gpu_integrated) = (Some("/sys/devices/first".into()), true);
+        overlay::write(&app.settings.overlay, false, None, true).unwrap();
+        let edited = read() + "# edited by hand\n";
+        std::fs::write(&file, &edited).unwrap();
+        follow(&mut app, &data);
+        assert_eq!(read(), edited, "before the first readings");
+        data.info.cpu_name = "Example CPU".into();
+        follow(&mut app, &data);
+        follow(&mut app, &data);
+        assert_eq!(read(), edited, "nothing changed since the start");
+        app.settings.fahrenheit = true;
+        follow(&mut app, &data);
+        assert!(read().contains("\ntemp_fahrenheit\n") && read().contains("custom_text=Total power"), "{}", read());
+        // another card, whose power can't be read
+        (data.info.gpu_dev, data.info.gpu_integrated) = (Some("/sys/devices/second".into()), false);
+        follow(&mut app, &data);
+        assert!(!read().contains("custom_text=Total power"), "{}", read());
+        // a file from before 1.0 is brought up to date at the start, and one that isn't Cinder's never is
+        let old = "# Written by Cinder.\nexec=awk -F'\"cpu_w\":' 'FNR==NR{c=$2+0;next}{g=$1/1e6}END{printf \"%.0f W\",c+g}' /run/cinder/status.json\n";
+        for (text, updated) in [(old.to_string(), true), (old.replace("# Written by Cinder", "# Mine"), false)] {
+            std::fs::write(&file, &text).unwrap();
+            app.overlay = OverlayUi::default();
+            follow(&mut app, &data);
+            assert_eq!(read() != text, updated, "{}", read());
+        }
+        // after damaged settings these files have the only copy of the user's layout: no start and no other unit writes
+        // the one Cinder comes with over it, until the user applies it. (`unsaved`: the tests share a settings.json)
+        std::fs::write(&file, old).unwrap();
+        app.settings = Settings { overlay_lost: true, unsaved: true, ..Default::default() };
+        for _start in 0..2 {
+            app.overlay = OverlayUi::default();
+            follow(&mut app, &data);
+            app.settings.fahrenheit ^= true;
+            follow(&mut app, &data);
+            assert_eq!(read(), old);
+        }
+        let bar = |app: &mut App| crate::pages::tests::texts(&ctx, app, |app, ui, data| footer(app, ui, data)).iter().any(|t| t.starts_with("Not applied yet"));
+        assert!(bar(&mut app), "the page has an Apply button for it");
+        apply(&mut app, &data, Overlay::default());
+        assert!(!app.settings.overlay_lost && !bar(&mut app) && read() != old);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_preview_reads_the_sensor_that_was_picked() {
+        // two readings that can't be told apart by name; the second was picked when its chip still had another name
+        let dir = std::env::temp_dir().join(format!("cinder-test-{}-picked", std::process::id()));
+        let sensor = |n: u32, value: f32| {
+            let hwmon = dir.join(format!("nvme{n}/hwmon{n}"));
+            std::fs::create_dir_all(&hwmon).unwrap();
+            Sensor { path: hwmon.join("temp1_input"), value, ..Sensor::new("NVMe · Example SSD 1TB", "Drive · Composite", "°C") }
+        };
+        let mut data = Shared::default();
+        data.sensors = vec![sensor(0, 41.0), sensor(1, 52.0)];
+        let mut picked = SensorRef { label: "SSD".into(), chip: "NVMe".into(), name: "Drive".into(), path: data.sensors[1].stable_path().unwrap(), unit: "°C".into(), div: 1000.0 };
+        let shown = |s: &SensorRef| {
+            let o = Overlay { rows: vec![Row { id: "sensor".into(), on: true, sensor: Some(s.clone()) }], ..Default::default() };
+            lines(&o, &data, false, vec2(1920.0, 1080.0), &example_frames())[0].cells[0].0.clone()
+        };
+        if cfg!(target_os = "linux") {
+            assert_eq!(shown(&picked), "52°C");
+            // one that's gone shows nothing, as in the game, not its twin's reading
+            picked.path = picked.path.replace("nvme1", "nvme9");
+            assert_eq!(shown(&picked), "–°C");
+        }
+        // Windows' readings have no file
+        (picked.path, picked.chip, picked.name) = (String::new(), "NVMe · Example SSD 1TB".into(), "Drive · Composite".into());
+        assert_eq!(shown(&picked), "41°C");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

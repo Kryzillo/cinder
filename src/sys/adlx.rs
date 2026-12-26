@@ -9,13 +9,14 @@
 //! re-run that check after touching a table.
 
 // table fields keep ADLX's own names so tools/check_adlx_vtables.py can compare them; unused slots are placeholders
-#![allow(non_snake_case, dead_code)]
+#![allow(non_snake_case)]
 
 use crate::tune::{self, Cfg, State};
 use serde_json::{Value, json};
 use std::ffi::{CStr, c_char, c_void};
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 type Res = i32;
 /// ADLX_OK, ADLX_ALREADY_ENABLED and ADLX_ALREADY_INITIALIZED.
@@ -30,8 +31,10 @@ fn res_name(r: Res) -> String {
         5 => "driver too old",
         12 => "not supported",
         13 => "busy",
-        14 | 15 => "GPU busy",
+        14 => "GPU inactive",
+        15 => "GPU busy",
         16 => "timed out",
+        17 => "not active",
         18 => "needs AMD's defaults first",
         _ => "error",
     };
@@ -79,7 +82,7 @@ type Ifc = Obj<Base>;
 
 /// IADLXInterface::QueryInterface for the named interface.
 unsafe fn query<V>(i: &Com<Base>, iid: &str) -> Option<Com<V>> {
-    let id: Vec<u16> = iid.encode_utf16().chain(Some(0)).collect();
+    let id = super::wide(iid);
     let mut out = null_mut();
     let r = unsafe { (i.t().QueryInterface)(i.0.cast(), id.as_ptr(), &mut out) };
     if ok(r) { Com::new(out.cast()) } else { None }
@@ -301,21 +304,34 @@ unsafe impl Send for Lib {}
 
 static LIB: Mutex<Option<Result<Lib, String>>> = Mutex::new(None);
 
-/// Runs `f` with ADLX, starting it on first use. A failure to start is remembered for the session.
+const NOT_INSTALLED: &str = "AMD's tuning library isn't installed. It comes with the AMD Software: Adrenalin Edition driver.";
+
+/// What `slot` holds, or what `start` says on first use. An answer is kept for the session, except that the library
+/// isn't there: its driver can be installed while Cinder runs.
+fn kept<T>(slot: &mut Option<Result<T, String>>, start: impl FnOnce() -> Result<T, String>) -> &Result<T, String> {
+    if matches!(slot, Some(Err(e)) if e == NOT_INSTALLED) {
+        *slot = None;
+    }
+    slot.get_or_insert_with(start)
+}
+
+/// Runs `f` with ADLX, starting it on first use.
 fn with<T>(f: impl FnOnce(&Lib) -> T) -> Result<T, String> {
     let mut g = LIB.lock().unwrap_or_else(|e| e.into_inner());
-    match g.get_or_insert_with(|| unsafe { start() }) {
+    // SAFETY: `start` only calls ADLX as its headers say
+    match kept(&mut g, || unsafe { start() }) {
         Ok(lib) => Ok(f(lib)),
         Err(e) => Err(e.clone()),
     }
 }
 
 /// ADLX's system object (its address), loaded and started on first use and never terminated, or why not.
-static SYSTEM: OnceLock<Result<usize, String>> = OnceLock::new();
+static SYSTEM: Mutex<Option<Result<usize, String>>> = Mutex::new(None);
 
 fn system() -> Result<*mut System, String> {
+    let mut g = SYSTEM.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: `load` only calls ADLX's documented start-up
-    SYSTEM.get_or_init(|| unsafe { load() }.map(|sys| sys as usize)).clone().map(|sys| sys as *mut System)
+    kept(&mut g, || unsafe { load() }.map(|sys| sys as usize)).clone().map(|sys| sys as *mut System)
 }
 
 /// Each monitor AMD's driver lists: its name, whether the driver supports FreeSync on it, and whether FreeSync is
@@ -353,11 +369,11 @@ pub fn freesync() -> Option<Vec<crate::vrr::AmdDisplay>> {
 
 unsafe fn load() -> Result<*mut System, String> {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    let name: Vec<u16> = "amdadlx64.dll".encode_utf16().chain(Some(0)).collect();
+    let name = super::wide("amdadlx64.dll");
     // System32 only (system_dlls_only); the AMD driver installs it there
     let dll = unsafe { LoadLibraryW(name.as_ptr()) };
     if dll.is_null() {
-        return Err("AMD's tuning library isn't installed. It comes with the AMD Software: Adrenalin Edition driver.".into());
+        return Err(NOT_INSTALLED.into());
     }
     let (Some(init), Some(_)) = (unsafe { GetProcAddress(dll, c"ADLXInitialize".as_ptr().cast()) }, unsafe { GetProcAddress(dll, c"ADLXTerminate".as_ptr().cast()) }) else {
         return Err("AMD's tuning library is too old. Updating the AMD driver should fix it.".into());
@@ -424,6 +440,32 @@ fn set<V>(errs: &mut Vec<String>, what: &str, o: &Com<V>, f: SetInt<Obj<V>>, v: 
     let r = unsafe { f(o.0, v as i32) };
     if !ok(r) {
         errs.push(format!("{what}: AMD's driver refused {v} ({})", res_name(r)));
+    }
+}
+
+/// Sets the fan curve as AMD's ManualFanTuning sample does: fill an empty list of points, validate it, then set it. A
+/// refused point ends it there: with a point of the driver's own in it, it isn't the user's curve. Err: the driver's
+/// answer, and which point it was about.
+fn set_curve(f: &Com<FanVtbl>, pts: &[[i64; 2]]) -> Result<(), (Res, Option<usize>)> {
+    let t = f.t();
+    let done = |r: Res, at: Option<usize>| if ok(r) { Ok(()) } else { Err((r, at)) };
+    // SAFETY: ADLX calls on live objects, with out-pointers to live locals; the list and its points are released
+    unsafe {
+        let mut l = null_mut();
+        done((t.GetEmptyFanTuningStates)(f.0, &mut l), None)?;
+        let list = Com::new(l).ok_or((3, None))?;
+        let lt = list.t();
+        // valid_curve made the point count match the card's
+        for (n, (i, p)) in ((lt.Begin)(list.0)..(lt.End)(list.0)).zip(pts).enumerate() {
+            let mut s = null_mut();
+            done((lt.At_ManualFanTuningStateList)(list.0, i, &mut s), Some(n))?;
+            let s = Com::new(s).ok_or((3, Some(n)))?;
+            done((s.t().SetTemperature)(s.0, p[0] as i32), Some(n))?;
+            done((s.t().SetFanSpeed)(s.0, p[1] as i32), Some(n))?;
+        }
+        let mut bad = -1;
+        done((t.IsValidFanTuningStates)(f.0, list.0, &mut bad), usize::try_from(bad).ok())?;
+        done((t.SetFanTuningStates)(f.0, list.0), None)
     }
 }
 
@@ -502,6 +544,9 @@ impl Lib {
                 }
             }
         }
+        if st != State::default() {
+            st.id = self.name.clone(); // not on its own: a card with no controls has nothing to show
+        }
         st
     }
 
@@ -515,12 +560,20 @@ impl Lib {
         let (volt, mclk) = (want("voltage_offset_mv", st.vo_range), want("mclk_max", st.mclk_range));
         let zero = cfg.get("zero_rpm").and_then(Value::as_bool).filter(|_| st.zero_rpm.is_some());
         let curve = cfg.get("fan_curve").and_then(|v| tune::valid_curve(&mut errs, v, &st));
+        // the page keeps the two apart, an older preset may not (RX 9000's maximum is an offset, not a clock)
+        let above = st.sclk_range.is_some_and(|r| r.0 >= 0) && sclk_max.is_some_and(|max| sclk_min > Some(max));
+        if above {
+            errs.push("min core clock left out, as it's above the maximum. Set both again on the Graphics tab".into());
+        }
+        let sclk_min = sclk_min.filter(|_| !above);
 
         // SAFETY: ADLX calls with this card
         let r = unsafe { (self.svc.t().ResetToFactory)(self.svc.0, self.gpu.0) };
         if !ok(r) {
             errs.push(format!("AMD's defaults couldn't be restored first ({})", res_name(r)));
         }
+        // a control that was there before the reset and isn't after it
+        let gone = |errs: &mut Vec<String>, what: &str| errs.push(format!("{what}: AMD's driver stopped offering this, so AMD's default stays"));
         if let Some(g) = self.gfx() {
             let t = g.t();
             // max before min, so a higher minimum never sits above the old maximum
@@ -529,53 +582,41 @@ impl Lib {
                     set(&mut errs, what, &g, f, v);
                 }
             }
+        } else if sclk_max.or(sclk_min).or(volt).is_some() {
+            gone(&mut errs, "core clock and voltage");
         }
-        if let (Some(m), Some(v)) = (self.vram(), mclk) {
-            set(&mut errs, "max memory clock", &m, m.t().SetMaxVRAMFrequency, v);
+        match (self.vram(), mclk) {
+            (Some(m), Some(v)) => set(&mut errs, "max memory clock", &m, m.t().SetMaxVRAMFrequency, v),
+            (None, Some(_)) => gone(&mut errs, "max memory clock"),
+            _ => {}
         }
-        if let (Some(p), Some(v)) = (self.power(), power) {
-            set(&mut errs, "power limit", &p, p.t().SetPowerLimit, v);
+        match (self.power(), power) {
+            (Some(p), Some(v)) => set(&mut errs, "power limit", &p, p.t().SetPowerLimit, v),
+            (None, Some(_)) => gone(&mut errs, "power limit"),
+            _ => {}
         }
         if let Some(f) = self.fan() {
-            let t = f.t();
-            // SAFETY: as in AMD's ManualFanTuning sample: fill an empty state list, validate it, then set it
-            unsafe {
-                if let Some(z) = zero {
-                    let r = (t.SetZeroRPMState)(f.0, z.into());
-                    if !ok(r) {
-                        errs.push(format!("zero RPM: AMD's driver refused it ({})", res_name(r)));
-                    }
-                }
-                let mut l = null_mut();
-                if let Some(pts) = curve
-                    && let Some(list) = (ok((t.GetEmptyFanTuningStates)(f.0, &mut l))).then(|| Com::new(l)).flatten()
-                {
-                    let lt = list.t();
-                    // valid_curve made the point count match the card's
-                    for (i, p) in ((lt.Begin)(list.0)..(lt.End)(list.0)).zip(&pts) {
-                        let mut s = null_mut();
-                        if let Some(s) = (ok((lt.At_ManualFanTuningStateList)(list.0, i, &mut s))).then(|| Com::new(s)).flatten() {
-                            (s.t().SetTemperature)(s.0, p[0] as i32);
-                            (s.t().SetFanSpeed)(s.0, p[1] as i32);
-                        }
-                    }
-                    let mut bad = -1;
-                    let r = (t.IsValidFanTuningStates)(f.0, list.0, &mut bad);
-                    let r = if ok(r) { (t.SetFanTuningStates)(f.0, list.0) } else { r };
-                    if !ok(r) {
-                        let at = if bad >= 0 { format!(" at point {}", bad + 1) } else { String::new() };
-                        errs.push(format!("fan curve: AMD's driver refused it{at} ({})", res_name(r)));
-                    }
+            if let Some(z) = zero {
+                // SAFETY: an ADLX call with a plain value
+                let r = unsafe { (f.t().SetZeroRPMState)(f.0, z.into()) };
+                if !ok(r) {
+                    errs.push(format!("zero RPM: AMD's driver refused it ({})", res_name(r)));
                 }
             }
+            if let Some(Err((r, bad))) = curve.map(|pts| set_curve(&f, &pts)) {
+                let at = bad.map_or(String::new(), |n| format!(" at point {}", n + 1));
+                errs.push(format!("fan curve: AMD's driver refused it{at} ({})", res_name(r)));
+            }
+        } else if zero.is_some() || curve.is_some() {
+            gone(&mut errs, "fan");
         }
         errs
     }
 }
 
-/// The card's live settings and ranges, or why there's nothing to tune.
-pub fn state() -> Result<State, String> {
-    with(Lib::read)
+/// The name of the card that's tuned with its live settings and ranges, or why there's nothing to tune.
+pub fn state() -> Result<(String, State), String> {
+    with(|l| (l.name.clone(), l.read()))
 }
 
 /// Why the Tuning page has nothing to show. Called every frame, so it never starts ADLX or waits for it.
@@ -589,7 +630,7 @@ pub fn unavailable() -> String {
 
 /// The card and the controls it offers, for the self-test and test reports. Changes nothing.
 pub fn describe() -> String {
-    match with(|l| (l.name.clone(), l.read())) {
+    match state() {
         Err(e) => format!("not available: {e}"),
         Ok((name, st)) => {
             let have = [
@@ -606,8 +647,8 @@ pub fn describe() -> String {
     }
 }
 
-/// What the Tuning page and the overview banner show: errors from the last apply, and whether clocks and voltage
-/// were held back after an unclean shutdown (same keys as the Linux helper's status file).
+/// What the Overview banner shows: errors from the last apply, once the card isn't running the saved tune, and whether
+/// clocks and voltage were held back after an unclean shutdown (same keys as the Linux helper's status file).
 static STATUS: Mutex<Option<Value>> = Mutex::new(None);
 
 pub fn status() -> Value {
@@ -615,33 +656,55 @@ pub fn status() -> Value {
 }
 
 fn set_status(errors: &[String], safe_start: bool) {
+    let errors: Vec<String> = errors.iter().map(|e| format!("GPU: {e}")).collect(); // as on Linux
     *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(json!({ "errors": errors, "safe_start": safe_start }));
 }
 
 /// When the full tune was last applied (unix seconds); the next start compares it with Windows' shutdown time.
-fn marker() -> std::path::PathBuf {
-    crate::settings::config_dir().join("tune-applied")
+fn marker(dir: &Path) -> PathBuf {
+    dir.join("tune-applied")
 }
 
 /// Present while clocks and voltage are held back after an unclean shutdown, until the full tune is applied again.
-fn held() -> std::path::PathBuf {
-    crate::settings::config_dir().join("tune-held")
+fn held(dir: &Path) -> PathBuf {
+    dir.join("tune-held")
+}
+
+fn applied(dir: &Path) -> Option<u64> {
+    std::fs::read_to_string(marker(dir)).ok()?.trim().parse().ok()
+}
+
+/// Runs `apply`, which puts all of `cfg` on the card, between the notes in `dir` that the next start's crash check reads:
+/// the marker first, as these settings may freeze the PC, and the end of a hold once the card has taken them.
+fn marked<T>(dir: &Path, cfg: &Cfg, apply: impl FnOnce() -> T) -> T {
+    let tuned = tune::GPU_KEYS.iter().any(|k| cfg.contains_key(*k));
+    if tuned && let Err(e) = tune::write_synced(&marker(dir), &tune::unix_now().to_string()) {
+        crate::diag::log(&format!("tune: a crash from here on may go unnoticed, its marker couldn't be written ({e})"));
+    }
+    let r = apply();
+    if !tuned {
+        let _ = std::fs::remove_file(marker(dir));
+    }
+    let _ = std::fs::remove_file(held(dir));
+    r
+}
+
+/// Windows corrected its clock while Cinder runs: a tune applied since the PC started gets the new clock's time, or the
+/// next start would take the gap for a crash. `boot`: when the PC started, by the old clock.
+pub fn clock_moved(dir: &Path, boot: u64) {
+    if applied(dir).is_some_and(|a| a >= boot) {
+        let _ = tune::write_synced(&marker(dir), &tune::unix_now().to_string());
+    }
 }
 
 /// Applies the whole saved tune.
 fn apply_full(cfg: &Cfg, from: &str) -> Vec<String> {
-    let r = with(|l| l.apply(cfg));
+    let r = with(|l| marked(&crate::settings::config_dir(), cfg, || l.apply(cfg)));
     log_apply(from, cfg, &r);
     let errs = match r {
         Ok(e) => e,
         Err(e) => return vec![e],
     };
-    let _ = if tune::GPU_KEYS.iter().any(|k| cfg.contains_key(*k)) {
-        tune::write_synced(&marker(), &tune::unix_now().to_string())
-    } else {
-        std::fs::remove_file(marker())
-    };
-    let _ = std::fs::remove_file(held());
     set_status(&errs, false);
     errs
 }
@@ -668,6 +731,16 @@ fn summary(cfg: &Cfg) -> String {
     if vals.is_empty() { "stock settings".into() } else { vals.join(", ") }
 }
 
+/// The saved tune is for another card, so none of it goes on this one; the Tuning page asks what to do.
+fn other_card(cfg: &Cfg, from: &str) -> bool {
+    let other = with(|l| tune::amd_other_card(cfg, &l.name)).unwrap_or(false);
+    if other {
+        crate::diag::log(&format!("tune {from}: {}", tune::AMD_OTHER_CARD));
+        set_status(&[tune::AMD_OTHER_CARD.into()], false);
+    }
+    other
+}
+
 /// The Apply button: the saved tune, now. `Failed` only when there's no tuning at all.
 pub fn apply_saved() -> crate::setup::Restart {
     let cfg = match tune::load_config(&crate::settings::tune_path(), None) {
@@ -677,15 +750,49 @@ pub fn apply_saved() -> crate::setup::Restart {
     if let Err(e) = with(|_| ()) {
         return crate::setup::Restart::Failed(e);
     }
-    apply_full(&cfg, "from Apply");
+    if !other_card(&cfg, "from Apply") {
+        apply_full(&cfg, "from Apply");
+    }
     crate::setup::Restart::Ok
+}
+
+/// The uninstaller's `--amd-restore`: the card goes back to AMD's defaults, if Cinder's tune is on it (`marker`). Any
+/// other card is left alone: it may have a tune from AMD Software.
+pub fn restore() -> Result<(), String> {
+    let boot = tune::unix_now().saturating_sub(super::uptime_s());
+    restore_in(&crate::settings::config_dir(), boot, shutdown_time(), crashed_since, || {
+        let saved = tune::load_config(&crate::settings::tune_path(), None).unwrap_or_default(); // (unreadable: it names no card)
+        let Some(r) = with(|l| untune(l, &saved)).transpose() else {
+            crate::diag::log("tune at uninstall: the saved tune is another card's, so this one is left as it is");
+            return Ok(());
+        };
+        log_apply("at uninstall", &Cfg::new(), &r);
+        r?.into_iter().next().map_or(Ok(()), Err)
+    })
+}
+
+/// Puts the card back to AMD's defaults. None when the `saved` tune is for another card: the marker is from before the
+/// cards were swapped, and Cinder never tuned this one.
+fn untune(l: &Lib, saved: &Cfg) -> Option<Vec<String>> {
+    (!tune::amd_other_card(saved, &l.name)).then(|| l.apply(&Cfg::new()))
+}
+
+/// Runs `reset` and clears the marker in `dir`. The saved tune stays for a reinstall, so a crash since it was applied
+/// (the same check as `startup`) has to be remembered too: the marker then becomes the hold on clocks and voltage.
+fn restore_in(dir: &Path, boot: u64, shutdown: Option<u64>, crashed: impl Fn(Option<u64>) -> bool, reset: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    if !marker(dir).exists() {
+        return Ok(());
+    }
+    let start = noted_start(&marker(dir), &held(dir), boot, shutdown, crashed);
+    reset()?; // still tuned: the marker stays as it is
+    let cleared = if start == tune::Start::Safe { std::fs::rename(marker(dir), held(dir)) } else { std::fs::remove_file(marker(dir)) };
+    cleared.map_err(|e| e.to_string())
 }
 
 /// Windows' last clean shutdown or restart (unix seconds). Not written after a crash or power loss.
 pub fn shutdown_time() -> Option<u64> {
     use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY, RegGetValueW};
-    let key: Vec<u16> = "SYSTEM\\CurrentControlSet\\Control\\Windows".encode_utf16().chain(Some(0)).collect();
-    let val: Vec<u16> = "ShutdownTime".encode_utf16().chain(Some(0)).collect();
+    let (key, val) = (super::wide("SYSTEM\\CurrentControlSet\\Control\\Windows"), super::wide("ShutdownTime"));
     let (mut ft, mut size) = ([0u8; 8], 8u32);
     // SAFETY: an 8-byte buffer for a FILETIME, with its size
     let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), val.as_ptr(), RRF_RT_REG_BINARY, null_mut(), ft.as_mut_ptr().cast(), &mut size) };
@@ -701,44 +808,63 @@ fn crash_query(age_s: u64) -> String {
     )
 }
 
+/// How far back to look for a crash since `applied`. A clock that's behind that time (another system on this PC set it,
+/// or its battery is flat) can't say: then all of this boot counts, whose first minutes log the crash before it.
+fn crash_age(applied: u64, now: u64, uptime: u64) -> u64 {
+    now.checked_sub(applied).unwrap_or(uptime + 60)
+}
+
 /// Windows logged an unexpected shutdown (crash, hang and reset, power cut) since `applied` (unix seconds). The
 /// registry's shutdown time can't tell: one clean restart after the crash overwrites it. False when the log can't
-/// be read.
+/// be read, or doesn't answer in ten seconds: the readings wait for this.
 pub fn crashed_since(applied: Option<u64>) -> bool {
-    let Some(age) = applied.map(|a| tune::unix_now().saturating_sub(a)) else { return false };
-    super::quiet(r"System32\wevtutil.exe")
-        .args(["qe", "System", "/c:1", "/rd:true", "/f:xml"])
-        .arg(format!("/q:{}", crash_query(age)))
-        .output()
-        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("<Event"))
+    let Some(age) = applied.map(|a| crash_age(a, tune::unix_now(), super::uptime_s())) else { return false };
+    let mut ask = super::quiet(r"System32\wevtutil.exe");
+    ask.args(["qe", "System", "/c:1", "/rd:true", "/f:xml"]).arg(format!("/q:{}", crash_query(age)));
+    super::output_within(ask, 10).is_some_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("<Event"))
+}
+
+/// What the notes of the last apply say about a start: the files `applied` (when it was) and `held` (there during a
+/// hold). The rest is as in `tune::start_mode`. NVIDIA tuning's task keeps the same two notes.
+pub fn noted_start(applied: &Path, held: &Path, boot: u64, shutdown: Option<u64>, crashed: impl Fn(Option<u64>) -> bool) -> tune::Start {
+    let at = std::fs::read_to_string(applied).ok().and_then(|s| s.trim().parse().ok());
+    // there but unreadable: a crash cut its write short
+    let cut_short = at.is_none() && applied.exists();
+    tune::start_mode(at, boot, shutdown, held.exists() || cut_short || crashed(at))
+}
+
+/// What a start does with the saved tune, and the part of it to apply. `dir` holds the notes of the last apply.
+/// Holding clocks and voltage back is noted there too.
+fn at_start(dir: &Path, cfg: &Cfg, boot: u64, shutdown: Option<u64>, crashed: impl Fn(Option<u64>) -> bool) -> (tune::Start, Cfg) {
+    let start = noted_start(&marker(dir), &held(dir), boot, shutdown, crashed);
+    let mut c = cfg.clone();
+    if start == tune::Start::Safe {
+        c.retain(|k, _| !tune::RISKY.contains(&k.as_str()));
+        // held until the user applies the tune again, not just for this sign-in
+        if c.len() < cfg.len() {
+            let _ = std::fs::write(held(dir), tune::unix_now().to_string());
+        }
+    }
+    (start, c)
 }
 
 /// At Cinder's start (it opens at sign-in): put the saved tune back, minus clocks and voltage after a crash.
 pub fn startup(cfg: &Cfg) {
-    if !tune::GPU_KEYS.iter().any(|k| cfg.contains_key(*k)) {
+    if !tune::GPU_KEYS.iter().any(|k| cfg.contains_key(*k)) || other_card(cfg, "at sign-in") {
         return;
     }
-    let applied = std::fs::read_to_string(marker()).ok().and_then(|s| s.trim().parse().ok());
     let boot = tune::unix_now().saturating_sub(super::uptime_s());
-    // there but unreadable: a crash cut its write short
-    let cut_short = applied.is_none() && marker().exists();
-    match tune::start_mode(applied, boot, shutdown_time(), held().exists() || cut_short || crashed_since(applied)) {
+    let (start, c) = at_start(&crate::settings::config_dir(), cfg, boot, shutdown_time(), crashed_since);
+    match start {
         tune::Start::Full => {
-            apply_full(cfg, "at sign-in");
+            apply_full(&c, "at sign-in");
         }
         tune::Start::Safe => {
-            // held until the user applies the tune again, not just for this sign-in
-            let risky = tune::RISKY.iter().any(|k| cfg.contains_key(*k));
-            if risky {
-                let _ = std::fs::write(held(), tune::unix_now().to_string());
-            }
-            let mut c = cfg.clone();
-            c.retain(|k, _| !tune::RISKY.contains(&k.as_str()));
             let r = with(|l| l.apply(&c));
             log_apply("at sign-in, clocks and voltage held at stock since an unclean shutdown", &c, &r);
             // like a full start, no status (and no banner) when ADLX isn't there to apply anything
             if let Ok(errs) = r {
-                set_status(&errs, risky);
+                set_status(&errs, c.len() < cfg.len());
             }
         }
         tune::Start::Leave => {}
@@ -753,6 +879,326 @@ mod tests {
     fn crash_filter() {
         assert!(crash_query(90).ends_with("TimeCreated[timediff(@SystemTime) <= 90000]]]"));
         assert!(!crashed_since(None), "no tune applied: nothing to hold");
+        // the crash is looked for since the tune went on; with a clock that's behind that time, in all of this boot
+        assert_eq!((crash_age(1_000, 4_600, 40), crash_age(4_600, 1_000, 40)), (3_600, 100));
+    }
+
+    #[test]
+    fn a_driver_installed_while_cinder_runs_is_found() {
+        let mut slot = None;
+        assert!(kept(&mut slot, || Err::<u8, _>(NOT_INSTALLED.into())).is_err());
+        assert_eq!(*kept(&mut slot, || Ok(1)), Ok(1), "asked again");
+        assert_eq!(*kept(&mut slot, || Ok(2)), Ok(1), "started once");
+        // any other answer stays for the session
+        let mut slot = Some(Err::<u8, _>("too old".to_string()));
+        assert!(kept(&mut slot, || Ok(1)).is_err());
+    }
+
+    fn cfg(v: Value) -> Cfg {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = crate::settings::home().join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_tune_that_froze_the_pc_is_held_back_until_it_is_applied_again() {
+        use tune::Start::*;
+        let (dir, tune) = (scratch("adlx-start"), cfg(json!({"power_w": 10, "sclk_max": 2700})));
+        let (now, safe) = (tune::unix_now(), cfg(json!({"power_w": 10})));
+        let start = |boot: u64, shutdown: u64, crash: bool| at_start(&dir, &tune, boot, Some(shutdown), |_| crash);
+        // the first tune ever: the marker is on the disk before the card gets any of it
+        marked(&dir, &tune, || assert!(applied(&dir).is_some_and(|a| a >= now)));
+        // the PC froze in that call and starts again: no clean shutdown since
+        assert_eq!(start(now + 60, now - 5_000, false), (Safe, safe.clone()));
+        assert!(held(&dir).exists());
+        assert_eq!(start(now + 600, now + 500, false), (Safe, safe.clone()), "a clean restart doesn't end the hold");
+        // Apply does, once the card has taken the tune
+        marked(&dir, &tune, || assert!(held(&dir).exists()));
+        assert!(!held(&dir).exists());
+        assert_eq!(start(now - 100, now - 5_000, false), (Leave, tune.clone()), "only Cinder restarted");
+        assert_eq!(start(now + 60, now + 50, false), (Full, tune.clone()));
+        assert!(!held(&dir).exists());
+        // a crash Windows logged before that clean restart, and a marker the crash cut short
+        assert_eq!(start(now + 60, now + 50, true), (Safe, safe.clone()));
+        std::fs::remove_file(held(&dir)).unwrap();
+        std::fs::write(marker(&dir), "").unwrap();
+        assert_eq!(start(now + 60, now + 50, false), (Safe, safe));
+        // stock settings leave nothing to look for
+        marked(&dir, &Cfg::new(), || ());
+        assert!(!marker(&dir).exists() && !held(&dir).exists());
+        assert_eq!(start(now + 60, now - 5_000, false), (Full, tune.clone()));
+        // nothing risky to hold back: no hold
+        assert_eq!(at_start(&dir, &cfg(json!({"power_w": 10})), now, None, |_| true).0, Safe);
+        assert!(!held(&dir).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_corrected_clock_is_not_a_crash() {
+        let (dir, tune, now) = (scratch("adlx-clock"), cfg(json!({"sclk_max": 2700})), tune::unix_now());
+        let start = || at_start(&dir, &tune, now - 60, Some(now - 20_000), |_| false).0;
+        // Windows started two hours behind, the tune went on, and then the clock was set right
+        std::fs::write(marker(&dir), (now - 7_200 - 50).to_string()).unwrap();
+        clock_moved(&dir, now - 7_200 - 60);
+        assert_eq!(start(), tune::Start::Leave);
+        // a tune from before this start of the PC keeps its time: it may be what crashed
+        std::fs::write(marker(&dir), (now - 9_000).to_string()).unwrap();
+        clock_moved(&dir, now - 7_200 - 60);
+        assert_eq!((applied(&dir), start()), (Some(now - 9_000), tune::Start::Safe));
+        // no tune applied: none is noted
+        std::fs::remove_file(marker(&dir)).unwrap();
+        clock_moved(&dir, 0);
+        assert!(!marker(&dir).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A card made of tables like AMD's driver hands out, whose setters write down what they're asked. It has every
+    /// control, and a fan curve of two points.
+    mod card {
+        use super::super::*;
+        use std::cell::{Cell, RefCell};
+
+        thread_local! {
+            pub static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+            /// The call the driver refuses. "core clock gone": its interface goes with the reset instead.
+            pub static REFUSE: Cell<&'static str> = const { Cell::new("") };
+        }
+        fn call(what: String) -> Res {
+            let refused = REFUSE.get() == what;
+            CALLS.with_borrow_mut(|c| c.push(what));
+            if refused { 4 } else { 0 }
+        }
+        fn obj<V>(v: &'static V) -> *mut Obj<V> {
+            Box::leak(Box::new(Obj { v }))
+        }
+
+        unsafe extern "system" fn release(_: *mut c_void) -> i32 {
+            0
+        }
+        unsafe extern "system" fn itself(this: *mut c_void, _: *const u16, out: *mut *mut c_void) -> Res {
+            unsafe { *out = this };
+            0
+        }
+        const BASE: Base = Base { Acquire: 0, Release: release, QueryInterface: itself };
+
+        unsafe extern "system" fn range<T, const LO: i32, const HI: i32>(_: *mut T, r: *mut IntRange) -> Res {
+            unsafe { *r = IntRange { min: LO, max: HI, step: 1 } };
+            0
+        }
+        unsafe extern "system" fn get<T, const N: i32>(_: *mut T, v: *mut i32) -> Res {
+            unsafe { *v = N };
+            0
+        }
+        unsafe extern "system" fn yes<T>(_: *mut T, v: *mut u8) -> Res {
+            unsafe { *v = 1 };
+            0
+        }
+        const NAMES: [&str; 5] = ["min core clock", "max core clock", "voltage", "max memory clock", "power limit"];
+        unsafe extern "system" fn set<T, const NAME: usize>(_: *mut T, v: i32) -> Res {
+            call(format!("{} {v}", NAMES[NAME]))
+        }
+
+        static GFX: Gfx2Vtbl = Gfx2Vtbl {
+            b: BASE,
+            GetGPUMinFrequencyRange: range::<_, 500, 3000>,
+            GetGPUMinFrequency: get::<_, 500>,
+            SetGPUMinFrequency: set::<_, 0>,
+            GetGPUMaxFrequencyRange: range::<_, 500, 3000>,
+            GetGPUMaxFrequency: get::<_, 2500>,
+            SetGPUMaxFrequency: set::<_, 1>,
+            GetGPUVoltageRange: range::<_, 700, 1150>,
+            GetGPUVoltage: get::<_, 1150>,
+            SetGPUVoltage: set::<_, 2>,
+        };
+        static VRAM: Vram2Vtbl = Vram2Vtbl { b: BASE, IsSupportedMemoryTiming: 0, GetSupportedMemoryTimingDescriptionList: 0, GetMemoryTimingDescription: 0, SetMemoryTimingDescription: 0, GetMaxVRAMFrequencyRange: range::<_, 2000, 2600>, GetMaxVRAMFrequency: get::<_, 2400>, SetMaxVRAMFrequency: set::<_, 3> };
+        static POWER: PowerVtbl = PowerVtbl { b: BASE, GetPowerLimitRange: range::<_, -10, 15>, GetPowerLimit: get::<_, 0>, SetPowerLimit: set::<_, 4> };
+
+        /// One point of the fan curve: a FanState with its number behind the table.
+        #[repr(C)]
+        struct Point(*const FanStateVtbl, u32);
+        unsafe extern "system" fn point<const TEMP: bool>(p: *mut FanState, v: i32) -> Res {
+            call(format!("point {} {} {v}", unsafe { (*p.cast::<Point>()).1 }, if TEMP { "°C" } else { "%" }))
+        }
+        static POINT: FanStateVtbl = FanStateVtbl { b: BASE, GetFanSpeed: get::<_, 30>, SetFanSpeed: point::<false>, GetTemperature: get::<_, 50>, SetTemperature: point::<true> };
+        unsafe extern "system" fn first(_: *mut FanStates) -> u32 {
+            0
+        }
+        unsafe extern "system" fn end(_: *mut FanStates) -> u32 {
+            2
+        }
+        unsafe extern "system" fn at(_: *mut FanStates, i: u32, out: *mut *mut FanState) -> Res {
+            unsafe { *out = (Box::leak(Box::new(Point(&POINT, i + 1))) as *mut Point).cast() };
+            0
+        }
+        static POINTS: FanStatesVtbl = FanStatesVtbl { b: BASE, Size: 0, Empty: 0, Begin: first, End: end, At: 0, Clear: 0, Remove_Back: 0, Add_Back: 0, At_ManualFanTuningStateList: at };
+
+        unsafe extern "system" fn fan_ranges(_: *mut Fan, speed: *mut IntRange, temp: *mut IntRange) -> Res {
+            unsafe { (*speed, *temp) = (IntRange { min: 15, max: 100, step: 1 }, IntRange { min: 25, max: 100, step: 1 }) };
+            0
+        }
+        unsafe extern "system" fn points(_: *mut Fan, out: *mut *mut FanStates) -> Res {
+            unsafe { *out = obj(&POINTS) };
+            0
+        }
+        unsafe extern "system" fn valid(_: *mut Fan, _: *mut FanStates, _: *mut i32) -> Res {
+            0
+        }
+        unsafe extern "system" fn set_curve(_: *mut Fan, _: *mut FanStates) -> Res {
+            call("fan curve".into())
+        }
+        unsafe extern "system" fn zero_rpm(_: *mut Fan, on: u8) -> Res {
+            call(format!("zero RPM {on}"))
+        }
+        static FAN: FanVtbl = FanVtbl { b: BASE, GetFanTuningRanges: fan_ranges, GetFanTuningStates: points, GetEmptyFanTuningStates: points, IsValidFanTuningStates: valid, SetFanTuningStates: set_curve, IsSupportedZeroRPM: yes, GetZeroRPMState: yes, SetZeroRPMState: zero_rpm };
+
+        unsafe extern "system" fn supported(_: *mut Services, _: *mut Gpu, v: *mut u8) -> Res {
+            unsafe { *v = 1 };
+            0
+        }
+        unsafe extern "system" fn reset(_: *mut Services, _: *mut Gpu) -> Res {
+            call("reset".into())
+        }
+        unsafe extern "system" fn gfx(_: *mut Services, _: *mut Gpu, out: *mut *mut Ifc) -> Res {
+            if REFUSE.get() == "core clock gone" && CALLS.with_borrow(|c| !c.is_empty()) {
+                return 12;
+            }
+            unsafe { *out = obj(&GFX).cast() };
+            0
+        }
+        unsafe extern "system" fn vram(_: *mut Services, _: *mut Gpu, out: *mut *mut Ifc) -> Res {
+            unsafe { *out = obj(&VRAM).cast() };
+            0
+        }
+        unsafe extern "system" fn fan(_: *mut Services, _: *mut Gpu, out: *mut *mut Ifc) -> Res {
+            unsafe { *out = obj(&FAN).cast() };
+            0
+        }
+        unsafe extern "system" fn power(_: *mut Services, _: *mut Gpu, out: *mut *mut Ifc) -> Res {
+            unsafe { *out = obj(&POWER).cast() };
+            0
+        }
+        static SERVICES: ServicesVtbl = ServicesVtbl {
+            b: BASE,
+            GetGPUTuningChangedHandling: 0,
+            IsAtFactory: 0,
+            ResetToFactory: reset,
+            IsSupportedAutoTuning: 0,
+            IsSupportedPresetTuning: 0,
+            IsSupportedManualGFXTuning: supported,
+            IsSupportedManualVRAMTuning: supported,
+            IsSupportedManualFanTuning: supported,
+            IsSupportedManualPowerTuning: supported,
+            GetAutoTuning: 0,
+            GetPresetTuning: 0,
+            GetManualGFXTuning: gfx,
+            GetManualVRAMTuning: vram,
+            GetManualFanTuning: fan,
+            GetManualPowerTuning: power,
+        };
+        unsafe extern "system" fn name(_: *mut Gpu, _: *mut *const c_char) -> Res {
+            3
+        }
+        static GPU: GpuVtbl = GpuVtbl { b: BASE, VendorId: 0, ASICFamilyType: 0, Type: get::<_, GPUTYPE_DISCRETE>, IsExternal: 0, Name: name };
+
+        fn lib(name: &str) -> Lib {
+            Lib { svc: Com(obj(&SERVICES)), gpu: Com(obj(&GPU)), name: name.into() }
+        }
+
+        /// What applying `cfg` asks of the driver when it refuses `refuse`, and the problems it reports.
+        pub fn apply(cfg: Value, refuse: &'static str) -> (Vec<String>, Vec<String>) {
+            CALLS.take();
+            REFUSE.set(refuse);
+            let errs = lib("").apply(&super::cfg(cfg));
+            (CALLS.take(), errs)
+        }
+
+        /// What uninstalling asks of the driver of a card called `name`, with `saved` as the tune.
+        pub fn untune(name: &str, saved: Value) -> Vec<String> {
+            CALLS.take();
+            REFUSE.set("");
+            super::super::untune(&lib(name), &super::cfg(saved));
+            CALLS.take()
+        }
+    }
+
+    #[test]
+    fn an_apply_starts_from_amds_defaults_and_sets_only_what_was_asked() {
+        let all = json!({"power_w": 10, "sclk_max": 2700, "sclk_min": 600, "voltage_offset_mv": 1050, "mclk_max": 2500, "zero_rpm": false, "fan_curve": [[40, 25], [90, 80]]});
+        let (calls, errs) = card::apply(all.clone(), "");
+        // the maximum clock before the minimum, and the curve point by point before it's handed over
+        let want = ["reset", "max core clock 2700", "min core clock 600", "voltage 1050", "max memory clock 2500", "power limit 10", "zero RPM 0", "point 1 °C 40", "point 1 % 25", "point 2 °C 90", "point 2 % 80", "fan curve"];
+        assert_eq!((calls, errs), (want.map(String::from).to_vec(), vec![]));
+        // stock, one setting, and values outside the card's range
+        assert_eq!(card::apply(json!({}), "").0, ["reset"]);
+        assert_eq!(card::apply(json!({"mclk_max": 2500}), "").0, ["reset", "max memory clock 2500"]);
+        let (calls, errs) = card::apply(json!({"power_w": 50, "sclk_max": 9000, "fan_curve": [[40, 25], [90, 300]], "voltage_offset_mv": 1000}), "");
+        assert_eq!((calls, errs.len()), (vec!["reset".to_string(), "voltage 1000".into()], 4), "{errs:?}");
+        // a minimum above the maximum isn't sent (without a maximum in the tune, the driver judges)
+        let (calls, errs) = card::apply(json!({"sclk_max": 2000, "sclk_min": 2600}), "");
+        assert!(calls == ["reset", "max core clock 2000"] && errs.len() == 1 && errs[0].starts_with("min core clock left out"), "{calls:?} {errs:?}");
+        assert_eq!(card::apply(json!({"sclk_min": 2600}), ""), (vec!["reset".to_string(), "min core clock 2600".into()], vec![]));
+        // the driver refuses one setting: the others still go on
+        let (calls, errs) = card::apply(all.clone(), "voltage 1050");
+        assert!(calls.len() == want.len() && errs.len() == 1 && errs[0].starts_with("voltage: AMD's driver refused 1050"), "{calls:?} {errs:?}");
+        // it refuses a point of the fan curve: the card keeps AMD's curve
+        let (calls, errs) = card::apply(all.clone(), "point 2 % 80");
+        assert!(!calls.contains(&"fan curve".to_string()) && errs.len() == 1 && errs[0].contains("refused it at point 2"), "{calls:?} {errs:?}");
+        // a control that's gone after the reset is reported, not skipped in silence
+        let (calls, errs) = card::apply(all, "core clock gone");
+        assert!(!calls.iter().any(|c| c.contains("core clock")) && calls.contains(&"power limit 10".to_string()), "{calls:?}");
+        assert!(errs.len() == 1 && errs[0].starts_with("core clock and voltage: "), "{errs:?}");
+    }
+
+    #[test]
+    fn uninstalling_leaves_a_card_cinder_never_tuned() {
+        // (AMD's driver isn't even asked: without one, that would be an error)
+        assert_eq!(restore(), Ok(()));
+        // nor one that was put in the tuned card's place
+        assert!(card::untune("Card B", json!({"amd_id": "Card A", "power_w": 10})).is_empty());
+        for saved in [json!({"amd_id": "Card B", "power_w": 10}), json!({"power_w": 10}), json!({})] {
+            assert_eq!(card::untune("Card B", saved.clone()), ["reset"], "{saved}");
+        }
+    }
+
+    #[test]
+    fn a_reinstall_still_holds_back_a_tune_that_crashed_the_pc() {
+        use tune::Start::*;
+        let dir = std::env::temp_dir().join(format!("cinder-adlx-uninstall-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (marker, held) = (dir.join("tune-applied"), dir.join("tune-held"));
+        // (the marker, held since an earlier start?, last clean shutdown, a crash in Windows' log?) → the reinstall's start
+        for (applied, hold, shutdown, crash, want) in [
+            // Cinder was open until now, or the PC was shut down cleanly since
+            ("2100", false, 1_900, false, Full),
+            ("1000", false, 1_500, false, Full),
+            // the PC crashed and Cinder started since: held already, whatever the shutdowns say
+            ("1000", true, 1_500, false, Safe),
+            // it crashed and Cinder hasn't started since: only the marker and Windows' log know
+            ("1000", false, 900, false, Safe),
+            ("1000", false, 1_500, true, Safe),
+            ("", false, 1_500, false, Safe),
+        ] {
+            let case = format!("{applied:?} {hold} {shutdown} {crash}");
+            let _ = std::fs::remove_file(&held);
+            std::fs::write(&marker, applied).unwrap();
+            if hold {
+                std::fs::write(&held, "1200").unwrap();
+            }
+            // the driver refuses: the tune is still on the card, and so is what's known about it
+            assert_eq!(restore_in(&dir, 2_000, Some(shutdown), |_| crash, || Err("busy".into())), Err("busy".into()), "{case}");
+            assert_eq!((std::fs::read_to_string(&marker).unwrap().as_str(), held.exists()), (applied, hold), "{case}");
+            assert_eq!(restore_in(&dir, 2_000, Some(shutdown), |_| crash, || Ok(())), Ok(()), "{case}");
+            assert!(!marker.exists(), "{case}");
+            assert_eq!(tune::start_mode(None, 2_000, Some(shutdown), held.exists()), want, "{case}");
+        }
+        // no tune of Cinder's on the card, a hold or not: it isn't touched
+        assert_eq!(restore_in(&dir, 2_000, None, |_| true, || panic!("reset")), Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

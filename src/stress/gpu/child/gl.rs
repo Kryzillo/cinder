@@ -154,7 +154,9 @@ impl Renderer {
         }
     }
 
-    /// Waits until everything queued has been drawn. Err when the driver took the context away, as OpenGL puts it.
+    /// Waits until everything queued has been drawn. Err when the driver took the context away and says so, as OpenGL
+    /// puts it. eframe's contexts don't ask to be told, so Mesa's AMD driver ends this program after a reset instead
+    /// (signal 6, which `super::super::ended` explains); the check is for drivers that report it anyway.
     pub fn wait(&mut self) -> Result<(), String> {
         // SAFETY: as in `new`
         let error = unsafe {

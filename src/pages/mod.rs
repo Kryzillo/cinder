@@ -22,7 +22,7 @@ pub mod tuning;
 pub mod update;
 
 use crate::app::App;
-use crate::sampler::Shared;
+use crate::sampler::{Shared, m};
 use crate::theme::GAP;
 use crate::widgets::{Kind, button, kv, row, segmented};
 use egui::{Rect, Ui};
@@ -74,6 +74,24 @@ pub fn cols(ui: &mut Ui, h: f32, n: usize, min_w: f32) -> Vec<Rect> {
         .collect()
 }
 
+/// Whether the board's fan header `n` has a fan: a header with none reads 0 RPM too, so only one that turns, has turned
+/// since Cinder started or that the background service drives counts.
+pub fn has_fan(data: &Shared, n: u8) -> bool {
+    let k = m::FAN1 + n as usize - 1;
+    let driven = || data.helper.as_ref().is_some_and(|h| h["fans"].get(n.to_string()).is_some());
+    data.now.v[k].is_finite() && (data.now.v[k] > 0.0 || data.fan_turned[n as usize - 1] || driven())
+}
+
+/// What a fan card says when it has no fan to list: Cinder charts the graphics card's and a Nuvoton board's, and any
+/// other chip's are only among the sensors.
+pub fn no_fans(data: &Shared) -> &'static str {
+    let reads = |n: &u8| data.now.v[m::FAN1 + *n as usize - 1].is_finite();
+    if data.info.fan_headers.iter().any(reads) && !data.sensors.iter().any(|s| s.unit == "RPM" && s.value > 0.0) {
+        return "No fan reports a speed right now"; // 0 RPM on each header: none turns, or none has a speed wire
+    }
+    if data.sensors.iter().any(|s| s.unit == "RPM" && s.value.is_finite()) { "Fans are on the Sensors page" } else { "No fan speeds reported" }
+}
+
 /// Label/value lines with hairlines between them (the System, Display and Network pages).
 pub fn kv_rows(ui: &mut Ui, rows: &[(&str, String)]) {
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -96,6 +114,39 @@ mod tests {
         let mut out = ctx.run_ui(input(), |ui| page(app, ui, &mut data));
         out.textures_delta.clear();
         out.shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect()
+    }
+
+    #[test]
+    fn fans_only_the_sensors_page_has_arent_called_unreported() {
+        use crate::sampler::Sensor;
+        let mut data = Shared::default();
+        data.sensors = vec![Sensor::new("thinkpad", "Fan 1", "RPM"), Sensor { value: 55.0, ..Sensor::new("thinkpad", "Temperature 1", "°C") }];
+        assert_eq!(no_fans(&data), "No fan speeds reported", "the fan's file has no reading");
+        data.sensors[0].value = 2400.0;
+        assert_eq!(no_fans(&data), "Fans are on the Sensors page");
+        // the board's headers all read 0 RPM: another chip may still have a fan that turns
+        (data.info.fan_headers, data.now.v[m::FAN1]) = (vec![1], 0.0);
+        assert_eq!(no_fans(&data), "Fans are on the Sensors page");
+        data.sensors[0].value = 0.0;
+        assert_eq!(no_fans(&data), "No fan reports a speed right now", "a fan without a speed wire may still turn");
+    }
+
+    #[test]
+    fn a_fan_that_stopped_is_still_there_and_an_empty_header_isnt() {
+        let mut data = Shared::default();
+        let rpm = |fans: [f32; 4]| {
+            let mut s = crate::sampler::Sample::default();
+            s.v[m::FAN1..m::FAN1 + 4].copy_from_slice(&fans);
+            s
+        };
+        data.helper = Some(serde_json::json!({"fans": {"3": 40, "5": 40}}));
+        data.push(rpm([900.0, 900.0, 0.0, 0.0]));
+        data.push(rpm([900.0, 0.0, 0.0, 0.0])); // fan 2 has stopped, and nothing is plugged into header 4
+        let listed = [true, true, true, false, false];
+        assert_eq!([1, 2, 3, 4, 5].map(|n| has_fan(&data, n)), listed, "header 5 can't be read");
+        data.reset_stats();
+        data.push(rpm([900.0, 0.0, 0.0, 0.0]));
+        assert_eq!([1, 2, 3, 4, 5].map(|n| has_fan(&data, n)), listed, "Reset peaks doesn't hide the stopped fan");
     }
 
     #[test]

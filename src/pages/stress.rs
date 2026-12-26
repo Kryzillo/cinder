@@ -1,5 +1,6 @@
 //! The Stress test page: set up a processor or graphics test, watch it run, and read the results.
 
+use super::overview::locked_power;
 use super::tuning::{setting_row, slider_row};
 use super::{cols, kv_rows};
 use crate::app::{App, Confirm};
@@ -75,6 +76,8 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
     // while a test runs the page is that test's
     if let Some(l) = &st.live {
         su.tab = (l.rec.kind == Kind::Gpu) as usize;
+        // and its result is what shows when it ends, not one opened before it began
+        su.open = None;
     }
     ui.add_enabled_ui(st.live.is_none(), |ui| segmented(ui, "stress-tab", &mut su.tab, &["Processor", "Graphics"]));
     ui.add_space(GAP);
@@ -100,13 +103,6 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
 }
 
 // ---------------------------------------------------------------- setting a test up
-
-fn empty(ui: &mut Ui, title: &str, body: &str) {
-    card(ui, |ui| {
-        ui.label(RichText::new(title).font(semibold(TITLE)).color(pal().text));
-        ui.add(egui::Label::new(RichText::new(body).font(regular(BODY)).color(pal().text2)).wrap());
-    });
-}
 
 fn setup(app: &mut App, ui: &mut Ui, data: &Shared, kind: Kind, f: bool) {
     if data.hist.is_empty() {
@@ -210,7 +206,8 @@ fn setup_card(app: &mut App, ui: &mut Ui, data: &Shared, kind: Kind, f: bool) {
         let blind = stress::blind(kind, &data.now);
         for (name, idx, limit) in stress::watched(kind, &plan.stop) {
             let (label, now) = (format!("{name} temperature"), data.now.v[idx]);
-            if !now.is_finite() {
+            let asleep = data.now.asleep_temps.contains(&idx);
+            if !now.is_finite() && !asleep {
                 // a limit that can't be enforced is said to be so, before the test starts
                 setting_row(ui, &label, missing_why(idx, blind), |ui| {
                     ui.label(RichText::new("Not available on this PC").font(regular(BODY)).color(pal().text3));
@@ -220,7 +217,8 @@ fn setup_card(app: &mut App, ui: &mut Ui, data: &Shared, kind: Kind, f: bool) {
             let (lo, hi) = stress::limit_range(idx, &data.info);
             let shown = |c: f32| temp_val(c, f).round() as i64;
             let mut v = shown(limit.clamp(lo, hi));
-            if slider_row(ui, &label, &mut v, (shown(lo), shown(hi)), 1, None, temp_unit(f), &limit_hint(idx, &data.info, limit, now, f)) {
+            let hint = if asleep { "The card is asleep. Its temperature shows once the test wakes it.".into() } else { limit_hint(idx, &data.info, limit, now, f) };
+            if slider_row(ui, &label, &mut v, (shown(lo), shown(hi)), 1, None, temp_unit(f), &hint) {
                 *plan.stop.limit_mut(idx) = (if f { (v as f32 - 32.0) / 1.8 } else { v as f32 }).clamp(lo, hi);
             }
         }
@@ -249,11 +247,11 @@ fn setup_card(app: &mut App, ui: &mut Ui, data: &Shared, kind: Kind, f: bool) {
 
 // ---------------------------------------------------------------- while a test runs
 
-/// "All cores · 20 threads", "Single core · tied to core 4", "Heavy workload", with the tune's name when one was noted.
+/// "All cores · 20 threads", "Single core · tied to thread 4", "Heavy workload", with the tune's name when one was noted.
 fn what(r: &Record) -> String {
     let mut s = match (r.kind, r.single) {
         (Kind::Gpu, _) => gpu::LEVELS.get(r.level).map_or("Graphics".to_string(), |l| format!("{} workload", l.0)),
-        (Kind::Cpu, true) => r.core.map_or("Single core".to_string(), |c| format!("Single core · tied to core {c}")),
+        (Kind::Cpu, true) => r.core.map_or("Single core".to_string(), |c| format!("Single core · tied to thread {c}")),
         (Kind::Cpu, false) if r.threads > 0 => format!("All cores · {} threads", r.threads),
         (Kind::Cpu, false) => "All cores".into(),
     };
@@ -272,18 +270,14 @@ fn throttle_now(thr: Throttle, part: &str) -> (Color32, &'static str, String) {
     }
 }
 
-/// "42 s", "3 min 10 s": a stretch of a test.
-fn span(secs: f32) -> String {
+/// "42 s", "3 min 10 s": a stretch of a test or a benchmark.
+pub(super) fn span(secs: f32) -> String {
     let s = if secs.is_finite() { secs.max(0.0).round().min(4e9) as u64 } else { 0 };
     match s {
         s if s < 60 => format!("{s} s"),
         s if s % 60 == 0 => format!("{} min", s / 60),
         s => format!("{} min {} s", s / 60, s % 60),
     }
-}
-
-fn to_f(x: f32) -> f32 {
-    x * 1.8 + 32.0
 }
 
 /// What a live graph plots, for its axis and values.
@@ -311,7 +305,7 @@ fn graph(ui: &mut Ui, data: &Shared, t0: f64, (ic, title): (&str, &str), series:
         Axis::Clock => (Box::new(|x| if x <= 0.0 { "0".into() } else { format!("{} GHz", num(x / 1000.0, if (x / 1000.0).fract() == 0.0 { 0 } else { 1 })) }), Box::new(|x| format!("{} GHz", num(x / 1000.0, 2)))),
         Axis::Watts => (Box::new(|x| format!("{} W", num(x, 0))), Box::new(|x| format!("{} W", num(x, 0)))),
     };
-    let conv: fn(f32) -> f32 = if axis == Axis::Temp && f { to_f } else { |x| x };
+    let conv: fn(f32) -> f32 = if axis == Axis::Temp && f { |x| temp_val(x, true) } else { |x| x };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 16.0;
         for (name, color, idx) in &series {
@@ -341,7 +335,7 @@ fn fans(data: &Shared, names: &crate::settings::Settings) -> Vec<(String, String
     let v = &data.now.v;
     let rpm = |x: f32| format!("{} RPM", num(x, 0));
     let gpu = if v[m::GPU_FAN].is_finite() { Some(rpm(v[m::GPU_FAN])) } else { v[m::GPU_FAN_PCT].is_finite().then(|| format!("{}%", num(v[m::GPU_FAN_PCT], 0))) };
-    let case = data.info.fan_headers.iter().filter(|&&n| (1..=8).contains(&n)).map(|&n| (names.fan_name(n), v[m::FAN1 + n as usize - 1])).filter(|fan| fan.1 > 0.0);
+    let case = data.info.fan_headers.iter().filter(|&&n| (1..=8).contains(&n) && super::has_fan(data, n)).map(|&n| (names.fan_name(n), v[m::FAN1 + n as usize - 1]));
     gpu.map(|speed| ("Graphics card".to_string(), speed)).into_iter().chain(case.map(|(name, x)| (name, rpm(x)))).collect()
 }
 
@@ -350,7 +344,7 @@ fn fans_card(ui: &mut Ui, data: &Shared, names: &crate::settings::Settings) {
     ui.add_space(4.0);
     let fans = fans(data, names);
     if fans.is_empty() {
-        ui.label(RichText::new("No fan speeds reported").font(regular(BODY)).color(pal().text3));
+        ui.label(RichText::new(super::no_fans(data)).font(regular(BODY)).color(pal().text3));
         return;
     }
     let row_h = (ui.available_height() / fans.len() as f32).clamp(18.0, 30.0);
@@ -371,29 +365,29 @@ fn cores_card(ui: &mut Ui, data: &Shared, r: &Record) {
     let cores = &data.now.cores;
     let tied = r.core.filter(|_| r.single);
     let detail = match tied {
-        Some(c) => format!("GHz · the test runs on core {c}"),
-        None if r.single => "GHz · the system picks the core the test runs on".into(),
+        Some(c) => format!("GHz · the test runs on thread {c}"),
+        None if r.single => "GHz · the system picks the thread the test runs on".into(),
         None => "GHz".into(),
     };
-    card_title(ui, icon::CPU, "Clock per core", &detail);
+    card_title(ui, icon::CPU, "Clock per thread", &detail);
     if !cores.iter().any(|c| c.mhz.is_finite()) {
-        ui.label(RichText::new("This PC doesn't report a clock for each core.").font(regular(BODY)).color(pal().text3));
+        ui.label(RichText::new("This PC doesn't report a clock for each thread.").font(regular(BODY)).color(pal().text3));
         return;
     }
     // (`f32::max` passes over a missing reading)
-    let top = cores.iter().map(|c| c.mhz).fold(data.info.cpu_max_mhz, f32::max).max(1.0);
+    let top = cores.iter().map(|c| c.mhz).fold(data.cpu_top_mhz(), f32::max).max(1.0);
     let w = ui.available_width();
     let n_cols = ((w + 12.0) / 92.0).floor().max(1.0) as usize;
     let cell_w = (w + 12.0) / n_cols as f32;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, cores.len().div_ceil(n_cols) as f32 * 38.0), Sense::hover());
-    let said: Vec<String> = cores.iter().enumerate().map(|(i, c)| format!("core {i}: {} GHz", num(c.mhz / 1000.0, 2))).collect();
+    let said: Vec<String> = cores.iter().enumerate().map(|(i, c)| format!("thread {i}: {} GHz", num(c.mhz / 1000.0, 2))).collect();
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, said.join(", ")));
     let p = ui.painter();
     for (i, c) in cores.iter().enumerate() {
         let cell = Rect::from_min_size(pos2(rect.left() + (i % n_cols) as f32 * cell_w, rect.top() + (i / n_cols) as f32 * 38.0), vec2(cell_w - 12.0, 38.0));
         let name = format!("{}{i}", ["", "P", "E"].get(c.kind as usize).copied().unwrap_or(""));
         let mine = tied == Some(i as u32);
-        // the test's own core is named in the card's title; here it's also marked, in more than colour
+        // the test's own thread is named in the card's title; here it's also marked, in more than colour
         p.text(pos2(cell.left(), cell.top() + 12.0), Align2::LEFT_CENTER, if mine { format!("{name} {}", icon::PLAY) } else { name }, regular(SMALL), if mine { pal().text } else { pal().text3 });
         p.text(pos2(cell.right(), cell.top() + 12.0), Align2::RIGHT_CENTER, num(c.mhz / 1000.0, 2), medium(BODY), pal().text);
         meter(p, Rect::from_min_size(pos2(cell.left(), cell.top() + 25.0), vec2(cell.width(), 4.0)), c.mhz / top, pal().cpu);
@@ -401,7 +395,7 @@ fn cores_card(ui: &mut Ui, data: &Shared, r: &Record) {
 }
 
 /// The four big figures: label, value, unit, the line beneath.
-fn figures(data: &Shared, r: &Record, f: bool) -> [(&'static str, String, &'static str, String); 4] {
+fn figures(data: &Shared, r: &Record, f: bool, setup_needed: bool) -> [(&'static str, String, &'static str, String); 4] {
     let (v, cpu) = (&data.now.v, r.kind == Kind::Cpu);
     let watch = stress::watched(r.kind, &r.stop);
     // the first watched temperature this PC has; NVIDIA and Intel cards report one, AMD's hotspot is the hotter
@@ -420,12 +414,12 @@ fn figures(data: &Shared, r: &Record, f: bool) -> [(&'static str, String, &'stat
     };
     let (ck, cu) = clock(mhz);
     let clock_sub = match cpu {
-        true if data.info.cpu_max_mhz > 0.0 && mhz.is_finite() => format!("{}% of its top speed", num(mhz / data.info.cpu_max_mhz * 100.0, 0)),
+        true if data.cpu_top_mhz() > 0.0 && mhz.is_finite() => format!("{}% of its top speed", num(mhz / data.cpu_top_mhz() * 100.0, 0)),
         false if v[m::GPU_MCLK].is_finite() => format!("Memory {} MHz", num(v[m::GPU_MCLK], 0)),
         _ => String::new(),
     };
     let w = v[if cpu { m::CPU_W } else { m::GPU_W }];
-    let power_sub = if w.is_finite() { format!("Peak {} W", num(r.power_max.unwrap_or(f32::NAN), 0)) } else { "Not reported on this PC".into() };
+    let power_sub = if w.is_finite() { format!("Peak {} W", num(r.power_max.unwrap_or(f32::NAN), 0)) } else if cpu && data.now.cpu_locked { locked_power(data, setup_needed).map_or("No reading yet", |why| why[0]).into() } else { "Not reported on this PC".into() };
     let usage = v[if cpu { m::CPU_USE } else { m::GPU_USE }];
     let score = r.score.map_or("—".to_string(), |s| num(s as f32, if s < 100.0 { 1 } else { 0 }));
     [
@@ -461,7 +455,7 @@ fn live_view(app: &mut App, ui: &mut Ui, data: &Shared, live: &Live, f: bool) {
         });
         let (fr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 80.0), Sense::hover());
         let w = fr.width() / 4.0;
-        for (i, (label, value, unit, sub)) in figures(data, r, f).iter().enumerate() {
+        for (i, (label, value, unit, sub)) in figures(data, r, f, app.setup_needed).iter().enumerate() {
             metric(ui.painter(), pos2(fr.left() + i as f32 * w, fr.top() + 6.0), label, value, unit, sub, FIGURE, pal().text);
         }
         // the throttling indicator: an icon and words, with how long it has added up to so far
@@ -520,12 +514,15 @@ fn end_mark(end: End) -> (Color32, &'static str, &'static str) {
     }
 }
 
+/// For a figure that's missing because the test was over before a reading came: the PC may well report it.
+const UNREAD: &str = "No reading came in before the test ended";
+
 /// How long the part was held back, as the result says it. `None` is "can't be told", which is not "none"; and
 /// "none" names the reasons this PC could report, because the others weren't ruled out.
 fn throttle_text(r: &Record) -> String {
     // (a zero saved without the reasons it covers says too little to be shown as "none")
     match r.throttle_s.filter(|s| *s > 0.0 || r.throttle_can != 0) {
-        None => "Can't be told on this PC".into(),
+        None => if r.unread { UNREAD } else { "Can't be told on this PC" }.into(),
         Some(s) if s <= 0.0 => format!("None of: {} (the reasons this PC reports)", why::text(r.throttle_can).to_lowercase()),
         Some(s) => {
             let share = if r.ran_s > 0.0 { format!(" ({}% of the test)", num((s / r.ran_s * 100.0).clamp(0.0, 100.0), 0)) } else { String::new() };
@@ -535,15 +532,11 @@ fn throttle_text(r: &Record) -> String {
     }
 }
 
-/// "4.71 GHz", "772 MHz".
-fn hz(mhz: f32) -> String {
-    let (n, unit) = clock(mhz);
-    format!("{n} {unit}")
-}
-
-/// The result's figures as label/value lines. Readings the PC didn't have say so; none is shown as zero.
-fn rows(r: &Record, f: bool) -> Vec<(&'static str, String)> {
+/// The result's figures as label/value lines. Readings the PC didn't have say so; none is shown as zero. `windows`:
+/// what held the processor back there is a thermal zone of the PC, as the running test and the sessions call it.
+fn rows(r: &Record, f: bool, windows: bool) -> Vec<(&'static str, String)> {
     let cpu = r.kind == Kind::Cpu;
+    let none = if r.unread { UNREAD } else { "Not reported on this PC" };
     let ran = if r.end == End::Done { span(r.ran_s) } else { format!("{} of {}", span(r.ran_s), span(r.secs as f32)) };
     let mut rows = vec![("Test", if r.part.is_empty() { what(r) } else { format!("{} · {}", r.part, what(r)) }), ("Started", if r.when.is_empty() { "—".into() } else { r.when.clone() }), ("Ran for", ran)];
     rows.push(("Score", r.score.map_or("—".into(), |s| format!("{} {}/s", num(s as f32, if s < 100.0 { 1 } else { 0 }), if r.unit.is_empty() { "units" } else { &r.unit }))));
@@ -555,31 +548,33 @@ fn rows(r: &Record, f: bool) -> Vec<(&'static str, String)> {
         vec![("Peak temperature", r.temp_max, limit(r.stop.gpu_c)), ("Peak hotspot", r.hot_max, limit(r.stop.gpu_hot_c)), ("Peak memory temperature", r.mem_temp_max, limit(r.stop.gpu_mem_c))]
     };
     if temps.iter().all(|t| t.1.is_none()) {
-        rows.push(("Peak temperature", "Not reported on this PC, so no limit could stop the test".into()));
+        rows.push(("Peak temperature", if r.unread { none.into() } else { format!("{none}, so no limit could stop the test") }));
     }
     rows.extend(temps.into_iter().filter_map(|(label, t, limit)| Some((label, format!("{}{limit}", temp(t?, f))))));
     rows.push((if cpu { "Clock" } else { "Core clock" }, match (r.clock_avg, r.clock_min, r.clock_max) {
-        (Some(avg), Some(lo), Some(hi)) => format!("Average {} · lowest {} · highest {}", hz(avg), hz(lo), hz(hi)),
-        _ => "Not reported on this PC".into(),
+        (Some(avg), Some(lo), Some(hi)) => format!("Average {} · lowest {} · highest {}", clock_text(avg), clock_text(lo), clock_text(hi)),
+        _ => none.into(),
     }));
     if let (Some(a), Some(b)) = (r.clock_start, r.clock_end) {
-        rows.push(("Boost", format!("{} over the first 10 s, {} over the last 10 s", hz(a), hz(b))));
+        rows.push(("Boost", format!("{} over the first 10 s, {} over the last 10 s", clock_text(a), clock_text(b))));
     }
     if let Some(mclk) = r.mem_clock_avg {
         rows.push(("Memory clock", format!("Average {} MHz", num(mclk, 0))));
     }
     rows.push(("Power", match (r.power_avg, r.power_max) {
         (Some(avg), Some(max)) => format!("Average {} W · peak {} W", num(avg, 0), num(max, 0)),
-        _ => "Not reported on this PC".into(),
+        // on Linux the background service may only have been missing
+        _ if cpu && !windows && !r.unread => "No reading was available during that test".into(),
+        _ => none.into(),
     }));
-    rows.push(("Usage", r.use_avg.map_or("Not reported on this PC".into(), |u| format!("Average {}%", num(u, 0)))));
+    rows.push(("Usage", r.use_avg.map_or(none.into(), |u| format!("Average {}%", num(u, 0)))));
     rows.push(("Fastest fan", match (r.fan_max, r.fan_pct_max) {
         (Some(rpm), _) => format!("{} RPM", num(rpm, 0)),
         (None, Some(pct)) => format!("Graphics card's fan at {}% (it reports no speed)", num(pct, 0)),
-        (None, None) => "No fan speeds reported".into(),
+        (None, None) => if r.unread { UNREAD } else { "Not recorded" }.into(),
     }));
     // read off once per sample, so "about"; the system's own count below is measured
-    rows.push(("Held back", throttle_text(r)));
+    rows.push((if cpu && windows { "Limited by a thermal zone of this PC" } else { "Held back" }, throttle_text(r)));
     if let Some(s) = r.thermal_s {
         rows.push(("Thermal throttling", format!("{} s, as the system itself counted", num(s, 1))));
     }
@@ -605,7 +600,7 @@ fn result_card(ui: &mut Ui, r: &Record, f: bool) {
         for e in r.errors.iter().take(5) {
             ui.add(egui::Label::new(RichText::new(format!("{} {e}", icon::WARNING_CIRCLE)).font(regular(BODY)).color(pal().crit)).wrap());
         }
-        kv_rows(ui, &rows(r, f));
+        kv_rows(ui, &rows(r, f, cfg!(windows)));
     });
 }
 
@@ -622,14 +617,16 @@ fn past_card(app: &mut App, ui: &mut Ui, records: &[Record], kind: Kind, f: bool
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         // where each column starts, as a share of the width; the last two are right-aligned at their end
-        const COLS: [f32; 6] = [0.0, 0.22, 0.50, 0.74, 0.88, 1.0];
+        const COLS: [f32; 6] = [0.0, 0.236, 0.49, 0.76, 0.88, 1.0];
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
         let x = |i: usize| head.left() + 8.0 + (head.width() - 16.0) * COLS[i];
         let cell = |p: &egui::Painter, i: usize, y: f32, text: &str, font: egui::FontId, color: Color32| {
             let right = i >= 3;
-            let clip = Rect::from_min_max(pos2(x(i), y - 17.0), pos2(x(i + 1) - if right { 0.0 } else { 10.0 }, y + 17.0));
-            let (at, align) = if right { (pos2(clip.right(), y), Align2::RIGHT_CENTER) } else { (pos2(clip.left(), y), Align2::LEFT_CENTER) };
-            p.with_clip_rect(clip.intersect(p.clip_rect())).text(at, align, text, font, color);
+            if right {
+                p.text(pos2(x(i + 1), y), Align2::RIGHT_CENTER, text, font, color);
+            } else {
+                crate::widgets::cell(p, x(i), x(i + 1) - 10.0 - x(i), y, text, font, color);
+            }
         };
         for (i, name) in ["Started", "Test", "How it ended", "Score", "Peak"].iter().enumerate() {
             cell(ui.painter(), i, head.center().y, name, regular(SMALL), pal().text3);
@@ -655,8 +652,7 @@ fn past_card(app: &mut App, ui: &mut Ui, records: &[Record], kind: Kind, f: bool
             cell(p, 1, y, &what(r), regular(BODY), pal().text);
             // the mark's icon in its colour, the words in plain text beside it
             p.text(pos2(x(2), y), Align2::LEFT_CENTER, ic, regular(15.0), color);
-            let words = Rect::from_min_max(pos2(x(2) + 22.0, y - 17.0), pos2(x(3) - 10.0, y + 17.0));
-            p.with_clip_rect(words.intersect(p.clip_rect())).text(words.left_center(), Align2::LEFT_CENTER, label, regular(BODY), pal().text);
+            crate::widgets::cell(p, x(2) + 22.0, x(3) - x(2) - 32.0, y, label, regular(BODY), pal().text);
             cell(p, 3, y, &score, medium(BODY), pal().text);
             cell(p, 4, y, &peak, medium(BODY), pal().text);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -779,7 +775,7 @@ mod tests {
             demo(&mut app, &mut data, Demo::Running);
             app.stress_ui.tab = 1; // the page goes to the running test's tab by itself
             let text = draw(&ctx, &mut app, &data, width);
-            for want in ["Processor test running", "All cores · 20 threads · Stock tune", "6:40 left of 10 minutes", "Stop", "Stops at 95 °C", "blocks/s", "Held back right now by: power limit.", "Held back for about 9 min 31 s so far.", "Temperature", "Clock", "Power", "Fans", "Fan 1", "Clock per core", "P0", "E19", "Past results"] {
+            for want in ["Processor test running", "All cores · 20 threads · Stock tune", "6:40 left of 10 minutes", "Stop", "Stops at 95 °C", "blocks/s", "Held back right now by: power limit.", "Held back for about 9 min 31 s so far.", "Temperature", "Clock", "Power", "Fans", "Fan 1", "Clock per thread", "P0", "E19", "Past results"] {
                 assert!(text.contains(want), "running at {width}: no {want:?} in\n{text}");
             }
             assert!(!text.contains("Start…") && app.stress_ui.tab == 0, "no second test can be set up meanwhile\n{text}");
@@ -792,6 +788,66 @@ mod tests {
             // drawing never starts anything, nor opens the warning
             assert!(app.confirm.is_none() && app.stress.status().is_none());
         }
+    }
+
+    #[test]
+    fn past_results_fit_the_narrowest_window() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        // about the widest start time there is, in a window at its minimum width (136 px are the sidebar and the margins)
+        let records = [Record { when: "2030-05-05 00:00:00".into(), threads: 20, end: End::Safety, ..Default::default() }];
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(crate::app::WINDOW_MIN.x - 136.0, 400.0))), ..Default::default() };
+        ctx.run_ui(input(), |ui| past_card(&mut app, ui, &records, Kind::Cpu, false)).textures_delta.clear();
+        let mut out = ctx.run_ui(input(), |ui| past_card(&mut app, ui, &records, Kind::Cpu, false));
+        out.textures_delta.clear();
+        for want in ["2030-05-05 00:00", "All cores · 20 threads", "Stopped for safety"] {
+            let whole: Vec<bool> = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == want).then_some(!t.galley.elided) } else { None }).collect();
+            assert_eq!(whole, [true], "{want}");
+        }
+    }
+
+    #[test]
+    fn a_threads_clock_is_read_out_as_a_threads() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::build(&ctx, false, None);
+        let mut data = Shared::default();
+        demo(&mut app, &mut data, Demo::Running);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 4000.0))), ..Default::default() }, |ui| show(&mut app, ui, &data));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes.iter().filter_map(|(_, n)| n.value().or(n.label())).any(|s| s.starts_with("thread 0: ") && s.contains(" GHz, thread 19: ")), "{nodes:?}");
+        assert_eq!(what(&Record { kind: Kind::Cpu, single: true, core: Some(4), ..Default::default() }), "Single core · tied to thread 4");
+    }
+
+    #[test]
+    fn processor_power_only_the_service_may_read_isnt_called_unreported() {
+        let mut data = Shared::default();
+        let said = |data: &Shared, kind, setup_needed| figures(data, &Record { kind, ..Default::default() }, false, setup_needed)[2].3.clone();
+        assert_eq!(said(&data, Kind::Cpu, true), "Not reported on this PC");
+        data.now.cpu_locked = true;
+        assert_eq!([true, false].map(|setup| said(&data, Kind::Cpu, setup)), ["Needs setup", "Service stopped"]);
+        assert_eq!(said(&data, Kind::Gpu, true), "Not reported on this PC");
+        data.helper = Some(serde_json::json!({}));
+        assert_eq!(said(&data, Kind::Cpu, false), "No reading yet");
+    }
+
+    #[test]
+    fn a_new_tests_result_shows_instead_of_one_opened_before_it() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        let mut data = Shared::default();
+        demo(&mut app, &mut data, Demo::Idle);
+        let old = app.stress.view().records[0].clone();
+        app.stress_ui.open = Some(old.at);
+        assert!(draw(&ctx, &mut app, &data, 1024.0).contains("15,930 blocks/s"));
+        app.stress.state.lock().unwrap().live = Some(Live { rec: old.clone(), ..Default::default() });
+        draw(&ctx, &mut app, &data, 1024.0);
+        let mut st = app.stress.state.lock().unwrap();
+        (st.live, st.last) = (None, Some(Record { at: old.at + 7, score: Some(12_345.0), ..old }));
+        drop(st);
+        let text = draw(&ctx, &mut app, &data, 1024.0);
+        assert!(text.contains("12,345 blocks/s") && !text.contains("15,930 blocks/s"), "{text}");
     }
 
     #[test]
@@ -826,6 +882,12 @@ mod tests {
         app.stress_ui.tab = 1;
         let text = draw(&ctx, &mut app, &data, 1024.0);
         assert!(text.contains("This graphics card doesn't report it.") && text.contains("Graphics chip temperature") && !text.contains("can't stop this test for heat"), "{text}");
+        // a laptop's card that's asleep: its limits can be set, and only the one it never reports is marked
+        data.now.v[m::GPU_EDGE] = f32::NAN;
+        (data.now.gpu_asleep, data.now.asleep_temps) = (true, vec![m::GPU_EDGE, m::GPU_HOT]);
+        let text = draw(&ctx, &mut app, &data, 1024.0);
+        assert_eq!((text.matches("The card is asleep. Its temperature shows once the test wakes it.").count(), text.matches("Not available on this PC").count()), (2, 1), "{text}");
+        assert!(!text.contains("can't stop this test for heat"), "{text}");
     }
 
     #[test]
@@ -875,17 +937,33 @@ mod tests {
             assert_eq!(throttle_text(&r), want);
         }
         // a PC with nothing to report says so on every line, and shows no zero
-        let bare = rows(&Record { kind: Kind::Cpu, ran_s: 60.0, secs: 60, ..Default::default() }, false);
+        let bare = rows(&Record { kind: Kind::Cpu, ran_s: 60.0, secs: 60, ..Default::default() }, false, false);
         let line = |k: &str| bare.iter().find(|r| r.0 == k).map(|r| r.1.as_str());
         assert_eq!(line("Peak temperature"), Some("Not reported on this PC, so no limit could stop the test"));
-        assert_eq!((line("Clock"), line("Power"), line("Usage")), (Some("Not reported on this PC"), Some("Not reported on this PC"), Some("Not reported on this PC")));
-        assert_eq!((line("Fastest fan"), line("Held back"), line("Score"), line("Thermal throttling")), (Some("No fan speeds reported"), Some("Can't be told on this PC"), Some("—"), None));
+        assert_eq!((line("Clock"), line("Power"), line("Usage")), (Some("Not reported on this PC"), Some("No reading was available during that test"), Some("Not reported on this PC")));
+        // Windows gives no app the processor's power, and a graphics card's never waits for the background service
+        let power = |kind, windows| rows(&Record { kind, ran_s: 60.0, secs: 60, ..Default::default() }, false, windows).into_iter().find(|r| r.0 == "Power").unwrap().1;
+        assert_eq!([power(Kind::Cpu, true), power(Kind::Gpu, false)], ["Not reported on this PC"; 2]);
+        assert_eq!((line("Fastest fan"), line("Held back"), line("Score"), line("Thermal throttling")), (Some("Not recorded"), Some("Can't be told on this PC"), Some("—"), None));
         assert!(!bare.iter().any(|r| r.1.starts_with('0') || r.1.contains(" 0 ")), "{bare:?}");
+        // over before the first reading: that isn't the PC not reporting it, and a limit that stopped it is no "no limit"
+        let brief = Record { kind: Kind::Cpu, end: End::Failed, ran_s: 0.5, secs: 300, unread: true, ..Default::default() };
+        let said = |r: &Record| rows(r, false, false).into_iter().filter(|l| l.1 == "No reading came in before the test ended").map(|l| l.0).collect::<Vec<_>>();
+        assert_eq!(said(&brief), ["Peak temperature", "Clock", "Power", "Usage", "Fastest fan", "Held back"]);
+        let hot = Record { hot_max: Some(96.0), end: End::Safety, ..brief };
+        assert_eq!(said(&hot), ["Clock", "Power", "Usage", "Fastest fan", "Held back"]);
+        assert!(rows(&hot, false, false).iter().any(|l| l.0 == "Peak temperature" && l.1.starts_with("96 °C")));
+        // Windows passes on only that a thermal zone of the PC limits: the processor isn't blamed for it. The graphics
+        // card's own reasons are its own on both systems
+        let zone = Record { throttle_s: Some(120.0), throttle_why: t, throttle_can: t, ran_s: 300.0, secs: 300, ..Default::default() };
+        let held = |r: &Record, windows| rows(r, false, windows).into_iter().find(|l| l.1 == "About 2 min (40% of the test): temperature").unwrap().0;
+        assert_eq!((held(&zone, true), held(&zone, false)), ("Limited by a thermal zone of this PC", "Held back"));
+        assert_eq!(held(&Record { kind: Kind::Gpu, ..zone }, true), "Held back");
         // a card that gives its fan only as a percentage: that is shown, not "no fan speeds"
-        let pct = rows(&Record { kind: Kind::Gpu, fan_pct_max: Some(61.6), ..Default::default() }, false);
+        let pct = rows(&Record { kind: Kind::Gpu, fan_pct_max: Some(61.6), ..Default::default() }, false, false);
         assert_eq!(pct.iter().find(|r| r.0 == "Fastest fan").map(|r| r.1.as_str()), Some("Graphics card's fan at 62% (it reports no speed)"));
         // a test that ended early says how far it got
-        let early = rows(&Record { end: End::Safety, ran_s: 212.0, secs: 600, ..Default::default() }, false);
+        let early = rows(&Record { end: End::Safety, ran_s: 212.0, secs: 600, ..Default::default() }, false, false);
         assert_eq!(early.iter().find(|r| r.0 == "Ran for").map(|r| r.1.as_str()), Some("3 min 32 s of 10 min"));
         assert_eq!([0.0, 59.4, 60.0, 190.0, f32::NAN, 1e30].map(span), ["0 s", "59 s", "1 min", "3 min 10 s", "0 s", "66666666 min 40 s"]);
     }
@@ -952,6 +1030,10 @@ mod tests {
         (data.now.v[m::GPU_FAN], data.now.v[m::GPU_FAN_PCT]) = (f32::NAN, 62.0);
         data.info.fan_headers.clear();
         assert_eq!(fans(&data, &app.settings), [("Graphics card".to_string(), "62%".to_string())]);
+        // a case fan that has stopped is listed at 0 RPM
+        (data.info.fan_headers, data.now.v[m::FAN1], data.fan_turned[0]) = (vec![1], 0.0, true);
+        assert_eq!(fans(&data, &app.settings)[1].1, "0 RPM");
+        data.info.fan_headers.clear();
         let text = draw(&ctx, &mut app, &data, 1024.0);
         // the memory's temperature can end the test, so it's there while the test runs: a line of its own in the
         // graph (its reading beside it) and what it stops at

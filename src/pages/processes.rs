@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use crate::procs::Proc;
-use crate::sampler::Shared;
+use crate::sampler::{Shared, m};
 use crate::theme::*;
 use crate::widgets::*;
 use egui::{Align2, CursorIcon, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -52,12 +52,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
     }
 
     let total = data.procs.len();
-    let gpu: f32 = data.procs.iter().map(|p| p.gpu).sum();
-    let summary = if total == 0 {
-        "Reading processes…".to_string()
-    } else {
-        format!("{total} processes · {}% CPU · {}% GPU", num(data.procs.iter().map(|p| p.cpu).sum(), 0), num(gpu.min(100.0), 0))
-    };
+    let (summary, note) = texts(data);
     ui.label(egui::RichText::new(summary).font(regular(BODY)).color(pal().text3));
     ui.add_space(10.0);
 
@@ -140,7 +135,8 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
                     painter.text(pos2(cell.right() - 4.0, cell.center().y), Align2::RIGHT_CENTER, text, regular(BODY), color);
                 }
             }
-            if p.mine && hot_row {
+            // not on Cinder's own row: it would end without saving a running session
+            if p.mine && p.pid != std::process::id() && hot_row {
                 let br = Rect::from_center_size(pos2(rr.right() - 18.0, rr.center().y), vec2(28.0, 26.0));
                 let b = ui.interact(br, Id::unique("end").with(p.pid), Sense::click()).on_hover_text("End process").on_hover_cursor(CursorIcon::PointingHand);
                 let painter = ui.painter();
@@ -149,7 +145,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
                 }
                 painter.text(br.center(), Align2::CENTER_CENTER, icon::X_CIRCLE, regular(16.0), if b.hovered() { pal().crit } else { pal().text2 });
                 if b.clicked() {
-                    app.confirm = Some(crate::app::Confirm::EndProcess(p.pid, p.name.clone()));
+                    app.confirm = Some(crate::app::Confirm::EndProcess(p.pid, p.name.clone(), p.start));
                 }
             }
         }
@@ -161,8 +157,88 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
             ui.label(egui::RichText::new("No processes match your search.").font(regular(BODY)).color(pal().text3));
         }
     });
-    if cfg!(target_os = "linux") {
+    if let Some(note) = note {
         ui.add_space(8.0);
-        ui.label(egui::RichText::new("GPU use is shown for your own apps; system processes don't share it.").font(regular(SMALL)).color(pal().text3));
+        ui.label(egui::RichText::new(note).font(regular(SMALL)).color(pal().text3));
+    }
+}
+
+/// The line above the list, and the one below it about GPU use.
+fn texts(data: &Shared) -> (String, Option<&'static str>) {
+    // Linux: only these drivers tell what each program uses, and Intel's not on every chip or older kernel (the
+    // card's own usage, which is added up from the same counts, is then unknown too)
+    let per_app = cfg!(windows)
+        || match data.info.gpu_driver.split(' ').next().unwrap_or_default() {
+            "amdgpu" => true,
+            "i915" | "xe" => data.now.gpu_asleep || data.now.v[m::GPU_USE].is_finite(),
+            _ => false,
+        };
+    let sum = |of: fn(&Proc) -> f32| data.procs.iter().map(of).sum::<f32>();
+    let mut summary = if data.procs.is_empty() { "Reading processes…".to_string() } else { format!("{} processes · {}% CPU", data.procs.len(), num(sum(|p| p.cpu), 0)) };
+    if per_app && !data.procs.is_empty() {
+        summary += &format!(" · {}% GPU", num(sum(|p| p.gpu).min(100.0), 0));
+    }
+    let note = if per_app {
+        "GPU use is shown for your own apps; system processes don't share it."
+    } else if data.info.gpus.len() > 1 {
+        // a laptop's desktop and browser mostly run on the other one, whose driver may well tell
+        "This graphics card's driver doesn't report GPU use for each program. Any GPU or VRAM figures above are from another graphics card in this PC."
+    } else {
+        "This graphics driver doesn't report GPU use for each program."
+    };
+    (summary, (cfg!(target_os = "linux") && !data.info.gpu_driver.is_empty()).then_some(note))
+}
+
+#[test]
+fn cinder_doesnt_offer_to_end_itself() {
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, false, None);
+    let mut offered = |pid: u32| {
+        let mut data = Shared::default();
+        data.procs = vec![Proc { pid, name: "example".into(), mine: true, ..Default::default() }];
+        let mut pass = |events| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 600.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| show(&mut app, ui, &data));
+            out.textures_delta.clear();
+            out.shapes.into_iter().filter_map(|s| if let egui::Shape::Text(t) = s.shape { Some((t.galley.text().to_string(), t.pos)) } else { None }).collect::<Vec<_>>()
+        };
+        let row = pass(Vec::new()).into_iter().find(|t| t.0 == "example").unwrap().1;
+        // the pointer over the row, which is what brings the button up
+        pass(vec![egui::Event::PointerMoved(row + vec2(4.0, 4.0))]);
+        pass(Vec::new()).iter().any(|t| t.0 == icon::X_CIRCLE)
+    };
+    assert!(offered(std::process::id() + 1));
+    assert!(!offered(std::process::id()));
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_use_is_only_summed_where_the_driver_reports_it() {
+        let mut data = Shared::default();
+        assert_eq!(texts(&data), ("Reading processes…".into(), None));
+        let p = |cpu: f32, gpu: f32| Proc { pid: 1, start: 0, name: "example".into(), cpu, mem_mb: 1.0, gpu, vram_mb: 0.0, mine: true };
+        data.procs = vec![p(3.0, 40.0), p(1.0, 2.0)];
+        let mut of = |driver: &str, usage: f32| {
+            data.info.gpu_driver = driver.into();
+            data.now.v[m::GPU_USE] = usage;
+            texts(&data)
+        };
+        for driver in ["amdgpu 6.12.1", "i915 6.12.1", "xe 6.12.1"] {
+            let (summary, note) = of(driver, 42.0);
+            assert!(summary == "2 processes · 4% CPU · 42% GPU" && note.is_some_and(|n| n.contains("your own apps")), "{driver}: {summary} {note:?}");
+        }
+        // NVIDIA's driver with and without its library, nouveau, and an Intel chip whose driver counts nothing
+        for (driver, usage) in [("NVIDIA 580.1", 97.0), ("nvidia 580.1", f32::NAN), ("nouveau 6.12.1", f32::NAN), ("i915 6.12.1", f32::NAN)] {
+            let (summary, note) = of(driver, usage);
+            assert!(summary == "2 processes · 4% CPU" && note.is_some_and(|n| n.contains("doesn't report") && !n.contains("another")), "{driver}: {summary} {note:?}");
+        }
+        // a hybrid laptop: the figures in the list are the integrated graphics', so they aren't added up as this card's
+        data.info.gpus = vec![("0000:01:00.0".into(), "Example".into()), ("0000:00:02.0".into(), "Example (integrated)".into())];
+        data.info.gpu_driver = "NVIDIA 580.1".into();
+        let (summary, note) = texts(&data);
+        assert!(summary == "2 processes · 4% CPU" && note.is_some_and(|n| n.contains("doesn't report") && n.contains("another graphics card")), "{summary} {note:?}");
     }
 }

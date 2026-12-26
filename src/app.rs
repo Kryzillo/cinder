@@ -92,6 +92,14 @@ const WAITING_PASSWORD: &str = "Waiting for your password…";
 const INSTALLING: &str = "Installing…";
 /// A drive is being formatted. (Windows: its Format window is open, maybe still waiting for Start.)
 const FORMATTING: &str = if cfg!(windows) { "Windows' Format is open" } else { "Formatting…" };
+/// Why the window doesn't close while one is.
+const CLOSE_LATER: &str = "A drive is being formatted, and closing Cinder now would leave it without a filesystem. Close Cinder once the drive is done. If a password prompt is open, answer it first.";
+/// What End process does, before the user confirms it: `sys::end_process`.
+pub const END_BODY: &str = if cfg!(windows) {
+    "The app is asked to close. If it has no window it can't be asked, so it's ended at once. Anything unsaved in it may be lost."
+} else {
+    "The app is asked to quit right away. Anything unsaved in it may be lost. If it's part of your desktop, every open app may close."
+};
 #[cfg(windows)]
 const WAITING_PERMISSION: &str = "Waiting for permission…";
 
@@ -114,10 +122,13 @@ pub enum Job {
     Apply(setup::Restart),
     Setup(Result<(), String>),
     SetupNeeded(bool),
-    Report(Result<PathBuf, String>),
+    /// How saving the test report went, and what the user wrote for it in Report a bug.
+    Report(Result<PathBuf, String>, Option<String>),
     Install(Result<PathBuf, String>),
     Uninstall(Result<(), String>),
     Format(Result<String, String>),
+    /// What the Format dialog shows about its drive (`open_format`).
+    FormatOpen(Result<crate::format::Target, String>),
     /// How an update went that the last Cinder closed for.
     Updated(String, bool),
     /// Windows: NVIDIA tuning's background task set up (true) or removed.
@@ -131,7 +142,8 @@ pub enum Job {
 /// A question that needs a yes before Cinder acts.
 #[derive(Clone)]
 pub enum Confirm {
-    EndProcess(u32, String),
+    /// Its pid, its name, and when it started (`Proc::start`).
+    EndProcess(u32, String, u64),
     Uninstall,
     Format(crate::format::Target),
     /// Start a stress test: the warning every test opens with.
@@ -146,33 +158,58 @@ pub struct Toast {
 
 /// How the saved GPU tune compares with what the GPU is running.
 pub enum TuneStatus {
+    /// No GPU tune is saved. (What the card is set to isn't looked at: another program may have tuned it.)
     Stock,
     Active,
     Drifted(Vec<&'static str>),
+    /// One is saved, but its card can't be read: another card is shown, it's asleep, or its driver isn't there.
     Unknown,
     Invalid,
     /// Clocks and voltage are held back after a crash, until the tune is applied again.
     SafeStart,
+    /// The saved AMD tune was made for another card, so it isn't applied.
+    OtherCard,
+    /// The card has been powered down since Cinder started: asking what it's set to would wake it.
+    Asleep,
 }
 
 pub fn tune_status(data: &Shared) -> TuneStatus {
-    let status = |d: Vec<&'static str>| if d.is_empty() { TuneStatus::Active } else { TuneStatus::Drifted(d) };
-    match (&data.tune_saved, &data.tune, &data.nv) {
-        (Err(_), ..) => TuneStatus::Invalid,
-        (Ok(cfg), ..) if !tune::has_gpu(cfg) => TuneStatus::Stock,
-        _ if data.helper.as_ref().is_some_and(|h| h["safe_start"] == true) => TuneStatus::SafeStart,
-        (Ok(cfg), Some(st), _) => status(tune::drift(st, cfg)),
-        (Ok(cfg), None, Some(nv)) if tune::nv_on(cfg) && !tune::nv_other_card(cfg, nv) => status(tune::nv_drift(nv, cfg)),
-        _ => TuneStatus::Unknown,
+    let cfg = match (&data.tune_saved, &data.tune) {
+        (Err(_), _) => return TuneStatus::Invalid,
+        (Ok(cfg), _) if !tune::has_gpu(cfg) => return TuneStatus::Stock,
+        (Ok(cfg), Some(st)) if tune::amd_other_card(cfg, &st.id) => return TuneStatus::OtherCard,
+        _ if data.helper.as_ref().is_some_and(|h| h["safe_start"] == true) => return TuneStatus::SafeStart,
+        (Ok(cfg), _) => cfg,
+    };
+    // each card is checked against its own settings, whichever one is shown: a PC can have one of each make
+    let amd = data.tune.as_ref().filter(|_| tune::has_amd(cfg)).map(|st| tune::drift(st, cfg));
+    let nv_tuned = tune::nv_on(cfg) && tune::NV_KEYS.iter().any(|k| cfg.contains_key(*k));
+    let nv = data.nv.as_ref().filter(|nv| nv_tuned && !tune::nv_other_card(cfg, nv)).map(|nv| tune::nv_drift(nv, cfg));
+    if amd.is_none() && nv.is_none() {
+        return if data.tune_asleep && tune::has_amd(cfg) { TuneStatus::Asleep } else { TuneStatus::Unknown };
     }
+    let mut lost = amd.unwrap_or_default();
+    for name in nv.unwrap_or_default() {
+        if !lost.contains(&name) {
+            lost.push(name);
+        }
+    }
+    if lost.is_empty() { TuneStatus::Active } else { TuneStatus::Drifted(lost) }
+}
+
+/// What's said of a tune that was applied with errors: the first, and how many more there are.
+fn problems(errors: &[String]) -> Option<String> {
+    let (first, rest) = errors.split_first()?;
+    let more = if rest.is_empty() { String::new() } else { format!(" (and {} more)", rest.len()) };
+    Some(format!("Applied with a problem: {first}{more}"))
 }
 
 /// The saved tune in a few words, for what's filed with it (`Shared::labels`): the processor profile's name and the
 /// graphics preset's (`cpu_label`, `gpu_label`). An unreadable tune file leaves both empty: nothing can be said.
 /// (Whether the tune is in force is `tune_status`'s business.)
-fn tune_labels(saved: &Result<tune::Cfg, String>, cpu_presets: &[settings::Preset], gpu_presets: &[settings::Preset]) -> [String; 2] {
+fn tune_labels(saved: &Result<tune::Cfg, String>, cpu_presets: &[settings::Preset], gpu_presets: &[settings::Preset], makers: [bool; 2]) -> [String; 2] {
     match saved {
-        Ok(cfg) => [pages::tuning::cpu_label(cfg, cpu_presets), pages::tuning::gpu_label(cfg, gpu_presets)],
+        Ok(cfg) => [pages::tuning::cpu_label(cfg, cpu_presets), pages::tuning::gpu_label(cfg, gpu_presets, makers)],
         Err(_) => Default::default(),
     }
 }
@@ -192,6 +229,8 @@ pub struct App {
     pub closing_for_update: bool,
     /// Why the update that Cinder last closed for didn't happen.
     pub update_failed: Option<String>,
+    /// The saved settings couldn't be used: why, and where they are.
+    pub settings_error: Option<String>,
     /// The Settings page scrolls to its Updates card for this many more frames.
     pub show_update: u8,
     /// Windows: what the game overlay's window shows (`sync_settings` keeps it current).
@@ -200,6 +239,8 @@ pub struct App {
     pub net: crate::net::NetPage,
     pub displays: crate::display::Displays,
     pub format: crate::format::Drives,
+    /// A drive is being read for its Format dialog.
+    pub format_opening: bool,
     pub history: pages::history::HistoryUi,
     /// The stress tests (running in the background) and the page's own state.
     pub stress: crate::stress::Stress,
@@ -233,8 +274,12 @@ pub struct App {
     fitted: bool,
     /// Running from somewhere other than the install folder (Linux: a download), so offer to install.
     pub offer_install: bool,
-    /// The start-up marker is still down until the window has drawn for a few seconds.
+    /// The start-up marker is still down: until Cinder has run for a few seconds after its first frame.
     starting: bool,
+    /// When that frame was drawn.
+    drawn: Option<std::time::Instant>,
+    /// A new copy has been started, and this one is closing for it.
+    restarting: bool,
     /// Current sidebar width, so floating bars can centre on the content area.
     pub sidebar_w: f32,
     toasts: Vec<Toast>,
@@ -242,12 +287,33 @@ pub struct App {
     show_request: Arc<AtomicBool>,
 }
 
-/// Starts a new copy of Cinder, which waits for this one to close.
-pub fn restart() -> eframe::Result {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::process::Command::new(exe).arg("--restart").spawn();
+/// Linux: what makes Mesa draw in software, whichever driver is installed. main.rs sets them in safe mode.
+pub const SOFTWARE_VARS: [&str; 3] = ["LIBGL_ALWAYS_SOFTWARE", "__GLX_VENDOR_LIBRARY_NAME", "__EGL_VENDOR_LIBRARY_FILENAMES"];
+
+/// Starts a new copy of Cinder, which waits for this one to close. `safe`: this one is in safe mode, so the new one
+/// isn't handed what that set (in safe mode again, it sets them itself).
+pub fn restart(safe: bool) -> std::io::Result<()> {
+    let mut new = std::process::Command::new(setup::program()?);
+    if safe {
+        SOFTWARE_VARS.iter().for_each(|v| _ = new.env_remove(v));
     }
-    Ok(())
+    new.arg("--restart").spawn().map(drop)
+}
+
+/// The window's size at the first start, and the smallest it can be made.
+pub const WINDOW: egui::Vec2 = vec2(1320.0, 860.0);
+pub const WINDOW_MIN: egui::Vec2 = vec2(760.0, 520.0);
+
+/// The size a window opened at `inner`, with `chrome` for its frame and title bar, should have on a screen of `mon`.
+/// One the user made that fits the screen stays as it was left, up to its edges too (a snapped window). The size
+/// Cinder came with, and one bigger than the screen, leave room for a taskbar or panel.
+fn fit(inner: egui::Vec2, chrome: egui::Vec2, mon: egui::Vec2) -> egui::Vec2 {
+    // Windows saves one that was closed while minimized as next to nothing
+    let want = inner.max(WINDOW_MIN);
+    if (want - WINDOW).length() >= 2.0 && (want + chrome).x <= mon.x && (want + chrome).y <= mon.y {
+        return want;
+    }
+    vec2(want.x.min(mon.x * 0.92), want.y.min(mon.y * 0.86 - chrome.y))
 }
 
 const VIEW_UPDATE: &str = "View update";
@@ -281,7 +347,7 @@ impl App {
     /// `live: false` skips the sampling thread and single-instance socket (screenshot tests feed data themselves).
     pub fn build(ctx: &egui::Context, live: bool, safe: Option<&'static str>) -> Self {
         crate::theme::install(ctx);
-        let settings = Settings::load();
+        let (settings, settings_error) = Settings::load();
         crate::theme::follow(ctx, settings.appearance);
         // safe mode keeps vendor libraries out, AMD's tuning one included
         WIN_TUNING.store(cfg!(windows) && settings.amd_tuning && safe.is_none(), Relaxed);
@@ -295,16 +361,23 @@ impl App {
         let hud = Arc::new(Mutex::new(crate::hud::Cfg::default()));
         #[cfg(windows)]
         if live {
-            crate::hud::spawn(shared.clone(), hud.clone());
+            crate::hud::spawn(shared.clone(), hud.clone(), safe.is_some());
         }
         if live {
             sys::listen(ctx.clone(), show_request.clone());
             sampler::spawn(ctx.clone(), shared.clone(), ctl.clone());
             crate::health::spawn(shared.clone(), ctl.clone());
             crate::games::spawn(ctl.lib.clone());
-            // compares two binaries on disk: keep it off the first frame
+            // reads files, and may wait: keep it off the first frame
             let (tx, ctx) = (jobs.0.clone(), ctx.clone());
             std::thread::spawn(move || {
+                // opened at login, Cinder can be ahead of the background service, whose version is known once it runs
+                for _ in 0..20 {
+                    if !setup::installed() || std::path::Path::new(tune::STATUS_FILE).exists() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
                 let _ = tx.send(Job::SetupNeeded(setup::needed()));
                 ctx.request_repaint();
             });
@@ -335,12 +408,14 @@ impl App {
             update_later: false,
             closing_for_update: false,
             update_failed: None,
+            settings_error,
             show_update: 0,
             hud,
             procs: Default::default(),
             net: Default::default(),
             displays: Default::default(),
             format: Default::default(),
+            format_opening: false,
             history: Default::default(),
             stress: Default::default(),
             stress_ui: Default::default(),
@@ -363,6 +438,8 @@ impl App {
             fitted: false,
             offer_install: live && setup::offer_install(),
             starting: live,
+            drawn: None,
+            restarting: false,
             sidebar_w: 232.0,
             toasts: Vec::new(),
             jobs,
@@ -404,8 +481,19 @@ impl App {
         }
     }
 
+    /// A failure also goes in cinder.log, and with it in the test report, which names no program, game or preset: a
+    /// text that does goes to `toast_unlogged`.
     pub fn toast(&mut self, text: impl Into<String>, ok: bool) {
-        self.toasts.push(Toast { text: text.into(), ok, until: f64::NAN });
+        let text = text.into();
+        if !ok {
+            diag::log(&text);
+        }
+        self.toasts.push(Toast { text, ok, until: f64::NAN });
+    }
+
+    /// A failure whose text names a program, a game or a preset: shown, and kept out of the log.
+    pub fn toast_unlogged(&mut self, text: impl Into<String>) {
+        self.toasts.push(Toast { text: text.into(), ok: false, until: f64::NAN });
     }
 
     fn spawn_job(&mut self, ctx: &egui::Context, label: &'static str, work: impl FnOnce() -> Job + Send + 'static) {
@@ -417,7 +505,18 @@ impl App {
         });
     }
 
-    /// Restart gpu-fan.service so the root helper applies the saved tune.
+    /// Reads a drive for its Format dialog, which `poll_jobs` opens. On a thread, and not as `busy`: a drive that has
+    /// stopped answering would hold up the window, or every other job, until Cinder is restarted.
+    pub fn open_format(&mut self, ctx: &egui::Context, d: &crate::sampler::Disk) {
+        self.format_opening = true;
+        let (tx, ctx, d) = (self.jobs.0.clone(), ctx.clone(), d.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Job::FormatOpen(crate::format::read(&d)));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Linux: restart cinder.service so the root helper applies the saved tune (Windows applies it right here).
     pub fn apply_tune(&mut self, ctx: &egui::Context) {
         if self.busy.is_none() {
             self.spawn_job(ctx, "Applying…", || Job::Apply(setup::restart_service()));
@@ -468,20 +567,62 @@ impl App {
         crate::stress::start(&self.stress, plan.clone(), self.shared.clone(), ctx.clone())
     }
 
+    /// Linux: UDisks2 is formatting a drive, in two steps that Cinder asks for one after the other. (On Windows it's
+    /// Windows' own Format window, which may only be open.)
+    fn formatting(&self) -> bool {
+        cfg!(target_os = "linux") && self.busy == Some(FORMATTING)
+    }
+
+    /// Keeps the window open while a drive is being formatted: closed between the two steps, Cinder would leave the
+    /// drive erased and without a filesystem. (A killed process or a logout that ends it still does; formatting the
+    /// drive again repairs it.) One that has just failed holds it once more, for its message. Gives what a minimized
+    /// window has to say about that on the desktop: Wayland lets no app bring its window back.
+    fn hold_for_format(&mut self, ctx: &egui::Context) -> Vec<String> {
+        if !self.formatting() || !ctx.input(|i| i.viewport().close_requested()) {
+            return Vec::new();
+        }
+        // a minimized window only runs `logic`, so a format that has ended may not have been noticed yet
+        let seen = self.toasts.len();
+        self.poll_jobs(ctx);
+        if self.formatting() {
+            self.toast_formatting();
+        } else if self.toasts[seen..].iter().all(|t| t.ok) {
+            return Vec::new();
+        }
+        for cmd in [egui::ViewportCommand::CancelClose, egui::ViewportCommand::Minimized(false), egui::ViewportCommand::Focus] {
+            ctx.send_viewport_cmd(cmd);
+        }
+        self.toasts[seen..].iter().filter(|t| !t.ok).map(|t| t.text.clone()).collect()
+    }
+
+    /// Said once at a time, however often the window is asked to close.
+    fn toast_formatting(&mut self) {
+        if !self.toasts.iter().any(|t| t.text == CLOSE_LATER) {
+            self.toast(CLOSE_LATER, false);
+        }
+    }
+
     /// The window has closed: what the recorders still hold in memory is written before the process ends. The minute
-    /// of drive activity in the making, and a game that is still running (the next start files it as cut short).
+    /// of drive activity in the making, a throttling event that is going on, and a game that is still running (the next
+    /// start files both as cut short). And the last click in the game library or among the benchmark results.
     pub fn closing(&self) {
-        let (storage, sessions) = {
+        diag::log("closing"); // a log that ends without it: Cinder crashed, or was ended with the session
+        let (storage, sessions, history) = {
             let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            (g.storage.closing(), g.sessions.closing())
+            (g.storage.closing(), g.sessions.closing(), g.history.closing())
         };
         // with the lock released, and waited for: the sampler's writer threads die with the process
         // shortcut: only a closed window gets here; a killed process or a logout that ends it loses up to five
-        // minutes of drive activity and a minute of the session, catch the signal if that turns out to matter
+        // minutes of drive activity and of a throttling event, and a minute of the session, catch the signal if that
+        // turns out to matter
         if let Some(due) = sessions {
             crate::sessions::write(due);
         }
         crate::sessions::flush();
+        let library = crate::games::lock(&self.lib).closing();
+        for writer in [history, library, self.bench.closing()].into_iter().flatten() {
+            crate::sessions::wait(|| writer.is_finished(), std::time::Duration::from_secs(3));
+        }
         if let Some(due) = storage {
             crate::storage::write_and_wait(due);
         }
@@ -489,7 +630,7 @@ impl App {
 
     fn poll_jobs(&mut self, ctx: &egui::Context) {
         while let Ok(job) = self.jobs.1.try_recv() {
-            if !matches!(job, Job::SetupNeeded(_) | Job::Updated(..)) {
+            if !matches!(job, Job::SetupNeeded(_) | Job::Updated(..) | Job::FormatOpen(_)) {
                 self.busy = None;
                 self.ctl.refresh_tune.store(true, Relaxed);
             }
@@ -514,9 +655,9 @@ impl App {
                     let errors: Vec<String> = status
                         .and_then(|v| v["errors"].as_array().map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect()))
                         .unwrap_or_default();
-                    match errors.first() {
+                    match problems(&errors) {
                         None => self.toast("Tune applied", true),
-                        Some(e) => self.toast(format!("Applied with a problem: {e}"), false),
+                        Some(text) => self.toast(text, false),
                     }
                 }
                 Job::Apply(setup::Restart::NeedsSetup) => {
@@ -553,13 +694,19 @@ impl App {
                     Ok(()) => self.toast(if on { "NVIDIA tuning is set up" } else { "NVIDIA tuning is off" }, true),
                     Err(e) => self.toast(e, false),
                 },
-                Job::Report(Ok(path)) => {
+                Job::Report(Ok(path), _) => {
                     self.toast(format!("Saved {}. Send that file to whoever asked for it; Cinder never uploads it.", path.display()), true);
                     if let Some(dir) = path.parent() {
                         sys::open(dir);
                     }
                 }
-                Job::Report(Err(e)) | Job::Install(Err(e)) | Job::Uninstall(Err(e)) => self.toast(e, false),
+                Job::Report(Err(e), None) => self.toast(e, false),
+                Job::Report(Err(e), text) => {
+                    // (the dialog is the Settings page's: it opens again there)
+                    self.bug = self.bug.take().or(text);
+                    self.toast(format!("{e}. What you wrote is kept: Report a bug, in Settings, still has it."), false);
+                }
+                Job::Install(Err(e)) | Job::Uninstall(Err(e)) => self.toast(e, false),
                 Job::Install(Ok(dir)) => {
                     self.offer_install = false;
                     self.autostart = sys::autostart_enabled();
@@ -569,6 +716,15 @@ impl App {
                 Job::Updated(text, true) => self.toast(text, true),
                 // stays until it's been read
                 Job::Updated(text, false) => self.update_failed = Some(text),
+                Job::FormatOpen(r) => {
+                    self.format_opening = false;
+                    match r {
+                        // (the click may be a while ago: not over another page or another question)
+                        Ok(t) if self.page == Page::Drives && self.drives_tab == 0 && self.confirm.is_none() => self.confirm = Some(Confirm::Format(t)),
+                        Ok(_) => {}
+                        Err(e) => self.toast(e, false),
+                    }
+                }
                 Job::Format(r) => {
                     self.format.forget(); // which drives may be formatted can change with it
                     let ok = r.is_ok();
@@ -592,7 +748,10 @@ impl App {
             description,
             counts: diag::counts(&data.health, self.bench.view().records.len()),
         };
-        self.spawn_job(ctx, "Creating test report…", move || Job::Report(diag::test_report(input)));
+        self.spawn_job(ctx, "Creating test report…", move || {
+            let text = input.description.clone();
+            Job::Report(diag::test_report(input), text)
+        });
     }
 
     pub fn install(&mut self, ctx: &egui::Context) {
@@ -601,7 +760,8 @@ impl App {
         }
     }
 
-    /// The default and saved sizes can be bigger than a small or scaled screen: shrink to fit and centre, once.
+    /// The default and saved sizes can be bigger than a small or scaled screen, or next to nothing: `fit` and centre,
+    /// once.
     fn fit_to_screen(&mut self, ctx: &egui::Context) {
         let vp = ctx.input(|i| i.viewport().clone());
         let (Some(inner), Some(outer), Some(mon)) = (vp.inner_rect, vp.outer_rect, vp.monitor_size) else { return };
@@ -609,12 +769,11 @@ impl App {
         if vp.maximized == Some(true) || vp.fullscreen == Some(true) {
             return;
         }
-        // room for the title bar, and for a taskbar or panel at the bottom
         let chrome = outer.size() - inner.size();
-        let fit = egui::vec2(inner.width().min(mon.x * 0.92), inner.height().min(mon.y * 0.86 - chrome.y));
+        let fit = fit(inner.size(), chrome, mon);
         if fit != inner.size() {
             // a screen smaller than the usual minimum (1280×720 at 150%) still gets the whole window on it
-            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(fit.min(egui::vec2(760.0, 520.0))));
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(fit.min(WINDOW_MIN)));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(fit));
             // shortcut: centres in the primary monitor's coordinates; a window on another screen may jump. Fine until reported
             // centred above the bottom 6%, where the taskbar usually is
@@ -625,10 +784,23 @@ impl App {
 
     /// Safe mode on or off from the next start, which happens right away.
     pub fn restart_with_safe_mode(&mut self, ctx: &egui::Context, on: bool) {
+        // (the window wouldn't close, and the new copy would ask this one to restart again and again)
+        if self.formatting() {
+            return self.toast_formatting();
+        }
+        // once: the new copy asks this one to show itself until it has closed, which looks like the menu's request
+        if std::mem::replace(&mut self.restarting, true) {
+            return;
+        }
+        let was = diag::safe_on();
         diag::set_safe(on);
         diag::started_ok();
         self.starting = false;
-        let _ = restart();
+        if let Err(e) = restart(self.safe.is_some()) {
+            diag::set_safe(was);
+            self.restarting = false;
+            return self.toast(format!("Cinder couldn't restart: {e}. Close it, open it again, then try once more."), false);
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
@@ -794,10 +966,12 @@ impl App {
         out.push(match tune_status(data) {
             TuneStatus::Active => (pal().good, icon::CHECK_CIRCLE, "GPU tune active".into()),
             TuneStatus::Drifted(_) => (pal().warn, icon::WARNING, "GPU tune not applied".into()),
-            TuneStatus::Stock => (pal().text3, icon::CIRCLE, "Stock GPU settings".into()),
+            TuneStatus::Stock => (pal().text3, icon::CIRCLE, "No GPU tune".into()),
             TuneStatus::Invalid => (pal().warn, icon::WARNING, "Tune file unreadable".into()),
-            TuneStatus::Unknown => (pal().text3, icon::CIRCLE, "No tunable GPU".into()),
+            TuneStatus::Unknown => (pal().text3, icon::CIRCLE, "GPU tune can't be checked".into()),
             TuneStatus::SafeStart => (pal().warn, icon::SHIELD_WARNING, "Clocks held at stock".into()),
+            TuneStatus::OtherCard => (pal().warn, icon::WARNING, "Tune is for another card".into()),
+            TuneStatus::Asleep => (pal().text3, icon::CIRCLE, "Graphics card asleep".into()),
         });
         if let Some(h) = &data.helper {
             if h["guard"].as_bool() == Some(true) {
@@ -858,7 +1032,8 @@ impl App {
                         }
                         if button(ui, Some(icon::COPY), "Copy system info", Kind::Secondary).clicked() {
                             let displays = self.displays.list.lock().unwrap().clone();
-                            ui.ctx().copy_text(diag::scrub(&pages::system::summary(data, &displays, self.settings.fahrenheit))); // testers paste this into bug reports
+                            let adapters = self.net.adapters.lock().unwrap().clone();
+                            ui.ctx().copy_text(diag::scrub(&pages::system::summary(data, &displays, &adapters, self.settings.fahrenheit))); // testers paste this into bug reports
                             self.toast("System info copied to the clipboard", true);
                         }
                     }
@@ -906,6 +1081,12 @@ impl App {
         {
             self.update_failed = None;
         }
+        // stays until it's been read
+        if let Some(why) = &self.settings_error
+            && notice(ui, icon::WARNING_CIRCLE, "Settings couldn't be read", why, &["OK"], true).is_some()
+        {
+            self.settings_error = None;
+        }
         // the Settings page has the whole card
         if self.page != Page::Settings {
             self.update_notice(ui);
@@ -937,13 +1118,14 @@ impl App {
         }
     }
 
-    /// Banner shown until the one-time setup has installed the root helper.
-    pub fn setup_banner(&mut self, ui: &mut egui::Ui) {
+    /// Banner shown until the one-time setup has installed the root helper. `running`: there is one, from before an update.
+    pub fn setup_banner(&mut self, ui: &mut egui::Ui, running: bool) {
         if !self.setup_needed {
             return;
         }
         let ctx = ui.ctx().clone();
         let label = if self.busy == Some(WAITING_PASSWORD) { WAITING_PASSWORD } else { "Set up…" };
+        let (title, body) = setup_text(running, setup::installed(), setup::boot_option_due());
         egui::Frame::new()
             .fill(mix_accent())
             .stroke(Stroke::new(1.0, pal().accent.gamma_multiply(0.6)))
@@ -957,8 +1139,8 @@ impl App {
                     ui.vertical(|ui| {
                         ui.set_max_width(ui.available_width() - widgets::button_w(ui, None, label) - 24.0);
                         ui.spacing_mut().item_spacing.y = 3.0;
-                        ui.label(RichText::new("Finish setting up Cinder").font(semibold(TITLE)).color(pal().text));
-                        ui.label(RichText::new("Installs the background service that applies your GPU tune at boot, puts it back if the GPU drops it, and runs the case-fan boost. Asks for your password once.").font(regular(BODY)).color(pal().text2));
+                        ui.label(RichText::new(title).font(semibold(TITLE)).color(pal().text));
+                        ui.label(RichText::new(body).font(regular(BODY)).color(pal().text2));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let enabled = self.busy.is_none();
@@ -978,7 +1160,9 @@ impl App {
                 t.until = now + 5.0;
             }
         }
-        self.toasts.retain(|t| t.until > now);
+        // (a minimized window draws nothing: the format it was kept open for may be over by the time it does)
+        let formatting = self.formatting();
+        self.toasts.retain(|t| t.until > now && (formatting || t.text != CLOSE_LATER));
         if self.toasts.is_empty() {
             return;
         }
@@ -1019,10 +1203,10 @@ impl App {
         }
         let stress_body;
         let (title, body, action) = match &what {
-            Confirm::EndProcess(_, name) => (format!("End “{name}”?"), "The app is asked to quit right away. Anything unsaved in it may be lost.", "End process".to_string()),
+            Confirm::EndProcess(_, name, _) => (format!("End “{name}”?"), END_BODY, "End process".to_string()),
             Confirm::Uninstall => (
                 "Uninstall Cinder?".to_string(),
-                "Removes Cinder, its app menu entry and start at login, and its background service (asks for your password). Your GPU and CPU go back to stock at the next restart. Your settings stay in case you reinstall.",
+                "Removes Cinder, its app menu entry, start at login and game overlay, and its background service (asks for your password). Your GPU and CPU go back to stock at the next restart. Your settings stay in case you reinstall.",
                 "Uninstall".to_string(),
             ),
             Confirm::Format(t) => {
@@ -1068,9 +1252,9 @@ impl App {
                 // disabled, it can't take focus or clicks, so neither Enter nor Space presses it early
                 if ui.add_enabled_ui(ready && wait == 0.0, |ui| button(ui, None, &action, Kind::Danger)).inner.clicked() {
                     match &what {
-                        Confirm::EndProcess(pid, name) => match sys::end_process(*pid) {
-                            Ok(()) => self.toast(format!("Asked {name} to quit"), true),
-                            Err(e) => self.toast(format!("Couldn't end {name}: {e}"), false),
+                        Confirm::EndProcess(pid, name, start) => match sys::end_process(*pid, *start) {
+                            Ok(()) => self.toast(format!("Told {name} to quit"), true),
+                            Err(e) => self.toast_unlogged(format!("Couldn't end {name}: {e}")),
                         },
                         Confirm::Uninstall => {
                             if self.busy.is_none() {
@@ -1130,6 +1314,21 @@ fn arm_wait(opened: f64, now: f64, secs: f64) -> f64 {
     (opened + secs - now).max(0.0)
 }
 
+/// The banner's title, and what Setup is for and what it changes, said before the password is asked for. `running`: a
+/// service from before an update still runs. `installed`: there is one, running or not. `boot_option`: Setup also edits
+/// the kernel's boot options (`setup::boot_option_due`).
+fn setup_text(running: bool, installed: bool, boot_option: bool) -> (&'static str, String) {
+    let boot = if boot_option { " It also adds a kernel boot option that unlocks graphics tuning, where it can; that takes effect after a restart." } else { "" };
+    let (title, what) = if running {
+        ("Set up Cinder again", "Cinder's background service has to be set up again, most likely after an update. The one that's running keeps your tune and fans going until then. Asks for your password once.")
+    } else if installed {
+        ("Cinder's background service isn't running", "It applies your tune at boot, puts it back if the driver drops it, runs your case-fan curves and reads processor power. Set up installs it again and starts it. Asks for your password once.")
+    } else {
+        ("Finish setting up Cinder", "Optional: monitoring works without it. Installs the background service that applies your tune at boot, puts it back if the driver drops it, runs your case-fan curves and reads processor power. Asks for your password once.")
+    };
+    (title, format!("{what}{boot}"))
+}
+
 /// Longer than a double-click: 0.6 s covers the defaults (Windows 500 ms, KDE and GNOME 400 ms); on Windows, a slower
 /// setting of the user's own too.
 fn arm_secs() -> f64 {
@@ -1145,7 +1344,7 @@ fn mix_accent() -> Color32 {
     widgets::mix(pal().card, pal().accent, 0.16)
 }
 
-/// A full-width notice with one action; true when the action was clicked.
+/// A full-width notice with its buttons.
 /// Gives the number of the action that was clicked; the first one is the rightmost.
 fn notice(ui: &mut egui::Ui, ic: &str, title: &str, body: &str, actions: &[&str], enabled: bool) -> Option<usize> {
     let mut clicked = None;
@@ -1181,11 +1380,22 @@ fn notice(ui: &mut egui::Ui, ic: &str, title: &str, body: &str, actions: &[&str]
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // here, not in `ui`, which a window that is minimized right away never runs again (nor does egui's clock)
+        if self.starting && self.drawn.is_some_and(|t| t.elapsed().as_secs_f32() > 3.0) {
+            self.starting = false;
+            diag::started_ok();
+        }
+        for text in self.hold_for_format(ctx) {
+            sys::notify("Cinder", &text, true);
+        }
         if self.show_request.swap(false, Relaxed) {
             // the Start menu's safe-mode entry was used while this copy runs in normal mode
-            if self.safe.is_none() && diag::safe_on() {
+            // (not during a format: the window is shown then, and the next start is in safe mode)
+            if self.safe.is_none() && diag::safe_on() && !self.formatting() {
                 self.restart_with_safe_mode(ctx, true);
-                return;
+                if self.restarting {
+                    return;
+                }
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -1236,16 +1446,15 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_jobs(&ctx);
-        if self.starting && ctx.input(|i| i.time) > 3.0 {
-            self.starting = false;
-            diag::started_ok();
-        }
+        self.drawn.get_or_insert_with(std::time::Instant::now);
         let shared = self.shared.clone();
         let mut data = shared.lock().unwrap();
         crate::theme::set_gpu_maker(&data.info.gpu_ids);
+        pages::overlay::follow(self, &data);
         let s = &self.settings;
         data.alerts = Alerts { enabled: s.alerts, gpu_c: s.alert_gpu_c, cpu_c: s.alert_cpu_c, tune: s.alert_tune, fahrenheit: s.fahrenheit };
-        data.labels = tune_labels(&data.tune_saved, &s.cpu_presets, &s.presets);
+        data.labels = tune_labels(&data.tune_saved, &s.cpu_presets, &s.presets, pages::tuning::makers(&data));
+        data.tune_ids = data.tune_saved.as_ref().map(pages::tuning::tune_ids).unwrap_or_default();
         self.shortcuts(&ctx, &mut data);
         if let Some(e) = data.rec_error.take() {
             self.toast(e, false);
@@ -1369,7 +1578,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = App::build(&ctx, false, Some("test"));
         let data = Shared::default();
-        // 640 is short of the 13 pages, Settings and one status line together; 300 has no room for the block at all
+        // 640 is short of the 14 pages, Settings and one status line together; 300 has no room for the block at all
         for (height, shown) in [(1200.0, true), (640.0, true), (300.0, false)] {
             let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(232.0, height))), ..Default::default() };
             ctx.run_ui(input(), |ui| app.sidebar(ui, &data, false)).textures_delta.clear();
@@ -1382,6 +1591,7 @@ mod tests {
 
     #[test]
     fn the_saved_tune_is_summed_up_for_what_is_filed_with_it() {
+        let tune_labels = |saved: &Result<tune::Cfg, String>, cpu: &[settings::Preset], gpu: &[settings::Preset]| super::tune_labels(saved, cpu, gpu, [true; 2]);
         let cfg = |v: serde_json::Value| Ok::<tune::Cfg, String>(serde_json::from_value(v).unwrap());
         let preset = |name: &str, v: serde_json::Value| settings::Preset { name: name.into(), cfg: serde_json::from_value(v).unwrap() };
         let daily = [preset("Daily", serde_json::json!({"cpu_turbo": false}))];
@@ -1411,6 +1621,164 @@ mod tests {
         let app = App::build(&egui::Context::default(), false, None);
         let s = &app.settings;
         assert_eq!(read(&app.ctl), (s.storage_days, s.storage_procs, s.games_record, s.games_fps, s.health_alerts));
+    }
+
+    #[test]
+    fn the_format_dialog_opens_once_its_drive_has_been_read() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        (app.page, app.drives_tab) = (Page::Drives, 0);
+        let read = |app: &mut App, r: Result<(), &str>| {
+            app.format_opening = true;
+            app.jobs.0.send(Job::FormatOpen(r.map(|_| Default::default()).map_err(String::from))).unwrap();
+            app.poll_jobs(&ctx);
+            assert!(!app.format_opening);
+        };
+        // another job that runs meanwhile stays the one in hand
+        app.busy = Some(INSTALLING);
+        read(&mut app, Ok(()));
+        assert!(matches!(app.confirm, Some(Confirm::Format(_))) && app.busy == Some(INSTALLING));
+        // never in place of another question, nor over another page or tab
+        app.confirm = Some(Confirm::Uninstall);
+        read(&mut app, Ok(()));
+        assert!(matches!(app.confirm, Some(Confirm::Uninstall)));
+        for (page, tab) in [(Page::Overview, 0), (Page::Drives, 2)] {
+            (app.confirm, app.page, app.drives_tab) = (None, page, tab);
+            read(&mut app, Ok(()));
+            assert!(app.confirm.is_none());
+        }
+        // a drive that can't be formatted after all says why
+        (app.page, app.drives_tab) = (Page::Drives, 0);
+        read(&mut app, Err("Can't format sdb"));
+        assert!(app.confirm.is_none() && app.toasts.last().is_some_and(|t| t.text == "Can't format sdb" && !t.ok));
+    }
+
+    #[test]
+    fn the_window_stays_open_until_a_format_is_done() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        // what the window is told when the user asks it to close, minimized; and what the desktop says
+        let said = std::cell::RefCell::new(Vec::new());
+        let held = |app: &mut App| {
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+            let out = ctx.run_logic(&input, |ctx| said.borrow_mut().extend(app.hold_for_format(ctx)));
+            let told = |cmd| out.viewport_commands.get(&egui::ViewportId::ROOT).is_some_and(|c| c.contains(&cmd));
+            let held = told(egui::ViewportCommand::CancelClose);
+            assert_eq!((told(egui::ViewportCommand::Minimized(false)), told(egui::ViewportCommand::Focus)), (held, held), "it comes back to say why");
+            held
+        };
+        assert!(!held(&mut app), "nothing is running");
+        app.busy = Some(INSTALLING);
+        assert!(!held(&mut app), "another job doesn't hold it");
+        app.busy = Some(FORMATTING);
+        // (Windows' own Format window belongs to Windows)
+        let linux = cfg!(target_os = "linux");
+        assert_eq!((held(&mut app), held(&mut app)), (linux, linux));
+        assert_eq!((app.toasts.len(), said.take().len()), (linux as usize, linux as usize), "said once");
+        if linux {
+            // a restart would close it too: it waits as well, and changes nothing
+            let safe = diag::safe_on();
+            app.restart_with_safe_mode(&egui::Context::default(), !safe);
+            assert!(diag::safe_on() == safe && app.toasts.len() == 1);
+        }
+        // opened during the format, the window says why it is still there
+        let shown = |app: &mut App| {
+            ctx.run_ui(egui::RawInput::default(), |ui| app.draw_toasts(ui.ctx())).textures_delta.clear();
+            app.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&mut app), [CLOSE_LATER; 1][..linux as usize]);
+        // the format ended while the window was minimized: found out here, and it closes
+        app.jobs.0.send(Job::Format(Ok("Erased it".into()))).unwrap();
+        assert!(!held(&mut app) && app.busy.is_none() == linux);
+        // opened only now, it no longer says that a drive is being formatted
+        assert_eq!(shown(&mut app), ["Erased it"; 1][..linux as usize]);
+        // one that failed meanwhile is told first; the next time it closes
+        app.busy = Some(FORMATTING);
+        app.jobs.0.send(Job::Format(Err("The drive was erased, but making its new partition failed".into()))).unwrap();
+        assert_eq!((held(&mut app), held(&mut app)), (linux, false));
+        assert_eq!(said.take().len(), linux as usize);
+        assert!(!linux || app.toasts.last().is_some_and(|t| t.text.starts_with("The drive was erased") && !t.ok));
+    }
+
+    /// In a process of its own, whose program file goes away while it runs, as when the download is deleted after
+    /// Install: what needs that file goes on with the installed copy.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_restart_finds_the_installed_copy_and_starts_it_once() {
+        use std::fs;
+        use std::process::Command;
+        if std::env::var_os("CINDER_RESTART_CHILD").is_none() {
+            // (beside this program, so that a second name for it does instead of a copy)
+            let me = std::env::current_exe().unwrap();
+            let d = me.with_file_name(format!("cinder-restart-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&d);
+            fs::create_dir_all(d.join("download")).unwrap();
+            fs::create_dir_all(d.join("tmp")).unwrap();
+            fs::hard_link(&me, d.join("download/cinder")).unwrap();
+            let test = ["--exact", "app::tests::a_restart_finds_the_installed_copy_and_starts_it_once"];
+            let out = Command::new(d.join("download/cinder")).args(test).envs(SOFTWARE_VARS.map(|v| (v, "set"))).env("CINDER_RESTART_CHILD", "1").env("TMPDIR", d.join("tmp"))
+                .env("PATH", d.join("tmp")).output(); // (Install has the desktop's own programs refresh its menus: not from a test)
+            let _ = fs::remove_dir_all(&d);
+            let out = out.unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        fs::remove_file(&exe).unwrap();
+        fs::write(&exe, "a newer version, put there by install.sh").unwrap();
+        assert_eq!(setup::program().unwrap(), exe, "replaced while it runs");
+        // Install takes what's there now, and with nothing there it says so and adds nothing
+        let installed = setup::install_dir();
+        assert_eq!(setup::install().as_ref(), Ok(&installed));
+        assert_eq!(fs::read_to_string(installed.join("cinder")).unwrap(), "a newer version, put there by install.sh");
+        fs::remove_dir_all(installed.parent().unwrap()).unwrap();
+        fs::remove_dir_all(exe.parent().unwrap()).unwrap();
+        assert!(setup::install().is_err_and(|e| e.contains("is gone")) && !installed.parent().unwrap().exists());
+
+        let ctx = egui::Context::default();
+        let closes = |app: &mut App, what: &dyn Fn(&mut App, &egui::Context)| {
+            let out = ctx.run_logic(&egui::RawInput::default(), |ctx| what(app, ctx));
+            out.viewport_commands.get(&egui::ViewportId::ROOT).is_some_and(|c| c.contains(&egui::ViewportCommand::Close))
+        };
+        // nothing to start: the window stays, says so, and the next start is what it would have been
+        diag::set_safe(true);
+        let mut app = App::build(&ctx, false, Some("test"));
+        assert!(!closes(&mut app, &|app, ctx| app.restart_with_safe_mode(ctx, false)));
+        assert!(diag::safe_on() && app.toasts.last().is_some_and(|t| !t.ok && t.text.starts_with("Cinder couldn't restart")));
+
+        // installed: a program that notes how it was started
+        fs::create_dir_all(&installed).unwrap();
+        fs::write(installed.join("cinder"), format!("#!/bin/sh\necho \"$*{}\" >> \"$0.started\"\n", SOFTWARE_VARS.map(|v| format!(" ${{{v}-none}}")).concat())).unwrap();
+        fs::set_permissions(installed.join("cinder"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        fs::write(installed.join("cinder-helper"), "").unwrap();
+        assert_eq!(setup::bundled_helper(), Some(installed.join("cinder-helper")), "Set up finds the helper");
+        assert!(setup::install().is_err_and(|e| e.contains("is gone")), "an older copy isn't what was to be installed");
+        sys::set_autostart(true).unwrap();
+        let entry = fs::read_to_string(sys::autostart_path()).unwrap();
+        assert!(entry.contains(&format!("Exec=\"{}\"\n", installed.join("cinder").display())), "{entry}");
+        let started = |n: usize| {
+            let read = || fs::read_to_string(installed.join("cinder.started")).unwrap_or_default().lines().map(String::from).collect::<Vec<_>>();
+            for _ in 0..500 {
+                if read().len() >= n {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300)); // one too many would show by now
+            read()
+        };
+        // out of safe mode: without what draws in software
+        assert!(closes(&mut app, &|app, ctx| app.restart_with_safe_mode(ctx, false)) && !diag::safe_on());
+        assert_eq!(started(1), ["--restart none none none"]);
+        // into it: the new copy asks this one to show itself before it has closed, and that starts no other. What
+        // the user set themselves stays set
+        let mut app = App::build(&ctx, false, None);
+        assert!(closes(&mut app, &|app, ctx| app.restart_with_safe_mode(ctx, true)) && diag::safe_on());
+        app.show_request.store(true, Relaxed);
+        closes(&mut app, &|app, ctx| eframe::App::logic(app, ctx, &mut eframe::Frame::_new_kittest()));
+        assert_eq!(started(2), ["--restart none none none", "--restart set set set"]);
     }
 
     #[test]
@@ -1463,12 +1831,125 @@ mod tests {
     }
 
     #[test]
+    fn failures_and_the_close_are_in_the_log() {
+        let mut app = App::build(&egui::Context::default(), false, None);
+        let mark = format!("test {} {}", std::process::id(), tune::unix_now());
+        app.toast(format!("Setup failed: {mark}"), false);
+        app.toast(format!("Tune applied: {mark}"), true);
+        app.toast_unlogged(format!("Couldn't end Example Game: {mark}"));
+        app.closing();
+        assert_eq!(app.toasts.iter().map(|t| t.ok).collect::<Vec<_>>(), [false, true, false]);
+        // (the tests share a log, which may start a new file at any line)
+        let log = ["cinder.log.1", "cinder.log"].map(|f| std::fs::read_to_string(settings::log_dir().join(f)).unwrap_or_default()).concat();
+        let (_, after) = log.split_once(&format!("Setup failed: {mark}\n")).expect("the failure is in the log");
+        assert!(after.lines().any(|l| l.ends_with(" closing")));
+        // no success, which needs no looking into, and nothing that names a program
+        assert!(!after.contains(&mark), "{after}");
+    }
+
+    #[test]
+    fn a_bug_report_that_cant_be_saved_keeps_what_was_typed() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        let mut fails = |text: Option<&str>| {
+            app.jobs.0.send(Job::Report(Err("Couldn't write the test report: the disk is full".into()), text.map(String::from))).unwrap();
+            app.poll_jobs(&ctx);
+            (app.bug.take(), app.toasts.pop().unwrap().text.contains("What you wrote is kept"))
+        };
+        assert_eq!(fails(Some("The fans stop")), (Some("The fans stop".to_string()), true));
+        assert_eq!(fails(None), (None, false), "a test report has no text to keep");
+    }
+
+    #[test]
+    fn the_setup_banner_says_what_setup_changes() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        app.setup_needed = true;
+        let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 400.0))), ..Default::default() };
+        ctx.run_ui(input(), |ui| app.setup_banner(ui, false)).textures_delta.clear();
+        let mut out = ctx.run_ui(input(), |ui| app.setup_banner(ui, false));
+        out.textures_delta.clear();
+        let (_, said) = setup_text(false, false, setup::boot_option_due());
+        assert!(said.starts_with("Optional") && out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == said)));
+        // the boot options are only spoken of where Setup changes them
+        for (running, installed) in [(false, false), (false, true), (true, true)] {
+            let said = |boot| setup_text(running, installed, boot).1;
+            assert!(said(true).contains("boot option") && said(true).ends_with("after a restart.") && !said(false).contains("boot option"));
+        }
+        // a service that's set up and stopped isn't one that was never set up, nor one from before an update
+        let (title, said) = setup_text(false, true, false);
+        assert!(title == "Cinder's background service isn't running" && !said.starts_with("Optional") && !said.contains("after an update"));
+    }
+
+    #[test]
+    fn lost_settings_are_told_until_its_read_and_never_saved_over() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1320.0, 1400.0)).build_eframe(|cc| App::build(&cc.egui_ctx, false, None));
+        h.state_mut().settings_error = Some("Your settings couldn't be read. Why.".into());
+        h.state_mut().settings.unsaved = true;
+        h.run_steps(3);
+        h.get_by_label("Settings couldn't be read");
+        h.get_by_label("Your settings couldn't be read. Why.");
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Settings couldn't be read").is_none());
+        h.state_mut().sync_settings();
+        assert!(h.state().toasts.last().is_some_and(|t| !t.ok && t.text.starts_with("Couldn't save settings: the saved ones couldn't be read")));
+    }
+
+    #[test]
+    fn a_window_that_fits_the_screen_opens_as_it_was_left() {
+        let at = |w: f32, h: f32, mon: (f32, f32)| fit(vec2(w, h), vec2(16.0, 39.0), mon.into());
+        let (full_hd, small) = ((1920.0, 1080.0), (1280.0, 720.0));
+        // snapped to half of the screen, as tall as it, or as wide
+        for (w, h) in [(960.0, 1008.0), (1000.0, 1041.0), (1904.0, 700.0), (1500.0, 800.0)] {
+            assert_eq!(at(w, h, full_hd), vec2(w, h));
+        }
+        // closed while minimized
+        assert_eq!(at(64.0, 64.0, full_hd), WINDOW_MIN);
+        assert_eq!(at(0.0, 0.0, full_hd), WINDOW_MIN);
+        // bigger than the screen, or than a smaller one it's opened on now
+        assert_eq!(at(1500.0, 1000.0, small), vec2(1280.0 * 0.92, 720.0 * 0.86 - 39.0));
+        // the first start keeps clear of the taskbar, also where the window would just fit
+        assert_eq!(at(WINDOW.x, WINDOW.y, full_hd), WINDOW);
+        assert_eq!(at(WINDOW.x, WINDOW.y, (1440.0, 900.0)), vec2(WINDOW.x, 900.0 * 0.86 - 39.0));
+        assert_eq!(at(WINDOW.x, WINDOW.y, small), vec2(1280.0 * 0.92, 720.0 * 0.86 - 39.0));
+        // a screen smaller than the smallest window still gets all of it
+        assert!(at(760.0, 520.0, (640.0, 480.0)).x < 640.0);
+    }
+
+    #[test]
+    fn a_window_minimized_at_once_has_started_all_the_same() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        app.starting = true;
+        // a minimized window runs this and never `ui`
+        let logic = |app: &mut App| _ = ctx.run_logic(&egui::RawInput::default(), |ctx| eframe::App::logic(app, ctx, &mut eframe::Frame::_new_kittest()));
+        logic(&mut app);
+        assert!(app.starting, "nothing has been drawn: the graphics driver may still fail");
+        ctx.run_ui(egui::RawInput::default(), |ui| eframe::App::ui(&mut app, ui, &mut eframe::Frame::_new_kittest())).textures_delta.clear();
+        logic(&mut app);
+        assert!(app.starting, "drawn once, a moment ago");
+        app.drawn = app.drawn.unwrap().checked_sub(std::time::Duration::from_secs(4));
+        logic(&mut app);
+        assert!(!app.starting);
+    }
+
+    #[test]
     fn confirm_waits_out_a_double_click() {
         assert_eq!(arm_wait(0.0, 0.0, 0.6), 0.6);
         assert!(arm_wait(0.0, 0.5, 0.6) > 0.0, "a double-click's second click comes within half a second");
         assert_eq!((arm_wait(0.0, 0.6, 0.6), arm_wait(0.0, 42.0, 0.6)), (0.0, 0.0));
         assert!(arm_wait(0.0, 0.8, 1.0) > 0.0, "a slow double-click setting waits longer");
         assert!(arm_secs() >= 0.6);
+    }
+
+    #[test]
+    fn a_tune_applied_with_several_problems_says_how_many() {
+        let errors = ["a refused".to_string(), "b refused".into(), "c refused".into()];
+        assert_eq!(problems(&[]), None);
+        assert_eq!(problems(&errors[..1]).as_deref(), Some("Applied with a problem: a refused"));
+        assert_eq!(problems(&errors).as_deref(), Some("Applied with a problem: a refused (and 2 more)"));
     }
 
     #[test]
@@ -1484,5 +1965,70 @@ mod tests {
         assert!(matches!(tuned(serde_json::json!({"nvidia_alpha": true, "nv_power_w": 250})), TuneStatus::Drifted(d) if d == ["power limit", "core clock offset"]));
         // switched off: the values are kept, but nothing is tuned
         assert!(matches!(tuned(serde_json::json!({"nv_power_w": 250})), TuneStatus::Stock));
+    }
+
+    #[test]
+    fn each_makers_card_is_checked_against_its_own_settings() {
+        let mut data = Shared::default();
+        let nv = tune::NvState { pci: "0000:01:00.0".into(), power_w: Some(300), power_range: Some((100, 400)), power_default: Some(350), core_offset: Some(0), core_range: Some((-500, 500)), ..Default::default() };
+        let radeon = tune::State { power_w: Some(280), power_default: Some(300), sclk_max: Some(2500), ..Default::default() };
+        let mut status = |tune: Option<&tune::State>, nv: Option<&tune::NvState>, cfg: serde_json::Value| {
+            (data.tune, data.nv, data.tune_saved) = (tune.cloned(), nv.cloned(), Ok(serde_json::from_value(cfg).unwrap()));
+            tune_status(&data)
+        };
+        let nv_only = serde_json::json!({"nvidia_alpha": true, "nv_pci": "0000:01:00.0", "nv_power_w": 250});
+        // the NVIDIA card dropped its tune while a Radeon nobody tuned is there too
+        assert!(matches!(status(Some(&radeon), Some(&nv), nv_only.clone()), TuneStatus::Drifted(d) if d == ["power limit"]));
+        // only the Radeon is tuned: the NVIDIA card's own power limit says nothing about that
+        assert!(matches!(status(Some(&radeon), Some(&nv), serde_json::json!({"nvidia_alpha": true, "power_w": 280})), TuneStatus::Active));
+        // both are, and both dropped it: each setting is named once
+        let both = serde_json::json!({"nvidia_alpha": true, "nv_power_w": 250, "nv_core_offset_mhz": 100, "power_w": 310, "sclk_max": 2700});
+        assert!(matches!(status(Some(&radeon), Some(&nv), both), TuneStatus::Drifted(d) if d == ["power limit", "core clock", "core clock offset"]));
+        // the tuned card isn't the one shown, so it can't be read: that isn't "active", nor a PC without one
+        let second = tune::NvState { pci: "0000:02:00.0".into(), ..nv };
+        for (tune, nv) in [(None, None), (Some(&radeon), None), (None, Some(&second)), (Some(&radeon), Some(&second))] {
+            assert!(matches!(status(tune, nv, nv_only.clone()), TuneStatus::Unknown));
+        }
+    }
+
+    #[test]
+    fn the_sidebar_claims_nothing_about_a_card_it_hasnt_read() {
+        let app = App::build(&egui::Context::default(), false, None);
+        let mut data = Shared::default();
+        let last = |data: &Shared| app.status_lines(data).pop().map(|l| l.2);
+        if gpu_tuning() {
+            data.tune_saved = Ok(Default::default());
+            assert_eq!(last(&data).as_deref(), Some("No GPU tune"), "nothing was read that says it runs at stock");
+            data.tune_saved = Ok(serde_json::from_value(serde_json::json!({"nvidia_alpha": true, "nv_power_w": 300})).unwrap());
+            assert_eq!(last(&data).as_deref(), Some("GPU tune can't be checked"), "there is one, on a card that isn't shown");
+        }
+    }
+
+    #[test]
+    fn an_amd_tune_for_another_card_isnt_called_active_or_dropped() {
+        let mut data = Shared::default();
+        data.tune = Some(tune::State { id: "10027550:1da2e489".into(), power_w: Some(300), ..Default::default() });
+        let mut tuned = |cfg: serde_json::Value| {
+            data.tune_saved = Ok(serde_json::from_value(cfg).unwrap());
+            tune_status(&data)
+        };
+        assert!(matches!(tuned(serde_json::json!({"power_w": 300, "amd_id": "1002744c:1da2e471"})), TuneStatus::OtherCard));
+        assert!(matches!(tuned(serde_json::json!({"power_w": 300, "amd_id": "10027550:1da2e489"})), TuneStatus::Active));
+        assert!(matches!(tuned(serde_json::json!({"power_w": 300})), TuneStatus::Active), "one from before 1.0 names no card");
+    }
+
+    #[test]
+    fn a_card_asleep_since_the_start_isnt_called_untunable() {
+        let mut data = Shared::default();
+        let mut status = |asleep: bool, tune: Option<tune::State>, cfg: serde_json::Value| {
+            (data.tune_asleep, data.tune, data.tune_saved) = (asleep, tune, Ok(serde_json::from_value(cfg).unwrap()));
+            tune_status(&data)
+        };
+        let tuned = serde_json::json!({"power_w": 300});
+        assert!(matches!(status(true, None, tuned.clone()), TuneStatus::Asleep));
+        assert!(matches!(status(false, None, tuned.clone()), TuneStatus::Unknown), "no card");
+        assert!(matches!(status(true, None, serde_json::json!({})), TuneStatus::Stock));
+        // asleep again: what was read while it was awake still stands
+        assert!(matches!(status(true, Some(tune::State { power_w: Some(300), ..Default::default() }), tuned), TuneStatus::Active));
     }
 }

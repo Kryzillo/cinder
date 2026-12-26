@@ -4,7 +4,8 @@ Thanks for trying Cinder. It shows what your processor (CPU) and graphics card (
 power, clock speeds, fan speeds and which programs are busy. This is a test version, so some things may be
 wrong or missing. The most useful thing you can do is tell me when something looks off.
 
-It takes about 10 minutes.
+Installing it takes a few minutes. The first list needs a game of about 10 minutes and a restart, so go through it
+while you use your PC as usual. Everything after that list is optional: pick what fits your PC.
 
 ## 1. Install it
 
@@ -17,14 +18,15 @@ It takes about 10 minutes.
 4. Cinder opens at the end. It's also in the Start menu.
 
 Don't want to install anything? Download `Cinder-…-windows-x64-portable.zip` instead, unzip it and double-click
-`cinder.exe`.
+`cinder.exe`. If an older Cinder is open, quit it first (Ctrl+Q): otherwise you only get its window again.
 
 ### Linux (including SteamOS desktop mode)
 
-1. Download `Cinder-…-linux-x86_64.tar.gz` and extract it (right-click it, then **Extract**).
-2. Open the extracted folder and double-click `cinder`. If your file manager asks, choose **Run** or
+1. If an older Cinder is open, quit it first (Ctrl+Q).
+2. Download `Cinder-…-linux-x86_64.tar.gz` and extract it (right-click it, then **Extract**).
+3. Open the extracted folder and double-click `cinder`. If your file manager asks, choose **Run** or
    **Execute**.
-3. Cinder offers to install itself at the top of the window. Click **Install**. It's then in your app menu and
+4. Cinder offers to install itself at the top of the window. Click **Install**. It's then in your app menu and
    opens when you log in. No password needed. You can delete the downloaded folder afterwards.
 
 On SteamOS, do this in Desktop Mode.
@@ -43,62 +45,263 @@ Please check these and note anything strange:
 - [ ] **System**: are your motherboard, memory and drives listed correctly?
 - [ ] **Display**: does it name your monitor (or TV) correctly, and how it's plugged in (HDMI, DisplayPort or
       built-in screen)? Is the resolution and refresh rate (Hz) the one you use? With more than one screen, is
-      each one there?
+      each one there? (On Linux the resolution needs a Wayland session; without one the page says so.)
 - [ ] **Overview → Disk**: are all your drives there, with believable temperatures? (Spinning hard drives show
       none on purpose.)
-- [ ] Linux only: Cinder now draws its own window bar. Can you move the window by dragging the top, resize it from
+- [ ] Linux only: Cinder draws its own window bar. Can you move the window by dragging the top, resize it from
       the edges, and use the minimize, maximize and close buttons at the top right?
 - [ ] **Settings**: turn on **Open at login**, restart your computer, and check that Cinder opens.
 - [ ] Does Cinder slow anything down or make a game stutter?
-- [ ] **Game overlay** lets you show stats on top of games. Does it appear? On Windows (new in Beta 0.19.1): turn on
-      **Show the overlay** at the top of the page and set the game to borderless or windowed mode. Does it show over
-      the game, in the place and colours you picked? Does Alt+Shift+F9 hide and show it? Does the game still get all
-      your clicks and keys? For FPS (new in Beta 0.19.2), click **Allow FPS…** on the page, say yes to Windows, then
-      sign out and back in. Does the FPS line match the game's own counter or another tool's?
-- [ ] **Display → Variable refresh rate** (new in Beta 0.20.0): for each screen, do "Supported by", "Switched on"
-      and "In use now" match what you know about it (FreeSync or G-SYNC in the monitor's menu, the setting in your
-      graphics driver or desktop)? Start a full-screen game on that screen and look again: does "In use now" change?
-      A wrong "Yes" is the most useful thing to report here; "Can't be verified" with a reason is expected on some
-      PCs. On Linux, with the desktop's setting on, pick a refresh rate outside the monitor's range: the card must
-      not say "In use now".
-- [ ] **Thermal history** (new in Beta 0.20.0): what does the **Now** card say for your processor and graphics
-      card: "Not throttling", or "Not reported" with a reason? (On Windows the processor should never say "Not
-      throttling"; on a laptop it may say "Limited by a thermal zone of this PC".) After a long game, are there events, and do the
-      times and the game's name look right? An event when nothing was hot or loaded is worth a report.
-- [ ] **Tuning → Processor** (new in Beta 0.20.0): are your P-cores and E-cores labelled correctly, and do the
-      clocks match Task Manager or another tool? (Changing the settings is covered below.)
+- [ ] **Game overlay** lets you show stats on top of games. Does it appear? On Windows: turn on **Show the overlay**
+      at the top of the page and set the game to borderless or windowed mode. Does it show over the game, in the
+      place and colours you picked? Does Alt+Shift+F9 hide and show it? Does the game still get all your clicks and
+      keys? For FPS, click **Allow FPS…** on the page, say yes to Windows, then sign out and back in. Does the FPS
+      line match the game's own counter or another tool's?
+- [ ] **Display → Variable refresh rate**: for each screen, do "Supported by", "Switched on" and "In use now" match
+      what you know about it (FreeSync or G-SYNC in the monitor's menu, the setting in your graphics driver or
+      desktop)? Start a full-screen game on that screen and look again: does "In use now" change? A wrong "Yes" is
+      the most useful thing to report here; "Can't be verified" with a reason is expected on some PCs. On Linux, with
+      the desktop's setting on, pick a refresh rate outside the monitor's range: the label at the top right of the card
+      must not say "In use now". (The heading of that name further down is always there.)
+- [ ] **Thermal history**: what does the **Now** card say for your processor and graphics card: "Not throttling", or
+      "Not reported" with a reason? (On Windows the processor should never say "Not throttling"; on a laptop it may
+      say "Limited by a thermal zone of this PC".) After a long game, are there events, and do the times and the
+      game's name look right? An event when nothing was hot or loaded is worth a report.
+- [ ] **Tuning → Processor**: are your P-cores and E-cores labelled correctly, and do the clocks of both kinds match
+      Task Manager or another tool? (Changing the settings is covered below.)
 - [ ] **Network**: does it show your connection (wired or Wi-Fi), your address and your router? Click **Start**
       to run a speed test. Is the result close to your internet plan or another speed test? (It runs for a few
       seconds each way and uses up to about 800 MB on a gigabit connection.)
 - [ ] **Settings → Appearance**: try **Light** and **Dark**, and look at a few pages in each. With **System**,
       does Cinder switch when you change your desktop between light and dark?
 
-A temperature only turns red when that part is slowing itself down because it's too hot (thermal throttling), or,
-for a processor on a PC that doesn't report throttling, when it is at its temperature limit (the bubble then says
-"At its temperature limit"). Point at the (i) next to it to see the likely reasons. If you ever see red, please
-send a report.
+A temperature only turns red when that part is slowing itself down because it's too hot (thermal throttling), or
+when it is at its limit on a PC that doesn't report throttling. For a processor the bubble then says "At its
+temperature limit"; for an NVMe drive it says "At its warning temperature". Point at the (i) next to it to see the
+likely reasons. If you ever see red, please send a report.
 
 If you have another monitoring app (Task Manager's Performance tab, HWiNFO, MSI Afterburner, or Adrenalin),
 compare a few numbers. Different apps disagree a little; a big difference is worth reporting.
 
-**Health, drives and games (new in Beta 0.20.0).** Five new things, each with its own list below. None of them needs
-your password or administrator rights, with one exception: on Windows, **Allow FPS…** on the Games page's Sessions tab
-brings up Windows' own permission prompt, once. If Cinder asks for either anywhere else on these pages, please report
-it. On Windows all of this has only run on a virtual machine with one virtual disk and no graphics card, never on a
-real PC, a real drive or a real game, so every answer from a Windows PC is useful, "it all worked" included.
+**What would help most:** a PC with an NVIDIA card, a Ryzen processor or Intel graphics; a Windows PC with a real
+graphics card; a laptop with two graphics cards; and, if you are used to changing such settings, case fans on Linux
+and a small tune. None of these has been tried with this version yet. "It all worked" is a useful answer too.
 
-**Health** (the **Health** page; it only reads)
+## 3. More to check, if you like
+
+The first groups change how your PC runs: fan speeds, power and clocks. Only do them if you are comfortable with
+that, save your work first, and watch the temperatures. Of the later groups, the stress tests put your PC under full
+load, formatting erases a whole drive, the drive benchmark writes a large temporary file, and an update replaces Cinder
+itself. The others only look, or change Cinder's own settings, lists and overlay. Inside each group the most important
+check comes first.
+
+### Case fans (Linux)
+
+Needs the background service (next group) and a motherboard with a Nuvoton fan chip; on others the **Case fans** tab
+says "No case fans found". Never use the header your water pump or processor cooler is on for these checks.
+
+- [ ] **The fan goes back to the motherboard.** Set one case fan to **Fixed** at 100% and click Apply. Then open a
+      terminal and run `sudo systemctl stop cinder`. The fan must slow down to its usual speed within a few seconds.
+      If it keeps roaring, or stops, restart the PC and send a report. `sudo systemctl start cinder` starts the
+      service again, and the fan follows your setting again. A fan the BIOS runs at a fixed speed is expected to stay at
+      full speed until you restart the PC; that needs no report.
+- [ ] **After a sleep.** With a fan on a curve, let the PC sleep and wake it. Within about 10 seconds the fan must
+      follow the curve again (its card shows a speed and a percentage).
+- [ ] If Cinder says a fan's driver wouldn't put it back on the motherboard's control, does that fan run at full speed
+      until you restart the PC, and is it back to normal afterwards?
+- [ ] A fan that stops when the PC is cool: does it stay listed with 0 RPM on Overview, Performance and here, instead
+      of disappearing?
+- [ ] A header Cinder can only measure: does its card say "The motherboard has no speed control for this header."
+      and offer no settings?
+
+### Background service (Linux)
+
+Cinder may offer to set up a background service for tuning and fan control. It asks for your password once, in a box
+that shows a long technical command starting with `/bin/sh`. That's expected. You don't need the service to test
+monitoring, so skip it if you're unsure.
+
+- [ ] **Updating from an older Cinder.** Before you click **Set up…**, do your fans and your tune keep working? Does
+      the Processor tab show your own limits, and not call them stock? After **Set up…**, are they still in force?
+- [ ] With an older version's processor limit in force, choose **Stock settings** and **Apply** before you click
+      **Set up…**: is the limit gone without a restart, or does Cinder say what to do?
+- [ ] If your home folder is encrypted and **Open at login** is on: restart and sign in. Within about 10 seconds your
+      tune must be applied, and Cinder must not ask you to finish setting it up.
+- [ ] Ubuntu 22.04, Linux Mint 21 and their relatives: does each **Apply** ask for your password, and work? (On newer
+      systems only **Set up…** should ask for it, not **Apply**.)
+- [ ] A desktop that can't ask for a password (possible in a Steam Deck's Game Mode): does Cinder say so, and what to
+      do next?
+- [ ] After a system update, does **Tuning → Graphics** still work, or say what is missing?
+
+### Tuning a graphics card
+
+You don't need to test this. If you do, change one thing at a time by small amounts. **Stock settings** followed by
+**Apply** undoes a tune. If the computer freezes or crashes after a tune, Cinder leaves out the risky settings (clocks
+and voltage) until you apply them again. Don't use it at the same time as AMD Software's tuning, MSI Afterburner, LACT
+or another tuning program. Please send a test report either way.
+
+Every card:
+
+- [ ] **After a crash.** If the PC ever freezes with a clock or voltage tune on: after the restart, does Overview say
+      "Clock and voltage changes held back"? It must stay that way until you click **Apply full tune**. If the Processor
+      tab or the tune guard offers **Apply again** meanwhile, it must say that this also puts back the graphics card's
+      clock and voltage settings. (Please don't crash your PC for this.)
+- [ ] Set a slightly lower power limit and Apply. Does another tool show the same limit, and does the card stay under
+      it in a game? Then **Stock settings** and **Apply**: is the old limit back?
+- [ ] Click **Stock settings** but don't Apply: do the sliders show stock, with "In force: …" beside what is still
+      set? (Some AMD settings, such as the clocks and the fan curve, may stay where they are and say "Shown as it is
+      now. Apply puts it back to stock." instead.)
+- [ ] After you swapped the graphics card for another one: nothing of the old tune may be applied. AMD: does the
+      Graphics tab say "The saved tune is for another graphics card", and the sidebar "Tune is for another card"?
+      NVIDIA: does the tab say "The saved NVIDIA tune is for another card"? (This needs one **Apply** with this version
+      while the old card is still in. An AMD tune from an older version, or an NVIDIA tune from beta.18, doesn't say
+      which card it was for and could go onto the new one: choose **Stock settings** and **Apply** before you swap.)
+
+AMD Radeon on Linux:
+
+- [ ] Say which card you have; every generation behaves differently. RX 7000 and newer have fan controls. RX 5000 and
+      6000 have clocks but no fan controls. RX 400, RX 500 and Vega have a power limit but no clock sliders. Does
+      Apply work without an error?
+- [ ] Ryzen laptops and the Steam Deck: the Graphics tab should say "Nothing to tune on this graphics card", and
+      Steam's own power limit must stay as you set it.
+- [ ] If your BIOS locks a power limit: the tune guard must not end up at "Paused: the tune kept reverting."
+- [ ] After the graphics driver reset itself (the screen went black for a moment and came back): do clocks and voltage
+      stay at stock until you apply again?
+
+AMD Radeon on Windows is experimental; so far one tester has tried it, on a Radeon RX 7800 XT. It's off until you turn
+on **Settings → AMD graphics tuning**. Each time Cinder applies a tune, also when it starts, everything set on AMD
+Software's Tuning page is reset first.
+
+- [ ] First make a test report: it lists what your card offers, without changing anything. Then try the fan curve or a
+      small power-limit change. Does AMD Software's own Tuning page show the same values?
+- [ ] Sign out and back in, then restart the PC: is the tune still applied each time?
+- [ ] Then memory clock, fan curve and Zero RPM, one at a time. If the driver refuses something, does the message say
+      what, and is everything else applied?
+- [ ] RX 6000 and 7000: can you set the minimum clock above the maximum? You shouldn't be able to.
+- [ ] Uninstall Cinder with a tune applied: does AMD Software show its default values afterwards? If the PC had crashed
+      with a clock tune on before that, and you install Cinder again, clocks and voltage must still be held back.
+- [ ] RX 7900 XTX: does Thermal history record events while the hotspot is between 100 and 106 °C and the clock isn't
+      dropping? Those would be false.
+
+NVIDIA tuning (alpha, Windows and Linux) has never run on a real NVIDIA card. It may have bugs, and a bad setting can
+crash or freeze your PC. It's off until you turn on **Settings → NVIDIA tuning (alpha)**; then use the Tuning page.
+
+- [ ] Before you turn it on: are the card's temperature, power, clocks, fan and memory readings right?
+- [ ] Try a small power-limit change first, then the fan curve, then small clock offsets.
+- [ ] Turn NVIDIA tuning off again: does the card run its own fans again? On Linux, also try it with a fan curve set
+      and stop the background service (`sudo systemctl stop cinder`; `start` instead of `stop` starts it again). Just
+      quitting Cinder isn't enough: the fan curve is meant to keep running then, on both systems.
+- [ ] Windows: after updating Cinder, open Tuning and click **Update NVIDIA tuning…** once, so its background task is
+      the new version too.
+- [ ] Windows, if the PC ever crashed with a clock offset on: turn NVIDIA tuning off and on again. The clocks must stay
+      at stock, and Cinder must say so, until you apply the tune again.
+- [ ] Update NVIDIA's driver with Cinder open: do the readings come back by themselves within a few minutes,
+      and does the System page show the new version?
+
+### Processor tuning
+
+- [ ] Windows: this sets boost and a maximum clock on Windows' active power plan. It has only run on a virtual machine.
+      Set a maximum clock, Apply, and check with Task Manager that the clock really stays under it (on a processor with
+      P-cores and E-cores, check the right kind of core was limited). **Stock settings** then **Apply** puts Windows'
+      own values back; uninstalling Cinder does too.
+- [ ] Linux: set a lower power limit (Intel) or turn boost off (AMD), Apply, and run a one-minute processor test: does
+      the power, or the clock, stay under it? Does it survive a restart and a sleep?
+- [ ] Linux on a Ryzen desktop: with nothing changed by you, does the Processor tab show stock values and no problem?
+
+### PCs with two graphics cards
+
+This includes a processor with built-in graphics beside a card. Pick the card Cinder shows under **Settings →
+Troubleshooting → Graphics card**.
+
+- [ ] On the Tuning page, is it always clear which card the settings are for? **Stock settings** and a preset must
+      only change that card, and the readings beside the controls must be that card's.
+- [ ] Start the graphics stress test on the card that isn't your main one. Does the test's window name that card? If the
+      other card does the work, the test must end by itself with a message, and leave no line under Past results.
+- [ ] Pick the other card while a graphics test runs: does the test end as "Stopped for safety"?
+- [ ] Two cards of the same model (on Linux: two NVIDIA cards): the graphics test shouldn't start, and should name
+      both.
+- [ ] Pick the other card and back during a game: does the session keep its readings, with a short gap?
+- [ ] After picking another card, do the highest values and the graphs start again?
+- [ ] Windows, a Ryzen's own graphics beside another card: does the list in Settings say "(integrated)" after the
+      right one?
+
+### Laptops
+
+- [ ] **Two graphics cards, Linux.** With nothing using the second card, open Cinder, then the System page. The card
+      must stay asleep (its card on Overview says "Asleep"), and its readings must appear when a game wakes it.
+- [ ] **Does Cinder keep the second card awake?** Leave the laptop on battery for 10 minutes with Cinder closed, then
+      with Cinder minimized, and compare the battery use. This is a known weak spot on both systems, so numbers help.
+- [ ] Linux, with two batteries: unplug the charger. Is the total on Overview's **Power** card the power of both
+      together?
+
+### Stress tests
+
+These run the processor or the graphics card at full load. That is what they are for, but a PC with weak cooling, a
+weak power supply or an unstable overclock can freeze, restart or switch off under any full load, so save your work
+first. You don't need to test them. If you do, start with a 1-minute test. **Start…** shows a warning; nothing runs
+until you confirm it there. Please send a test report afterwards either way.
+
+- [ ] **It stops at its limit.** Set **Stop by itself at** to a temperature a little above what the part has when idle
+      (50 °C is the lowest for a processor). The test must end as "Stopped for safety" within a few seconds of
+      reaching it. On Windows Cinder can't read the processor's temperature, so it can't stop a processor test for
+      heat; does it say so before you start?
+- [ ] Does **Stop** end the test at once, and closing Cinder too? Do the fans calm down and the usage drop?
+- [ ] Does the result look right (score, highest temperature, clock, "Held back")?
+- [ ] Graphics test: a second window opens and draws a moving coloured pattern. Is the graphics card's usage about a
+      third at Light, two thirds at Medium and near 100% at Heavy and Extreme? Closing that window should end the test
+      as "Stopped early" with "You closed the test window.", not as a fault.
+- [ ] Let the PC sleep during a test: after waking, is the test over ("Stopped early", because the PC slept)?
+- [ ] Windows: start a test longer than your PC's sleep time and leave it alone. Does the PC stay awake until the test
+      ends, and sleep as usual afterwards?
+- [ ] Single core on Linux: is the busy core one of the fastest (a P-core, or a Ryzen's best core)?
+- [ ] More than 64 threads: are all of them busy in an all-core test?
+
+### Formatting a drive
+
+The **Format…** button next to a drive on the **Drives** page erases everything on that drive, for good. You don't
+need to test it. If you want to, only use an empty USB stick you don't need. Never try it on a drive with anything you
+want to keep.
+
+- [ ] Plug the stick in and wait for it to show on the Drives page (about half a minute; restart Cinder if it doesn't,
+      and tell me). Read the big red warning, and check that the name and size in the box are that stick's. On Linux
+      you type ERASE and may be asked for your password; on Windows, Windows' own Format window opens next.
+- [ ] Is the stick usable afterwards, with the right size, and does the Drives page show its new state?
+- [ ] Linux: try to close Cinder while it says "Formatting…". It must stay open and say why. The same when it is
+      minimized and you close it from the taskbar: a notification must say so.
+- [ ] Linux, if you are asked for your password twice: cancel the second time. The message must say that the drive was
+      erased but its new partition wasn't made. Format it again to repair it.
+
+### Updates
+
+Once a finished version newer than yours is out (pre-releases aren't offered):
+
+- [ ] Does a notice appear at the top soon after Cinder starts, with your version and the new one? (**Settings →
+      Updates → Check for updates** looks again.) With no newer version, does it stay quiet?
+- [ ] **Download and install**, then **Restart and update**: does Cinder close, come back by itself and say it was
+      updated? On Windows a small setup window with a progress bar shows in between.
+- [ ] Are your settings, your tune, your history and **Open at login** as they were?
+- [ ] If anything goes wrong, does Cinder still open, and does its message make sense? Please send it with a test
+      report.
+
+### Health
+
+The **Health** page only reads. This page, the **Activity** and **Benchmark** tabs of Drives, and the Games page need
+neither your password nor administrator rights, with one exception: on Windows, **Allow FPS…** brings up Windows' own
+permission prompt, once. If Cinder asks for either anywhere else on these pages, please report it. On Windows these
+pages have only run on a virtual machine with one virtual disk and no graphics card, never on a real PC, a real drive
+or a real game, so every answer from a Windows PC is useful.
 
 - [ ] Is every drive there, with the right model and size? Do its verdict, lifetime used and temperature match
       the drive maker's own tool, CrystalDiskInfo on Windows or `smartctl -a` on Linux?
 - [ ] Click a drive. Do power-on time, total written and unsafe shutdowns match that tool? A 0 where the tool has
       a number, or "Good" on a drive the tool calls bad, is the most useful thing to report here.
+- [ ] With a spinning hard drive that goes to sleep: does it stay asleep while Cinder is open, when another drive is
+      plugged in, and when you press **Refresh**? (Its card should call the reading stale rather than wake the drive.)
+- [ ] Plug in a USB drive while Cinder is open: is it on this page as soon as it is on the Drives page? Pull it out:
+      does it go from both?
 - [ ] A drive in a USB enclosure or behind a RAID controller: does its card say "Not available", "Needs more
       rights" or "Couldn't be read" with a reason, and never "Good"?
 - [ ] Memory: on an ordinary PC the card should say "Not reported on this PC: its memory isn't error-correcting".
       If your PC has error-correcting (ECC) memory, does it show counts instead?
-- [ ] With a spinning hard drive that goes to sleep: does it stay asleep while Cinder is open, and when you press
-      **Refresh**? (Its card should call the reading stale rather than wake the drive.)
 - [ ] A temperature marked "when read" (a hard drive, or on Windows a SATA drive that Windows has no temperature
       for) comes from the drive's last health read, not a live sensor. Is it close to what the other tool shows
       for that drive? A figure that is clearly wrong is worth a report.
@@ -107,38 +310,50 @@ real PC, a real drive or a real game, so every answer from a Windows PC is usefu
 - [ ] Windows: start Cinder the normal way, not "as administrator". Does any drive say "Needs more rights"?
 - [ ] Linux: which drives say "Not available"? (NVMe drives need UDisks2 2.10 or newer; the card says so.)
 
-**Drive activity** (**Drives**, then the **Activity** tab)
+### Drive activity
+
+**Drives**, then the **Activity** tab.
 
 - [ ] Copy a large file. Do the speed graph and **Totals** follow it, on the right drive? Is it close to Task
       Manager's Disk graph, or `iostat` on Linux? With two drives of the same model, can you tell their rows apart?
+- [ ] Windows, in a country that changes its clocks: with a range from before the last change (**30 days** or
+      **Custom**), are the times right, not an hour off?
 - [ ] Does any drive inside the PC say "Not reported" for speed, operations or response time? On Windows
       especially, please tell me which.
 - [ ] **Programs**: is the program doing the copy at or near the top? (Linux only lists your own programs. Windows
       counts everything a program reads and writes, so a download shows there too.)
 - [ ] Leave Cinder open for more than five minutes, close it, open it again and pick **24 hours**: is the copy
-      there, with a gap for the time Cinder was closed? (The last hour is now headed "Since Cinder started…": it
-      only has what Cinder has read since it started.)
+      there, with a gap for the time Cinder was closed? (The last hour is headed "Since Cinder started…": it only has
+      what Cinder has read since it started.)
+- [ ] Let the PC sleep with Cinder open: is there a gap for that time, here, on Performance and in a drive's
+      **Last hour** on Health, and no spike after it?
 - [ ] Plug in a USB drive while Cinder is open. Is it in the drive picker, and on the Drives tab, within about half
-      a minute? Pull it out: does it go? (Never tried with a real drive yet.)
+      a minute? Pull it out: does it go?
 - [ ] Set **Settings → History and recording → Drive activity** to Off: does the tab say nothing is being
       recorded, and is the earlier history still under the longer ranges?
 
-**Drive benchmark** (**Drives**, then the **Benchmark** tab) writes a temporary file to the drive you pick, and
-its write tests write more on top: the confirmation says how much before anything starts. It never touches the
-bare drive or your files. You don't need to test it. If you do:
+### Drive benchmark
+
+**Drives**, then the **Benchmark** tab. It writes a temporary file to the drive you pick, and its write tests write
+more on top: the confirmation says how much before anything starts. It never touches the bare drive or your files. You
+don't need to test it. If you do:
 
 - [ ] Start with the smallest file and 5 seconds a test. **Start…** shows the space it needs and the most it will
       write: do those look right, and does nothing run before you confirm?
-- [ ] Do the figures move while it runs? Does **Stop** end it at once and keep no result?
 - [ ] Are the results in the range of another benchmark with a similar set-up (CrystalDiskMark, KDiskMark, fio)?
-      Tools disagree a little; a figure several times too high that isn't marked "Cached" is worth a report.
-- [ ] Is any test marked "Not verified"? On Windows, please tell me if every test is.
+      Tools disagree a little; a figure several times too high that isn't marked "Cached" is worth a report. The most
+      useful one: a real NVMe drive on Windows, random write with one request at a time, beside CrystalDiskMark's
+      "RND4K Q1T1".
+- [ ] Do the figures move while it runs? Does **Stop** end it at once and keep no result?
 - [ ] Is the temporary file gone after a normal end, after Stop, and after you end Cinder from Task Manager (or
       `kill` on Linux) in the middle of a run? It is called `cinder-benchmark-….tmp`. On Windows look in
       `%LOCALAPPDATA%\Cinder\benchmark`, or in a `Cinder benchmark` folder at the top of another drive. On Linux
       there is usually nothing to find (the file has no name while it is used); on FAT, exFAT and NTFS drives look
       for a `Cinder benchmark` folder at the top of the drive. After a kill the file may stay until Cinder next
       starts: start Cinder, open the tab, and check that it goes.
+- [ ] Is any test marked "Not verified"? On Windows, please tell me if every test is.
+- [ ] openSUSE MicroOS or Aeon, Fedora Silverblue or Kinoite, Bazzite: is your main drive in the list, and does a run
+      work?
 - [ ] Run it twice with different file sizes and tick both under **Past runs**: does the comparison say what
       differs?
 - [ ] While a benchmark runs, try to start a stress test: it should refuse. The Drives tab should offer no
@@ -147,7 +362,9 @@ bare drive or your files. You don't need to test it. If you do:
       and the reason? A network share or a disc shouldn't be in the list at all: only drives and the filesystems
       on them are.
 
-**Game library** (the **Games** page, **Library** tab; it only reads the launchers' files)
+### Game library
+
+The **Games** page, **Library** tab. It only reads the launchers' files.
 
 - [ ] Is every installed game listed once, with the right name? Are tools left out (Proton, Steam Linux Runtime,
       redistributables)? (A game you installed twice, with two launchers in two folders, is listed twice on
@@ -155,22 +372,29 @@ bare drive or your files. You don't need to test it. If you do:
 - [ ] Windows: does an Epic Games, a GOG Galaxy and an Xbox app game each show with the right name and folder
       (open a game's options, the three dots)? Linux: the same for Heroic or Legendary games, and for Steam
       installed as a Flatpak or Snap.
+- [ ] Games on a drive you plug in or mount after Cinder started: do they appear within about a minute?
+- [ ] Windows, with a drive locked by BitLocker: does the page stay free of a warning about the Xbox app?
 - [ ] Does the page name the launchers it found? With a launcher it doesn't read (the EA app, Ubisoft Connect,
       Battle.net, Lutris…), does it say so and offer **Add game**?
 - [ ] Install or uninstall a game with Cinder open: does the list follow within about a minute, or at once with
       **Rescan**?
 - [ ] **Add game** by typing a game's folder, then rename it, hide it, bring it back from **Hidden**, and remove
       it. Restart Cinder in between: are your choices kept?
+- [ ] Linux: add two games that are AppImages in the same folder. Is each one its own entry with its own sessions?
+      (An AppImage you added with pre-release 1 has to be removed and added again first.)
 - [ ] Steam games should show their covers, most others a tile with the name. A wrong cover is worth a report.
 
-**Game sessions** (the **Games** page, **Sessions** tab, and each game's own view)
+### Game sessions
+
+The **Games** page, **Sessions** tab, and each game's own view.
 
 - [ ] Play a library game for a few minutes with Cinder open. Is it under **Playing now** within half a minute of
       starting? After you close it, is there exactly one session, of about the right length?
 - [ ] Open the session: do the temperatures, usage and power look like what you saw? Does anything read 0 that
       should say "Not reported"?
 - [ ] Linux: frame rates should say "FPS not recorded" with the reason. Was a Proton game detected at all? (No
-      Proton game has been tried yet, so either answer helps.)
+      Proton game has been tried yet, so either answer helps.) And a Windows game you start through Heroic, or added
+      by hand?
 - [ ] Windows: the Sessions tab offers **Allow FPS…** if you haven't allowed it for the overlay already; say yes
       to Windows, sign out and back in, and play. Are the session's average FPS and 1% low close to the game's own
       counter or another tool's?
@@ -185,78 +409,69 @@ bare drive or your files. You don't need to test it. If you do:
 - [ ] After two sessions of one game, compare them side by side: are the differences the right way round?
 - [ ] After a hot session: are its Thermal history events listed in the session, and do they name the game?
 
-**Background service (Linux only).** Cinder may offer to set up a background service for tuning and fan
-control. It asks for your password once, in a box that shows a long technical command starting with
-`/bin/sh`. That's expected. You don't need the service to test monitoring, so skip it if you're unsure.
+### Game overlay and displays
 
-**Tuning** changes clock speeds, power limits and fan curves. You don't need to test it.
-If you do, change one thing at a time by small amounts. **Stock settings** followed by **Apply** undoes a
-tune. If the computer freezes or crashes after a tune, Cinder leaves out the risky settings (clocks and voltage) until you apply them again.
+- [ ] Linux: if you had your own MangoHud settings, are they back after you click **Remove** on the overlay page, and
+      after you uninstall Cinder?
+- [ ] Windows: with FPS allowed, sign out and in twice, then run `logman query -ets` in a terminal. It should list at
+      most one line that starts with "Cinder FPS", and none after Cinder was closed.
+- [ ] Linux: switch on **Total power** on the Game overlay page. Is it believable in a game? It is the processor's and
+      the graphics card's power added up, not the whole PC's. Without a separate graphics card it is the one figure of
+      the chip that holds both; a handheld or such a laptop is the most useful place to look. With an NVIDIA or Intel
+      card the line is usually left out, and the page says so.
+- [ ] Give a sensor or the overlay a name in Chinese, Japanese or Korean, if you use one: is it readable in Cinder's
+      window, and on Windows in the overlay over a game? (In safe mode such names show as boxes on purpose.)
+- [ ] Display, with an AMD card and a FreeSync monitor set to a rate such as 59.95 or 119.998 Hz: does "Low framerate
+      compensation" say what the monitor's range suggests?
+- [ ] Display, with an Intel graphics card on HDMI under Linux: does it say that variable refresh works over
+      DisplayPort only?
 
-**Processor tuning on Windows (new in Beta 0.20.0)** sets boost and a maximum clock on Windows' active power plan.
-It has only run on a virtual machine. If you try it: set a maximum clock, Apply, and check with Task Manager that
-the clock really stays under it (on a processor with P-cores and E-cores, check the right kind of core was
-limited). **Stock settings** then **Apply** puts Windows' own values back; uninstalling Cinder does too.
+### Starting and closing
 
-**Stress tests (new in Beta 0.20.0)** run the processor or the graphics card at full load. That is what they are
-for, but a PC with weak cooling, a weak power supply or an unstable overclock can freeze, restart or switch off
-under any full load, so save your work first. You don't need to test them. If you do:
+- [ ] Double-click Cinder's icon twice, quickly: one window, and not in safe mode?
+- [ ] Windows: snap the window to a side, close Cinder and open it again: is it in the same place? Minimize it, close
+      it from the taskbar and open it again: is it a normal window?
+- [ ] Windows: disable Cinder under Task Manager's **Startup apps**. Does **Open at login** show off, and does
+      switching it on in Cinder work at the next sign-in?
+- [ ] Windows: pin Cinder to the taskbar from its desktop icon and start it from there: one button, not two?
+- [ ] **Settings → Troubleshooting → Restart in safe mode**, then **Try normal mode**: does each work?
+- [ ] **Report a bug → Open GitHub issue**: does your browser open with a filled-in page? (Nothing is sent until you
+      send it there.)
+- [ ] Switch on **Time of day** on the Game overlay page, then change the PC's time zone with Cinder open: does the
+      clock in the preview follow?
+- [ ] Update an AMD or Intel graphics driver on Windows with Cinder open: are usage and VRAM back within a few
+      minutes?
+- [ ] Windows with Hyper-V or a VPN: is the network speed right, and not doubled?
+- [ ] Make the window as small as it goes and look at every page: is any text cut off?
 
-- Start with a 1-minute test. **Start…** shows a warning; nothing runs until you confirm it there.
-- Watch the temperature and the "Stops at" limit on the page. **Stop** ends the test at once; so does closing
-  Cinder. On Windows Cinder can't read the processor's temperature, so it can't stop a processor test for heat,
-  and it says so before you start.
-- Afterwards: does the result look right (score, highest temperature, clock, "Held back")? Did the fans calm down
-  and the usage drop as soon as it ended?
-- Graphics test: a second window opens and draws a moving coloured pattern. Is the graphics card's usage about a
-  third at Light, two thirds at Medium and near 100% at Heavy and Extreme? Closing that window should end the test
-  as "Stopped early" with "You closed the test window.", not as a fault. On a PC with two graphics cards, does the window name the card Cinder shows?
-- Please send a test report after a stress test either way.
+### Unusual hardware
 
-**Updates (new in Beta 0.20.0).** Once a finished version newer than yours is out (pre-releases aren't
-offered):
+If you have one of these, a test report alone already helps:
 
-- [ ] Does a notice appear at the top soon after Cinder starts, with your version and the new one? (**Settings →
-      Updates → Check for updates** looks again.) With no newer version, does it stay quiet?
-- [ ] **Download and install**, then **Restart and update**: does Cinder close, come back by itself and say it was
-      updated? On Windows a small setup window with a progress bar shows in between.
-- [ ] Are your settings, your tune, your history and **Open at login** as they were?
-- [ ] If anything goes wrong, does Cinder still open, and does its message make sense? Please send it with a test
-      report.
+- [ ] Intel graphics on Linux: is the card's usage close to `intel_gpu_top`, and does Processes show each program's
+      share?
+- [ ] Two processors: are the cores of both there, with temperatures?
+- [ ] More than 64 threads: is every one of them on Overview?
+- [ ] A tablet or small PC with built-in eMMC storage, or a server with an NVMe drive on two paths: is each drive
+      listed once?
+- [ ] Error-correcting memory that has logged errors: does Health count them?
+- [ ] Windows, a volume spread over two drives: does the Drives page show it on both?
 
-**NVIDIA tuning (alpha, Windows and Linux)** has never run on a real NVIDIA card. It may have bugs, and a bad setting
-can crash or freeze your PC. It's off until you turn on **Settings → NVIDIA tuning (alpha)**; then use the Tuning page.
-On Windows, after updating Cinder, open Tuning and click **Update NVIDIA tuning…** once, so its background task is the
-new version too.
-Try a small power-limit change first, then the fan curve, then small clock offsets, and send a test report either way.
-Don't use it at the same time as MSI Afterburner or another tuning program.
-
-On Windows, AMD tuning is experimental; so far one tester has tried it, on a Radeon RX 7800 XT. It's off until you
-turn on **Settings → AMD graphics tuning**. If you have an AMD card and want to help:
-first make a test report (it lists what your card offers, without changing anything). Then try the fan curve or a
-small power-limit change, and check that AMD Software's own Tuning page shows the same values. Don't use AMD
-Software's tuning and Cinder's at the same time.
-
-**Formatting a drive** (the **Format…** button next to a drive on the **Drives** page) erases everything on that
-drive, for good. You don't need to test it. If you want to, only use an empty USB stick you don't need. Plug it
-in and wait for it to show on the Drives page (about half a minute, new in Beta 0.20.0; restart Cinder if it
-doesn't, and tell me), read the big red
-warning, and check that the name and size in the box are that stick's. Never try it on a drive with anything you
-want to keep. On Linux you type ERASE and may be asked for your password; on Windows, Windows' own
-Format window opens next.
-
-## 3. Send me a test report
+## 4. Send me a test report
 
 Whenever something looks wrong, and once at the end even if everything was fine:
 
 1. Go to **Settings**, then **Troubleshooting**, then click **Report a bug**.
 2. Describe what happened and click **Save bug report**. A file called `Cinder-bug-report-….zip` appears on
-   your Desktop. (**Create test report**, just below, saves the same thing without a description.)
+   your Desktop, or in your home folder if there is no Desktop. If it can't be saved there, it goes into Cinder's log
+   folder. The message shows where. (**Create test report**, just below, saves the same thing without a description.)
 3. Send me that file however you like.
 
-**What's in it:** your hardware model names, sensor readings, Cinder's settings and logs, and any crash details.
-Since Beta 0.20.0 also the saved drive health readings and benchmark results, without the keys Cinder tells your
-drives apart by, and a few counts.
+**What's in it:** your hardware model names, sensor readings, Cinder's settings and logs (with the messages it showed
+when something failed), and any crash details. On Linux also your desktop's name and whether it runs on Wayland or X11.
+Also your saved tune, the status of the background service (on Windows, of NVIDIA tuning's background task), the thermal
+history without the names of games, the stress test results without the names of your profiles, the saved drive health
+readings and benchmark results without the keys Cinder tells your drives apart by, and a few counts.
 
 **What's never in it:** the drive activity history (it names programs), the game library and the game sessions.
 
@@ -273,24 +488,42 @@ backed up to OneDrive or another cloud service, that service will copy the repor
 - Open it again. If it failed to start last time, it opens in **safe mode** by itself: it draws the window
   without the graphics card and skips the graphics driver add-ons. A yellow bar at the top says so.
 - On Windows you can also start **Cinder (safe mode)** from the Start menu.
-- On Linux, open a terminal in the Cinder folder and run `./cinder --safe-mode`.
+- On Linux, open a terminal and run `~/.local/share/cinder/cinder --safe-mode`. (If you didn't install it: open the
+  terminal in the folder you extracted and run `./cinder --safe-mode`.)
 - If it now works, please still create a test report. It includes details about the crash.
 - Click **Try normal mode** in the yellow bar to go back.
 
 ## Uninstall
 
-- **Windows:** Settings, then Apps, then Installed apps, then Cinder, then Uninstall. Your Cinder settings stay in
-  `%APPDATA%\Cinder`; delete that folder too if you want everything gone. If you turned on NVIDIA tuning, the
-  uninstaller asks Windows' permission to remove its background task; it's simplest to turn NVIDIA tuning off in
-  Cinder's Settings first.
+- **Windows:** Settings, then Apps, then Installed apps, then Cinder, then Uninstall. An AMD card that Cinder tuned goes
+  back to AMD's default settings by itself, and Windows' power plan gets its earlier values back. The logs and crash
+  reports are deleted, so if something went wrong, save a bug report first. Your settings and what Cinder recorded stay
+  in `%APPDATA%\Cinder`; delete that folder too if you want everything gone.
+  - If you turned on NVIDIA tuning, the uninstaller asks Windows' permission to remove its background task; it's
+    simplest to turn NVIDIA tuning off in Cinder's Settings first. If another Windows account set that task up, the
+    uninstaller doesn't ask, and the task stays for that account. If the PC crashed while an NVIDIA tune was on, a
+    small note about it may stay in `Program Files\Cinder\NVIDIA`; delete that folder too.
+  - If you clicked **Allow FPS…**, your account stays in Windows' group for reading performance data. To take it out,
+    open a terminal as administrator and run `net localgroup "Performance Log Users" <your account> /delete` (the
+    group's name is translated on Windows in other languages).
+  - The portable version: if you tuned something, click **Stock settings**, then **Apply** on that tab of the Tuning
+    page. Turn off NVIDIA tuning and **Open at login**, quit Cinder (Ctrl+Q) and delete its folder. Your settings stay
+    in `%APPDATA%\Cinder` and the logs in `%LOCALAPPDATA%\Cinder`; delete those folders too if you want everything gone.
 - **Linux:** In Cinder, go to **Settings**, then **Troubleshooting**, then **Uninstall**. If you set up the
-  background service, it asks for your password to remove that too.
+  background service, it asks for your password to remove that too. Your settings and what Cinder recorded stay in
+  `~/.config/cinder` and the logs in `~/.local/state/cinder`; delete those folders too if you want everything gone.
+  - If the PC crashed while a tune was on, one small file may stay in `/var/lib/cinder`, so that installing Cinder again
+    doesn't put that tune's clocks and voltage straight back. You can delete it.
+  - A copy you never installed has no Uninstall button: quit Cinder, run `./cinder --uninstall` in its folder (it
+    removes the background service, if you set that up), then delete the folder.
 
 ## For developers: checks on a real PC
 
-`cargo test` never reads the PC's own hardware, launchers or home folder: it works on made-up files in a test
-home under the temporary folder. The tests below are marked `#[ignore]` because they do read the PC, load it,
-write to it or draw pictures. They run only when asked for by name.
+`cargo test` works on made-up files in a test home under the temporary folder and never reads the PC's own launchers
+or home folder. A few ordinary tests do look at the PC's own hardware, and only read, such as
+`hardware_found_again_comes_with_its_tuning_controls` (`src/sampler.rs`) and, on Windows, `a_sample_of_this_pc`
+(`src/sys/windows.rs`). The tests below are marked `#[ignore]` because they read more of the PC, load it, write to it
+or draw pictures. They run only when asked for by name.
 
 Read-only checks of the PC they run on:
 
@@ -317,6 +550,8 @@ Checks that load the PC, write to it or use the network:
 | `live_gpu_load_runs_and_stops` | `src/stress/gpu.rs` | The graphics load on the real card: `CINDER_BIN` names the cinder program, `CINDER_LEVEL` (0 to 3) and `CINDER_SECS` the test. It opens a window. Linux. |
 | `live_network` | `src/net.rs` | The adapters, and a speed test against Cloudflare. |
 | `format_loop_device` | `src/format.rs` | Formats a loop device made for the test, through UDisks2. Run it from a terminal in the desktop session. |
+| `live_login_item` | `src/sys/windows.rs` | Switches this account's **Open at login** on and off, also as Task Manager leaves it when it is disabled there. Leaves it off. Windows. |
+| `live_open_link` | `src/sys/windows.rs` | Opens a web address with a query in this account's browser. Windows. |
 
 End-to-end checks on a real Linux PC. They drive the sampler, the health reader, the session detector and the
 benchmark the way the app does, without a window. Those in `src/live.rs` (a module that is only compiled for tests
@@ -324,7 +559,10 @@ on Linux) and the ones in `src/health.rs` and `src/pages/storage.rs` read the re
 `CINDER_LIVE_HOME`; run one test per process, as
 `CINDER_LIVE_HOME=/home/you TMPDIR=<throwaway folder> ./cinder-<hash> --ignored --nocapture <name>`.
 `CINDER_READ_FILE` names a large file on a real drive, a few GB, which is only read; for the checks in
-`src/live.rs`, `CINDER_READ_BLOCKS` sets how many 4 KiB blocks of it are read.
+`src/live.rs`, `CINDER_READ_BLOCKS` sets how many 4 KiB blocks of it are read. Cinder looks at programs every 5 seconds, so on a
+fast drive set it high enough for 15 seconds or more (3000000 on a PCIe 4.0 drive), or
+`the_sampler_loop_saves_drive_activity` finds too little of the load. Run these checks one after the other: two that
+start a stand-in game see each other's.
 
 | Test | In | What it does |
 |---|---|---|
@@ -341,8 +579,8 @@ on Linux) and the ones in `src/health.rs` and `src/pages/storage.rs` read the re
 | `live_too_little_space_and_stop_leave_nothing` | `src/bench.rs` | In `CINDER_BENCH_DIR`: a file that wouldn't fit is refused, and Stop during a write test leaves no file and no result. Writes up to 256 MiB. |
 | `live_a_killed_run_leaves_nothing_the_next_start_doesnt_remove` | `src/bench.rs` | In `CINDER_BENCH_DIR`: a run killed outright leaves nothing the next start doesn't remove. Writes 64 MiB. |
 
-Pictures and timings, drawn off screen from made-up data: `shots`, `feature_shots` and `history_shots` write PNGs
-to `SHOTS_DIR` (or `./shots`), and `frame_cost` prints what a frame of each page costs.
+Pictures and timings, drawn off screen from made-up data: `shots`, `feature_shots`, `history_shots` and `update_pictures`
+write PNGs to `SHOTS_DIR` (or `./shots`), and `frame_cost` prints what a frame of each page costs.
 
 **Running them on a real PC, with a throwaway home folder.** Build the test program where you build Cinder, copy
 that one file to the PC, and run it there with every folder it could write to pointed into a folder you delete
@@ -376,12 +614,12 @@ rm -rf "$T"
 - Windows: the tests in `src/sys/linux.rs` and `src/sys/linux/`, `this_pcs_programs_are_read`,
   `live_gpu_load_runs_and_stops`, `format_loop_device` and the end-to-end checks in `src/live.rs`, `src/health.rs`
   and `src/pages/storage.rs` are for Linux. The small benchmark is the one written to be run on Windows too: set
-  `TEMP` and `CINDER_BENCH_DIR` to throwaway folders first. On the Windows test VM the small benchmark and
-  `live_network` have run, beside the whole ordinary test suite; nothing else here has run on Windows (the two
-  other benchmark checks build there, but were only run on Linux).
-- On the SteamOS test PC every check in the three tables has run, most of them twice (before and after the review
-  fixes), except `format_loop_device` and `live_network`, which weren't part of those runs.
-  `live_gpu_load_runs_and_stops` ran once, inside a hidden gamescope session of its own, so nothing showed on the
-  real screen; the two newest end-to-end checks (the hardware found again mid-session, and the Activity page)
-  ran once, and the first of them not since Linux began carrying the drive counters across. Results are in
-  SUPPORT_MATRIX.md.
+  `TEMP` and `CINDER_BENCH_DIR` to throwaway folders first. On the Windows test VM the three benchmark checks,
+  `live_library`, `finding_the_hardware_again_keeps_this_pcs_clock`, `live_network`, `live_scores`, `live_cpu_test`,
+  `live_login_item` and `live_open_link` have run, beside the whole ordinary test suite; nothing else here has run on
+  Windows.
+- On the SteamOS test PC every check in the three tables that is for Linux has run on Beta 0.20.0's code before its
+  second pre-release, except `format_loop_device` and `live_network`. For the second pre-release all of them ran
+  again except `format_loop_device`; `live_network` ran too.
+  `live_gpu_load_runs_and_stops` ran inside a hidden desktop session of its own, so nothing showed on the
+  real screen. Results are in SUPPORT_MATRIX.md.

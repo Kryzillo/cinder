@@ -7,6 +7,7 @@
 //! shortcut: the checksums come from the same GitHub account as the files, so they catch damage and tampering on the
 //! way, not a stolen account; sign the releases with a key kept elsewhere to cover that.
 
+use crate::tune::unix_now;
 use crate::{diag, settings, sys};
 use semver::Version;
 use std::fs;
@@ -166,7 +167,7 @@ fn plain(md: &str) -> String {
 
 // ---- the connection ----
 
-/// Why a request got no answer. `offline`: GitHub was never reached.
+/// Why a request got no answer. `offline`: GitHub was never reached, or didn't answer in time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fail {
     offline: bool,
@@ -263,7 +264,7 @@ impl std::fmt::Display for CurlExit {
 impl std::error::Error for CurlExit {}
 
 fn read_fail(e: std::io::Error) -> Fail {
-    let offline = e.get_ref().and_then(|e| e.downcast_ref::<CurlExit>()).is_some_and(|c| matches!(c.0, Some(5..=7)));
+    let offline = e.get_ref().and_then(|e| e.downcast_ref::<CurlExit>()).is_some_and(|c| matches!(c.0, Some(5..=7 | 28)));
     Fail { offline, text: e.to_string() }
 }
 
@@ -302,10 +303,6 @@ fn read_all(body: Box<dyn Read + Send>, most: u64) -> Result<Vec<u8>, Fail> {
     let mut out = Vec::new();
     body.take(most + 1).read_to_end(&mut out).map_err(read_fail)?;
     if out.len() as u64 > most { Err(UNREADABLE.to_string().into()) } else { Ok(out) }
-}
-
-fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// What a status other than 200 means.
@@ -516,9 +513,19 @@ fn work_dir() -> PathBuf {
     settings::cache_dir().join("update")
 }
 
+/// A lock that `lock` got. Let go of by hand: a program Cinder is just starting has a copy of the open file until it
+/// runs, which would hold the lock that much longer.
+pub struct Lock(fs::File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Held from the download to the end of the installation: only one update at a time, across copies of Cinder. The
 /// system lets go of it when its holder ends, however that happens.
-fn lock(path: &Path) -> Option<fs::File> {
+pub fn lock(path: &Path) -> Option<Lock> {
     fs::create_dir_all(path.parent()?).ok()?;
     let mut o = fs::OpenOptions::new();
     o.write(true).create(true).truncate(false);
@@ -530,7 +537,7 @@ fn lock(path: &Path) -> Option<fs::File> {
     if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&f), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return None;
     }
-    Some(f)
+    Some(Lock(f))
 }
 
 fn lock_path() -> PathBuf {
@@ -576,7 +583,7 @@ fn unpack(family: Family, bytes: &[u8], version: &Version, dir: &Path) -> Result
         }
         Family::Portable => {
             let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| odd())?;
-            let name = zip.file_names().find(|n| n.rsplit(['/', '\\']).next() == Some("cinder.exe")).ok_or_else(odd)?.to_string();
+            let name = zip.file_names().flatten().find(|n| n.rsplit(['/', '\\']).next() == Some("cinder.exe")).ok_or_else(odd)?.to_string();
             let mut exe = Vec::new();
             zip.by_name(&name).map_err(|_| odd())?.take(MAX_FILE).read_to_end(&mut exe).map_err(|_| odd())?;
             let to = dir.join("cinder.exe");
@@ -611,7 +618,7 @@ fn unpack(family: Family, bytes: &[u8], version: &Version, dir: &Path) -> Result
     }
 }
 
-/// What `<exe> --version` prints: "Cinder Beta 0.21.0".
+/// The version in what `<exe> --version` prints (`crate::NAME`): "Cinder 1.0.0", "Cinder Beta 0.20.0" before that.
 fn says_version(exe: &Path) -> Result<Version, String> {
     let run = || Command::new(exe).arg("--version").stdin(Stdio::null()).output();
     let mut out = run();
@@ -818,7 +825,7 @@ pub struct View {
     pub found: Option<Release>,
     /// The newest stable version, newer or not.
     pub latest: Option<Version>,
-    /// When GitHub last answered ("14:05").
+    /// When GitHub last answered ("2026-12-25 14:05:09"): Cinder may have been open for days.
     pub checked: Option<String>,
 }
 
@@ -827,7 +834,7 @@ struct Inner {
     stop: AtomicBool,
     started: AtomicBool,
     /// What `unpack` left, its checksum, and the lock that goes with it.
-    staged: Mutex<Option<(Vec<PathBuf>, String, fs::File)>>,
+    staged: Mutex<Option<(Vec<PathBuf>, String, Lock)>>,
     net: Box<dyn Net>,
 }
 
@@ -861,8 +868,8 @@ impl Updater {
     }
 
     /// The one check a launch makes by itself. Off the window's thread, and silent unless something newer is out.
-    /// Cinder opens at login, often before the network is up: only while GitHub can't be reached at all does it try
-    /// again, three times.
+    /// Cinder opens at login, often before the network is up: only while GitHub can't be reached or doesn't answer in
+    /// time does it try again, three times.
     pub fn check_at_start(&self, ctx: &egui::Context) {
         if !self.0.started.swap(true, Relaxed) {
             let (me, ctx) = (self.clone(), ctx.clone());
@@ -922,8 +929,7 @@ impl Updater {
             }
             Ok(mut r) => {
                 v.found = None;
-                let t = sys::local_time();
-                v.checked = Some(format!("{:02}:{:02}", t[3], t[4]));
+                v.checked = Some(crate::sampler::stamp(false));
                 v.latest = Some(r.version.clone());
                 if r.version > *mine {
                     diag::log(&format!("update check: {} is available", r.version));

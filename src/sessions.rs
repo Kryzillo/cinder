@@ -8,12 +8,12 @@
 //! How it is driven, from `Feeder::tick` on the sampler's thread, every sample:
 //!   1. `Detector::tick(ctl)` before the lock: the process pass when one is due (matched against `ctl.lib`), frame
 //!      times on Windows, and `activity::set_game`;
-//!   2. under the lock the window draws under, so arithmetic only: `Recorder::pass(pass, labels)`, `Recorder::feed`
+//!   2. under the lock the window draws under, so arithmetic only: `Recorder::pass(pass, labels, tune_ids)`, `Recorder::feed`
 //!      (in `Shared::push`), then `Recorder::due()`;
 //!   3. after the lock is released: `write(due)`, which hands the files to a writer thread and returns at once.
 
 use crate::games::Library;
-use crate::sampler::{Control, Info, Sample, m};
+use crate::sampler::{Control, GAP_S, Info, Sample, m};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -26,8 +26,6 @@ const SCAN_S: f64 = 5.0;
 /// A game has to be seen this long before its session opens, and gone this long before it ends: a launcher's
 /// splash, a restart or a crash reporter's flicker is neither.
 pub const DEBOUNCE_S: f64 = 15.0;
-/// Passes further apart than this weren't one stretch (the PC slept, the clock was set): what ran before ended.
-const GAP_S: f64 = 30.0;
 /// How often an open session is written down, so a crash or a power cut loses a minute at most.
 const JOURNAL_S: f64 = 60.0;
 /// Samples kept back for a game that is seen but has no session yet go back this far: the 15 s, and two passes.
@@ -62,6 +60,8 @@ const METRICS: [(&str, usize); 16] = [
     ("cpu_w", m::CPU_W),
     ("ram", m::RAM),
 ];
+/// How many of `METRICS` are the graphics card's: the first ones.
+const GPU_METRICS: usize = 10;
 /// The busiest core's usage: what the cores are kept as, not a trace for each.
 pub const CORE: &str = "core_use";
 /// Frames a second over each sample.
@@ -176,7 +176,7 @@ pub enum FpsWhy {
     Unknown,
     /// Linux has no reliable way to count another program's frames.
     Linux,
-    /// Settings → Record frame rates was off.
+    /// Settings → Frame rates in game sessions was off.
     Off,
     /// The counter hadn't been started yet.
     Waiting,
@@ -211,6 +211,9 @@ pub struct Held {
     pub why: u8,
     /// Seconds held back; `None` when it can't be told, which is not "none".
     pub secs: Option<f32>,
+    /// Seconds with readings that say so either way: not the whole session when another graphics card was shown for a
+    /// part of it. 0 in sessions saved before this was counted.
+    pub of: f32,
 }
 
 /// The hardware and software a session ran on, to tell what changed between two.
@@ -265,6 +268,8 @@ pub struct Session {
     pub hw: Hw,
     /// The processor profile's and the graphics tune's names when the session opened.
     pub labels: [String; 2],
+    /// What those names stood for (`Shared::tune_ids`); 0 = not known, as in a session of an older Cinder.
+    pub tune_ids: [u64; 2],
     /// The tune was changed while the game ran.
     pub retuned: bool,
     /// The screens' modes when the session opened ("3840×2160 @ 144 Hz"); empty when not known.
@@ -299,6 +304,8 @@ pub struct Live {
     pub s: Session,
     /// Its graphs so far, and its frame times. A reading that dropped out has a shorter row: `graphs` evens them.
     pub detail: Detail,
+    /// The graphics card the session is of (`Info::gpu_key`): the first one it met.
+    gpu_key: String,
     /// Points finished so far (every row is this long once padded).
     points: usize,
     /// Sum and count of each reading over the point being filled, in `keys()` order.
@@ -318,15 +325,17 @@ pub struct Live {
     early: Option<u64>,
     /// A pass has seen the game since the last sample.
     seen: bool,
+    /// The last pass didn't see the game: it has ended, or is about to be seen again within the 15 s.
+    gone: bool,
     /// The session as it stood with the sample of the pass that last saw the game: what it closes as. Whatever
     /// was sampled after that (15 s and more of a game that had ended) isn't the game's.
     sure: Option<Box<Live>>,
 }
 
 impl Live {
-    fn new(p: &Playing, labels: &[String; 2], id: u64) -> Self {
-        let s = Session { id, game: p.id.clone(), name: p.name.clone(), exe: p.exe.clone(), start: p.start, end: p.seen.max(p.start), when: p.when, labels: labels.clone(), ..Default::default() };
-        Live { s, detail: Detail { id, step: 1, ..Default::default() }, points: 0, acc: vec![(0.0, 0); keys().count()], in_step: 0, core_n: Vec::new(), last_t: None, thermal_ms0: None, drive: None, drive_key: None, disk_last: [None; 2], frames_new: (0, 0.0), early: Some(p.start), seen: true, sure: None }
+    fn new(p: &Playing, labels: &[String; 2], tune_ids: [u64; 2], id: u64) -> Self {
+        let s = Session { id, game: p.id.clone(), name: p.name.clone(), exe: p.exe.clone(), start: p.start, end: p.seen.max(p.start), when: p.when, labels: labels.clone(), tune_ids, ..Default::default() };
+        Live { s, detail: Detail { id, step: 1, ..Default::default() }, gpu_key: String::new(), points: 0, acc: vec![(0.0, 0); keys().count()], in_step: 0, core_n: Vec::new(), last_t: None, thermal_ms0: None, drive: None, drive_key: None, disk_last: [None; 2], frames_new: (0, 0.0), early: Some(p.start), seen: true, gone: false, sure: None }
     }
 
     fn frames(&mut self, ms: &[f32]) {
@@ -341,14 +350,18 @@ impl Live {
         // as the stress test does: a gap between samples (the PC slept) isn't time anything was held back
         let dt = self.last_t.map_or(0.0, |t| (s.t - t).clamp(0.0, 10.0)) as f32;
         self.last_t = Some(s.t);
-        if self.s.samples == 0 {
+        if self.s.samples == 0 || (self.gpu_key.is_empty() && !info.gpu_key.is_empty()) {
+            self.gpu_key.clone_from(&info.gpu_key);
             self.s.hw = Hw { cpu: info.cpu_name.clone(), gpu: info.gpu_name.clone(), driver: info.gpu_driver.clone(), vbios: info.vbios.clone(), board: info.board.clone(), bios: info.bios.clone(), os: info.os.clone(), kernel: info.kernel.clone() };
         }
+        // while Settings shows another card its readings are left out, as the averages of two cards are neither's:
+        // the session's own card has a gap there, and goes on when it is shown again
+        let other = self.gpu_key != info.gpu_key;
         self.s.samples += 1;
         let (frames, took) = std::mem::take(&mut self.frames_new);
         let fps = if frames > 0 && took > 0.0 { frames as f32 * 1000.0 / took } else { f32::NAN };
         let busiest = s.cores.iter().map(|c| c.usage).filter(|u| u.is_finite()).fold(f32::NAN, f32::max);
-        let values = METRICS.iter().map(|(_, i)| s.v[*i]).chain([busiest, fps]);
+        let values = METRICS.iter().enumerate().map(|(n, (_, i))| if other && n < GPU_METRICS { f32::NAN } else { s.v[*i] }).chain([busiest, fps]);
         for (i, (key, v)) in keys().zip(values).enumerate() {
             if !v.is_finite() {
                 continue;
@@ -369,9 +382,10 @@ impl Live {
             *avg += (core.usage - *avg) / *n as f32;
         }
         // `can == 0`: this PC doesn't say what holds the part back, so the session says exactly that, not "none"
-        for (held, thr) in self.s.held.iter_mut().zip([s.cpu_thr, s.gpu_thr]) {
+        for (held, thr) in self.s.held.iter_mut().zip([s.cpu_thr, if other { Default::default() } else { s.gpu_thr }]) {
             if thr.can != 0 {
                 held.can |= thr.can;
+                held.of += dt;
                 let secs = held.secs.get_or_insert(0.0);
                 if thr.now != 0 {
                     *secs += dt;
@@ -464,7 +478,7 @@ pub struct Running {
     pub name: String,
     /// Where the program file is on this PC; for a Windows program under Wine, where its Windows path leads.
     pub exe: Option<PathBuf>,
-    /// The working folder: only for a Windows program under Wine, to go by when its path's drive can't be found.
+    /// The working folder: only for a Windows program under Wine whose path can't be found on this PC, to go by instead.
     pub cwd: Option<PathBuf>,
     /// Linux: this is Steam's reaper for this app, which lives exactly as long as the game.
     pub steam_app: Option<u32>,
@@ -505,11 +519,21 @@ struct Found {
 /// The library games among `procs`: Steam's reaper by its app id, everything else by the program's path under a
 /// game's folder. Keyed by library entry, so a game's several programs, its launcher and its helpers are one game.
 /// `own` is Cinder's program file: its stress test runs as a second copy of it, which is never a game.
-fn matched(procs: &[Running], lib: &Library, own: Option<&Path>) -> Vec<Found> {
+/// `steam` is the app Steam says is running (Windows, which has no reaper): of several Steam games in one folder it is
+/// the one played.
+/// shortcut: with a second Steam game started meanwhile Steam names that one, and the first by name stands again; keep
+/// the game a program was first matched to if anyone meets it.
+fn matched(procs: &[Running], lib: &Library, own: Option<&Path>, steam: Option<u32>) -> Vec<Found> {
+    let said = steam.and_then(|app| lib.games.iter().find(|g| g.steam_app == Some(app)));
     let mut found: Vec<Found> = Vec::new();
     for p in procs.iter().filter(|p| p.exe.is_none() || p.exe.as_deref() != own) {
         let by_path = || p.exe.as_deref().and_then(|e| lib.by_path(e)).or_else(|| p.cwd.as_deref().and_then(|c| lib.by_path(c)));
         let Some(game) = p.steam_app.and_then(|app| lib.by_steam(app)).or_else(by_path) else { continue };
+        let game = match said.filter(|s| p.steam_app.is_none() && game.steam_app.is_some() && s.dir == game.dir) {
+            Some(s) if s.hidden => continue,
+            Some(s) => s,
+            None => game,
+        };
         let helper = p.steam_app.is_none() && helper(&p.name);
         match found.iter_mut().find(|f| f.id == game.id) {
             Some(f) => {
@@ -541,9 +565,11 @@ fn seen_game(procs: &[Running], found: &[Found], lib: &Library) -> Option<String
 /// System folders: programs in them aren't offered as "a running program to add as a game".
 /// shortcut: a game installed by the system's package manager (/usr/bin, /usr/games) isn't offered either; it can
 /// be added by its path. List them when testers miss one.
+/// Nor is a program inside a running AppImage: its folder has another name each run, so the entry would never match
+/// again. The AppImage's own process is in the list, and adding that one lasts.
 fn system_path(path: &str) -> bool {
     let p = path.to_ascii_lowercase().replace('\\', "/");
-    ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/nix/", "/snap/", "/proc/", "/app/"].iter().any(|dir| p.starts_with(dir)) || p.contains("/drive_c/windows/") || p.get(1..).is_some_and(|rest| rest.starts_with(":/windows/"))
+    ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/nix/", "/snap/", "/proc/", "/app/"].iter().any(|dir| p.starts_with(dir)) || p.contains("/drive_c/windows/") || p.contains("/.mount_") || p.get(1..).is_some_and(|rest| rest.starts_with(":/windows/"))
 }
 
 /// The programs the window may offer to add: one line for each program file that no library game claims, by name.
@@ -698,9 +724,13 @@ impl Detector {
             self.scanned = Some(mono);
             let procs = self.scanner.running();
             let own = std::env::current_exe().ok();
+            #[cfg(windows)]
+            let steam = crate::sys::gameprocs::steam_app();
+            #[cfg(not(windows))]
+            let steam = None;
             // the library is held only for the matching: text against text
             let lib = ctl.lib.lock().unwrap_or_else(|e| e.into_inner());
-            let found = matched(&procs, &lib, own.as_deref());
+            let found = matched(&procs, &lib, own.as_deref(), steam);
             let seen = offered(&procs, &found, &lib, own.as_deref());
             let mut game = seen_game(&procs, &found, &lib);
             drop(lib);
@@ -805,8 +835,9 @@ pub struct Recorder {
     pub list: Vec<Session>,
     /// What went wrong reading the saved sessions, for the page.
     pub load_error: Option<String>,
-    /// The frame counter's state as of the last pass.
-    pub fps: FpsWhy,
+    /// The graphs of the session that closed last. Until the writer is done, its file on disk is the journal's copy
+    /// of up to a minute ago, so the page goes by these.
+    pub last: Option<Arc<Detail>>,
     store: Option<Store>,
     save_error: Arc<Mutex<Option<String>>>,
     /// Closed sessions' trace files that a write didn't get onto the disk: they go out again with the next one.
@@ -824,6 +855,8 @@ pub struct Recorder {
     /// kept here from one look to the next sample).
     early: VecDeque<(u64, Sample)>,
     early_at: u64,
+    /// The graphics card the samples kept back are of (`Info::gpu_key`).
+    gpu_key: String,
 }
 
 /// Files that are due to be saved: taken out under the lock by `Recorder::due`, written by `write` outside it.
@@ -888,6 +921,7 @@ fn tidy(mut s: Session) -> Option<Session> {
     s.fps = s.fps.filter(|f| f.frames > 0 && f.avg > 0.0 && [f.avg, f.p50_ms, f.p95_ms, f.p99_ms, f.p999_ms].into_iter().all(ok)).map(|f| FpsStats { low1: f.low1.filter(|v| ok(*v)), low01: f.low01.filter(|v| ok(*v)), ..f });
     for held in &mut s.held {
         held.secs = held.secs.filter(|v| ok(*v));
+        held.of = Some(held.of).filter(|v| ok(*v)).unwrap_or_default();
     }
     s.thermal_s = s.thermal_s.filter(|v| ok(*v));
     Some(s)
@@ -938,14 +972,14 @@ impl Recorder {
             let found = match read(path) {
                 Ok((found, 0)) => found,
                 Ok((found, unread)) => {
-                    let copied = std::fs::copy(path, &aside).is_ok();
+                    let copied = crate::settings::set_aside(path, &aside, std::fs::copy);
                     crate::diag::log(&format!("game sessions: {unread} entries unreadable"));
                     errors.push(format!("{unread} of the entries in the {what} couldn't be read and {} left out.{}", if unread == 1 { "is" } else { "are" }, kept(copied)));
                     keep &= copied;
                     found
                 }
                 Err(e) => {
-                    let moved = std::fs::rename(path, &aside).is_ok();
+                    let moved = crate::settings::set_aside(path, &aside, std::fs::rename);
                     crate::diag::log(&format!("game sessions: unreadable ({e})"));
                     errors.push(format!("The {what} couldn't be read ({e}) and is left out.{}", kept(moved)));
                     keep &= moved;
@@ -1003,14 +1037,15 @@ impl Recorder {
         let (gone, kept): (Vec<Session>, Vec<Session>) = std::mem::take(&mut self.list).into_iter().partition(which);
         self.remove.extend(gone.iter().map(|s| s.id));
         (self.list, self.dirty_list) = (kept, true);
-        if self.list.is_empty() {
+        // where nothing can be saved this run, the notice that says so stays
+        if self.list.is_empty() && self.store.is_some() {
             self.load_error = None;
         }
     }
 
-    /// Takes in what the detector found, and the saved tune's labels (`Shared::labels`: processor, graphics) a
-    /// session is filed with; every sample, just before `feed`.
-    pub fn pass(&mut self, pass: Pass, labels: &[String; 2]) {
+    /// Takes in what the detector found, and the saved tune's labels and fingerprints (`Shared::labels` and
+    /// `tune_ids`: processor, graphics) a session is filed with; every sample, just before `feed`.
+    pub fn pass(&mut self, pass: Pass, labels: &[String; 2], tune_ids: [u64; 2]) {
         self.early_at = pass.early;
         if let Some(scan) = pass.scan {
             // a session whose game the pass no longer follows ends where the game was last seen
@@ -1022,23 +1057,22 @@ impl Recorder {
             for p in &scan {
                 match self.open.iter_mut().find(|l| l.s.game == p.id) {
                     Some(live) => {
-                        live.seen |= p.seen > live.s.end;
+                        live.gone = p.seen <= live.s.end;
+                        live.seen |= !live.gone;
                         live.s.end = p.seen.max(live.s.end);
                     }
                     None => {
                         self.last_id = p.start.max(self.last_id + 1);
-                        self.open.push(Live::new(p, labels, self.last_id));
+                        self.open.push(Live::new(p, labels, tune_ids, self.last_id));
                         // written down at once: a crash in the first minute still leaves a record
                         self.dirty_open = true;
                     }
                 }
             }
         }
-        if pass.fps != FpsWhy::Unknown {
-            self.fps = pass.fps;
-        }
         for live in &mut self.open {
-            live.s.retuned |= live.s.labels != *labels;
+            // by the settings, not their name: saving the tune in use as a preset changes nothing
+            live.s.retuned |= live.s.tune_ids.iter().zip(tune_ids).any(|(was, now)| *was != 0 && now != 0 && *was != now);
             if pass.fps != FpsWhy::Unknown {
                 live.s.fps_why = pass.fps;
             }
@@ -1069,7 +1103,9 @@ impl Recorder {
         if live.in_step > 0 {
             live.point();
         }
-        self.details.push(live.graphs());
+        let graphs = live.graphs();
+        self.last = Some(Arc::new(graphs.clone()));
+        self.details.push(graphs);
         self.list.push(live.summary());
         (self.dirty_list, self.dirty_open) = (true, true);
         self.trim();
@@ -1080,6 +1116,15 @@ impl Recorder {
     /// closes as it stood at the last sighting (`Live::sure`).
     pub fn feed(&mut self, s: &Sample, info: &Info) {
         self.t = s.t;
+        // another card was picked in Settings: a session that opens now is of that one, so what was kept back for it
+        // has no graphics readings. (None at all, when the driver went away, brings no readings of another)
+        if self.gpu_key != info.gpu_key && !info.gpu_key.is_empty() {
+            self.gpu_key.clone_from(&info.gpu_key);
+            for (_, early) in &mut self.early {
+                METRICS[..GPU_METRICS].iter().for_each(|(_, i)| early.v[*i] = f32::NAN);
+                early.gpu_thr = Default::default();
+            }
+        }
         for live in &mut self.open {
             // a session starts when its game was first seen: the samples kept back since then go in first.
             // shortcut: frame times and the game's drive are only counted from when the session opens (about
@@ -1136,10 +1181,22 @@ impl Recorder {
     }
 
     /// Cinder is closing: a game still running is written down as it stands, not as of the journal's last minute.
-    /// The next start files it as cut short, as after a crash: the game went on, the record didn't.
+    /// The next start files it as cut short, as after a crash: the game went on, the record didn't. One that the last
+    /// pass no longer saw has ended, so its session is filed as finished without waiting out the 15 s.
     pub fn closing(&mut self) -> Option<Due> {
+        let (gone, open): (Vec<Live>, Vec<Live>) = std::mem::take(&mut self.open).into_iter().partition(|l| l.gone);
+        self.open = open;
+        for live in gone {
+            self.close(live);
+        }
         self.dirty_open |= !self.open.is_empty();
-        self.due()
+        let due = self.due();
+        // the sampler runs until the process is gone: a pass in that moment would open a second session for a game
+        // it still follows, and nothing after this may be saved
+        if due.is_some() {
+            self.store = None;
+        }
+        due
     }
 }
 
@@ -1207,16 +1264,14 @@ pub fn write(due: Due) {
 /// Waits for the files handed to `write` so far, three seconds at most: called once, as Cinder closes, since nothing
 /// is written after the process ends, and a config folder that doesn't answer mustn't keep Cinder from closing.
 pub fn flush() {
-    let writer = WRITER.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(writer) = writer {
-        wait(&writer, std::time::Duration::from_secs(3));
-    }
+    // (the handle stays where it is: whoever else waits needs it too)
+    wait(|| WRITER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|w| w.is_finished()), std::time::Duration::from_secs(3));
 }
 
-/// Back once `writer` has ended, or after `limit`.
-fn wait(writer: &std::thread::JoinHandle<()>, limit: std::time::Duration) {
+/// Back once `done`, or after `limit`.
+pub fn wait(done: impl Fn() -> bool, limit: std::time::Duration) {
     let until = Instant::now() + limit;
-    while !writer.is_finished() && Instant::now() < until {
+    while !done() && Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
@@ -1275,7 +1330,7 @@ pub fn demo_on(data: &mut crate::sampler::Shared, windows: bool) -> Vec<Detail> 
             cores: (0..20).map(|c| Some((80.0 - c as f32 * 3.6 + ((c * 7 + n) % 5) as f32 * 1.5).max(4.0))).collect(),
             fps: detail.frames.stats(),
             fps_why: if fps.is_some() { FpsWhy::Ran } else if windows { FpsWhy::Off } else { FpsWhy::Linux },
-            held: [Held { can: why::THERMAL | why::POWER, why: 0, secs: Some(0.0) }, Held { can: why::THERMAL | why::POWER, why: if hot > 100.0 { why::THERMAL } else { 0 }, secs: Some(if hot > 100.0 { 214.0 } else { 0.0 }) }],
+            held: [Held { can: why::THERMAL | why::POWER, why: 0, secs: Some(0.0), ..Default::default() }, Held { can: why::THERMAL | why::POWER, why: if hot > 100.0 { why::THERMAL } else { 0 }, secs: Some(if hot > 100.0 { 214.0 } else { 0.0 }), ..Default::default() }],
             thermal_s: Some(0.0),
             drive: "Example SSD 2TB".into(),
             read_bytes: Some(18_400_000_000 + n as u64 * 900_000_000),
@@ -1304,7 +1359,7 @@ pub fn demo_on(data: &mut crate::sampler::Shared, windows: bool) -> Vec<Detail> 
     (live.start, live.end, live.when) = (now.saturating_sub(40 * 60), now, [today[0], today[1], today[2], today[3], today[4], 0]);
     let detail = details.pop().unwrap();
     let playing = Playing { id: live.game.clone(), name: live.name.clone(), exe: live.exe.clone(), start: live.start, seen: now, when: live.when };
-    let mut open = Live::new(&playing, &live.labels, live.id);
+    let mut open = Live::new(&playing, &live.labels, live.tune_ids, live.id);
     (open.points, open.detail) = (120, Detail { id: live.id, ..detail });
     open.s = Session { id: open.s.id, fps: None, ..live };
     data.info.cpu_name = "Example Core i7-12700K".into();
@@ -1313,7 +1368,7 @@ pub fn demo_on(data: &mut crate::sampler::Shared, windows: bool) -> Vec<Detail> 
     for (i, v) in [(m::GPU_USE, 97.0), (m::GPU_EDGE, 74.0), (m::GPU_HOT, 91.0), (m::GPU_W, 311.0), (m::CPU_USE, 41.0), (m::CPU_TEMP, 72.0), (m::CPU_W, 98.0), (m::RAM, 14.8), (m::VRAM, 11.4)] {
         data.now.v[i] = v;
     }
-    data.sessions = Recorder { open: vec![open], list, fps: if windows { FpsWhy::Ran } else { FpsWhy::Linux }, ..Default::default() };
+    data.sessions = Recorder { open: vec![open], list, ..Default::default() };
     details
 }
 
@@ -1414,11 +1469,11 @@ mod tests {
         let lib = library();
         let reaper = |pid, app| Running { pid, name: "reaper".into(), steam_app: Some(app), ..Default::default() };
         let own = Path::new("/opt/cinder/cinder");
-        let ids = |procs: &[Running]| matched(procs, &lib, Some(own)).into_iter().map(|f| (f.id, f.pids)).collect::<Vec<_>>();
+        let ids = |procs: &[Running]| matched(procs, &lib, Some(own), None).into_iter().map(|f| (f.id, f.pids)).collect::<Vec<_>>();
         // Steam's reaper, the game it started, the game's launcher and its crash handler: one game
         let procs = [reaper(10, 1001), running(11, "/games/Example Racing 4/launcher"), running(12, "/games/Example Racing 4/bin/racing"), running(13, "/games/Example Racing 4/UnityCrashHandler64.exe"), running(20, "/usr/bin/editor")];
         assert_eq!(ids(&procs), [("racing".to_string(), vec![10, 11, 12, 13])]);
-        let found = matched(&procs, &lib, Some(own));
+        let found = matched(&procs, &lib, Some(own), None);
         assert_eq!((found[0].name.as_str(), found[0].exe.as_str(), found[0].dir.as_path()), ("Example Racing 4", "racing", Path::new("/games/Example Racing 4")));
         // two games at once are two; a reaper for an app the library doesn't have is nothing
         assert_eq!(ids(&[reaper(10, 1001), running(30, "/games/Example Quest II/quest.x86_64"), reaper(40, 4000000001)]), [("racing".to_string(), vec![10]), ("quest".to_string(), vec![30])]);
@@ -1432,13 +1487,13 @@ mod tests {
         // Cinder's stress test is a second copy of Cinder: never a game, even with Cinder kept in a game's folder
         let mut lib = Library::default();
         lib.games.push(Game { id: "tools".into(), name: "Example Tools".into(), dir: "/opt/cinder".into(), ..Default::default() });
-        assert!(matched(&[running(70, "/opt/cinder/cinder"), running(71, "/opt/cinder/cinder")], &lib, Some(own)).is_empty());
-        assert_eq!(matched(&[running(72, "/opt/cinder/other")], &lib, Some(own)).len(), 1);
+        assert!(matched(&[running(70, "/opt/cinder/cinder"), running(71, "/opt/cinder/cinder")], &lib, Some(own), None).is_empty());
+        assert_eq!(matched(&[running(72, "/opt/cinder/other")], &lib, Some(own), None).len(), 1);
         assert!(helper("crashpad_handler") && helper("BEService.exe") && !helper("racing.exe") && !helper("launcher"));
         // what a throttling event is tagged with before a session is open (or with recording off): the library
         // game that is seen, else a game Steam started that the library doesn't have; a helper alone, or nothing
         let lib = library();
-        let tag = |procs: &[Running]| seen_game(procs, &matched(procs, &lib, Some(own)), &lib);
+        let tag = |procs: &[Running]| seen_game(procs, &matched(procs, &lib, Some(own), None), &lib);
         assert_eq!(tag(&[running(20, "/usr/bin/editor"), reaper(40, 4000000001), running(30, "/games/Example Quest II/quest.x86_64")]).as_deref(), Some("Example Quest II"));
         assert_eq!(tag(&[reaper(10, 1001)]).as_deref(), Some("Example Racing 4"));
         assert_eq!(tag(&[running(20, "/usr/bin/editor"), reaper(40, 4000000001)]).as_deref(), Some("Steam game 4000000001"));
@@ -1447,8 +1502,23 @@ mod tests {
         let mut lib = library();
         lib.games.push(Game { id: "arcade".into(), name: "Example Arcade".into(), steam_app: Some(77), hidden: true, ..Default::default() });
         let procs = [reaper(41, 77)];
-        let found = matched(&procs, &lib, Some(own));
+        let found = matched(&procs, &lib, Some(own), None);
         assert_eq!((found.len(), seen_game(&procs, &found, &lib).as_deref()), (0, Some("Example Arcade")));
+    }
+
+    #[cfg(windows)] // on Linux Steam's reaper names the game, and a program in a shared folder names none
+    #[test]
+    fn of_several_steam_games_in_one_folder_the_one_steam_runs_counts() {
+        let game = |id: &str, dir: &str, app, hidden| Game { id: id.into(), name: id.into(), dir: dir.into(), steam_app: Some(app), hidden, ..Default::default() };
+        let mut lib = Library::default();
+        lib.games = vec![game("life", "/games/Example Engine", 70, false), game("strike", "/games/Example Engine", 10, false), game("quest", "/games/Example Quest", 80, false)];
+        let procs = [running(1, "/games/Example Engine/engine")];
+        let ids = |lib: &Library, steam| matched(&procs, lib, None, steam).into_iter().map(|f| f.id).collect::<Vec<_>>();
+        assert_eq!((ids(&lib, Some(10)), ids(&lib, Some(70))), (vec!["strike".to_string()], vec!["life".to_string()]));
+        // Steam names none, a game from elsewhere, or one the library doesn't have: the first by name
+        assert_eq!([None, Some(80), Some(99)].map(|s| ids(&lib, s)), [["life"], ["life"], ["life"]]);
+        lib.games[1].hidden = true;
+        assert!(ids(&lib, Some(10)).is_empty(), "a hidden game's programs are nobody's");
     }
 
     #[test]
@@ -1471,13 +1541,13 @@ mod tests {
             running(10, "/games/Example Arcade/arcade"),
             running(11, "/games/Example Engine/engine"),
         ];
-        let found = matched(&procs, &lib, Some(own));
+        let found = matched(&procs, &lib, Some(own), None);
         assert!(!found.iter().any(|f| f.id == "arcade"), "a hidden game is ignored");
         let offered: Vec<(u32, String)> = offered(&procs, &found, &lib, Some(own)).into_iter().map(|s| (s.pid, s.name)).collect();
         // one line a program file, by name; no system programs, nothing a library game claims, not Cinder itself;
         // nothing the library has without claiming it either: adding it would be refused
         assert_eq!(offered, [(7, "Arena.exe".to_string()), (1, "indie.x86_64".to_string())]);
-        for (path, system) in [(r"C:\Windows\System32\svchost.exe", true), (r"c:\windows\explorer.exe", true), (r"D:\Games\Example\game.exe", false), ("/usr/lib/firefox/firefox", true), ("/home/alex/Games/x", false), ("", false)] {
+        for (path, system) in [(r"C:\Windows\System32\svchost.exe", true), (r"c:\windows\explorer.exe", true), (r"D:\Games\Example\game.exe", false), ("/usr/lib/firefox/firefox", true), ("/home/alex/Games/x", false), ("/tmp/.mount_ExamplXyZ123/usr/bin/example", true), ("/home/alex/Applications/Example.AppImage", false), ("", false)] {
             assert_eq!(system_path(path), system, "{path}");
         }
         assert_eq!((drive_letter(r"d:\Games\Example").as_deref(), drive_letter(r"\\?\C:\x").as_deref(), drive_letter(r"\\server\share\x"), drive_letter("")), (Some("D:\\"), Some("C:\\"), None, None));
@@ -1542,6 +1612,29 @@ mod tests {
         assert!(m.tracks.is_empty());
     }
 
+    #[test]
+    fn a_look_goes_by_the_recording_switch() {
+        // `scanned` with `began` just now: the next process pass is 5 s away, so this PC's programs are never read
+        let detector = |open| {
+            let track = Track { name: "Example a".into(), exe: "a.exe".into(), when: [2026, 1, 2, 3, 4, 5], first: (0.0, 1000), last: (0.0, 1000), open };
+            Detector { on: true, began: Some(Instant::now()), scanned: Some(0.0), machine: Machine { tracks: [("a".to_string(), track)].into(), at: Some((0.0, 1000)) }, found: vec![Found { id: "a".into(), name: "Example a".into(), exe: "a.exe".into(), dir: PathBuf::new(), pids: vec![1], only_helpers: false }], stamps: BTreeMap::from([(1, 100)]), ..Default::default() }
+        };
+        let ctl = Control::new(1000, None, false);
+        assert!(!ctl.games_record.load(Relaxed));
+        // recording was switched off with a session open: every session ends with this look, and nothing is followed
+        let mut d = detector(true);
+        let pass = d.tick(&ctl);
+        assert_eq!((pass.scan, pass.early, pass.frames.len()), (Some(Vec::new()), 0, 0));
+        assert!(!d.on && d.machine.tracks.is_empty() && d.found.is_empty() && d.stamps.is_empty());
+        // said once: the looks after it have nothing new, and keep no samples back
+        let pass = d.tick(&ctl);
+        assert_eq!((pass.scan, pass.early), (None, 0));
+        // switched on: samples are kept back only while a game is seen that has no session yet
+        ctl.games_record.store(true, Relaxed);
+        let (waiting, playing) = (detector(false).tick(&ctl), detector(true).tick(&ctl));
+        assert!(waiting.scan.is_none() && waiting.early > 1000 && playing.scan.is_none() && playing.early == 0);
+    }
+
     fn sample(t: f64) -> Sample {
         let mut s = Sample { t, ..Default::default() };
         for (i, v) in [(m::GPU_USE, 90.0), (m::GPU_EDGE, 70.0), (m::CPU_USE, 40.0), (m::RAM, 12.0)] {
@@ -1554,6 +1647,9 @@ mod tests {
         Playing { id: id.into(), name: format!("Example {id}"), exe: format!("{id}.exe"), start, seen, when: [2026, 1, 2, 3, 4, 5] }
     }
 
+    /// The fingerprints of the tune these sessions run on.
+    const TUNE: [u64; 2] = [1, 2];
+
     fn scan(open: &[Playing]) -> Pass {
         Pass { scan: Some(open.to_vec()), ..Default::default() }
     }
@@ -1563,9 +1659,9 @@ mod tests {
         let labels = ["Balanced".to_string(), "Stock".to_string()];
         let info = Info { cpu_name: "Example CPU".into(), gpu_name: "Example GPU".into(), gpu_driver: "example 1.0".into(), kernel: "6.1-example".into(), disks: vec![Disk { name: "sda".into(), model: "Example HDD".into(), key: "k-hdd".into(), ..Default::default() }, Disk { name: "nvme0n1".into(), model: "Example SSD".into(), key: "k-ssd".into(), ..Default::default() }], ..Default::default() };
         let mut r = Recorder::default();
-        r.pass(scan(&[playing("a", 1000, 1015)]), &labels);
+        r.pass(scan(&[playing("a", 1000, 1015)]), &labels, TUNE);
         assert_eq!((r.open.len(), r.open[0].s.id, r.open[0].s.labels.clone()), (1, 1000, labels.clone()));
-        r.pass(Pass { facts: vec![Facts { id: "a".into(), display: "2560×1440 @ 165 Hz".into(), drive: Some("nvme0n1".into()) }], fps: FpsWhy::Ran, ..Default::default() }, &labels);
+        r.pass(Pass { facts: vec![Facts { id: "a".into(), display: "2560×1440 @ 165 Hz".into(), drive: Some("nvme0n1".into()) }], fps: FpsWhy::Ran, ..Default::default() }, &labels, TUNE);
         for i in 0..10u64 {
             let mut s = sample(100.0 + i as f64);
             s.v[m::GPU_EDGE] = 70.0 + i as f32;
@@ -1575,7 +1671,7 @@ mod tests {
             s.cpu_throttle_ms = Some(5000 + i * 100);
             s.disk_stat = vec![DiskStat { read_bytes: Some(1 << 40), write_bytes: Some(1 << 40), ..Default::default() }, DiskStat { read_bytes: Some(1000 + i * 500), write_bytes: None, ..Default::default() }];
             if i >= 5 {
-                r.pass(Pass { frames: vec![("a".into(), vec![10.0; 100]), ("other".into(), vec![1.0; 9])], fps: FpsWhy::Ran, ..Default::default() }, &labels);
+                r.pass(Pass { frames: vec![("a".into(), vec![10.0; 100]), ("other".into(), vec![1.0; 9])], fps: FpsWhy::Ran, ..Default::default() }, &labels, TUNE);
             }
             r.feed(&s, &info);
         }
@@ -1590,7 +1686,7 @@ mod tests {
         assert_eq!((live.detail.frames.n, live.summary().fps.map(|f| f.avg)), (500, Some(100.0)));
         // never reported: absent, not zero
         assert_eq!((stat("gpu_hot"), stat("gpu_w"), stat("cpu_temp"), stat("gpu_fan")), (None, None, None, None));
-        assert_eq!(live.s.held, [Held { can: why::THERMAL | why::POWER, why: why::POWER, secs: Some(3.0) }, Held::default()]);
+        assert_eq!(live.s.held, [Held { can: why::THERMAL | why::POWER, why: why::POWER, secs: Some(3.0), of: 9.0 }, Held::default()]);
         assert_eq!(live.s.thermal_s, Some(0.9));
         // the game's drive, found by name and then by key: 9 × 500 bytes read; this system has no write counter
         assert_eq!((live.s.drive.as_str(), live.s.read_bytes, live.s.write_bytes), ("Example SSD", Some(4500), None));
@@ -1600,11 +1696,17 @@ mod tests {
         assert_eq!((d.step, d.traces["gpu_temp"].len(), d.traces["gpu_temp"][9], d.traces[FPS][..6].to_vec()), (1, 10, Some(79.0), vec![None, None, None, None, None, Some(100.0)]));
         assert!(!d.traces.contains_key("gpu_hot"));
 
-        // the drives change places and the tune changes: the drive is still found, the session says it was retuned
+        // the tune in use is saved as a preset: another name for the same settings isn't another tune. Nor is a tune
+        // file that can't be read just now
+        r.pass(Pass::default(), &["Balanced".to_string(), "Quiet".to_string()], TUNE);
+        r.pass(Pass::default(), &Default::default(), [0; 2]);
+        assert!(!r.open[0].s.retuned && r.open[0].s.tune_ids == TUNE);
+        // the drives change places and the tune changes under the same name: the drive is still found, the session
+        // says it was retuned
         let moved = Info { disks: vec![info.disks[1].clone()], ..Default::default() };
         let mut s = sample(110.0);
         s.disk_stat = vec![DiskStat { read_bytes: Some(1000 + 9 * 500 + 700), write_bytes: None, ..Default::default() }];
-        r.pass(Pass::default(), &["Balanced".to_string(), "Quiet".to_string()]);
+        r.pass(Pass::default(), &labels, [TUNE[0], 3]);
         r.feed(&s, &moved);
         assert_eq!((r.open[0].s.read_bytes, r.open[0].s.retuned, r.open[0].s.fps_why), (Some(5200), true, FpsWhy::Ran));
         // a gap between samples (the PC slept) counts as ten seconds at most, as in a stress test
@@ -1614,8 +1716,8 @@ mod tests {
         assert_eq!(r.open[0].s.held[0].secs, Some(13.0));
 
         // the pass no longer follows the game: its session closes where the game was last seen
-        r.pass(scan(&[playing("a", 1000, 1200)]), &labels);
-        r.pass(scan(&[]), &labels);
+        r.pass(scan(&[playing("a", 1000, 1200)]), &labels, TUNE);
+        r.pass(scan(&[]), &labels, TUNE);
         assert_eq!((r.open.len(), r.list.len(), r.list[0].end, r.list[0].secs(), r.list[0].cut_short), (0, 1, 1200, 200, false));
         assert_eq!(r.list[0].fps.map(|f| f.frames), Some(500));
         // nothing is saved by a recorder that was never given files
@@ -1638,7 +1740,7 @@ mod tests {
             if (1015..1045).contains(&unix) {
                 pass.frames = vec![("a".into(), vec![10.0; 100])];
             }
-            r.pass(pass, &labels);
+            r.pass(pass, &labels, TUNE);
             let mut s = sample(unix as f64);
             s.v[m::GPU_USE] = if (1000..=1032).contains(&unix) { 90.0 } else { 5.0 };
             r.feed(&s, &Info::default());
@@ -1659,9 +1761,63 @@ mod tests {
     }
 
     #[test]
+    fn a_session_is_of_one_graphics_card() {
+        let card = |key: &str, name: &str| Info { gpu_key: key.into(), gpu_name: name.into(), gpu_driver: format!("{name} driver"), vbios: format!("{name} firmware"), cpu_name: "Example CPU".into(), ..Default::default() };
+        let (a, b, gone) = (card("0000:00:02.0", "Card A"), card("0000:01:00.0", "Card B"), Info::default());
+        let shot = |t: f64, gpu: f32| {
+            let mut s = sample(t);
+            METRICS[..GPU_METRICS].iter().for_each(|(_, i)| s.v[*i] = gpu);
+            s.gpu_thr = Throttle { can: why::POWER, now: if gpu < 50.0 { why::POWER } else { 0 } };
+            s
+        };
+        let labels = <[String; 2]>::default();
+        // the other card is picked while the session is open, and then the first one again
+        let mut r = Recorder::default();
+        r.pass(scan(&[playing("a", 1000, 1015)]), &labels, TUNE);
+        (0..3).for_each(|i| r.feed(&shot(i as f64, 40.0), &a));
+        (3..6).for_each(|i| r.feed(&shot(i as f64, 20.0), &b));
+        // every graphics reading is the first card's alone; the rest of the PC's go on through the change
+        let own = |s: &Session, n: u32, held: f32| {
+            assert_eq!([&s.hw.gpu, &s.hw.driver, &s.hw.vbios, &s.hw.cpu], ["Card A", "Card A driver", "Card A firmware", "Example CPU"]);
+            for (key, _) in &METRICS[..GPU_METRICS] {
+                assert_eq!(s.stat(key), Some(Stat { min: 40.0, avg: 40.0, max: 40.0, n }), "{key}");
+            }
+            assert_eq!(s.held[1], Held { can: why::POWER, why: why::POWER, secs: Some(held), of: held });
+        };
+        own(&r.open[0].s, 3, 2.0);
+        assert_eq!((r.open[0].s.samples, r.open[0].s.stat("cpu_use").map(|s| s.n)), (6, Some(6)));
+        (6..8).for_each(|i| r.feed(&shot(i as f64, 40.0), &a));
+        own(&r.open[0].s, 5, 4.0);
+        let d = r.open[0].graphs();
+        assert_eq!((d.traces["gpu_temp"].clone(), d.traces["cpu_use"].clone()), (vec![Some(40.0), Some(40.0), Some(40.0), None, None, None, Some(40.0), Some(40.0)], vec![Some(40.0); 8]));
+        // its driver goes away and comes back: still the same card, with all it had
+        r.feed(&sample(8.0), &gone);
+        r.feed(&shot(9.0, 40.0), &a);
+        own(&r.open[0].s, 6, 5.0);
+        // no card was there when the session opened: it is of the first one that comes
+        let mut r = Recorder::default();
+        r.pass(scan(&[playing("a", 1000, 1015)]), &labels, TUNE);
+        r.feed(&Sample { v: [f32::NAN; m::N], ..sample(0.0) }, &gone);
+        r.feed(&shot(1.0, 40.0), &a);
+        own(&r.open[0].s, 1, 1.0);
+
+        // it is picked while the game is seen but has no session yet: the samples kept back are of the first card
+        let mut r = Recorder::default();
+        for (i, (gpu, info)) in [(40.0, &a), (40.0, &a), (80.0, &b)].into_iter().enumerate() {
+            r.pass(Pass { early: 1000 + i as u64, ..Default::default() }, &labels, TUNE);
+            r.feed(&shot(i as f64, gpu), info);
+        }
+        r.pass(scan(&[playing("a", 1000, 1015)]), &labels, TUNE);
+        r.feed(&shot(3.0, 80.0), &b);
+        let s = &r.open[0].s;
+        assert_eq!((s.hw.gpu.as_str(), s.stat("gpu_temp"), s.held[1].secs), ("Card B", Some(Stat { min: 80.0, avg: 80.0, max: 80.0, n: 2 }), Some(0.0)));
+        assert_eq!((s.samples, s.stat("cpu_use").map(|s| s.n)), (4, Some(4)), "the processor's readings are all there");
+    }
+
+    #[test]
     fn a_long_sessions_graph_stays_bounded() {
         let mut r = Recorder::default();
-        r.pass(scan(&[playing("a", 1000, 1015)]), &Default::default());
+        r.pass(scan(&[playing("a", 1000, 1015)]), &Default::default(), TUNE);
         for i in 0..1000 {
             let mut s = sample(i as f64);
             s.v[m::GPU_EDGE] = i as f32;
@@ -1683,14 +1839,12 @@ mod tests {
         assert_eq!(live.s.stat("gpu_temp").map(|s| (s.min, s.max, s.n)), Some((0.0, 999.0, 1000)));
     }
 
-    fn store(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
-        let d = std::env::temp_dir().join(format!("cinder-test-{}-sessions-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+    fn store(name: &str) -> (PathBuf, PathBuf, PathBuf, crate::tune::TestDir) {
+        let d = crate::tune::TestDir::new(&format!("sessions-{name}"));
         (d.join("game-sessions.json"), d.join("game-sessions-open.json"), d.join("sessions"), d)
     }
 
-    fn load(at: &(PathBuf, PathBuf, PathBuf, PathBuf)) -> Recorder {
+    fn load(at: &(PathBuf, PathBuf, PathBuf, crate::tune::TestDir)) -> Recorder {
         Recorder::load_from(at.0.clone(), at.1.clone(), at.2.clone())
     }
 
@@ -1705,11 +1859,11 @@ mod tests {
         let labels = <[String; 2]>::default();
         let mut r = load(&at);
         assert!(r.closing().is_none(), "no game running: nothing to write");
-        r.pass(scan(&[playing("a", 1000, 1015)]), &labels);
+        r.pass(scan(&[playing("a", 1000, 1015)]), &labels, TUNE);
         r.feed(&sample(0.0), &Info::default());
         assert!(save(&mut r));
         // half a minute on, well before the journal's next minute, Cinder is closed
-        r.pass(scan(&[playing("a", 1000, 1045)]), &labels);
+        r.pass(scan(&[playing("a", 1000, 1045)]), &labels, TUNE);
         r.feed(&sample(30.0), &Info::default());
         assert!(!save(&mut r));
         write(r.closing().unwrap());
@@ -1721,17 +1875,39 @@ mod tests {
     }
 
     #[test]
+    fn a_game_that_ended_just_before_a_quit_isnt_cut_short() {
+        let at = store("quit-after");
+        let labels = <[String; 2]>::default();
+        let mut r = load(&at);
+        // two games; "b" is still seen by the last pass, "a" was last seen by the one before it (nor is it gone for
+        // 15 s yet, so its session is open)
+        let passes = [(1015, 1015), (1020, 1020), (1020, 1025)];
+        for (i, (a, b)) in passes.into_iter().enumerate() {
+            r.pass(scan(&[playing("a", 1000, a), playing("b", 1000, b)]), &labels, TUNE);
+            r.feed(&sample(i as f64), &Info::default());
+        }
+        r.closing().unwrap().save();
+        // the sampler's last pass before the process ends still follows both: nothing more is saved
+        r.pass(scan(&[playing("a", 1000, 1020), playing("b", 1000, 1030)]), &labels, TUNE);
+        r.feed(&sample(3.0), &Info::default());
+        assert!(r.due().is_none());
+        // "a" ended by itself: whole, up to its last sighting, without the idle sample after it. "b" is cut short
+        let r = load(&at);
+        assert_eq!(r.list.iter().map(|s| (s.game.as_str(), s.end, s.cut_short, s.samples)).collect::<Vec<_>>(), [("a", 1020, false, 2), ("b", 1025, true, 3)]);
+    }
+
+    #[test]
     fn closing_doesnt_wait_for_a_writer_that_is_stuck() {
         use std::time::Duration;
         // a write that takes far longer than the wait (a disk that doesn't answer): given up on after the limit
         let stuck = std::thread::spawn(|| std::thread::sleep(Duration::from_millis(1500)));
         let began = Instant::now();
-        wait(&stuck, Duration::from_millis(40));
+        wait(|| stuck.is_finished(), Duration::from_millis(40));
         assert!((Duration::from_millis(40)..Duration::from_millis(1000)).contains(&began.elapsed()), "{:?}", began.elapsed());
         // one that ends is waited for, and no longer than it takes
         let quick = std::thread::spawn(|| std::thread::sleep(Duration::from_millis(30)));
         let began = Instant::now();
-        wait(&quick, Duration::from_secs(20));
+        wait(|| quick.is_finished(), Duration::from_secs(20));
         assert!(quick.is_finished() && began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
     }
 
@@ -1742,38 +1918,44 @@ mod tests {
         let mut r = load(&at);
         assert!(r.list.is_empty() && r.load_error.is_none() && !save(&mut r), "nothing saved yet is not an error, and nothing to write");
         // a game opens: the journal is written at once
-        r.pass(scan(&[playing("a", 1000, 1015)]), &labels);
+        r.pass(scan(&[playing("a", 1000, 1015)]), &labels, TUNE);
         r.feed(&sample(0.0), &Info::default());
         assert!(save(&mut r));
         assert!(at.1.exists() && at.2.join("1000.json").exists() && !at.0.exists());
         // nothing more for a minute, then the journal again
         r.feed(&sample(30.0), &Info::default());
         assert!(!save(&mut r));
-        r.pass(scan(&[playing("a", 1000, 1070)]), &labels);
+        r.pass(scan(&[playing("a", 1000, 1070)]), &labels, TUNE);
         r.feed(&sample(61.0), &Info::default());
         assert!(save(&mut r));
-        // the game ends: its summary and graphs are filed, the journal is emptied
-        r.pass(scan(&[]), &labels);
+        // the game ends: its summary and graphs are filed, the journal is emptied. Until that is written, the file
+        // holds the journal's graphs; the page has the whole ones from memory
+        r.feed(&sample(90.0), &Info::default());
+        r.pass(scan(&[playing("a", 1000, 1071)]), &labels, TUNE);
+        r.feed(&sample(91.0), &Info::default());
+        r.pass(scan(&[]), &labels, TUNE);
+        assert_eq!((read_detail(&at.2, 1000).unwrap().traces["gpu_use"].len(), r.last.as_ref().map(|d| (d.id, d.traces["gpu_use"].len()))), (3, Some((1000, 5))));
         assert!(save(&mut r) && !save(&mut r));
         let again = load(&at);
-        assert_eq!((again.list.len(), again.list[0].id, again.list[0].end, again.list[0].cut_short, again.list[0].samples), (1, 1000, 1070, false, 3));
+        assert_eq!((again.list.len(), again.list[0].id, again.list[0].end, again.list[0].cut_short, again.list[0].samples), (1, 1000, 1071, false, 5));
         assert_eq!(again.list[0], r.list[0]);
         let d = read_detail(&at.2, 1000).unwrap();
-        assert_eq!((d.id, d.traces["gpu_use"].clone()), (1000, vec![Some(90.0); 3]));
+        assert_eq!((d.id, d.traces["gpu_use"].clone()), (1000, vec![Some(90.0); 5]));
+        assert_eq!(r.last.as_deref(), Some(&d));
 
         // a second game is running when Cinder is killed: the journal has it as of its last write
         let mut r = again;
-        r.pass(scan(&[playing("b", 2000, 2015)]), &labels);
+        r.pass(scan(&[playing("b", 2000, 2015)]), &labels, TUNE);
         r.feed(&sample(100.0), &Info::default());
         assert!(save(&mut r));
-        r.pass(scan(&[playing("b", 2000, 2090)]), &labels);
+        r.pass(scan(&[playing("b", 2000, 2090)]), &labels, TUNE);
         r.feed(&sample(170.0), &Info::default());
         assert!(save(&mut r));
-        r.pass(scan(&[playing("b", 2000, 2120)]), &labels);
+        r.pass(scan(&[playing("b", 2000, 2120)]), &labels, TUNE);
         drop(r);
         // the next start closes it at the time it was last written down, marked cut short, and files it
         let mut r = load(&at);
-        assert_eq!(r.list.iter().map(|s| (s.game.as_str(), s.end, s.cut_short)).collect::<Vec<_>>(), [("a", 1070, false), ("b", 2090, true)]);
+        assert_eq!(r.list.iter().map(|s| (s.game.as_str(), s.end, s.cut_short)).collect::<Vec<_>>(), [("a", 1071, false), ("b", 2090, true)]);
         assert!(r.open.is_empty() && r.load_error.is_none());
         assert!(save(&mut r));
         let r = load(&at);
@@ -1781,9 +1963,8 @@ mod tests {
         assert!(parse(&std::fs::read(&at.1).unwrap()).unwrap().0.is_empty(), "the journal is empty again");
         // an id is never used twice, even for a game that starts in the same second as another did
         let mut r = r;
-        r.pass(scan(&[playing("c", 2000, 2015), playing("d", 2000, 2015)]), &labels);
+        r.pass(scan(&[playing("c", 2000, 2015), playing("d", 2000, 2015)]), &labels, TUNE);
         assert_eq!(r.open.iter().map(|l| l.s.id).collect::<Vec<_>>(), [2001, 2002]);
-        let _ = std::fs::remove_dir_all(&at.3);
     }
 
     #[test]
@@ -1791,8 +1972,8 @@ mod tests {
         let at = store("bounded");
         let mut r = load(&at);
         for i in 0..KEEP as u64 + 3 {
-            r.pass(scan(&[playing(if i % 2 == 0 { "a" } else { "b" }, 1000 + i * 100, 1050 + i * 100)]), &Default::default());
-            r.pass(scan(&[]), &Default::default());
+            r.pass(scan(&[playing(if i % 2 == 0 { "a" } else { "b" }, 1000 + i * 100, 1050 + i * 100)]), &Default::default(), TUNE);
+            r.pass(scan(&[]), &Default::default(), TUNE);
         }
         assert_eq!((r.list.len(), r.list[0].start, r.remove.len()), (KEEP, 1300, 3), "the oldest three went");
         assert!(save(&mut r));
@@ -1814,7 +1995,6 @@ mod tests {
         let mut r = load(&at);
         assert!(save(&mut r));
         assert!(!at.2.join("777.json").exists() && at.2.join("notes.txt").exists());
-        let _ = std::fs::remove_dir_all(&at.3);
     }
 
     #[test]
@@ -1832,8 +2012,8 @@ mod tests {
         // this start or at a later one, before a new list is written and after
         let mut later = load(&at);
         assert!(later.load_error.is_none() && !save(&mut later) && at.2.join("5.json").exists());
-        r.pass(scan(&[playing("a", 1000, 1015)]), &Default::default());
-        r.pass(scan(&[]), &Default::default());
+        r.pass(scan(&[playing("a", 1000, 1015)]), &Default::default(), TUNE);
+        r.pass(scan(&[]), &Default::default(), TUNE);
         assert!(save(&mut r) && load(&at).list.len() == 1);
         let mut later = load(&at);
         assert!(later.load_error.is_none() && !save(&mut later));
@@ -1855,8 +2035,8 @@ mod tests {
         assert_eq!((r.list.len(), r.list[0].end, r.list[0].stats.keys().map(String::as_str).collect::<Vec<_>>()), (1, 1000, vec!["gpu_temp"]));
         // the graphs of an entry that was left out stay beside the copy that still names it, also once the list
         // is written without that entry and Cinder starts again
-        r.pass(scan(&[playing("b", 2000, 2015)]), &Default::default());
-        r.pass(scan(&[]), &Default::default());
+        r.pass(scan(&[playing("b", 2000, 2015)]), &Default::default(), TUNE);
+        r.pass(scan(&[]), &Default::default(), TUNE);
         assert!(save(&mut r) && at.2.join("8.json").exists());
         let mut later = load(&at);
         assert!(later.load_error.is_none() && later.list.len() == 2 && !save(&mut later) && at.2.join("8.json").exists());
@@ -1875,11 +2055,15 @@ mod tests {
         std::fs::write(&at.0, "nonsense").unwrap();
         let mut r = load(&at);
         assert!(r.load_error.clone().unwrap().contains("nothing is saved until Cinder is restarted"));
-        r.pass(scan(&[playing("a", 1000, 1015)]), &Default::default());
+        r.pass(scan(&[playing("a", 1000, 1015)]), &Default::default(), TUNE);
         assert!(!save(&mut r) && std::fs::read_to_string(&at.0).unwrap() == "nonsense");
-        for name in ["damaged", "partly", "stuck"] {
-            let _ = std::fs::remove_dir_all(store(name).3);
-        }
+        // clearing the list doesn't clear that notice: the sessions are there again at the next start
+        std::fs::write(&at.0, serde_json::json!({"version": 1, "sessions": [{"id": 7, "game": "a", "start": 1000}, {"id": "seven"}]}).to_string()).unwrap();
+        let mut r = load(&at);
+        let said = r.load_error.clone();
+        assert!(r.list.len() == 1 && said.as_ref().is_some_and(|t| t.contains("nothing is saved until Cinder is restarted")), "{said:?}");
+        r.forget(|_| true);
+        assert!(r.list.is_empty() && r.load_error == said && !save(&mut r) && load(&at).list.len() == 1);
     }
 
     #[test]
@@ -1895,8 +2079,8 @@ mod tests {
         let mut r = load(&at);
         let said = r.load_error.clone().unwrap();
         assert!(r.list.is_empty() && said.contains("it was written by a newer Cinder (format 2)") && said.contains("The old file was kept as"), "{said}");
-        r.pass(scan(&[playing("b", 2000, 2015)]), &Default::default());
-        r.pass(scan(&[]), &Default::default());
+        r.pass(scan(&[playing("b", 2000, 2015)]), &Default::default(), TUNE);
+        r.pass(scan(&[]), &Default::default(), TUNE);
         assert!(save(&mut r));
         assert_eq!(std::fs::read_to_string(at.3.join("game-sessions.bad.json")).unwrap(), newer);
         assert!(at.2.join("7.json").exists());
@@ -1906,15 +2090,14 @@ mod tests {
         let mut later = load(&at);
         assert!(later.load_error.is_none() && !save(&mut later) && at.2.join("7.json").exists());
         assert_eq!(parse(br#"{"sessions": [{"id": 7, "game": "a", "start": 1000}]}"#).map(|(list, unread)| (list.len(), unread)), Ok((1, 0)));
-        let _ = std::fs::remove_dir_all(&at.3);
     }
 
     #[test]
     fn a_failed_save_is_said_and_tried_again() {
         let at = store("failing");
         let mut r = load(&at);
-        r.pass(scan(&[playing("a", 1000, 1015)]), &Default::default());
-        r.pass(scan(&[]), &Default::default());
+        r.pass(scan(&[playing("a", 1000, 1015)]), &Default::default(), TUNE);
+        r.pass(scan(&[]), &Default::default(), TUNE);
         // the summaries' place is taken by a folder: the write fails
         std::fs::create_dir_all(&at.0).unwrap();
         assert!(save(&mut r));
@@ -1926,21 +2109,19 @@ mod tests {
         r.feed(&sample(70.0), &Info::default());
         assert!(save(&mut r));
         assert_eq!((r.save_error(), load(&at).list.len()), (None, 1));
-        let _ = std::fs::remove_dir_all(&at.3);
 
         // another game opens within that minute and its journal is written fine: the list that failed goes out
         // with it, so the error isn't cleared with the finished session still unwritten
         let at = store("failing-then-open");
         let mut r = load(&at);
-        r.pass(scan(&[playing("a", 1000, 1015)]), &Default::default());
-        r.pass(scan(&[]), &Default::default());
+        r.pass(scan(&[playing("a", 1000, 1015)]), &Default::default(), TUNE);
+        r.pass(scan(&[]), &Default::default(), TUNE);
         std::fs::create_dir_all(&at.0).unwrap();
         assert!(save(&mut r) && r.save_error().is_some());
         std::fs::remove_dir_all(&at.0).unwrap();
-        r.pass(scan(&[playing("b", 2000, 2015)]), &Default::default());
+        r.pass(scan(&[playing("b", 2000, 2015)]), &Default::default(), TUNE);
         assert!(save(&mut r));
         assert_eq!((r.save_error(), load(&at).list.iter().filter(|s| s.game == "a").count()), (None, 1));
-        let _ = std::fs::remove_dir_all(&at.3);
     }
 
     #[test]
@@ -1949,9 +2130,9 @@ mod tests {
         let labels = <[String; 2]>::default();
         let mut r = load(&at);
         let play = |r: &mut Recorder, id: &str, start: u64, t: f64| {
-            r.pass(scan(&[playing(id, start, start + 15)]), &labels);
+            r.pass(scan(&[playing(id, start, start + 15)]), &labels, TUNE);
             r.feed(&sample(t), &Info::default());
-            r.pass(scan(&[]), &labels);
+            r.pass(scan(&[]), &labels, TUNE);
         };
         // a game closes while the graphs' folder can't be made (a file is in its place): the write fails
         play(&mut r, "a", 1000, 0.0);
@@ -1980,7 +2161,6 @@ mod tests {
         r.feed(&sample(230.0), &Info::default());
         assert!(save(&mut r));
         assert_eq!((r.save_error(), at.2.join("3000.json").exists(), load(&at).list.len()), (None, false, 2));
-        let _ = std::fs::remove_dir_all(&at.3);
     }
 
     #[test]
@@ -1996,11 +2176,11 @@ mod tests {
         assert!(r.list.iter().all(|s| s.cores.len() == 20 && s.cores.iter().flatten().all(|c| *c <= s.stat(CORE).unwrap().avg)));
         // each system's fixture holds what that system records: on Linux no frame rate anywhere, and Windows has
         // no session that blames Linux for a missing one
-        assert!(r.fps == FpsWhy::Ran && r.list.iter().all(|s| s.fps_why != FpsWhy::Linux));
+        assert!(r.list.iter().all(|s| s.fps_why != FpsWhy::Linux));
         let details = demo_on(&mut data, false);
         let r = &data.sessions;
         let no_fps = |s: &Session| s.fps.is_none() && s.fps_why == FpsWhy::Linux && s.stat(FPS).is_none();
-        assert!(r.fps == FpsWhy::Linux && r.list.iter().all(no_fps) && no_fps(&r.open[0].s) && r.open[0].detail.frames.n == 0);
+        assert!(r.list.iter().all(no_fps) && no_fps(&r.open[0].s) && r.open[0].detail.frames.n == 0);
         assert!(details.iter().all(|d| d.frames.n == 0 && !d.traces.contains_key(FPS)) && r.list.iter().all(|s| tidy(s.clone()).as_ref() == Some(s)));
     }
 }

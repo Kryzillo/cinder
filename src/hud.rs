@@ -10,7 +10,7 @@ use crate::fps::Frames;
 use crate::overlay::Overlay;
 use crate::sampler::Shared;
 use egui::epaint::{Primitive, Vertex};
-use egui::{Color32, Pos2, Rect, Vec2};
+use egui::{Color32, FontProvider, Pos2, Rect, Vec2};
 
 /// What the overlay window shows: the Game overlay page's layout as last applied, and whether it's switched on.
 #[derive(Clone, Default)]
@@ -35,19 +35,22 @@ pub struct Soft {
 }
 
 impl Soft {
-    pub fn new() -> Self {
+    /// `system_fonts`: with this PC's fonts too (not in safe mode, as in Cinder's window).
+    pub fn new(system_fonts: bool) -> Self {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx); // the app's fonts
+        // and the system's for names in other scripts, which eframe adds to Cinder's window only. Asking for one here
+        // waits until they're listed; lay would do that with the readings' lock held
+        if system_fonts {
+            let system = egui_system_font_provider::SystemFontProvider::new();
+            system.font_for(&egui::FallbackRequest { cluster: "中", family: &egui::FontFamily::Proportional });
+            ctx.add_font_provider(std::sync::Arc::new(system));
+        }
         Soft { ctx, tex: ([0, 0], Vec::new()) }
     }
 
-    /// The overlay for a screen of `screen` pixels, at its real size (one point is one pixel).
-    pub fn frame(&mut self, o: &Overlay, data: &Shared, fahrenheit: bool, screen: Vec2, frames: &Frames) -> Canvas {
-        let laid = self.lay(o, data, fahrenheit, screen, frames);
-        self.raster(laid)
-    }
-
-    /// Lays the overlay out from the current readings: quick, so the caller can hold the readings' lock just for this.
+    /// Lays the overlay out for a screen of `screen` pixels, at its real size (one point is one pixel), from the current
+    /// readings: quick, so the caller can hold the readings' lock just for this.
     fn lay(&mut self, o: &Overlay, data: &Shared, fahrenheit: bool, screen: Vec2, frames: &Frames) -> (Vec2, egui::FullOutput) {
         let mut size = Vec2::ZERO;
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen.max(Vec2::splat(64.0)))), ..Default::default() };
@@ -127,15 +130,23 @@ fn triangle(c: &mut Canvas, clip: Rect, v: &[Vertex; 3], tex: &([usize; 2], Vec<
     }
 }
 
+/// Whether the frame counter has to run: for the overlay while it shows frame rates or times on screen, and for a game
+/// session that keeps them (`wanted`), with the overlay off or hidden too.
+fn counts(c: &Cfg, hidden: bool, wanted: bool) -> bool {
+    (c.on && !hidden && (c.overlay.shows("fps") || c.overlay.shows("frame_timing"))) || wanted
+}
+
 #[cfg(windows)]
 pub use win::{screen_px, spawn};
 
 #[cfg(windows)]
 mod win {
     use super::*;
+    use crate::sys::wide;
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::sync::{Arc, Mutex};
-    use windows_sys::Win32::Foundation::{POINT, RECT, SIZE};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VK_F9};
@@ -148,16 +159,50 @@ mod win {
         if w > 0 && h > 0 { Vec2::new(w as f32, h as f32) } else { Vec2::new(1920.0, 1080.0) }
     }
 
+    /// Windows is signing out or shutting down: no new frame counter.
+    static ENDING: AtomicBool = AtomicBool::new(false);
+
+    /// The overlay window's messages. A sign-out ends Cinder without closing it, and the frame counter would run on
+    /// until the PC restarts: the next sign-in looks for one of another name.
+    unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if msg == WM_ENDSESSION && w != 0 {
+            ENDING.store(true, Relaxed);
+            crate::fps::stop();
+            return 0;
+        }
+        // SAFETY: Windows' own arguments, passed on
+        unsafe { DefWindowProcW(hwnd, msg, w, l) }
+    }
+
+    #[test]
+    fn a_sign_out_ends_the_frame_counter() {
+        // (refused where this account may not count frames: then only the messages are checked)
+        let trace = crate::fps::Trace::start();
+        // SAFETY: the window procedure takes any window handle, also none
+        let say = |w: WPARAM| unsafe { on_message(null_mut(), WM_ENDSESSION, w, 0) };
+        say(0);
+        assert!(!ENDING.load(Relaxed) && trace.as_ref().map_or(true, |t| !t.ended()), "the sign-out was called off");
+        assert_eq!(say(1), 0);
+        assert!(ENDING.load(Relaxed));
+        println!("frame counter: {:?}", trace.as_ref().map(|_| "ran").map_err(|e| *e));
+        if let Ok(t) = trace {
+            let asked = std::time::Instant::now();
+            while !t.ended() {
+                assert!(asked.elapsed().as_secs() < 10, "still listening");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+
     /// Starts the overlay's thread. It owns the window; `cfg` tells it what to show, and Alt+Shift+F9 hides and
     /// shows it while it's switched on.
-    pub fn spawn(shared: Arc<Mutex<Shared>>, cfg: Arc<Mutex<Cfg>>) {
+    pub fn spawn(shared: Arc<Mutex<Shared>>, cfg: Arc<Mutex<Cfg>>, safe: bool) {
         let run = move || {
-            let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
             let (class, title) = (wide("CinderOverlay"), wide("Cinder overlay"));
             // SAFETY: plain window calls on this thread; the strings outlive them
             let hwnd = unsafe {
                 let inst = GetModuleHandleW(null());
-                let wc = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: inst, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+                let wc = WNDCLASSW { lpfnWndProc: Some(on_message), hInstance: inst, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
                 RegisterClassW(&wc);
                 // layered: per-pixel see-through; transparent: clicks fall through to the game; no-activate and
                 // tool window: it never takes the keyboard or shows in the taskbar
@@ -168,9 +213,8 @@ mod win {
                 crate::diag::log("game overlay: Windows refused its window");
                 return;
             }
-            let mut soft = Soft::new();
+            let mut soft = Soft::new(!safe);
             let (mut hotkey, mut hidden) = (false, false);
-            use std::sync::atomic::Ordering::Relaxed;
             // the frame counter, while the overlay shows FPS or a game session wants it; after a refusal it's tried
             // again every ten seconds
             let (mut trace, mut wait) = (None::<crate::fps::Trace>, 0u32);
@@ -196,8 +240,9 @@ mod win {
                     }
                     // counted for the overlay, and for a game session that keeps its frame rates (with the overlay
                     // off too); the Games page may ask for one try, to learn whether Windows allows it
-                    let probe = crate::fps::PROBE.swap(false, Relaxed);
-                    let fps = (c.on && (c.overlay.shows("fps") || c.overlay.shows("frame_timing"))) || crate::fps::WANTED.load(Relaxed);
+                    let ending = ENDING.load(Relaxed);
+                    let probe = crate::fps::PROBE.swap(false, Relaxed) && !ending;
+                    let fps = counts(&c, hidden, crate::fps::WANTED.load(Relaxed)) && !ending;
                     if !fps && !probe {
                         trace = None;
                         crate::fps::STATE.store(0, Relaxed);
@@ -231,23 +276,11 @@ mod win {
     /// Draws the overlay and puts it on the screen the game (the window in front) is on.
     ///
     /// SAFETY: `hwnd` is this thread's window.
-    unsafe fn show(hwnd: windows_sys::Win32::Foundation::HWND, soft: &mut Soft, shared: &Mutex<Shared>, c: &Cfg, counting: bool) {
+    unsafe fn show(hwnd: HWND, soft: &mut Soft, shared: &Mutex<Shared>, c: &Cfg, counting: bool) {
         unsafe {
             let front = GetForegroundWindow();
             // the frames of the program in front: the game
-            let mut pid = 0;
-            GetWindowThreadProcessId(front, &mut pid);
-            // a Microsoft Store (UWP) game's window belongs to Windows' frame host; the game owns the window inside it
-            let mut class = [0u16; 32];
-            let n = GetClassNameW(front, class.as_mut_ptr(), 32).max(0) as usize;
-            if String::from_utf16_lossy(&class[..n]) == "ApplicationFrameWindow" {
-                let core: Vec<u16> = "Windows.UI.Core.CoreWindow\0".encode_utf16().collect();
-                let inner = FindWindowExW(front, null_mut(), core.as_ptr(), null());
-                if !inner.is_null() {
-                    GetWindowThreadProcessId(inner, &mut pid);
-                }
-            }
-            let frames = if counting { crate::fps::of(pid) } else { Frames::none() };
+            let frames = if counting { crate::fps::of(crate::sys::gameprocs::program_of(front)) } else { Frames::none() };
             let mut mi: MONITORINFO = std::mem::zeroed();
             mi.cbSize = size_of::<MONITORINFO>() as u32;
             if GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTOPRIMARY), &mut mi) == 0 {
@@ -295,12 +328,31 @@ mod win {
 mod tests {
     use super::*;
 
+    impl Soft {
+        /// The overlay as a picture.
+        fn frame(&mut self, o: &Overlay, data: &Shared, fahrenheit: bool, screen: Vec2, frames: &Frames) -> Canvas {
+            let laid = self.lay(o, data, fahrenheit, screen, frames);
+            self.raster(laid)
+        }
+    }
+
+    #[test]
+    fn frames_are_counted_only_while_something_shows_or_keeps_them() {
+        let c = |on: bool, overlay: Overlay| Cfg { on, overlay, fahrenheit: false };
+        let (with, mut without) = (Overlay::default(), Overlay::default());
+        without.rows.clear();
+        assert!(counts(&c(true, with.clone()), false, false));
+        assert!(!counts(&c(true, with.clone()), true, false), "hidden with Alt+Shift+F9");
+        assert!(!counts(&c(false, with.clone()), false, false) && !counts(&c(true, without), false, false));
+        assert!(counts(&c(true, with.clone()), true, true) && counts(&c(false, with), false, true), "a game session keeps them");
+    }
+
     #[test]
     fn the_overlay_is_drawn_into_a_picture() {
         let mut data = Shared::default();
         data.info.gpu_name = "Test card".into();
         let o = Overlay { background: 100, ..Overlay::default() };
-        let pic = Soft::new().frame(&o, &data, false, Vec2::new(1920.0, 1080.0), &Frames::none());
+        let pic = Soft::new(false).frame(&o, &data, false, Vec2::new(1920.0, 1080.0), &Frames::none());
         assert!(pic.w > 100 && pic.h > 40, "{}x{}", pic.w, pic.h);
         let at = |x: usize, y: usize| pic.px[y * pic.w + x];
         assert_eq!(at(0, 0)[3], 0, "outside the rounded corner: see-through");
@@ -311,9 +363,28 @@ mod tests {
         // text was drawn: some pixel is much brighter than the background
         assert!(pic.px.iter().any(|p| p[0] > 200 && p[1] > 200 && p[2] > 200), "no text");
         // half see-through background: alpha about half, colours premultiplied
-        let half = Soft::new().frame(&Overlay { background: 50, outline: false, ..Overlay::default() }, &data, false, Vec2::new(1920.0, 1080.0), &Frames { fps: 60.0, ms: vec![16.0, 17.0, 16.5] });
+        let half = Soft::new(false).frame(&Overlay { background: 50, outline: false, ..Overlay::default() }, &data, false, Vec2::new(1920.0, 1080.0), &Frames { fps: 60.0, ms: vec![16.0, 17.0, 16.5] });
         let p = half.px[3 * half.w + half.w / 2];
         assert!((120..=135).contains(&p[3]) && p[0] <= p[3], "{p:?}");
+    }
+
+    /// Labels in a script Cinder's own fonts don't have, drawn with the system's: without one, two of the same length
+    /// are the same row of boxes.
+    #[test]
+    fn a_label_in_chinese_is_drawn_with_a_system_font() {
+        let han = egui::FallbackRequest { cluster: "显", family: &egui::FontFamily::Proportional };
+        if egui_system_font_provider::SystemFontProvider::new().font_for(&han).is_none() {
+            eprintln!("skipped: this system has no Chinese font");
+            return;
+        }
+        let [mut soft, mut safe] = [true, false].map(Soft::new);
+        let draw = |soft: &mut Soft, label: &str| {
+            let sensor = crate::overlay::SensorRef { label: label.into(), chip: String::new(), name: String::new(), path: String::new(), unit: "°C".into(), div: 1000.0 };
+            let rows = vec![crate::overlay::Row { id: "sensor".into(), on: true, sensor: Some(sensor) }];
+            soft.frame(&Overlay { rows, ..Overlay::default() }, &Shared::default(), false, Vec2::new(1920.0, 1080.0), &Frames::none()).px
+        };
+        assert!(draw(&mut soft, "显卡") != draw(&mut soft, "温度"), "boxes");
+        assert!(draw(&mut safe, "显卡") == draw(&mut safe, "温度"), "safe mode loads none of the system's fonts");
     }
 
     #[test]

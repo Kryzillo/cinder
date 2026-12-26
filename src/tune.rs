@@ -1,6 +1,7 @@
 //! Linux tuning (amdgpu overdrive, CPU limits, case fans, and NVIDIA through NVML in alpha), shared by the app
-//! (reads state) and the root helper (applies settings). On Windows this compiles but finds nothing to tune; the
-//! Tuning page is hidden there. The NVIDIA part takes an NVML handle, so it works on any OS.
+//! (reads state) and the root helper (applies settings). Windows uses the shared parts (the saved tune, its checks,
+//! NVIDIA through NVML); the amdgpu, case-fan and /sys code finds nothing there: sys/adlx.rs tunes AMD's cards and
+//! powerplan.rs the processor.
 //!
 //! Root never runs user-writable code: the helper reads only numbers from the user's JSON and
 //! rejects any value outside the range the GPU itself reports. A missing key means "stock".
@@ -11,7 +12,8 @@ use serde_json::{Map, Value};
 /// current; comparing binaries doesn't work because rebuilding the same source gives different bytes.
 pub const HELPER_SRC: u64 = fnv1a(concat!(include_str!("helper.rs"), include_str!("tune.rs"), include_str!("nvml.rs")).as_bytes());
 
-const fn fnv1a(b: &[u8]) -> u64 {
+/// FNV-1a, 64 bits. Saved drive keys and game ids are built from it too, so what it gives must never change.
+pub const fn fnv1a(b: &[u8]) -> u64 {
     let (mut h, mut i) = (0xcbf2_9ce4_8422_2325u64, 0);
     while i < b.len() {
         h = (h ^ b[i] as u64).wrapping_mul(0x100_0000_01b3);
@@ -142,15 +144,14 @@ pub fn intel_temp(hw: &Path) -> Option<PathBuf> {
     by_label(hw, "temp", "pkg").or_else(|| Some(hw.join("temp1_input")).filter(|p| p.exists()))
 }
 
-/// The amdgpu card with overdrive and the most VRAM, whatever its number is this boot. An APU's graphics also have the
-/// overdrive file, so they only count when the PC has no other graphics card (of any make).
+/// The amdgpu card with overdrive and the most VRAM, whatever its number is this boot. Never an APU's graphics: they have
+/// the overdrive file too, but refuse what's written to it, and a handheld's power limit is its system's to set.
 pub fn find_gpu() -> Option<PathBuf> {
     find_gpu_in(Path::new("/"))
 }
 
 fn find_gpu_in(root: &Path) -> Option<PathBuf> {
-    let mut best: Option<((bool, u64), PathBuf)> = None;
-    let mut cards = std::collections::HashSet::new();
+    let mut best: Option<(u64, PathBuf)> = None;
     for e in fs::read_dir(root.join("sys/class/drm")).ok()?.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if !name.strip_prefix("card").is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())) {
@@ -161,18 +162,16 @@ fn find_gpu_in(root: &Path) -> Option<PathBuf> {
         if !rd(dev.join("class")).starts_with("0x03") {
             continue;
         }
-        cards.insert(dev.clone());
         let driver = fs::read_link(dev.join("driver")).ok();
         if !dev.join("pp_od_clk_voltage").exists() || driver.as_deref().and_then(Path::file_name).is_none_or(|n| n != "amdgpu") {
             continue;
         }
-        // a real card beats an APU's graphics, however much memory the BIOS gives those
-        let key = (!is_apu(&dev), rd(dev.join("mem_info_vram_total")).trim().parse().unwrap_or(0));
-        if best.as_ref().is_none_or(|(k, _)| key > *k) {
-            best = Some((key, dev));
+        let vram = rd(dev.join("mem_info_vram_total")).trim().parse().unwrap_or(0);
+        if !is_apu(&dev) && best.as_ref().is_none_or(|(most, _)| vram > *most) {
+            best = Some((vram, dev));
         }
     }
-    best.map(|b| b.1).filter(|d| cards.len() < 2 || !is_apu(d))
+    best.map(|b| b.1)
 }
 
 /// A graphics card's temperature for the case fans. `input` is None for NVIDIA's own driver, which NVML reads.
@@ -234,6 +233,8 @@ pub fn hwmon(dev: &Path) -> Option<PathBuf> {
 /// Current overdrive values (None = not reported) and the range the GPU accepts for each.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
+    /// The card's model (`amd_id`); on Windows AMD's name for it.
+    pub id: String,
     pub power_w: Option<i64>,
     pub sclk_max: Option<i64>,
     /// Windows (ADLX) only.
@@ -256,6 +257,12 @@ pub struct State {
     pub power_default: Option<i64>,
 }
 
+/// The card's maker, model and board ("1002744c:1da2e471"); empty when they can't be read. Asking doesn't wake the card.
+pub fn amd_id(dev: &Path) -> String {
+    let [vendor, device, board_vendor, board] = ["vendor", "device", "subsystem_vendor", "subsystem_device"].map(|f| rd(dev.join(f)).trim().trim_start_matches("0x").to_string());
+    if vendor.is_empty() || device.is_empty() { String::new() } else { format!("{vendor}{device}:{board_vendor}{board}") }
+}
+
 pub fn read_state(dev: &Path) -> State {
     let hw = hwmon(dev).unwrap_or_default();
     let od = sections(&rd(dev.join("pp_od_clk_voltage")));
@@ -264,11 +271,14 @@ pub fn read_state(dev: &Path) -> State {
     let minp = sections(&rd(fc.join("fan_minimum_pwm")));
     let zero = sections(&rd(fc.join("fan_zero_rpm_enable")));
     let rng = ranges(&od);
+    // RX 400/500 and Vega 56/64 list every clock step with its voltage ("1: 600MHz 769mV") instead of a minimum and a
+    // maximum. Setting one takes the voltage too, so their clocks aren't offered
+    let steps = ["OD_SCLK", "OD_MCLK"].iter().any(|k| od.get(*k).is_some_and(|l| l.iter().any(|l| ints(l).len() > 2)));
     let mut frng = ranges(&curve);
     frng.extend(ranges(&minp));
     let watts = |f: &str| rd(hw.join(f)).trim().parse::<f64>().ok().map(|v| (v / 1e6).round() as i64);
     let first = |s: &HashMap<String, Vec<String>>, k: &str| s.get(k).and_then(|l| ints(&l.join(" ")).first().copied());
-    let level1 = |k: &str| od.get(k)?.iter().map(|l| ints(l)).find(|n| n.len() >= 2 && n[0] == 1).map(|n| n[1]);
+    let level1 = |k: &str| od.get(k).filter(|_| !steps)?.iter().map(|l| ints(l)).find(|n| n.len() >= 2 && n[0] == 1).map(|n| n[1]);
 
     let (mut profiles, mut profile) = (Vec::new(), None);
     for line in rd(dev.join("pp_power_profile_mode")).lines() {
@@ -289,6 +299,7 @@ pub fn read_state(dev: &Path) -> State {
     }
     let curve_pts = curve.get("OD_FAN_CURVE").map(Vec::as_slice).unwrap_or_default();
     State {
+        id: amd_id(dev),
         power_w: watts("power1_cap"),
         sclk_max: level1("OD_SCLK"),
         sclk_min: None,
@@ -299,9 +310,9 @@ pub fn read_state(dev: &Path) -> State {
         fan_min_pwm: first(&minp, "FAN_MINIMUM_PWM"),
         fan_curve: curve_pts.iter().map(|l| ints(l)).filter(|n| n.len() >= 3).map(|n| [n[1], n[2]]).collect(),
         power_range: watts("power1_cap_min").zip(watts("power1_cap_max")).filter(|(a, b)| a <= b),
-        sclk_range: rng.get("SCLK").copied(),
+        sclk_range: rng.get("SCLK").copied().filter(|_| !steps),
         sclk_min_range: None,
-        mclk_range: rng.get("MCLK").copied(),
+        mclk_range: rng.get("MCLK").copied().filter(|_| !steps),
         vo_range: rng.get("VDDGFX_OFFSET").copied(),
         fan_min_range: frng.get("MINIMUM_PWM").copied(),
         fan_temp_range: frng.get("FAN_CURVE(hotspot temp)").copied(),
@@ -309,6 +320,13 @@ pub fn read_state(dev: &Path) -> State {
         profiles,
         power_default: watts("power1_cap_default"),
     }
+}
+
+/// `read_state`, unless the card is powered down. Reading its tables would wake it, or fail on kernels from 6.13 (then
+/// one that fell asleep halfway through counts as asleep too).
+pub fn read_awake(dev: &Path) -> Option<State> {
+    let st = (!asleep(dev)).then(|| read_state(dev))?;
+    (!asleep(dev)).then_some(st)
 }
 
 /// Settings that can crash the GPU if pushed too far. After a crash they're left out until the tune is applied
@@ -373,16 +391,31 @@ pub fn check(errs: &mut Vec<String>, key: &str, v: &Value, rng: Range) -> Option
         (Some(n), Some((lo, hi))) if lo <= n && n <= hi => Some(n),
         _ => {
             let shown: String = v.to_string().chars().take(40).collect(); // never split a UTF-8 character
-            let allowed = rng.map_or("unavailable".to_string(), |(lo, hi)| format!("{lo}..{hi}"));
-            errs.push(format!("{key}={shown} rejected (allowed {allowed})"));
+            errs.push(match rng {
+                Some((lo, hi)) => format!("{key}={shown} rejected (allowed {lo}..{hi})"),
+                None => not_offered(&format!("{key}={shown}")),
+            });
             None
         }
     }
 }
 
+/// A saved setting without a control: an earlier version showed one that did nothing, or the tune came from another card.
+fn not_offered(setting: &str) -> String {
+    format!("{setting} left out, as this graphics card doesn't offer it. Stock settings on the Graphics tab clears it")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Everything `put` was asked to write, as "file text": a fake file only keeps the last of it.
+    static PUT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn put(errs: &mut Vec<String>, path: &Path, text: impl std::fmt::Display) {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    #[cfg(test)]
+    PUT.with_borrow_mut(|p| p.push(format!("{name} {text}")));
     if let Err(e) = fs::write(path, format!("{text}\n")) {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         errs.push(format!("{name} <- {text}: {e}"));
     }
 }
@@ -418,15 +451,24 @@ pub fn valid_curve(errs: &mut Vec<String>, v: &Value, st: &State) -> Option<Vec<
                 Some([check(errs, "fan temp", &pt[0], st.fan_temp_range)?, check(errs, "fan %", &pt[1], st.fan_pct_range)?])
             })
             .collect::<Option<Vec<_>>>()
+            // the card would take one that slows its fan as it gets hotter
+            .filter(|p| p.windows(2).all(|w| w[0][0] <= w[1][0] && w[0][1] <= w[1][1]))
     });
-    if pts.is_none() {
-        errs.push(format!("fan_curve must be {n} [temp, %] pairs within range"));
+    match pts {
+        None if n == 0 => errs.push(not_offered("fan_curve")),
+        None => errs.push(format!("fan_curve must be {n} [temp, %] pairs within range, with temperatures and speeds that don't fall")),
+        Some(_) => {}
     }
     pts
 }
 
 /// Apply `cfg` (missing keys -> stock). Returns the problems; empty means everything applied.
 pub fn apply(dev: &Path, cfg: &Cfg) -> Vec<String> {
+    if asleep(dev) {
+        // a write wakes the card, and it stays up for a few seconds: without this the ranges below can't be read and
+        // every value is refused. The same file is written again below, which reports a failure.
+        let _ = fs::write(dev.join("power_dpm_force_performance_level"), "auto\n");
+    }
     let st = read_state(dev);
     let mut errs = Vec::new();
     let Some(hw) = hwmon(dev) else { return vec!["GPU has no hwmon sensors".into()] };
@@ -467,36 +509,45 @@ pub fn apply(dev: &Path, cfg: &Cfg) -> Vec<String> {
     }
     put(&mut errs, &od, "c");
 
-    // fan last, so nothing above overrides it
+    // fan last, so nothing above overrides it. RX 6000 and older have none of these files, and kernels before 6.13 no
+    // Zero RPM. A Zero RPM saved there does nothing and isn't reported: earlier versions showed its switch on every card
     let zf = fc.join("fan_zero_rpm_enable");
     let zero = cfg.get("zero_rpm").and_then(|v| match v {
         Value::Bool(b) => Some(*b as i64),
         _ => check(&mut errs, "zero_rpm", v, Some((0, 1))),
     });
-    put(&mut errs, &zf, zero.map_or("r".to_string(), |z| z.to_string()));
-    put(&mut errs, &zf, "c");
+    if zf.exists() {
+        put(&mut errs, &zf, zero.map_or("r".to_string(), |z| z.to_string()));
+        put(&mut errs, &zf, "c");
+    }
     let mf = fc.join("fan_minimum_pwm");
     let minimum = cfg.get("fan_min_pwm").and_then(|v| check(&mut errs, "fan_min_pwm", v, st.fan_min_range));
-    put(&mut errs, &mf, minimum.map_or("r".to_string(), |m| m.to_string()));
-    put(&mut errs, &mf, "c");
-    let cf = fc.join("fan_curve");
-    match cfg.get("fan_curve").map(|v| valid_curve(&mut errs, v, &st)) {
-        Some(Some(pts)) => {
-            for (i, [t, p]) in pts.iter().enumerate() {
-                put(&mut errs, &cf, format!("{i} {t} {p}"));
-            }
-        }
-        _ => put(&mut errs, &cf, "r"),
+    if mf.exists() {
+        put(&mut errs, &mf, minimum.map_or("r".to_string(), |m| m.to_string()));
+        put(&mut errs, &mf, "c");
     }
-    put(&mut errs, &cf, "c");
+    let cf = fc.join("fan_curve");
+    let curve = cfg.get("fan_curve").and_then(|v| valid_curve(&mut errs, v, &st));
+    if cf.exists() {
+        match curve {
+            Some(pts) => {
+                for (i, [t, p]) in pts.iter().enumerate() {
+                    put(&mut errs, &cf, format!("{i} {t} {p}"));
+                }
+            }
+            None => put(&mut errs, &cf, "r"),
+        }
+        put(&mut errs, &cf, "c");
+    }
     errs
 }
 
 /// Settings in `cfg` the GPU no longer has (a GPU reset reverts them). Keys missing from `cfg`
-/// are stock and only the power limit's stock value is known, so the rest are skipped.
+/// are stock and only the power limit's stock value is known, so the rest are skipped. So is what the card doesn't
+/// report: a failed read isn't a setting it dropped.
 pub fn drift(st: &State, cfg: &Cfg) -> Vec<&'static str> {
     let want = |k: &str| cfg.get(k).and_then(int_of);
-    let differs = |k: &str, live: Option<i64>| want(k).is_some_and(|v| Some(v) != live);
+    let differs = |k: &str, live: Option<i64>| want(k).zip(live).is_some_and(|(v, l)| v != l);
     let mut out = Vec::new();
     let power = want("power_w").or(st.power_default);
     if power.is_some() && st.power_w.is_some() && power != st.power_w {
@@ -514,7 +565,7 @@ pub fn drift(st: &State, cfg: &Cfg) -> Vec<&'static str> {
             out.push(name);
         }
     }
-    if cfg.get("zero_rpm").and_then(Value::as_bool).is_some_and(|z| Some(z) != st.zero_rpm) {
+    if cfg.get("zero_rpm").and_then(Value::as_bool).is_some_and(|z| st.zero_rpm.is_some_and(|live| live != z)) {
         out.push("zero RPM");
     }
     if let Some(curve) = cfg.get("fan_curve").and_then(Value::as_array) {
@@ -534,14 +585,16 @@ pub fn drift(st: &State, cfg: &Cfg) -> Vec<&'static str> {
 
 /// After a GPU reset put the clocks and voltage back to stock, drop them from `cfg`, so the tune guard doesn't put
 /// back what most likely crashed the GPU. True if it did; applying the tune again brings them back.
-/// It's only a reset once the card has shown the saved values (`live`, kept by the caller across checks), so a value
-/// the card refused isn't one. Only values the card reported count: a failed read (a runtime-suspended GPU) isn't
-/// one either, and Linux never reads the minimum core clock. AMD only: NVIDIA's offsets aren't read back here (the
-/// guard doesn't re-apply NVIDIA settings), though a hold drops them from `cfg` with the rest of RISKY.
-pub fn hold_after_reset(cfg: &mut Cfg, st: &State, live: &mut bool) -> bool {
-    let read: Vec<(i64, i64)> = [("sclk_max", st.sclk_max), ("mclk_max", st.mclk_max), ("voltage_offset_mv", st.voltage_offset_mv)]
+/// It's only a reset once the card has shown the saved values (`live`, kept by the caller across checks). One it refused
+/// (`refused`, by `drift`'s names) never shows, so the others decide. Only values the card reported count: a failed read
+/// (a runtime-suspended GPU) isn't a reset, and Linux never reads the minimum core clock. AMD only: NVIDIA's offsets
+/// aren't read back here (the guard doesn't re-apply NVIDIA settings), though a hold drops them from `cfg` with the rest
+/// of RISKY.
+pub fn hold_after_reset(cfg: &mut Cfg, st: &State, refused: &[&str], live: &mut bool) -> bool {
+    let read: Vec<(i64, i64)> = [("sclk_max", st.sclk_max, "core clock"), ("mclk_max", st.mclk_max, "memory clock"), ("voltage_offset_mv", st.voltage_offset_mv, "voltage offset")]
         .into_iter()
-        .filter_map(|(k, got)| Some((cfg.get(k).and_then(int_of)?, got?)))
+        .filter(|(_, _, name)| !refused.contains(name))
+        .filter_map(|(k, got, _)| Some((cfg.get(k).and_then(int_of)?, got?)))
         .collect();
     if read.is_empty() {
         return false;
@@ -584,7 +637,7 @@ pub fn load_config(path: &Path, owner: Option<u32>) -> Result<Cfg, String> {
         if owner.is_some_and(|uid| meta.uid() != uid) {
             return Err("tune settings file is not owned by the desktop user".into());
         }
-        if meta.mode() & 0o002 != 0 {
+        if meta.mode() & 0o022 != 0 {
             return Err("tune settings file is writable by other users".into());
         }
     }
@@ -728,6 +781,14 @@ pub fn read_cpu(root: &Path) -> CpuState {
 
 /// The wanted max clock for group `i` (None = stock, the group's top clock), clamped to what the kernel allows now.
 fn want_mhz(errs: &mut Vec<String>, cfg: &Cfg, i: usize, g: &CpuGroup) -> Option<i64> {
+    // a driver that gives a top below the bottom: nothing in between to set (and `clamp` panics on it, which would have
+    // the root service start over and over)
+    if g.range.0 > g.range.1 {
+        if cfg.contains_key(["cpu_p_max_mhz", "cpu_e_max_mhz"][i]) {
+            errs.push(format!("{} couldn't be set: the system gives no usable clock range for these cores", ["P-core max clock", "E-core max clock"][i]));
+        }
+        return None;
+    }
     match cfg.get(["cpu_p_max_mhz", "cpu_e_max_mhz"][i]) {
         None => Some(g.range.1),
         // turbo off lowers cpuinfo_max_freq, so accept any sane clock and let the current range clamp it
@@ -790,8 +851,16 @@ pub fn apply_cpu(root: &Path, cfg: &Cfg, stock: &CpuStock) -> Vec<String> {
                 let f = cpufreq(root, c);
                 let khz = |n: &str| rd(f.join(n)).trim().parse::<i64>().ok();
                 let want = (mhz * 1000).min(khz("cpuinfo_max_freq").unwrap_or(i64::MAX)); // this core's own top
-                if khz("scaling_max_freq") != Some(want) {
-                    put_checked(&mut errs, &f.join("scaling_max_freq"), want, ["P-core max clock", "E-core max clock"][i], (1000, " MHz"));
+                let (file, what) = (f.join("scaling_max_freq"), ["P-core max clock", "E-core max clock"][i]);
+                if khz("scaling_max_freq") == Some(want) {
+                    continue;
+                }
+                if cfg.contains_key(["cpu_p_max_mhz", "cpu_e_max_mhz"][i]) {
+                    put_checked(&mut errs, &file, want, what, (1000, " MHz"));
+                } else if let Err(e) = fs::write(&file, format!("{want}\n")) {
+                    // no limit saved, so what it keeps isn't compared: acpi-cpufreq names a top clock with boost in
+                    // it, and then keeps the highest step it has below that
+                    errs.push(format!("{what} couldn't be set: {e}"));
                 }
             }
         }
@@ -809,19 +878,24 @@ pub fn apply_cpu(root: &Path, cfg: &Cfg, stock: &CpuStock) -> Vec<String> {
     errs
 }
 
-/// CPU settings in `cfg` the CPU no longer has (a resume from sleep can reset power limits).
+/// CPU settings in `cfg` the CPU no longer has (a resume from sleep can reset power limits), each by its own name: the
+/// tune guard tells the ones the hardware refused from the ones it lost by them.
 pub fn cpu_drift(st: &CpuState, cfg: &Cfg) -> Vec<&'static str> {
     let mut out = Vec::new();
     if cfg.get("cpu_turbo").and_then(Value::as_bool).is_some_and(|t| st.turbo.is_some_and(|now| now != t)) {
         out.push("turbo");
     }
     let w = |k: &str| cfg.get(k).and_then(int_of).filter(|w| (CPU_POWER.0..=CPU_POWER.1).contains(w)).map(|w| w * 1_000_000);
-    if w("cpu_pl1_w").is_some_and(|w| st.pl1_uw != Some(w)) || w("cpu_pl2_w").is_some_and(|w| st.pl2_uw != Some(w)) {
-        out.push("CPU power limits");
+    for (key, now, name) in [("cpu_pl1_w", st.pl1_uw, "sustained power limit (PL1)"), ("cpu_pl2_w", st.pl2_uw, "boost power limit (PL2)")] {
+        if w(key).is_some_and(|w| now != Some(w)) {
+            out.push(name);
+        }
     }
     let mut errs = Vec::new();
-    if st.groups.iter().enumerate().take(2).any(|(i, g)| cfg.contains_key(["cpu_p_max_mhz", "cpu_e_max_mhz"][i]) && want_mhz(&mut errs, cfg, i, g).is_some_and(|m| g.max != Some(m))) {
-        out.push("CPU clocks");
+    for (i, g) in st.groups.iter().enumerate().take(2) {
+        if cfg.contains_key(["cpu_p_max_mhz", "cpu_e_max_mhz"][i]) && want_mhz(&mut errs, cfg, i, g).is_some_and(|m| g.max != Some(m)) {
+            out.push(if st.groups.len() < 2 { "CPU clocks" } else { ["P-core max clock", "E-core max clock"][i] });
+        }
     }
     if want_epp(&mut errs, cfg, st).is_some_and(|e| st.epp.as_ref() != Some(&e)) {
         out.push("energy preference");
@@ -1127,21 +1201,35 @@ pub fn nv_on(cfg: &Cfg) -> bool {
     cfg.get("nvidia_alpha").and_then(Value::as_bool) == Some(true)
 }
 
+/// True when `cfg` sets anything on an AMD card.
+pub fn has_amd(cfg: &Cfg) -> bool {
+    GPU_KEYS.iter().any(|k| cfg.contains_key(*k))
+}
+
 /// True when `cfg` changes the graphics card (AMD keys, or NVIDIA ones while NVIDIA tuning is on).
 pub fn has_gpu(cfg: &Cfg) -> bool {
-    GPU_KEYS.iter().any(|k| cfg.contains_key(*k)) || (nv_on(cfg) && NV_KEYS.iter().any(|k| cfg.contains_key(*k)))
+    has_amd(cfg) || (nv_on(cfg) && NV_KEYS.iter().any(|k| cfg.contains_key(*k)))
 }
 
-/// The tune was saved with an NVIDIA card and has nothing for an AMD one.
-pub fn nv_only(cfg: &Cfg) -> bool {
-    cfg.contains_key("nv_pci") && !GPU_KEYS.iter().any(|k| cfg.contains_key(*k))
+/// Whether the helper waits for an AMD card's driver at start: when the tune sets that card, or a case fan follows a
+/// graphics card's temperature and there is one (`present`). Only while the PC is starting (`first_start`): the
+/// service isn't "ready" until the wait ends, and Apply waits for that. And not with overdrive off (`no_od`), when no
+/// card ever shows up as tunable.
+pub fn wait_for_amd(cfg: &Cfg, present: bool, first_start: bool, no_od: bool) -> bool {
+    let fans = || fan_rules(cfg, &mut Vec::new()).values().any(|r| matches!(r, FanRule::Curve(Src::Gpu | Src::Both, _)));
+    first_start && !no_od && (has_amd(cfg) || (present && fans()))
 }
 
-/// Whether the helper waits for an AMD card's driver at start: when the tune or a case fan uses that card, or there is
-/// one (`present`) and the tune isn't for an NVIDIA card alone.
-pub fn wait_for_amd(cfg: &Cfg, present: bool) -> bool {
-    let fans = fan_rules(cfg, &mut Vec::new()).values().any(|r| matches!(r, FanRule::Curve(Src::Gpu | Src::Both, _)));
-    GPU_KEYS.iter().any(|k| cfg.contains_key(*k)) || (present && (fans || !nv_only(cfg)))
+/// Why a case fan without a rule isn't under the motherboard's control: the helper's words, which the page looks for.
+pub const FAN_NOT_BACK: &str = "the driver wouldn't put it back on motherboard control";
+
+/// Why a tune for another AMD card isn't applied: what was stable there can crash this one.
+pub const AMD_OTHER_CARD: &str = "the saved graphics settings were made for another card, so they weren't applied to this one. Open Tuning and its Graphics tab to use them here or to start over.";
+
+/// The AMD settings in `cfg` belong to another card than the one with model `id` ("amd_id"; tunes from before 1.0 have
+/// none and pass).
+pub fn amd_other_card(cfg: &Cfg, id: &str) -> bool {
+    has_amd(cfg) && cfg.get("amd_id").and_then(Value::as_str).is_some_and(|saved| saved != id)
 }
 
 /// The helper's (and the Windows task's) words for a tune made for another card.
@@ -1266,11 +1354,10 @@ pub fn nv_fan_pct(curve: &[[i64; 2]], (lo, hi): (i64, i64), temp: f32, prev: Opt
     prev.map_or(want, |p| want.max(p - EASE_DOWN)).clamp(lo, hi.max(lo))
 }
 
-/// Hand the fans back to the card's own control: with no curve, when the curve stops, and after a driver error.
-pub fn nv_release_fans(nv: &Nvml, d: Device) {
-    if let Some((_, fans)) = nv.fan_range(d) {
-        let _ = nv.auto_fans(d, fans);
-    }
+/// Hand the fans back to the card's own control: with no curve, when the curve stops, and after a driver error. True
+/// when every fan took it; false too when the driver doesn't answer (or the card has no fans to set).
+pub fn nv_release_fans(nv: &Nvml, d: Device) -> bool {
+    nv.fan_range(d).is_some_and(|(_, fans)| nv.auto_fans(d, fans))
 }
 
 /// How many failed fan steps in a row (one a second) end the curve.
@@ -1312,12 +1399,45 @@ pub fn nv_fan_step(nv: &Nvml, d: Device, curve: &[[i64; 2]], st: &NvState, prev:
     nv.set_fans(d, st.fans, want).map(|()| Some(want))
 }
 
+/// A test's own folder, gone when the test is over. The process is in its name, as another test run may be going on.
+#[cfg(test)]
+pub struct TestDir(PathBuf);
+
+#[cfg(test)]
+impl TestDir {
+    pub fn new(tag: &str) -> TestDir {
+        let d = std::env::temp_dir().join(format!("cinder-test-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        TestDir(d)
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Deref for TestDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
     const FILES: &[(&str, &str)] = &[
+        ("vendor", "0x1002\n"),
+        ("device", "0x744c\n"),
+        ("subsystem_vendor", "0x1da2\n"),
+        ("subsystem_device", "0xe471\n"),
         ("pp_od_clk_voltage", "OD_SCLK:\n0: 500Mhz\n1: 3160Mhz\nOD_MCLK:\n0: 97Mhz\n1: 1250MHz\nOD_RANGE:\nSCLK:     500Mhz       5000Mhz\nMCLK:      97Mhz       1500Mhz\nVDDGFX_OFFSET:    -450mv          0mv\nOD_VDDGFX_OFFSET:\n-75mV\n"),
         ("pp_power_profile_mode", "PROFILE_INDEX(NAME) CLOCK_TYPE(NAME) FPS\n 0 BOOTUP_DEFAULT :\n                    0(       GFXCLK)     0     5\n 1 3D_FULL_SCREEN*:\n 2   POWER_SAVING :\n 6         CUSTOM :\n"),
         ("power_dpm_force_performance_level", "manual\n"),
@@ -1330,15 +1450,23 @@ mod tests {
         ("gpu_od/fan_ctrl/fan_zero_rpm_enable", "FAN_ZERO_RPM_ENABLE:\n0\nOD_RANGE:\nZERO_RPM_ENABLE: 0 1\n"),
     ];
 
-    fn fake_gpu(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("cinder-test-{}-{tag}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+    fn fake_gpu(tag: &str) -> TestDir {
+        let d = TestDir::new(tag);
         for (rel, text) in FILES {
             let p = d.join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, text).unwrap();
         }
         d
+    }
+
+    #[test]
+    fn a_tests_folder_goes_with_it() {
+        let d = fake_gpu("gone");
+        let path = d.to_path_buf();
+        assert!(path.join("vendor").exists());
+        drop(d);
+        assert!(!path.exists());
     }
 
     fn cap(d: &Path) -> String {
@@ -1359,6 +1487,12 @@ mod tests {
         let names: Vec<&str> = st.profiles.iter().map(|p| p.1.as_str()).collect();
         assert_eq!(names, ["BOOTUP_DEFAULT", "3D_FULL_SCREEN", "POWER_SAVING"]);
         assert_eq!(ints("VDDGFX_OFFSET:    -450mv          0mv"), vec![-450, 0]);
+        assert_eq!(st.id, "1002744c:1da2e471");
+    }
+
+    /// Everything `put` wrote since the last look.
+    fn written() -> Vec<String> {
+        PUT.take()
     }
 
     #[test]
@@ -1368,9 +1502,59 @@ mod tests {
                              "zero_rpm": false, "fan_min_pwm": 20, "fan_curve": [[40, 20], [60, 35], [75, 55], [85, 100], [95, 100]]}));
         assert_eq!(apply(&d, &cfg), Vec::<String>::new());
         assert_eq!(cap(&d), "460000000");
+        assert_eq!(written(), [
+            "power_dpm_force_performance_level manual", "pp_power_profile_mode 1", "power1_cap 460000000",
+            "pp_od_clk_voltage r", "pp_od_clk_voltage vo -75", "pp_od_clk_voltage s 1 3160", "pp_od_clk_voltage m 1 1250", "pp_od_clk_voltage c",
+            "fan_zero_rpm_enable 0", "fan_zero_rpm_enable c", "fan_minimum_pwm 20", "fan_minimum_pwm c",
+            "fan_curve 0 40 20", "fan_curve 1 60 35", "fan_curve 2 75 55", "fan_curve 3 85 100", "fan_curve 4 95 100", "fan_curve c",
+        ]);
         let d = fake_gpu("stock");
         assert_eq!(apply(&d, &Cfg::new()), Vec::<String>::new());
         assert_eq!(cap(&d), "400000000"); // empty config = stock
+        let stock = ["pp_od_clk_voltage r", "pp_od_clk_voltage c", "fan_zero_rpm_enable r", "fan_zero_rpm_enable c", "fan_minimum_pwm r", "fan_minimum_pwm c", "fan_curve r", "fan_curve c"];
+        assert_eq!(written(), [&["power_dpm_force_performance_level auto", "power1_cap 400000000"][..], &stock[..]].concat());
+    }
+
+    #[test]
+    fn a_card_without_fan_files_applies_cleanly() {
+        // RX 6000 and older have no fan_ctrl files at all
+        let d = fake_gpu("rx6000");
+        fs::remove_dir_all(d.join("gpu_od")).unwrap();
+        let tuned = obj(json!({"power_w": 460, "zero_rpm": true})); // earlier versions offered Zero RPM on every card
+        for cfg in [&Cfg::new(), &tuned] {
+            assert_eq!(apply(&d, cfg), Vec::<String>::new());
+        }
+        assert!(!d.join("gpu_od").exists() && !written().iter().any(|w| w.starts_with("fan_")));
+        let st = read_state(&d);
+        assert_eq!((st.zero_rpm, drift(&st, &tuned)), (None, vec![]), "so the guard has nothing to put back");
+        // a fan setting from another card is named, with the way to get rid of it
+        let errs = apply(&d, &obj(json!({"power_w": 460, "fan_min_pwm": 30, "fan_curve": [[40, 20], [60, 35]]})));
+        assert!(errs.len() == 2 && errs[0].starts_with("fan_min_pwm=30 left out") && errs[1].starts_with("fan_curve left out"), "{errs:?}");
+        // RX 7000 before kernel 6.13: a fan curve, but no Zero RPM
+        let d = fake_gpu("rx7000-6.8");
+        fs::remove_file(d.join("gpu_od/fan_ctrl/fan_zero_rpm_enable")).unwrap();
+        written();
+        assert_eq!(apply(&d, &tuned), Vec::<String>::new());
+        assert!(!d.join("gpu_od/fan_ctrl/fan_zero_rpm_enable").exists());
+        assert!(written().ends_with(&["fan_minimum_pwm r", "fan_minimum_pwm c", "fan_curve r", "fan_curve c"].map(String::from)));
+    }
+
+    #[test]
+    fn cards_that_list_clock_steps_get_no_clock_limits() {
+        // an RX 580: every step with its voltage, and no fan files
+        let d = fake_gpu("rx580");
+        fs::remove_dir_all(d.join("gpu_od")).unwrap();
+        fs::write(d.join("pp_od_clk_voltage"), "OD_SCLK:\n0:        300MHz        750mV\n1:        600MHz        769mV\n2:        900MHz        887mV\n7:       1366MHz       1150mV\nOD_MCLK:\n0:        300MHz        750mV\n1:       1000MHz        800mV\n2:       2000MHz        950mV\nOD_RANGE:\nSCLK:     300MHz       2000MHz\nMCLK:     300MHz       2250MHz\nVDDC:     750mV        1200mV\n").unwrap();
+        let st = read_state(&d);
+        assert_eq!((st.sclk_max, st.mclk_max, st.sclk_range, st.mclk_range), (None, None, None, None));
+        assert_eq!((st.power_w, st.power_range), (Some(460), Some((360, 460))), "the power limit works");
+        // a clock an earlier version saved: the guard has nothing to compare, and applying says it's left out
+        let saved = obj(json!({"power_w": 460, "sclk_max": 1400}));
+        assert_eq!(drift(&st, &saved), Vec::<&str>::new());
+        written();
+        let errs = apply(&d, &saved);
+        assert!(errs.len() == 1 && errs[0].starts_with("sclk_max=1400 left out"), "{errs:?}");
+        assert_eq!(written(), ["power_dpm_force_performance_level auto", "power1_cap 460000000", "pp_od_clk_voltage r", "pp_od_clk_voltage c"]);
     }
 
     #[test]
@@ -1381,6 +1565,20 @@ mod tests {
         let errs = apply(&d, &bad);
         assert_eq!(errs.len(), 8, "{errs:?}"); // every bad value rejected...
         assert_eq!(cap(&d), "460000000"); // ...and nothing out of range written
+        let written = written();
+        assert!(written.iter().all(|w| w.ends_with(" auto") || w.ends_with(" r") || w.ends_with(" c")), "{written:?}");
+    }
+
+    #[test]
+    fn a_fan_curve_that_slows_down_as_it_heats_up_is_refused() {
+        let st = read_state(&fake_gpu("curve"));
+        let mut errs = Vec::new();
+        for falling in [json!([[95, 16], [85, 16], [75, 100], [60, 100], [40, 100]]), json!([[40, 20], [60, 35], [75, 55], [85, 50], [95, 100]]), json!([[40, 20], [75, 35], [60, 55], [85, 60], [95, 100]])] {
+            assert_eq!(valid_curve(&mut errs, &falling, &st), None);
+        }
+        assert!(errs.len() == 3 && errs.iter().all(|e| e.contains("don't fall")), "{errs:?}");
+        // a card's own curve can hold a temperature or a speed over two points
+        assert!(valid_curve(&mut errs, &json!([[40, 20], [40, 20], [75, 55], [85, 100], [95, 100]]), &st).is_some());
     }
 
     #[test]
@@ -1393,6 +1591,28 @@ mod tests {
     }
 
     #[test]
+    fn a_sleeping_card_is_left_alone_and_its_tune_isnt_lost() {
+        let d = fake_gpu("asleep-tune");
+        let cfg = obj(json!({"power_w": 460, "sclk_max": 3160, "mclk_max": 1250, "voltage_offset_mv": -75, "profile": 1, "zero_rpm": false,
+                             "fan_min_pwm": 20, "fan_curve": [[40, 20], [60, 35], [75, 55], [85, 100], [95, 100]]}));
+        assert!(read_awake(&d).is_some_and(|st| st == read_state(&d) && drift(&st, &cfg).is_empty())); // no power folder: always on
+        fs::create_dir_all(d.join("power")).unwrap();
+        fs::write(d.join("power/runtime_status"), "suspended\n").unwrap();
+        assert_eq!(read_awake(&d), None);
+        // what a kernel that refuses such reads gives: nothing is known, so nothing was dropped
+        assert_eq!(drift(&State::default(), &cfg), Vec::<&str>::new());
+        // applying wakes the card before anything is read from it. Here the file that does it is also the one the
+        // stock power limit is read from: read first, the limit would go back to 400 W
+        let level = d.join("power_dpm_force_performance_level");
+        fs::remove_file(&level).unwrap();
+        fs::hard_link(d.join("hwmon/hwmon9/power1_cap_default"), &level).unwrap();
+        apply(&d, &Cfg::new());
+        assert_eq!((rd(&level).trim(), cap(&d).as_str()), ("auto", "460000000"));
+        fs::write(d.join("power/runtime_status"), "active\n").unwrap();
+        assert!(read_awake(&d).is_some());
+    }
+
+    #[test]
     fn guard_holds_clocks_and_voltage_after_a_gpu_reset() {
         let tuned = obj(json!({"power_w": 430, "sclk_max": 2800, "sclk_min": 500, "mclk_max": 1300, "voltage_offset_mv": -100}));
         let live = State { power_w: Some(430), sclk_max: Some(2800), mclk_max: Some(1300), voltage_offset_mv: Some(-100), ..Default::default() };
@@ -1402,13 +1622,32 @@ mod tests {
         // not resets: stock values before the card ever showed the tune (it refused a value), a failed read (all None)
         // before or after, the tune itself, and the minimum core clock, which Linux never reads
         for st in [&reset, &State::default(), &live, &State::default()] {
-            assert!(!hold_after_reset(&mut cfg, st, &mut seen));
+            assert!(!hold_after_reset(&mut cfg, st, &[], &mut seen));
             assert_eq!(cfg, tuned);
         }
         assert!(seen);
-        assert!(hold_after_reset(&mut cfg, &reset, &mut seen));
+        assert!(hold_after_reset(&mut cfg, &reset, &[], &mut seen));
         assert_eq!(cfg, obj(json!({"power_w": 430})));
         assert!(drift(&reset, &cfg).is_empty()); // so the guard puts nothing back
+    }
+
+    #[test]
+    fn a_refused_clock_doesnt_hide_a_gpu_reset() {
+        // a memory clock saved on a bigger card is above this one's range; the voltage offset was taken
+        let tuned = obj(json!({"power_w": 430, "mclk_max": 2600, "voltage_offset_mv": -100}));
+        let applied = State { power_w: Some(430), mclk_max: Some(1250), voltage_offset_mv: Some(-100), ..Default::default() };
+        let refused = drift(&applied, &tuned);
+        assert_eq!(refused, ["memory clock"]);
+        let (mut cfg, mut seen) = (tuned.clone(), false);
+        assert!(!hold_after_reset(&mut cfg, &applied, &refused, &mut seen) && cfg == tuned);
+        let reset = State { voltage_offset_mv: Some(0), ..applied.clone() };
+        assert!(hold_after_reset(&mut cfg, &reset, &refused, &mut seen), "what most likely crashed the card stays off");
+        assert_eq!(cfg, obj(json!({"power_w": 430})));
+        // a card that took none of them has nothing to show a reset by
+        let (mut cfg, mut seen) = (tuned.clone(), false);
+        for _ in 0..2 {
+            assert!(!hold_after_reset(&mut cfg, &reset, &["memory clock", "voltage offset"], &mut seen) && !seen);
+        }
     }
 
     #[test]
@@ -1454,9 +1693,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn fake_cpu(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("cinder-test-{}-cpu-{tag}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+    fn fake_cpu(tag: &str) -> TestDir {
+        let d = TestDir::new(&format!("cpu-{tag}"));
         let mut files = vec![
             ("sys/devices/cpu_core/cpus".to_string(), "0-1\n".to_string()),
             ("sys/devices/cpu_atom/cpus".into(), "2\n".into()),
@@ -1482,6 +1720,21 @@ mod tests {
         d
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_clock_range_upside_down_doesnt_stop_the_service() {
+        let d = fake_cpu("upside-down");
+        for c in [0, 1] {
+            fs::write(cpufreq(&d, c).join("cpuinfo_max_freq"), "400000\n").unwrap(); // the bottom is 800000
+        }
+        let (st, cfg) = (read_cpu(&d), [("cpu_p_max_mhz".to_string(), 4700.into()), ("cpu_e_max_mhz".to_string(), 3000.into())].into_iter().collect::<Cfg>());
+        assert_eq!(st.groups.iter().map(|g| (g.range, g.cpus.len())).collect::<Vec<_>>(), [((800, 400), 2), ((800, 3900), 1)]);
+        assert_eq!(cpu_drift(&st, &cfg), ["E-core max clock"], "nothing can be set on the P-cores");
+        assert_eq!(apply_cpu(&d, &cfg, &st.stock()).len(), 1, "and that is said");
+        let max = |c| rd(cpufreq(&d, c).join("scaling_max_freq")).trim().to_string();
+        assert_eq!([max(0), max(1), max(2)], ["5100000", "5100000", "3000000"]);
+    }
+
     #[cfg(unix)] // the fake sysfs has "intel-rapl:0", which Windows can't name a folder; tuning is Linux-only
     #[test]
     fn cpu_tune_applies_validates_and_restores() {
@@ -1496,7 +1749,8 @@ mod tests {
         assert_eq!((st.pl1_uw, st.pl2_uw, st.turbo, st.epp.as_deref()), (Some(125_000_000), Some(190_000_000), Some(false), Some("balance_power")));
         assert_eq!((st.groups[0].max, st.groups[1].max), (Some(4700), Some(3900))); // 4500 clamped to the E-core top
         assert!(cpu_drift(&st, &cfg).is_empty());
-        assert_eq!(cpu_drift(&st, &obj(json!({"cpu_pl1_w": 100}))), vec!["CPU power limits"]);
+        assert_eq!(cpu_drift(&st, &obj(json!({"cpu_pl1_w": 100, "cpu_pl2_w": 190, "cpu_e_max_mhz": 2000}))), ["sustained power limit (PL1)", "E-core max clock"]);
+        assert_eq!(cpu_drift(&st, &obj(json!({"cpu_pl1_w": 125, "cpu_pl2_w": 200, "cpu_p_max_mhz": 3000}))), ["boost power limit (PL2)", "P-core max clock"]);
         // hostile values: nothing written
         let bad = obj(json!({"cpu_pl1_w": 5000, "cpu_pl2_w": "190; reboot", "cpu_p_max_mhz": -1, "cpu_turbo": "yes", "cpu_epp": "../../x"}));
         assert_eq!(apply_cpu(&d, &bad, &stock).len(), 5);
@@ -1554,6 +1808,28 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_top_clock_the_kernel_rounds_down_is_no_error() {
+        // acpi-cpufreq names 5100 MHz as the top and keeps the 3700 MHz of its table: /dev/null stands in for a file
+        // that doesn't read back what was written
+        let d = fake_cpu("acpi");
+        let stock = read_cpu(&d).stock();
+        for c in [0, 1] {
+            fs::remove_file(cpufreq(&d, c).join("scaling_max_freq")).unwrap();
+            std::os::unix::fs::symlink("/dev/null", cpufreq(&d, c).join("scaling_max_freq")).unwrap();
+        }
+        assert_eq!(apply_cpu(&d, &Cfg::new(), &stock), Vec::<String>::new());
+        assert_eq!(apply_cpu(&d, &obj(json!({"cpu_p_max_mhz": 4500})), &stock), ["P-core max clock: the processor didn't take the new value"], "a limit the user set");
+        // a write that fails still says so, once for all cores
+        for c in [0, 1] {
+            fs::remove_file(cpufreq(&d, c).join("scaling_max_freq")).unwrap();
+            fs::create_dir(cpufreq(&d, c).join("scaling_max_freq")).unwrap();
+        }
+        let errs = apply_cpu(&d, &Cfg::new(), &stock);
+        assert!(errs.len() == 1 && errs[0].starts_with("P-core max clock couldn't be set"), "{errs:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn stock_top_clocks_are_recorded_while_boost_is_on() {
         let d = fake_cpu("tops");
         let stock = read_cpu(&d).stock();
@@ -1605,6 +1881,8 @@ mod tests {
             let f = d.join("sys/devices/system/cpu/intel_pstate/no_turbo");
             fs::set_permissions(&f, fs::Permissions::from_mode(0o444)).unwrap();
             assert_eq!(apply_cpu(&d, &obj(json!({"cpu_turbo": false})), &stock)[0], "boost is locked by the firmware (BIOS), so it wasn't changed");
+        } else {
+            eprintln!("skipped: the locked case can't be tested as root");
         }
         // a file that takes the value raises nothing
         let f = d.join("value");
@@ -1663,8 +1941,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn registers_are_read_per_core_and_a_failed_read_means_cannot_tell() {
-        let d = std::env::temp_dir().join(format!("cinder-test-{}-msr", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+        let d = TestDir::new("msr");
         let all = MsrPlan { voltage: true, pkg_therm: true, perf_limit: true };
         // no msr driver at all: nothing known, which isn't "not limited"
         assert_eq!(read_regs(&d, all, &[0, 1]), CpuRegs::default());
@@ -1703,39 +1980,35 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn fake_root(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("cinder-test-{}-{tag}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d.canonicalize().unwrap()
+    fn fake_root(tag: &str) -> TestDir {
+        let mut d = TestDir::new(tag);
+        d.0 = d.canonicalize().unwrap();
+        d
     }
 
     #[cfg(unix)]
     #[test]
-    fn an_apu_beside_another_card_isnt_tuned() {
+    fn an_apu_isnt_tuned() {
         let d = fake_root("apu");
         let apu = fake_card(&d, 1, "amdgpu", &[("temp1_input", "40000")]);
-        fs::write(apu.join("pp_od_clk_voltage"), "OD_SCLK:\n").unwrap(); // every APU has the file
+        fs::write(apu.join("pp_od_clk_voltage"), "OD_SCLK:\n").unwrap(); // every APU has the file, and refuses what's written to it
         fs::write(apu.join("gpu_metrics"), [0u8, 1, 2, 1]).unwrap();
-        assert_eq!(find_gpu_in(&d), Some(apu.clone())); // alone, it's the one shown
+        fs::write(apu.join("mem_info_vram_total"), "17163091968").unwrap(); // the BIOS can give it more than a card has
+        assert_eq!(find_gpu_in(&d), None);
         fake_card(&d, 2, "nvidia", &[]);
         assert_eq!(find_gpu_in(&d), None);
-        let card = fake_card(&d, 3, "amdgpu", &[]);
-        fs::write(card.join("pp_od_clk_voltage"), "OD_SCLK:\n").unwrap();
-        fs::write(card.join("gpu_metrics"), [0u8, 1, 1, 3]).unwrap();
-        fs::write(card.join("mem_info_vram_total"), "8573157376").unwrap();
-        fs::write(apu.join("mem_info_vram_total"), "17163091968").unwrap(); // the BIOS gave the APU more than the card has
-        assert_eq!(find_gpu_in(&d), Some(card));
-        // a dock's display driver isn't another graphics card
-        let d = fake_root("apu-dock");
-        let apu = fake_card(&d, 1, "amdgpu", &[]);
-        fs::write(apu.join("pp_od_clk_voltage"), "OD_SCLK:\n").unwrap();
-        fs::write(apu.join("gpu_metrics"), [0u8, 1, 2, 1]).unwrap();
-        let dock = d.join("sys/devices/platform/evdi.0");
-        fs::create_dir_all(&dock).unwrap();
-        fs::create_dir_all(d.join("sys/class/drm/card5")).unwrap();
-        std::os::unix::fs::symlink(&dock, d.join("sys/class/drm/card5/device")).unwrap();
-        assert_eq!(find_gpu_in(&d), Some(apu));
+        let card = |n: u32, vram: &str| {
+            let card = fake_card(&d, n, "amdgpu", &[]);
+            fs::write(card.join("pp_od_clk_voltage"), "OD_SCLK:\n").unwrap();
+            fs::write(card.join("gpu_metrics"), [0u8, 1, 1, 3]).unwrap();
+            fs::write(card.join("mem_info_vram_total"), vram).unwrap();
+            card
+        };
+        let small = card(3, "8573157376");
+        assert_eq!(find_gpu_in(&d), Some(small));
+        let big = card(4, "17163091968");
+        card(5, "4286578688");
+        assert_eq!(find_gpu_in(&d), Some(big), "the one with the most memory");
     }
 
     #[cfg(unix)]
@@ -1775,15 +2048,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn config_file_rules() {
-        let dir = std::env::temp_dir().join(format!("cinder-test-{}-cfg", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("cfg");
         let p = dir.join("gpu-tune.json");
         fs::write(&p, r#"{"power_w": 400}"#).unwrap();
         let me = unsafe { libc::getuid() };
         assert_eq!(load_config(&p, Some(me)).unwrap().get("power_w"), Some(&json!(400)));
         assert!(load_config(&p, Some(me + 1)).is_err()); // not owned by the desktop user
         let link = dir.join("link.json");
-        let _ = fs::remove_file(&link);
         std::os::unix::fs::symlink(&p, &link).unwrap();
         assert!(load_config(&link, None).is_err()); // symlink refused
         assert!(load_config(&dir.join("missing.json"), None).unwrap().is_empty()); // missing = stock
@@ -1801,16 +2072,28 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn world_writable_config_refused() {
+    fn a_config_others_can_write_is_refused() {
         use std::os::unix::fs::PermissionsExt;
         let p = std::env::temp_dir().join(format!("cinder-ww-{}.json", std::process::id()));
         fs::write(&p, "{}").unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o666)).unwrap();
         let uid = unsafe { libc::getuid() };
-        assert!(load_config(&p, Some(uid)).unwrap_err().contains("other users"));
+        for mode in [0o666, 0o664, 0o646] {
+            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+            assert!(load_config(&p, Some(uid)).unwrap_err().contains("other users"), "{mode:o}");
+        }
         fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(load_config(&p, Some(uid)).is_ok());
         let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn an_amd_tune_stays_with_its_card() {
+        let tuned = obj(json!({"amd_id": "1002744c:1da2e471", "voltage_offset_mv": -75}));
+        assert!(!amd_other_card(&tuned, "1002744c:1da2e471"));
+        assert!(amd_other_card(&tuned, "10027550:1da2e489") && amd_other_card(&tuned, "1002744c:1eae7901"), "another model, or the same one from another maker");
+        // one from before 1.0 names no card, and without graphics settings there's nothing to keep apart
+        assert!(!amd_other_card(&obj(json!({"voltage_offset_mv": -75})), "1002744c:1da2e471"));
+        assert!(!amd_other_card(&obj(json!({"amd_id": "1002744c:1da2e471", "cpu_pl1_w": 125})), "10027550:1da2e489"));
     }
 
     #[test]
@@ -1908,13 +2191,20 @@ mod tests {
         assert!(nv_on(&cfg) && has_gpu(&cfg));
         assert!(has_gpu(&obj(json!({"power_w": 300}))));
         assert!(!nv_on(&obj(json!({"nvidia_alpha": "true"}))));
-        // the tune is for an NVIDIA card alone, switched on or off
-        assert!(nv_only(&obj(json!({"nv_pci": "0000:01:00.0", "nvidia_alpha": true}))) && nv_only(&obj(json!({"nv_pci": "0000:01:00.0"}))));
-        assert!(!nv_only(&obj(json!({"nv_pci": "0000:01:00.0", "power_w": 300}))) && !nv_only(&Cfg::new()));
-        // the 30 s wait for an AMD card: not without one, nor for an NVIDIA tune unless a case fan follows the GPU
-        let (nv, both) = (obj(json!({"nv_pci": "0000:01:00.0"})), obj(json!({"nv_pci": "0000:01:00.0", "case_fans": {"2": {"mode": "curve", "source": Src::Both.key(), "points": [[30, 30], [80, 100]]}}})));
-        assert!(!wait_for_amd(&Cfg::new(), false) && wait_for_amd(&Cfg::new(), true) && wait_for_amd(&obj(json!({"power_w": 300})), false));
-        assert!(!wait_for_amd(&nv, true) && wait_for_amd(&both, true) && !wait_for_amd(&both, false));
+    }
+
+    #[test]
+    fn only_a_starting_pc_waits_for_its_amd_card() {
+        let follows = |src: Src| obj(json!({"nv_pci": "0000:01:00.0", "case_fans": {"2": {"mode": "curve", "source": src.key(), "points": [[30, 30], [80, 100]]}}}));
+        let tuned = obj(json!({"power_w": 300}));
+        // at boot the card's driver may still be loading
+        assert!(wait_for_amd(&tuned, false, true, false) && wait_for_amd(&follows(Src::Both), true, true, false));
+        // nothing here uses the card, or there is none
+        for (cfg, present) in [(Cfg::new(), true), (obj(json!({"nv_pci": "0000:01:00.0"})), true), (obj(json!({"cpu_pl1_w": 125})), true), (follows(Src::Cpu), true), (follows(Src::Both), false)] {
+            assert!(!wait_for_amd(&cfg, present, true, false), "{cfg:?}");
+        }
+        // Apply and later starts look once, and with overdrive off the first Setup does too
+        assert!(!wait_for_amd(&tuned, true, false, false) && !wait_for_amd(&tuned, true, true, true));
     }
 
     #[test]
@@ -1927,7 +2217,7 @@ mod tests {
         let mut cfg = tuned.clone();
         cfg.insert("sclk_max".into(), json!(2800));
         let mut live = true;
-        assert!(hold_after_reset(&mut cfg, &State { sclk_max: Some(3160), ..Default::default() }, &mut live));
+        assert!(hold_after_reset(&mut cfg, &State { sclk_max: Some(3160), ..Default::default() }, &[], &mut live));
         assert_eq!(cfg, obj(json!({"nvidia_alpha": true, "nv_power_w": 300, "nv_fan_curve": [[30, 40], [80, 100]]})));
         // and held offsets go back to stock (0) on the card
         let st = NvState { core_offset: Some(150), mem_offset: Some(500), power_w: Some(300), ..nv_card() };

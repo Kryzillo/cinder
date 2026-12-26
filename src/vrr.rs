@@ -41,7 +41,6 @@ pub enum Source {
 }
 
 /// Where the variable refresh setting lives, for saying where to look when it can't be read.
-#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Desktop {
     #[default]
@@ -198,10 +197,24 @@ pub enum Fps {
     /// Windows: the frame counter isn't running, or this account may not run it yet.
     Off,
     Denied,
+    /// Windows refused to count, with this error code.
+    Failed(u32),
     /// The counter runs, but no program other than Cinder is drawing.
     Quiet,
     /// Frames a second of the program drawing the most, and its name.
     Rate(f32, String),
+}
+
+impl Fps {
+    /// Why there's none, from `fps::STATE` while the counter isn't running.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn stopped(code: u32) -> Fps {
+        match code {
+            0 => Fps::Off,
+            crate::fps::DENIED => Fps::Denied,
+            code => Fps::Failed(code),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -321,9 +334,8 @@ pub struct Diagnosis {
     pub fps: Option<f32>,
     pub place: Option<Place>,
     pub fps_line: String,
-    /// Low framerate compensation: whether the range allows it; `lfc_inferred` when it's likely at work now.
+    /// Low framerate compensation: whether the range allows it, and whether it's likely at work now.
     pub lfc: Step,
-    pub lfc_inferred: bool,
     /// Why it isn't in use, or can't be seen to be, most basic reason first.
     pub why: Vec<(Why, String)>,
 }
@@ -391,7 +403,6 @@ fn rejected(e: Option<&Edid>, port: Option<&str>, s: &Seen) -> String {
     }
     let narrow = |(lo, hi): (u16, u16)| hi.saturating_sub(lo) <= MIN_WIDTH;
     match port {
-        Some("HDMI") if s.gpu == Some(Gpu::Intel) => "Intel's Linux driver does variable refresh over DisplayPort only, not HDMI.".into(),
         Some("HDMI") if e.freesync.is_some_and(narrow) => format!("The monitor's FreeSync range is {MIN_WIDTH} Hz wide or less, which the driver doesn't accept."),
         Some("HDMI") if e.freesync.is_none() && e.hdmi_vrr.is_some() => "Over HDMI this driver turned down the monitor's HDMI VRR: AMD's Linux driver has long accepted only FreeSync over HDMI, which this input doesn't list.".into(),
         Some("HDMI") if e.freesync.is_none() => format!("The monitor lists no HDMI VRR or FreeSync for this input. {OSD_HINT}"),
@@ -445,7 +456,17 @@ fn setting_unknown(s: &Seen) -> String {
 pub fn diagnose(m: &Monitor, fps: &Fps) -> Diagnosis {
     let (s, e) = (&m.vrr_seen, m.edid.as_ref());
     let refresh = m.mode.map(|x| x.2).filter(|r| *r > 1.0);
-    let range = e.and_then(|e| range(e, m.port, refresh));
+    // up to Linux 6.12, amdgpu also takes a DisplayPort range that isn't marked continuous: "capable" says it did
+    let taken = s.source == Source::Drm && s.gpu == Some(Gpu::Amd) && s.capable == Some(true) && m.port == Some("DisplayPort");
+    let plain = e.and_then(|e| e.v_range.filter(|_| taken && e.range_only)).map(|(lo, hi)| Range { lo: lo as f64, hi: hi as f64, source: "the monitor's refresh range limits (EDID)" });
+    let range = e.and_then(|e| range(e, m.port, refresh)).or(plain);
+    // the monitor never refreshes faster than its mode, so that caps the range, at the mode's exact rate. As in
+    // freesync.c in Linux's amdgpu, only a range of exactly 2:1 takes a mode that rounds to its top (to 0.1 Hz) for the
+    // whole range: 60 to 120 Hz at 119.98 Hz
+    let whole = |g: &Range, r: f64| g.hi == LFC_RATIO * g.lo && (r * 10.0).round() / 10.0 == g.hi;
+    let top = range.as_ref().map_or(f64::NAN, |g| refresh.filter(|r| !whole(g, *r)).map_or(g.hi, |r| g.hi.min(r)));
+    // a mode the monitor could clearly go beyond, unlike 143.86 Hz with a range up to 144
+    let capped = refresh.filter(|_| range.as_ref().is_some_and(|g| top + 1.0 < g.hi));
     let listed = e.map(listed).unwrap_or_default();
     let (who, blind) = (s.who(), s.blind());
     let mut why: Vec<(Why, String)> = Vec::new();
@@ -473,7 +494,11 @@ pub fn diagnose(m: &Monitor, fps: &Fps) -> Diagnosis {
     let gpu = match (s.source, s.offered) {
         (Source::Drm, Some(true)) => Step::new(State::Yes, "Its driver offers variable refresh on this output (the kernel's vrr_capable property is there)."),
         (Source::Drm, _) => {
-            let text = "The graphics driver doesn't offer variable refresh on this output (it has no vrr_capable property in the kernel).";
+            let text = if m.port == Some("HDMI") && s.gpu == Some(Gpu::Intel) {
+                "Intel's Linux driver does variable refresh over DisplayPort only, not HDMI."
+            } else {
+                "The graphics driver doesn't offer variable refresh on this output (it has no vrr_capable property in the kernel)."
+            };
             why.push((Why::Driver, text.into()));
             Step::new(State::No, text)
         }
@@ -575,34 +600,37 @@ pub fn diagnose(m: &Monitor, fps: &Fps) -> Diagnosis {
     }
 
     let (rate, place) = match (fps, &range) {
-        (Fps::Rate(f, _), Some(g)) => (Some(*f), Some(if (*f as f64) < g.lo { Place::Below } else if *f as f64 > g.hi + 1.0 { Place::Above } else { Place::Inside })),
+        (Fps::Rate(f, _), Some(g)) => (Some(*f), Some(if (*f as f64) < g.lo { Place::Below } else if *f as f64 > top + 1.0 { Place::Above } else { Place::Inside })),
         (Fps::Rate(f, _), None) => (Some(*f), None),
         _ => (None, None),
     };
     let fps_line = match fps {
         Fps::NoSource => "Not available: Cinder has no frame-rate source on Linux, so it can't say whether a game's frame rate is inside the range. An in-game overlay such as MangoHud shows it.".into(),
-        Fps::Off => "Not counted: Cinder's frame counter is off. It runs while the game overlay is on with its FPS row shown (Game overlay page).".into(),
-        Fps::Denied => "Not counted: Windows hasn't let this account count frames yet. Use Set up FPS on the Game overlay page, then sign out and back in.".into(),
+        Fps::Off => "Not counted: Cinder's frame counter is off. It runs while the game overlay shows FPS or frame times (Game overlay page), and during a game session that records frame rates.".into(),
+        Fps::Denied => "Not counted: Windows hasn't let this account count frames yet. That takes Allow FPS… on the Game overlay page once, then signing out of Windows and back in.".into(),
+        Fps::Failed(code) => format!("Not counted: Windows refused to count frames (code {code})."),
         Fps::Quiet => "No program other than Cinder is drawing frames right now.".into(),
         Fps::Rate(f, name) => {
             let against = match (place, &range) {
                 (Some(Place::Inside), Some(g)) => format!("inside the {} range", span(g.lo, g.hi)),
                 (Some(Place::Below), Some(g)) => format!("below the range's {} Hz", hz(g.lo)),
-                (Some(Place::Above), Some(g)) => format!("above the range's {} Hz", hz(g.hi)),
+                (Some(Place::Above), Some(g)) => capped.map_or_else(|| format!("above the range's {} Hz", hz(g.hi)), |r| format!("above the {} Hz the monitor is set to", hz(r))),
                 _ => "no range to compare it with".into(),
             };
             format!("{f:.0} FPS, {against}. Measured by Cinder's frame counter for {name}, the program drawing the most frames; Cinder can't tell which monitor it's on.")
         }
     };
+    let at = if range.as_ref().is_some_and(|g| top < g.hi) { " at this refresh rate" } else { "" };
     if let (true, Some(f), Some(g)) = (verdict != Verdict::Unsupported && verdict != Verdict::Off, rate, range.as_ref()) {
-        match place {
-            Some(Place::Above) => why.push((Why::Outside, format!("The frame rate ({f:.0} FPS) is above the range's {} Hz: up there variable refresh has nothing to follow, so the picture tears or waits for V-Sync. A frame limit a few FPS under {} keeps it inside.", hz(g.hi), hz(g.hi)))),
-            Some(Place::Below) if g.hi < LFC_RATIO * g.lo => why.push((Why::Outside, format!("The frame rate ({f:.0} FPS) is below the range's {} Hz, and this range is too narrow for low framerate compensation, so variable refresh stops working down there.", hz(g.lo)))),
+        match (place, capped) {
+            (Some(Place::Above), Some(r)) => why.push((Why::Outside, format!("The frame rate ({f:.0} FPS) is above the {} Hz the monitor is set to: up there variable refresh has nothing to follow, so the picture tears or waits for V-Sync. The monitor's range goes up to {} Hz, so a higher refresh rate in the display settings leaves more room; a frame limit a few FPS under {} keeps it inside too.", hz(r), hz(g.hi), hz(r)))),
+            (Some(Place::Above), None) => why.push((Why::Outside, format!("The frame rate ({f:.0} FPS) is above the range's {} Hz: up there variable refresh has nothing to follow, so the picture tears or waits for V-Sync. A frame limit a few FPS under {} keeps it inside.", hz(g.hi), hz(g.hi)))),
+            (Some(Place::Below), _) if top < LFC_RATIO * g.lo => why.push((Why::Outside, format!("The frame rate ({f:.0} FPS) is below the range's {} Hz, and this range{at} is too narrow for low framerate compensation, so variable refresh stops working down there.", hz(g.lo)))),
             _ => {}
         }
     }
 
-    let lfc_inferred = place == Some(Place::Below) && active && range.as_ref().is_some_and(|g| g.hi >= LFC_RATIO * g.lo);
+    let lfc_inferred = place == Some(Place::Below) && active && range.as_ref().is_some_and(|g| top >= LFC_RATIO * g.lo);
     let lfc_now = if lfc_inferred {
         format!("Likely at work now: {:.0} FPS is below the range while variable refresh is engaged. That's an inference; no driver reports it.", rate.unwrap_or(f32::NAN))
     } else {
@@ -610,12 +638,18 @@ pub fn diagnose(m: &Monitor, fps: &Fps) -> Diagnosis {
     };
     let lfc = match &range {
         None => Step::new(State::Unknown, "No variable refresh range is reported, so it can't be worked out."),
-        Some(g) if g.hi >= LFC_RATIO * g.lo => Step::labelled(State::Yes, "Supported by the range", format!("The top of the range ({} Hz) is at least twice the bottom ({} Hz), which is what AMD's driver needs to repeat frames below the range; other drivers may differ. {lfc_now}", hz(g.hi), hz(g.lo))),
-        Some(g) => Step::labelled(State::No, "Not with this range", format!("The top of the range ({} Hz) is less than twice the bottom ({} Hz), so AMD's driver leaves it off, and below {} FPS variable refresh stops working.", hz(g.hi), hz(g.lo), hz(g.lo))),
+        Some(g) if top >= LFC_RATIO * g.lo => Step::labelled(State::Yes, "Supported by the range", format!("The top of the range{at} ({} Hz) is at least twice the bottom ({} Hz), which is what AMD's driver needs to repeat frames below the range; other drivers may differ. {lfc_now}", hz(top), hz(g.lo))),
+        Some(g) => {
+            // the range would do, in a faster mode
+            let faster = g.hi >= LFC_RATIO * g.lo;
+            let more = if faster { format!(" A refresh rate of {} Hz or more allows it.", hz(LFC_RATIO * g.lo)) } else { String::new() };
+            let top = (top * 1000.0).round() / 1000.0; // all the decimals there are: 119.998 Hz isn't 120 here
+            Step::labelled(State::No, if faster { "Not at this refresh rate" } else { "Not with this range" }, format!("The top of the range{at} ({} Hz) is less than twice the bottom ({} Hz), so AMD's driver leaves it off, and below {} FPS variable refresh stops working.{more}", top, hz(g.lo), hz(g.lo)))
+        }
     };
 
     why.sort_by_key(|w| w.0);
-    Diagnosis { verdict, tech: tech(e, m.port, s), range, gpu, display, link, setting, windows, now, refresh, fps: rate, place, fps_line, lfc, lfc_inferred, why }
+    Diagnosis { verdict, tech: tech(e, m.port, s), range, gpu, display, link, setting, windows, now, refresh, fps: rate, place, fps_line, lfc, why }
 }
 
 /// A few believable monitors for tests and screenshots: FreeSync in use over DisplayPort, HDMI VRR switched off
@@ -636,7 +670,6 @@ pub fn demo() -> Vec<Monitor> {
             mode: Some((2560, 1440, 165.0)),
             scale: Some(1.0),
             hdr_on: Some(false),
-            vrr: Some("On"),
             vrr_seen: Seen { desktop: Desktop::Kde, kwin: Some(true), setting: Some(Setting::On), ..drm(true, Some(true)) },
             ..Default::default()
         },
@@ -647,7 +680,6 @@ pub fn demo() -> Vec<Monitor> {
             mode: Some((3840, 2160, 119.88)),
             scale: Some(1.5),
             hdr_on: Some(true),
-            vrr: Some("Off"),
             vrr_seen: Seen { desktop: Desktop::Kde, kwin: Some(true), setting: Some(Setting::Off), ..drm(true, Some(false)) },
             ..Default::default()
         },
@@ -700,6 +732,7 @@ mod tests {
             ("KDE automatic with Cinder in front", with(0, |m| (m.vrr_seen.setting, m.vrr_seen.engaged) = (Some(Setting::Auto), Some(false))), Fps::NoSource, Verdict::Idle, vec![KdeAutomatic]),
             ("on, nothing asking for it", with(0, |m| m.vrr_seen.engaged = Some(false)), Fps::NoSource, Verdict::Idle, vec![Waiting]),
             ("the driver offers none on this output", with(0, |m| (m.vrr_seen.offered, m.vrr_seen.capable, m.vrr_seen.kwin, m.vrr_seen.engaged) = (Some(false), None, None, None)), Fps::NoSource, Verdict::Unsupported, vec![Driver]),
+            ("Intel on Linux, over HDMI", with(1, |m| m.vrr_seen = Seen { gpu: Some(Gpu::Intel), desktop: Desktop::Kde, source: Source::Drm, offered: Some(false), ..Default::default() }), Fps::NoSource, Verdict::Unsupported, vec![Driver]),
             ("HDMI VRR only, which the driver turned down", with(1, |m| (edid(m).freesync, m.vrr_seen.capable, m.vrr_seen.kwin) = (None, Some(false), Some(false))), Fps::NoSource, Verdict::Unsupported, vec![Off, Link]),
             ("HDMI with neither kind, no driver answer", with(3, |m| (m.port, edid(m).continuous) = (Some("HDMI"), true)), Fps::NoSource, Verdict::Unsupported, vec![Link]),
             ("a DisplayPort range not marked continuous", with(0, |m| (edid(m).continuous, edid(m).freesync, m.vrr_seen.capable, m.vrr_seen.kwin, m.vrr_seen.engaged, m.vrr_seen.setting) = (false, Some((48, 165)), Some(false), Some(false), Some(false), None)), Fps::NoSource, Verdict::Unsupported, vec![Link]),
@@ -719,6 +752,8 @@ mod tests {
             ("X11: engaged state readable, setting not", with(0, |m| (m.vrr_seen.desktop, m.vrr_seen.kwin, m.vrr_seen.setting, m.vrr_seen.engaged) = (Desktop::X11, None, None, Some(false))), Fps::NoSource, Verdict::Idle, vec![Waiting]),
             ("frame rate above the range, not engaged", with(0, |m| m.vrr_seen.engaged = Some(false)), Fps::Rate(240.0, "game.exe".into()), Verdict::Idle, vec![Outside, Waiting]),
             ("frame rate above the range while engaged", with(0, |_| ()), Fps::Rate(240.0, "game.exe".into()), Verdict::Active, vec![Outside]),
+            ("frame rate inside the range but above the mode's rate", with(0, |m| m.mode = Some((2560, 1440, 60.0))), Fps::Rate(100.0, "game.exe".into()), Verdict::Active, vec![Outside]),
+            ("frame rate below a range the mode makes too narrow for LFC", with(0, |m| m.mode = Some((2560, 1440, 60.0))), Fps::Rate(40.0, "game.exe".into()), Verdict::Active, vec![Outside]),
             ("frame rate below a range too narrow for LFC", with(0, |m| (edid(m).v_range, edid(m).freesync) = (Some((100, 165)), Some((100, 165)))), Fps::Rate(60.0, "game.exe".into()), Verdict::Active, vec![Outside]),
             ("frame rate below a wide range: LFC's job, not a reason", with(0, |_| ()), Fps::Rate(40.0, "game.exe".into()), Verdict::Active, vec![]),
             ("no EDID and no driver answer", with(3, |m| m.edid = None), Fps::NoSource, Verdict::Unverified, vec![Blind]),
@@ -737,6 +772,11 @@ mod tests {
         }
     }
 
+    /// Low framerate compensation is said to be likely at work now.
+    fn inferred(d: &Diagnosis) -> bool {
+        d.lfc.why.contains("Likely at work now")
+    }
+
     /// Support, a setting, an EDID range and a frame rate are never enough: only an observed state says "active".
     #[test]
     fn capability_alone_never_reads_as_active() {
@@ -749,7 +789,7 @@ mod tests {
                         let d = diagnose(&m, &Fps::Rate(90.0, "game.exe".into()));
                         assert_ne!(d.verdict, Verdict::Active, "{m:?}");
                         assert_ne!(d.now.state, State::Yes, "{m:?}");
-                        assert!(!d.lfc_inferred);
+                        assert!(!inferred(&d));
                         seen.push(d.verdict);
                     }
                 }
@@ -778,7 +818,7 @@ mod tests {
         // the desktop's request on a mode the driver can't vary: said as a request, never as in use
         for fps in [Fps::NoSource, Fps::Rate(20.0, "game.exe".into())] {
             let d = diagnose(&with(0, |m| (m.mode, m.vrr_seen.setting) = (Some((2560, 1440, 30.0)), None)), &fps);
-            assert_eq!((d.verdict, d.now.state, d.link.state, d.setting.label.as_str(), d.lfc_inferred), (Verdict::Unsupported, State::No, State::No, "On", false));
+            assert_eq!((d.verdict, d.now.state, d.link.state, d.setting.label.as_str(), inferred(&d)), (Verdict::Unsupported, State::No, State::No, "On", false));
             assert!(d.now.why.contains("desktop is asking") && d.setting.why.contains("desktop is asking") && !d.setting.why.contains("engaged"), "{d:#?}");
         }
         let mut nv = Seen { gpu: Some(Gpu::Nvidia), desktop: Desktop::Windows, windows_setting: Some(false), ..Default::default() };
@@ -813,21 +853,67 @@ mod tests {
         assert_eq!((hdmi_vrr_ok(&hdmi), hdmi_vrr_ok(&e(&|e| e.hdmi_vrr = Some((50, 120)))), hdmi_vrr_ok(&e(&|e| e.hdmi_vrr = Some((40, 60))))), (true, false, false));
     }
 
+    /// amdgpu up to Linux 6.12 takes a DisplayPort range that isn't marked continuous, so it's the one in use there.
+    #[test]
+    fn a_plain_range_counts_once_the_driver_took_it() {
+        let plain = |m: &mut Monitor| {
+            let e = m.edid.as_mut().unwrap();
+            (e.continuous, e.freesync) = (false, None);
+        };
+        let d = diagnose(&with(0, plain), &Fps::NoSource);
+        let r = d.range.expect("the range the driver took");
+        assert_eq!((r.lo, r.hi, r.source.contains("continuous"), d.lfc.state), (48.0, 165.0, false, State::Yes));
+        // not when the driver turned it down or is another maker's, and a FreeSync block still comes first
+        let changes: [fn(&mut Monitor); 3] = [|m| m.vrr_seen.capable = Some(false), |m| m.vrr_seen.gpu = Some(Gpu::Intel), |m| m.edid.as_mut().unwrap().range_only = false];
+        for change in changes {
+            assert_eq!(diagnose(&with(0, |m| { plain(m); change(m) }), &Fps::NoSource).range, None);
+        }
+        let d = diagnose(&with(0, |m| m.edid.as_mut().unwrap().continuous = false), &Fps::NoSource);
+        assert!(d.range.is_some_and(|r| r.source.contains("FreeSync")));
+    }
+
+    /// A monitor never refreshes faster than its mode: a 165 Hz one left at 60 Hz has a range of 48 to 60.
+    #[test]
+    fn the_mode_caps_the_range() {
+        let at = |hz: f64, fps: f32| diagnose(&with(0, |m| m.mode = Some((2560, 1440, hz))), &Fps::Rate(fps, "game.exe".into()));
+        let d = at(60.0, 100.0);
+        assert_eq!((d.place, d.lfc.state, d.lfc.label.as_str()), (Some(Place::Above), State::No, "Not at this refresh rate"));
+        assert!(d.fps_line.starts_with("100 FPS, above the 60 Hz the monitor is set to") && d.why[0].1.contains("higher refresh rate"), "{d:#?}");
+        assert!(d.lfc.why.contains("at this refresh rate (60 Hz)") && d.lfc.why.contains("96 Hz or more"), "{}", d.lfc.why);
+        assert_eq!((at(60.0, 55.0).place, at(60.0, 40.0).place, inferred(&at(60.0, 40.0))), (Some(Place::Inside), Some(Place::Below), false));
+        // fast enough for low framerate compensation, though not the range's top
+        let d = at(120.0, 40.0);
+        assert_eq!((d.lfc.state, inferred(&d), at(120.0, 130.0).place), (State::Yes, true, Some(Place::Above)));
+        // a mode just short of the range's top is no reason to pick a faster one
+        let d = at(164.5, 240.0);
+        assert!(d.fps_line.starts_with("240 FPS, above the range's 165 Hz") && !d.why[0].1.contains("higher refresh rate"), "{d:#?}");
+        let d = at(120.0, 40.0);
+        // the range itself is what it was
+        assert_eq!(d.range.map(|r| (r.lo, r.hi)), Some((48.0, 165.0)));
+    }
+
     #[test]
     fn low_framerate_compensation() {
         // 48–165: allowed; active only as an inference, and only when engaged with a frame rate under the range
         let d = diagnose(&with(0, |_| ()), &Fps::Rate(40.0, "game.exe".into()));
-        assert_eq!((d.lfc.state, d.lfc_inferred, d.place), (State::Yes, true, Some(Place::Below)));
+        assert_eq!((d.lfc.state, inferred(&d), d.place), (State::Yes, true, Some(Place::Below)));
         assert!(d.lfc.why.contains("inference") && d.lfc.why.contains("AMD's driver"), "{}", d.lfc.why);
         let d = diagnose(&with(0, |m| m.vrr_seen.engaged = Some(false)), &Fps::Rate(40.0, "game.exe".into()));
-        assert!(!d.lfc_inferred && d.lfc.why.contains("can't be detected"), "{}", d.lfc.why);
+        assert!(!inferred(&d) && d.lfc.why.contains("can't be detected"), "{}", d.lfc.why);
         let d = diagnose(&with(0, |_| ()), &Fps::NoSource);
-        assert!(!d.lfc_inferred && d.lfc.why.contains("can't be detected"));
+        assert!(!inferred(&d) && d.lfc.why.contains("can't be detected"));
         // exactly twice is enough; one Hz short isn't; no range, no answer
-        let narrow = |hi: u16| with(0, move |m| (m.edid.as_mut().unwrap().v_range, m.edid.as_mut().unwrap().freesync, m.mode) = (Some((60, hi)), None, Some((2560, 1440, 100.0))));
-        assert_eq!(diagnose(&narrow(120), &Fps::NoSource).lfc.state, State::Yes);
-        let d = diagnose(&narrow(119), &Fps::Rate(50.0, "game.exe".into()));
-        assert_eq!((d.lfc.state, d.lfc_inferred), (State::No, false));
+        let ranged = |lo: u16, hi: u16, rate: f64| with(0, move |m| (m.edid.as_mut().unwrap().v_range, m.edid.as_mut().unwrap().freesync, m.mode) = (Some((lo, hi)), None, Some((2560, 1440, rate))));
+        assert_eq!(diagnose(&ranged(60, 120, 119.98), &Fps::NoSource).lfc.state, State::Yes, "a hair under twice, as the driver rounds it");
+        let d = diagnose(&ranged(60, 119, 119.98), &Fps::Rate(50.0, "game.exe".into()));
+        assert_eq!((d.lfc.state, inferred(&d)), (State::No, false));
+        // the driver rounds for a range of exactly 2:1 only: in a wider one the same hair turns it off
+        for (lo, hi, rate) in [(30, 144, 59.951), (60, 144, 119.98), (60, 165, 119.998)] {
+            let d = diagnose(&ranged(lo, hi, rate), &Fps::Rate(lo as f32 - 5.0, "game.exe".into()));
+            assert_eq!((d.lfc.state, d.lfc.label.as_str(), inferred(&d)), (State::No, "Not at this refresh rate", false), "{lo}-{hi} at {rate}");
+            assert!(d.lfc.why.contains(&format!("({rate} Hz) is less than twice the bottom ({lo} Hz)")) && d.why.iter().any(|w| w.1.contains("too narrow")), "{d:#?}");
+        }
+        assert_eq!(diagnose(&ranged(30, 144, 60.0), &Fps::NoSource).lfc.state, State::Yes);
         assert_eq!(diagnose(&with(2, |_| ()), &Fps::NoSource).lfc.state, State::Unknown);
     }
 
@@ -840,13 +926,16 @@ mod tests {
         assert!(d.fps_line.starts_with("87 FPS, inside the 48–165 Hz range") && d.fps_line.contains("game.exe"), "{}", d.fps_line);
         assert_eq!((d.fps, d.refresh), (Some(87.4), Some(165.0)));
         // no rate: the line says why, and how to get one
-        for (fps, word) in [(Fps::NoSource, "Linux"), (Fps::Off, "Game overlay page"), (Fps::Denied, "Set up FPS"), (Fps::Quiet, "No program")] {
+        for (fps, word) in [(Fps::NoSource, "Linux"), (Fps::stopped(0), "Game overlay page"), (Fps::Off, "during a game session"), (Fps::stopped(5), "Allow FPS… on the Game overlay page once, then signing out of Windows and back in"), (Fps::stopped(1450), "refused to count frames (code 1450)"), (Fps::Quiet, "No program")] {
             let d = diagnose(&m, &fps);
             assert!(d.fps.is_none() && d.place.is_none() && d.fps_line.contains(word), "{}", d.fps_line);
         }
         // a rate without a range has nothing to be compared with
         let d = diagnose(&with(2, |_| ()), &Fps::Rate(60.0, "game.exe".into()));
         assert!(d.place.is_none() && d.fps_line.contains("no range"), "{}", d.fps_line);
+        // Intel's driver has no variable refresh over HDMI: said as that, with what does work
+        let d = diagnose(&with(1, |m| m.vrr_seen = Seen { gpu: Some(Gpu::Intel), source: Source::Drm, offered: Some(false), ..Default::default() }), &Fps::NoSource);
+        assert!(d.why.iter().any(|w| w.0 == Why::Driver && w.1.contains("DisplayPort only")), "{:#?}", d.why);
     }
 
     #[test]

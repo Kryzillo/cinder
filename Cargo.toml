@@ -1,8 +1,8 @@
 [package]
 name = "cinder"
-version = "0.20.0-pre.1"
+version = "0.20.0-pre.2"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.95"
 description = "Hardware monitor and tuner for Linux and Windows"
 license = "MIT"
 build = "build.rs"
@@ -17,8 +17,12 @@ name = "cinder-helper"
 path = "src/bin/cinder-helper.rs"
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "persistence"] }
-egui = "0.38"
+# system_fonts: names in scripts Cinder's own fonts don't have (Chinese, Japanese, Korean…) are drawn with the system's
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "persistence", "system_fonts"] }
+# the fonts behind names with symbols and emoji in them (fans, presets, game titles)
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
+# the same system fonts for Windows' in-game overlay, which draws without eframe
+egui_system_font_provider = "0.38"
 egui-phosphor = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -28,7 +32,7 @@ dirs = "6"
 # game covers from Steam's library cache (JPEG, PNG); already in the lock through the test tools
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 libloading = "0.8"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -43,7 +47,7 @@ wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["wgpu"] }
-sysinfo = { version = "0.37", default-features = false, features = ["system", "network", "disk", "user"] }
+sysinfo = { version = "0.37", default-features = false, features = ["system", "network", "disk"] }
 tauri-winrt-notification = "0.7"
 windows-sys = { version = "0.61", features = [
     "Wdk_Graphics_Direct3D",
@@ -73,6 +77,6 @@ egui_kittest = { version = "0.38", features = ["wgpu", "eframe"] }
 [profile.release]
 lto = "thin"
 codegen-units = 4
-# keep symbol names so crash reports have readable backtraces
+# keeps function names in the Linux programs, for crash reports; on Windows they're in cinder.pdb, attached to the release
 strip = "debuginfo"
 panic = "abort"

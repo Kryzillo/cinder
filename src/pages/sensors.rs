@@ -1,4 +1,4 @@
-//! Sensors: every hwmon reading, grouped by chip, with lows and highs since launch.
+//! Sensors: every hwmon reading, grouped by chip, with the lowest and highest Cinder has read.
 
 use crate::app::App;
 use crate::sampler::{Sensor, Shared};
@@ -27,7 +27,7 @@ fn chip_rank(chip: &str) -> u8 {
         c if c.starts_with("Processor") => 0,
         c if c.starts_with("Graphics") => 1,
         c if c.starts_with("Motherboard") => 2,
-        c if c.starts_with("NVMe") => 3,
+        c if c.starts_with("NVMe") || c.starts_with("SATA") => 3,
         "Wi-Fi" => 4,
         "ACPI thermal zone" => 6,
         _ => 5,
@@ -38,7 +38,7 @@ fn chip_icon(chip: &str) -> &'static str {
     match chip {
         c if c.starts_with("Processor") => icon::CPU,
         c if c.starts_with("Graphics") => icon::GRAPHICS_CARD,
-        c if c.starts_with("NVMe") => icon::HARD_DRIVE,
+        c if c.starts_with("NVMe") || c.starts_with("SATA") => icon::HARD_DRIVE,
         c if c.starts_with("Motherboard") => icon::CIRCUITRY,
         c if c.starts_with("Wi-Fi") => icon::WIFI_HIGH,
         _ => icon::THERMOMETER,
@@ -57,7 +57,14 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
         }
     }
     groups.sort_by_key(|g| chip_rank(g.0)); // stable, so drives keep their order
-    let empty = if data.sensors.is_empty() { Some("Reading sensors…") } else if groups.is_empty() { Some("No sensors match your search.") } else { None };
+    let empty = if data.sensors.is_empty() {
+        // the first sample comes with the list, so an empty one after it is all there is
+        Some(if data.hist.is_empty() { "Reading sensors…" } else { "This PC doesn't report any sensors." })
+    } else if groups.is_empty() {
+        Some("No sensors match your search.")
+    } else {
+        None
+    };
     if let Some(msg) = empty {
         ui.label(RichText::new(msg).font(regular(BODY)).color(pal().text3));
         return;
@@ -88,6 +95,9 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
     });
 }
 
+/// What Low and High leave out on Linux, where reading every sensor costs too much to do each second.
+const LOW_HIGH: &str = "Low and High are the lowest and highest Cinder has read. While this page is closed it reads the sensors far less often, so a short peak can be missed.";
+
 fn chip_card(ui: &mut Ui, chip: &str, rows: &[&Sensor], f: bool) {
     card(ui, |ui| {
         let n = rows.len();
@@ -95,7 +105,11 @@ fn chip_card(ui: &mut Ui, chip: &str, rows: &[&Sensor], f: bool) {
         ui.add_space(6.0);
         ui.spacing_mut().item_spacing.y = 0.0;
         let w = ui.available_width();
-        let (hr, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+        let (hr, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+        // (on Windows they're taken from every reading)
+        if cfg!(target_os = "linux") {
+            resp.on_hover_text(LOW_HIGH);
+        }
         let colx = [hr.right() - 168.0, hr.right() - 84.0, hr.right()];
         let p = ui.painter();
         p.text(pos2(hr.left(), hr.center().y), Align2::LEFT_CENTER, "Sensor", medium(SMALL), pal().text3);
@@ -121,4 +135,23 @@ fn chip_card(ui: &mut Ui, chip: &str, rows: &[&Sensor], f: bool) {
             p.text(pos2(colx[2], rr.center().y), Align2::RIGHT_CENTER, show_value(s, s.max, f), regular(BODY), pal().text2);
         }
     });
+}
+
+#[test]
+fn a_pc_without_sensors_isnt_read_forever() {
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, false, None);
+    let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| show(app, ui, data));
+    assert_eq!(drawn, ["Reading sensors…"]);
+    let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
+        data.push(Default::default());
+        show(app, ui, data);
+    });
+    assert_eq!(drawn, ["This PC doesn't report any sensors."]);
+    // nor in the overlay's list of sensors to add
+    let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
+        data.push(Default::default());
+        super::overlay::show(app, ui, data);
+    });
+    assert!(drawn.iter().any(|t| t.ends_with("No sensors on this PC")) && !drawn.iter().any(|t| t.contains("Reading sensors")), "{drawn:?}");
 }

@@ -10,43 +10,46 @@ use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::sync::OnceLock;
 
-/// FNV-1a, 64 bits. (A copy of tune.rs's: that file is part of the root helper's fingerprint, so it stays untouched.)
-pub const fn fnv1a(b: &[u8]) -> u64 {
-    let (mut h, mut i) = (0xcbf2_9ce4_8422_2325u64, 0);
-    while i < b.len() {
-        h = (h ^ b[i] as u64).wrapping_mul(0x100_0000_01b3);
-        i += 1;
-    }
-    h
-}
+pub use crate::tune::fnv1a;
 
 /// This install's salt: 16 random bytes as hex, made the first time it's asked for and kept in `drive-salt`.
 pub fn salt() -> &'static str {
-    static SALT: OnceLock<String> = OnceLock::new();
+    &this_run().0
+}
+
+/// Set when this run's keys come from a throwaway salt and match no other run's: what Cinder couldn't do with the
+/// salt's file, "read" or "write".
+pub fn temporary() -> Option<&'static str> {
+    this_run().1
+}
+
+fn this_run() -> &'static (String, Option<&'static str>) {
+    static SALT: OnceLock<(String, Option<&'static str>)> = OnceLock::new();
     SALT.get_or_init(|| salt_at(&crate::settings::drive_salt_path()))
 }
 
-/// The salt saved at `path`, or a new one saved there when there is no file (or what's there isn't a salt).
-fn salt_at(path: &Path) -> String {
+/// The salt saved at `path`, or a new one saved there when there is no file (or what's there isn't a salt). With one
+/// for this run only, because the file couldn't be read or written, it says which.
+fn salt_at(path: &Path) -> (String, Option<&'static str>) {
     // std's own source of randomness (no crate for it is built in): each RandomState is keyed from the system's
     let word = || std::collections::hash_map::RandomState::new().build_hasher().finish();
     let salt = format!("{:016x}{:016x}", word(), word());
     match std::fs::read(path) {
-        Ok(saved) if saved.trim_ascii().len() == 32 && saved.trim_ascii().iter().all(u8::is_ascii_hexdigit) => return String::from_utf8_lossy(saved.trim_ascii()).into_owned(),
+        Ok(saved) if saved.trim_ascii().len() == 32 && saved.trim_ascii().iter().all(u8::is_ascii_hexdigit) => return (String::from_utf8_lossy(saved.trim_ascii()).into_owned(), None),
         Ok(_) => crate::diag::log("drive keys: the saved salt isn't one, so a new one replaces it and the drives' saved histories start over"),
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         // a file that's there but can't be read just now may hold the salt every saved history is keyed by: it is
         // left alone, and this run's keys (and what is saved under them) don't match any other's
         Err(e) => {
             crate::diag::log(&format!("drive keys: the salt couldn't be read ({e}), so this run's drive histories are kept apart from the saved ones"));
-            return salt;
+            return (salt, Some("read"));
         }
     }
-    // unsaved, the keys hold for this run only and the histories start over at the next
     if let Err(e) = save_private(path, salt.as_bytes()) {
-        crate::diag::log(&format!("drive keys: the salt couldn't be saved ({e})"));
+        crate::diag::log(&format!("drive keys: the salt couldn't be saved ({e}), so the drive histories start over at the next start"));
+        return (salt, Some("write"));
     }
-    salt
+    (salt, None)
 }
 
 /// `settings::save_atomic`, for a file nobody else on the PC may read: it is the user's alone from the moment it
@@ -62,7 +65,10 @@ fn save_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     new.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
-    new.open(&tmp)?.write_all(bytes)?;
+    let mut f = new.open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?; // before the rename, as there: an empty file after a power cut would be replaced by a new salt
+    drop(f);
     std::fs::rename(&tmp, path)
 }
 
@@ -155,21 +161,21 @@ mod tests {
     fn the_salt_is_made_once() {
         let path = crate::settings::home().join(format!("drive-salt-test-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let first = salt_at(&path);
-        assert!(first.len() == 32 && first.bytes().all(|b| b.is_ascii_hexdigit()), "{first}");
+        let (first, temporary) = salt_at(&path);
+        assert!(temporary.is_none() && first.len() == 32 && first.bytes().all(|b| b.is_ascii_hexdigit()), "{first}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
-        assert_eq!(salt_at(&path), first, "the next start reads it back");
+        assert_eq!(salt_at(&path), (first.clone(), None), "the next start reads it back");
         // nobody else on the PC can read it
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
         // however an editor left it
         std::fs::write(&path, format!("  {first}\r\n")).unwrap();
-        assert_eq!(salt_at(&path), first);
+        assert_eq!(salt_at(&path).0, first);
         // a damaged file is no salt (text, or bytes that aren't text): a new one replaces it, as private as the first
         for damaged in [&b"not a salt"[..], &[0xff; 32], b""] {
             std::fs::write(&path, damaged).unwrap();
-            let second = salt_at(&path);
-            assert!(second.len() == 32 && second != first && salt_at(&path) == second, "{second}");
+            let (second, _) = salt_at(&path);
+            assert!(second.len() == 32 && second != first && salt_at(&path) == (second.clone(), None), "{second}");
             #[cfg(unix)]
             assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
         }
@@ -182,10 +188,20 @@ mod tests {
         // with "no such file"
         let path = crate::settings::home().join(format!("drive-salt-unreadable-{}", std::process::id()));
         std::fs::create_dir_all(path.join("kept")).unwrap();
-        let (first, second) = (salt_at(&path), salt_at(&path));
-        assert!(first.len() == 32 && first.bytes().all(|b| b.is_ascii_hexdigit()) && first != second, "a salt for this run only: {first} {second}");
+        let ((first, temporary), (second, _)) = (salt_at(&path), salt_at(&path));
+        assert!(temporary == Some("read") && first.len() == 32 && first.bytes().all(|b| b.is_ascii_hexdigit()) && first != second, "a salt for this run only: {first} {second}");
         assert!(path.join("kept").is_dir() && !path.with_extension("tmp").exists(), "what's there is left alone");
         let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn a_salt_that_cant_be_saved_is_for_this_run_only() {
+        // a folder stands where the new file is written first
+        let dir = crate::tune::TestDir::new("drive-salt-unwritable");
+        let path = dir.join("drive-salt");
+        std::fs::create_dir_all(path.with_extension("tmp")).unwrap();
+        let ((first, temporary), (second, _)) = (salt_at(&path), salt_at(&path));
+        assert!(temporary == Some("write") && first.len() == 32 && first != second, "{temporary:?}: {first} {second}");
     }
 
     /// A fake root with four drives: one udev knows, one with only the kernel's wwid, one with only its device's

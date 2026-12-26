@@ -5,6 +5,7 @@
 pub mod cpu;
 pub mod gpu;
 
+use crate::bench::engine;
 use crate::sampler::{Info, Level, Sample, Shared, m};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -82,9 +83,10 @@ pub fn limit_range(idx: usize, info: &Info) -> (f32, f32) {
     }
 }
 
-/// None of the temperatures a test of `kind` stops on can be read on this PC, so no limit can be enforced.
+/// None of the temperatures a test of `kind` stops on can be read on this PC, so no limit can be enforced. (Those of
+/// a graphics card that's asleep can: the test wakes it.)
 pub fn blind(kind: Kind, s: &Sample) -> bool {
-    watched(kind, &Safety::default()).iter().all(|g| !s.v[g.1].is_finite())
+    watched(kind, &Safety::default()).iter().all(|g| !s.v[g.1].is_finite() && !s.asleep_temps.contains(&g.1))
 }
 
 /// What to run, as the user set it up.
@@ -189,6 +191,9 @@ pub struct Record {
     /// Processor: seconds of thermal throttling the system itself counted during the test (Intel on Linux); a
     /// measured figure, where `throttle_s` is read off once per sample.
     pub thermal_s: Option<f32>,
+    /// It ended before a new sample came, so a figure that's missing here says nothing about the PC. False in results
+    /// saved before this was kept.
+    pub unread: bool,
 }
 
 /// The test in progress.
@@ -223,21 +228,28 @@ pub struct State {
 pub struct Stress {
     pub state: Arc<Mutex<State>>,
     guard: Arc<Guard>,
+    /// Where results are saved; `None` when that would lose saved ones that couldn't be read.
+    path: Option<PathBuf>,
 }
 
 impl Default for Stress {
     /// With the results earlier runs saved (one small file, read once).
     fn default() -> Self {
-        let (records, notice) = load_kept(&crate::settings::stress_path());
-        let st = Stress::with(records);
-        lock(&st.state).notice = notice;
-        st
+        Stress::load(crate::settings::stress_path())
     }
 }
 
 impl Stress {
+    /// With the results saved in `path`, and saving there from now on, unless that would lose some that couldn't be read.
+    fn load(path: PathBuf) -> Self {
+        let (records, notice, keep) = load_kept(&path);
+        let st = Stress { path: keep.then_some(path), ..Stress::with(records) };
+        lock(&st.state).notice = notice;
+        st
+    }
+
     fn with(records: Vec<Record>) -> Self {
-        Stress { state: Arc::new(Mutex::new(State { records, ..Default::default() })), guard: Arc::default() }
+        Stress { state: Arc::new(Mutex::new(State { records, ..Default::default() })), guard: Arc::default(), path: None }
     }
 
     /// A copy of the state to draw from, so the lock is held only for the copy.
@@ -309,43 +321,33 @@ pub fn mmss(secs: f32) -> String {
 /// How many results are kept.
 const KEEP: usize = 50;
 
-/// Saved results, oldest first. A missing, oversized or unreadable file gives none, and entries that don't parse are
-/// left out: an old result is never worth failing over. With them, how many entries were left out, and why the whole
-/// file couldn't be read if it couldn't.
+/// The saved results (see `settings::read_list`).
 fn read(path: &Path) -> (Vec<Record>, usize, Option<String>) {
-    let all: Result<Vec<serde_json::Value>, String> = match std::fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()), // nothing saved yet
-        Err(e) => Err(e.to_string()),
-        Ok(m) if !m.is_file() => Err("it isn't a file".into()),
-        Ok(m) if m.len() > 4 << 20 => Err(format!("it is {} MB, far larger than Cinder writes", m.len() >> 20)),
-        Ok(_) => std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())),
-    };
-    let (all, broken) = all.map_or_else(|e| (Vec::new(), Some(e)), |all| (all, None));
-    let n = all.len();
-    let mut recs: Vec<Record> = all.into_iter().filter(|v| v.is_object()).filter_map(|v| serde_json::from_value(v).ok()).collect();
-    let lost = n - recs.len();
-    recs.drain(..recs.len().saturating_sub(KEEP));
-    (recs, lost, broken)
+    crate::settings::read_list(path, 4 << 20, KEEP)
 }
 
 /// The saved results for the window, which saves over the file after the next test: a file that can't be read is
 /// moved aside first, and one with entries that can't be read is copied aside, with a sentence for the page saying so.
-fn load_kept(path: &Path) -> (Vec<Record>, Option<String>) {
+/// False when that failed: nothing may be saved over the file then.
+fn load_kept(path: &Path) -> (Vec<Record>, Option<String>, bool) {
     let (recs, lost, broken) = read(path);
     let aside = path.with_extension("bad.json");
-    let kept = |what: &str, ok: bool| if ok { format!(" {what} was kept as {}.", aside.display()) } else { String::new() };
+    let kept = |what: &str, ok: bool| if ok { format!(" {what} was kept as {}.", aside.display()) } else { " The old file couldn't be set aside, so it's left as it is and nothing is saved until Cinder is restarted.".to_string() };
+    let mut keep = true;
     let said = match broken {
         Some(e) => {
             crate::diag::log(&format!("stress results: unreadable ({e})"));
-            Some(format!("The saved results couldn't be read ({e}), so the list of past results starts empty.{}", kept("The old file", std::fs::rename(path, &aside).is_ok())))
+            keep = crate::settings::set_aside(path, &aside, std::fs::rename);
+            Some(format!("The saved results couldn't be read ({e}), so the list of past results starts empty.{}", kept("The old file", keep)))
         }
         None if lost > 0 => {
             crate::diag::log(&format!("stress results: {lost} unreadable entries left out"));
-            Some(format!("{lost} saved {} couldn't be read and {} left out of the past results.{}", if lost == 1 { "result" } else { "results" }, if lost == 1 { "was" } else { "were" }, kept("A copy of the file as it was", std::fs::copy(path, &aside).is_ok())))
+            keep = crate::settings::set_aside(path, &aside, std::fs::copy);
+            Some(format!("{lost} saved {} couldn't be read and {} left out of the past results.{}", if lost == 1 { "result" } else { "results" }, if lost == 1 { "was" } else { "were" }, kept("A copy of the file as it was", keep)))
         }
         None => None,
     };
-    (recs, said)
+    (recs, said, keep)
 }
 
 /// Writes the newest `KEEP` results.
@@ -361,8 +363,6 @@ const BEAT: Duration = Duration::from_millis(500);
 const LOST_S: f32 = 6.0;
 /// …and so does going this long without any new sample (the slowest update rate is one every 5 s).
 const STALL_S: f32 = 12.0;
-/// A wait between two looks that overran by this much means the PC slept or stood still meanwhile.
-const SLEPT: Duration = Duration::from_secs(5);
 /// A load that has reported no work for this long is timed from here on anyway, so the test still ends by the clock.
 const SLOW_START: Duration = Duration::from_secs(60);
 /// The stretch at each end of a test whose clocks are kept apart, to show boost against sustained speed.
@@ -400,6 +400,8 @@ struct Watch {
     limit: f32,
     /// It has been read at least once: only then can it go missing.
     seen: bool,
+    /// The card was asleep when the test began and gives this one awake: it has to show as soon as the card is.
+    waking: bool,
     /// Since when (seconds into the test) it has been missing.
     gone: Option<f32>,
 }
@@ -444,9 +446,10 @@ impl Run {
             part: if cpu { info.cpu_name.clone() } else { info.gpu_name.clone() },
             threads: threads as u32,
             core: core.map(|c| c as u32),
+            unread: true,
             ..Default::default()
         };
-        let watches = watched(plan.kind, &plan.stop).into_iter().map(|(name, idx, limit)| Watch { name, idx, limit, seen: first.v[idx].is_finite(), gone: None }).collect();
+        let watches = watched(plan.kind, &plan.stop).into_iter().map(|(name, idx, limit)| Watch { name, idx, limit, seen: first.v[idx].is_finite(), waking: first.asleep_temps.contains(&idx), gone: None }).collect();
         Run {
             rec,
             watches,
@@ -488,6 +491,7 @@ impl Run {
             Kind::Gpu => (v[m::GPU_EDGE], v[m::GPU_HOT], v[m::GPU_MEMT], v[m::GPU_SCLK], v[m::GPU_MCLK], v[m::GPU_W], v[m::GPU_USE], s.gpu_thr),
         };
         let r = &mut self.rec;
+        r.unread = false;
         for (max, x) in [(&mut r.temp_max, temp), (&mut r.hot_max, hot), (&mut r.mem_temp_max, mem), (&mut r.clock_max, clock), (&mut r.power_max, power)] {
             peak(max, x);
         }
@@ -523,6 +527,7 @@ impl Run {
             r.thermal_s = Some(now.saturating_sub(from) as f32 / 1000.0);
         }
         for w in &mut self.watches {
+            w.seen |= w.waking && !s.gpu_asleep;
             if v[w.idx].is_finite() {
                 (w.seen, w.gone) = (true, None);
             } else if w.seen {
@@ -559,6 +564,13 @@ impl Run {
         for w in &self.watches {
             let name = w.name.to_lowercase();
             if s.v[w.idx] >= w.limit {
+                // also when that sample is the one the test began with, which isn't counted: the result shows what ended it
+                let max = match w.idx {
+                    m::GPU_EDGE => &mut self.rec.temp_max,
+                    m::GPU_MEMT => &mut self.rec.mem_temp_max,
+                    _ => &mut self.rec.hot_max,
+                };
+                peak(max, s.v[w.idx]);
                 return Some((End::Safety, format!("The {name} reached the temperature limit you set, so Cinder stopped the test.")));
             }
             if w.gone.is_some_and(|since| elapsed - since >= LOST_S) {
@@ -609,7 +621,7 @@ pub fn start(st: &Stress, plan: Plan, shared: Arc<Mutex<Shared>>, ctx: egui::Con
         Kind::Cpu => cpu::start(single).map(|c| Made { core: c.core, threads: c.threads, load: Box::new(c) }),
         Kind::Gpu => gpu::start(level, secs, info).map(|load| Made { load, core: None, threads: 0 }),
     };
-    launch(st, plan, shared, move || ctx.request_repaint(), make, Some(crate::settings::stress_path()), BEAT)
+    launch(st, plan, shared, move || ctx.request_repaint(), make, st.path.clone(), BEAT)
 }
 
 /// `start`, with the load to make, where to save and how often to look (tests hand in their own).
@@ -660,15 +672,27 @@ struct Cleanup<'a>(&'a Mutex<State>, &'a dyn Fn());
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
         crate::activity::set_stress(None);
+        #[cfg(windows)]
+        stay_awake(false);
         lock(self.0).live = None;
         (self.1)();
     }
 }
 
-/// Why a wait of `asked` that took `waited` ends the test, if it does: asleep or frozen the PC wasn't watched, and on
-/// waking the load looks hung and the readings stale, which would be filed as faults.
-fn slept(waited: Duration, asked: Duration) -> Option<Stop> {
-    (waited > asked + SLEPT).then(|| (End::Stopped, "The PC slept or stood still for a while during the test, so Cinder ended it.".into()))
+/// Asks Windows not to go to sleep by itself while the calling thread runs a test (or a drive benchmark): it doesn't
+/// count a busy processor or graphics card as the PC being used. (Linux isn't asked; the page says so beside the test.)
+#[cfg(windows)]
+pub(crate) fn stay_awake(on: bool) {
+    use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+    // SAFETY: only sets flags that belong to the calling thread
+    unsafe { SetThreadExecutionState(if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) };
+}
+
+/// Why a wait of `asked` that took `waited` (`boot` by the clock that counts through sleep) ends the test, if it does:
+/// asleep or frozen the PC wasn't watched, and on waking the load looks hung and the readings stale, which would be
+/// filed as faults.
+fn slept(waited: Duration, boot: Duration, asked: Duration) -> Option<Stop> {
+    engine::slept(waited, boot, asked).then(|| (End::Stopped, "The PC slept or stood still for a while during the test, so Cinder ended it.".into()))
 }
 
 /// The runner's thread: starts the load, watches it until something ends the test, ends the load, files the result.
@@ -676,6 +700,8 @@ fn slept(waited: Duration, asked: Duration) -> Option<Stop> {
 fn run_test(state: &Mutex<State>, asked: &AtomicU8, plan: &Plan, shared: &Mutex<Shared>, repaint: &dyn Fn(), make: impl FnOnce(&Info) -> Result<Made, String>, path: Option<&Path>, beat: Duration) {
     let _cleanup = Cleanup(state, repaint);
     crate::activity::set_stress(Some(activity_name(plan.kind)));
+    #[cfg(windows)]
+    stay_awake(true);
     let what = if plan.kind == Kind::Gpu { "graphics" } else if plan.single { "processor, single core" } else { "processor, all cores" };
     // in the log before the load starts: if the PC freezes or restarts under it, the log says what was running
     crate::diag::log(&format!("stress test starting: {what}, {}", duration_text(plan.secs)));
@@ -705,19 +731,37 @@ fn run_test(state: &Mutex<State>, asked: &AtomicU8, plan: &Plan, shared: &Mutex<
     let (made, mut began, mut work0) = (Instant::now(), None::<Instant>, 0.0);
     let stop = loop {
         // one beat's sleep in slices, so Stop is felt at once
-        let slept_at = Instant::now();
-        let wake = slept_at + beat;
+        let slept_at = (Instant::now(), engine::since_boot());
+        let wake = slept_at.0 + beat;
         while Instant::now() < wake && asked.load(Relaxed) == 0 {
             std::thread::sleep(beat.min(Duration::from_millis(50)));
         }
-        if let Some(stop) = slept(slept_at.elapsed(), beat) {
+        if let Some(stop) = slept(slept_at.0.elapsed(), engine::since_boot().saturating_sub(slept_at.1), beat) {
             break stop;
         }
         let mut b = load.beat();
-        let s = lock(shared).now.clone();
+        // it couldn't run here (no driver for it, the other card answered): nothing was tested, so nothing is filed
+        if began.is_none() && b.errors.is_empty() && !b.closed && let Some(why) = b.dead.take() {
+            crate::diag::log(&format!("stress test couldn't run: {why}"));
+            lock(state).error = Some(why);
+            return;
+        }
+        let (s, card) = {
+            let g = lock(shared);
+            (g.now.clone(), g.info.gpu_key.clone())
+        };
+        // another card was picked in Settings: from here on the readings are that one's, and no limit would be watched
+        if plan.kind == Kind::Gpu && card != info.gpu_key && b.errors.is_empty() {
+            break (End::Safety, "Cinder no longer shows the graphics card under test, so it couldn't watch its temperatures and stopped the test.".into());
+        }
         if began.is_none() && (b.work > 0.0 || made.elapsed() >= SLOW_START) {
             // what was read while the load came up isn't part of the test's figures either
-            (began, work0, run) = (Some(Instant::now()), b.work, fresh(&s));
+            let was = std::mem::replace(&mut run, fresh(&s));
+            (began, work0) = (Some(Instant::now()), b.work);
+            // …but what the test owes a reading of stays watched: the card may have woken, or lost one, in the meantime
+            for (w, old) in run.watches.iter_mut().zip(was.watches) {
+                (w.seen, w.waking) = (w.seen || old.seen, old.waking);
+            }
         }
         b.work -= work0;
         let stop = run.step(began.map_or(0.0, |t| t.elapsed().as_secs_f32()), b, &s, asked.load(Relaxed));
@@ -964,6 +1008,16 @@ mod tests {
             assert_eq!(r.step(t as f32, work(1.0), &sample(t as f64, &[]), 0), None);
         }
         assert_eq!(r.step(21.0, work(1.0), &sample(21.0, &[(m::GPU_EDGE, 95.0)]), 0).unwrap().0, End::Safety, "and its limit applies as soon as it does");
+        // the dialog promised its limit: awake without its temperature, the test can't go on
+        let asleep = |t: f64| Sample { gpu_asleep: true, asleep_temps: vec![m::GPU_EDGE], ..sample(t, &[]) };
+        let mut r = run(&plan(Kind::Gpu, 600), &asleep(0.0));
+        for t in 1..=10 {
+            assert_eq!(r.step(t as f32, work(1.0), &asleep(t as f64), 0), None, "asleep at {t} s");
+        }
+        for t in 11..=16 {
+            assert_eq!(r.step(t as f32, work(1.0), &sample(t as f64, &[]), 0), None, "awake at {t} s");
+        }
+        assert_eq!(r.step(17.0, work(1.0), &sample(17.0, &[]), 0).unwrap().0, End::Safety);
     }
 
     #[test]
@@ -1074,6 +1128,23 @@ mod tests {
     }
 
     #[test]
+    fn a_test_over_before_the_next_sample_says_so() {
+        // already too hot as it starts: what ended it is kept, the rest is marked as not read rather than missing
+        for (kind, idx, x) in [(Kind::Cpu, m::CPU_HOT, 96.0), (Kind::Gpu, m::GPU_EDGE, 91.0), (Kind::Gpu, m::GPU_HOT, 106.0), (Kind::Gpu, m::GPU_MEMT, 101.0)] {
+            let first = sample(5.0, &[(idx, x), (m::CPU_MHZ, 800.0), (m::GPU_SCLK, 300.0)]);
+            let mut r = run(&plan(kind, 600), &first);
+            assert_eq!(r.step(0.5, work(1.0), &first, 0).unwrap().0, End::Safety);
+            let temps = [r.rec.temp_max, r.rec.hot_max, r.rec.mem_temp_max];
+            assert_eq!(temps.iter().flatten().collect::<Vec<_>>(), [&x], "{idx}");
+            assert!(temps[match idx { m::GPU_EDGE => 0, m::GPU_MEMT => 2, _ => 1 }] == Some(x), "{idx}: {temps:?}");
+            assert!(r.rec.unread && r.rec.clock_avg.is_none());
+        }
+        let mut r = run(&plan(Kind::Cpu, 600), &sample(5.0, &[]));
+        r.step(1.0, work(1.0), &sample(6.0, &[]), 0);
+        assert!(!r.rec.unread, "a sample came, with nothing in it: the PC doesn't report these");
+    }
+
+    #[test]
     fn a_single_core_test_reads_its_own_core() {
         let cores = |mhz: [f32; 3]| mhz.map(|mhz| Core { mhz, usage: if mhz > 4000.0 { 100.0 } else { 3.0 }, ..Default::default() }).to_vec();
         let at = |t: f64, mhz: [f32; 3]| Sample { cores: cores(mhz), ..sample(t, &[(m::CPU_MHZ, 2000.0), (m::CPU_MHZ_MAX, 5200.0), (m::CPU_USE, 35.0)]) };
@@ -1129,6 +1200,10 @@ mod tests {
         // no reading at all, or one of the three
         assert!(blind(Kind::Cpu, &sample(0.0, &[(m::GPU_EDGE, 50.0)])) && blind(Kind::Gpu, &sample(0.0, &[(m::CPU_HOT, 50.0)])));
         assert!(!blind(Kind::Cpu, &sample(0.0, &[(m::CPU_HOT, 50.0)])) && !blind(Kind::Gpu, &sample(0.0, &[(m::GPU_EDGE, 50.0)])));
+        // a graphics card that's asleep: its limits hold once the test wakes it. One that gives no temperature awake
+        // either (NVIDIA's without its driver library) still has none to stop at
+        let asleep = |temps: &[usize]| Sample { gpu_asleep: true, asleep_temps: temps.to_vec(), ..Default::default() };
+        assert!(!blind(Kind::Gpu, &asleep(&[m::GPU_EDGE])) && blind(Kind::Gpu, &asleep(&[])) && blind(Kind::Cpu, &asleep(&[m::GPU_EDGE])));
     }
 
     /// The results in a file, whatever state it's in.
@@ -1194,33 +1269,60 @@ mod tests {
         let aside = path.with_extension("bad.json");
         let _ = std::fs::remove_file(&aside);
         // nothing saved yet, or a good file: nothing to say, nothing set aside
-        assert_eq!(load_kept(&path), (vec![], None));
+        assert_eq!(load_kept(&path), (vec![], None, true));
         let good = vec![demo_record(Kind::Cpu), demo_record(Kind::Gpu)];
         save(&path, &good).unwrap();
-        assert_eq!(load_kept(&path), (good.clone(), None));
+        assert_eq!(load_kept(&path), (good.clone(), None, true));
         assert!(!aside.exists());
         // cut off mid-write, not a list, empty, far too big: moved aside whole, and the page is told
         let (text, big) = (serde_json::to_string(&good).unwrap(), " ".repeat((4 << 20) + 1));
         for bad in [&text[..text.len() / 2], "{\"records\": []}", "", &big] {
             std::fs::write(&path, bad).unwrap();
-            let (recs, said) = load_kept(&path);
+            let (recs, said, _) = load_kept(&path);
             let said = said.expect("the page is told");
             assert!(recs.is_empty() && said.starts_with("The saved results couldn't be read") && said.contains(".bad.json"), "{said}");
             assert!(!path.exists(), "moved, so the next result saved can't replace it");
             assert!(std::fs::read_to_string(&aside).unwrap() == bad, "the unreadable file is kept as it was");
-            assert_eq!(load_kept(&path), (vec![], None), "and the next start has nothing to report");
+            assert_eq!(load_kept(&path), (vec![], None, true), "and the next start has nothing to report");
         }
+        // each under a name of its own: the newest didn't replace the ones before it
+        let ours = format!("{}.bad", path.file_stem().unwrap().to_string_lossy());
+        let copies: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&ours)).map(|e| e.path()).collect();
+        assert_eq!(copies.len(), 4, "{copies:?}");
+        copies.iter().for_each(|c| std::fs::remove_file(c).unwrap());
         // one entry that can't be read among good ones: those are kept, and the file as it was is copied aside
         let part = format!("[{}, {{\"kind\": \"Toaster\"}}, {}]", serde_json::to_string(&good[0]).unwrap(), serde_json::to_string(&good[1]).unwrap());
         std::fs::write(&path, &part).unwrap();
-        let (recs, said) = load_kept(&path);
+        let (recs, said, _) = load_kept(&path);
         let said = said.expect("the page is told");
         assert!(recs == good && said.starts_with("1 saved result couldn't be read and was left out") && said.contains(".bad.json"), "{said}");
         assert_eq!(std::fs::read_to_string(&aside).unwrap(), part);
         // so the next result saved over the file loses nothing
         save(&path, &recs).unwrap();
-        assert_eq!(load_kept(&path), (good, None));
+        assert_eq!(load_kept(&path), (good, None, true));
         let _ = (std::fs::remove_file(&path), std::fs::remove_file(&aside));
+    }
+
+    #[test]
+    fn a_results_file_that_cant_be_set_aside_is_left_alone() {
+        let path = scratch("stuck");
+        // something lies where the copy would go, so neither a rename nor a copy gets there
+        let aside = path.with_extension("bad.json");
+        std::fs::create_dir_all(aside.join("x")).unwrap();
+        let good = serde_json::to_string(&demo_record(Kind::Cpu)).unwrap();
+        for (text, left) in [("{ not json".to_string(), 0), (format!("[{good}, {{\"kind\": \"Toaster\"}}]"), 1)] {
+            std::fs::write(&path, &text).unwrap();
+            // (`start` hands `path` to the test's runner, which saves nothing without one)
+            let st = Stress::load(path.clone());
+            let view = st.view();
+            assert!(st.path.is_none() && view.records.len() == left, "{:?}", st.path);
+            assert!(view.notice.as_deref().is_some_and(|n| n.ends_with(" The old file couldn't be set aside, so it's left as it is and nothing is saved until Cinder is restarted.")), "{:?}", view.notice);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        // a file that could be read is saved to
+        std::fs::write(&path, format!("[{good}]")).unwrap();
+        assert_eq!(Stress::load(path.clone()).path.as_ref(), Some(&path));
+        let _ = (std::fs::remove_file(&path), std::fs::remove_dir_all(&aside));
     }
 
     #[test]
@@ -1228,9 +1330,10 @@ mod tests {
         let ms = Duration::from_millis;
         // (how long a half-second wait took) → the test is ended?
         for (waited, ends) in [(500, false), (750, false), (5400, false), (5600, true), (3_600_000, true)] {
-            assert_eq!(slept(ms(waited), ms(500)).is_some(), ends, "{waited} ms");
+            assert_eq!(slept(ms(waited), ms(waited), ms(500)).is_some(), ends, "{waited} ms");
         }
-        let (end, text) = slept(ms(60_000), ms(500)).unwrap();
+        // Linux: the ordinary clock stood still through the minute's sleep
+        let (end, text) = slept(ms(500), ms(60_000), ms(500)).unwrap();
         assert!(end == End::Stopped && text.contains("slept"), "{text}");
     }
 
@@ -1376,6 +1479,15 @@ mod tests {
         assert_eq!((view.error.as_deref(), view.records.len()), (Some("The graphics stress test couldn't open its window."), 2));
         wait_for("the tag to be cleared", || crate::activity::current().as_deref() != Some("GPU stress test"));
 
+        // a load that finds out only once it's up that it can't run here: the same
+        ended.store(false, Relaxed);
+        let unable = vec![Beat { dead: Some("This PC is drawing with a software renderer.".into()), ..Default::default() }];
+        launch(&st, plan(Kind::Gpu, 600), shared.clone(), || {}, fake(unable), Some(path.clone()), fast).unwrap();
+        wait_for("the test that can't run", || st.view().live.is_none());
+        let view = st.view();
+        assert_eq!((view.error.as_deref(), view.records.len(), load(&path).len()), (Some("This PC is drawing with a software renderer."), 2, 2));
+        assert!(ended.load(Relaxed));
+
         // a result that can't be saved (a folder in the file's place) is still shown, with the reason
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir_all(&path).unwrap();
@@ -1416,6 +1528,37 @@ mod tests {
         stop(&st);
         wait_for("the stop", || st.view().live.is_none());
         assert_eq!(st.view().last.map(|r| (r.end, r.hot_max)), Some((End::Stopped, Some(70.0))), "the 80 °C from before the load got going isn't the test's");
+
+        // a card that was asleep when the test began and wakes, without its temperature, before the load's first work:
+        // the dialog promised its limit, so the test ends
+        slow.store(true, Relaxed);
+        lock(&shared).now = Sample { gpu_asleep: true, asleep_temps: vec![m::GPU_EDGE], ..sample(1000.1, &[]) };
+        launch(&st, plan(Kind::Gpu, 600), shared.clone(), || {}, fake(vec![]), None, fast).unwrap();
+        wait_for("the load coming up", || st.view().live.is_some_and(|l| l.rec.threads == 20));
+        lock(&shared).now = sample(1000.2, &[]);
+        slow.store(false, Relaxed);
+        wait_for("the load's first work", || st.view().live.is_some_and(|l| !l.starting));
+        lock(&shared).now = sample(1000.3, &[]);
+        wait_for("the end", || st.view().live.is_none());
+        let rec = st.view().last.unwrap();
+        assert!(rec.end == End::Safety && rec.ended.contains("temperature reading disappeared"), "{rec:?}");
+
+        // another card is picked in Settings during a graphics test: its readings aren't the tested card's, so the
+        // test ends, and none of them is counted
+        ended.store(false, Relaxed);
+        lock(&shared).now = sample(1001.0, &[(m::GPU_EDGE, 60.0)]);
+        launch(&st, plan(Kind::Gpu, 600), shared.clone(), || {}, fake(vec![]), None, fast).unwrap();
+        wait_for("the load", || st.view().live.is_some_and(|l| !l.starting));
+        lock(&shared).now = sample(1002.0, &[(m::GPU_EDGE, 61.0)]);
+        wait_for("a reading of the tested card", || st.view().live.is_some_and(|l| l.rec.temp_max == Some(61.0)));
+        {
+            let mut g = lock(&shared);
+            (g.info.gpu_key, g.now) = ("0000:0a:00.0".into(), sample(1003.0, &[(m::GPU_EDGE, 80.0)]));
+        }
+        wait_for("the end", || st.view().live.is_none());
+        let rec = st.view().last.unwrap();
+        assert!(rec.end == End::Safety && rec.ended.contains("no longer shows the graphics card under test") && rec.temp_max == Some(61.0), "{rec:?}");
+        assert!(ended.load(Relaxed));
 
         // the window closing mid-test: dropping the handle ends the load and waits for it
         ended.store(false, Relaxed);

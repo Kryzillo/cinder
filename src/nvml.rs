@@ -27,7 +27,6 @@ struct Memory {
     used: c_ulonglong,
 }
 
-#[allow(dead_code)] // read by C, laid out to match
 /// nvmlPciInfo_t (v3), padded: a driver that writes a bigger struct still stays inside it.
 #[repr(C)]
 struct PciInfo {
@@ -44,6 +43,7 @@ struct PciInfo {
 macro_rules! fns {
     ($($name:ident: fn($($arg:ty),*);)*) => {
         #[allow(non_snake_case)]
+        #[derive(Default)]
         struct Fns { $($name: Option<unsafe extern "C" fn($($arg),*) -> Ret>,)* }
         impl Fns {
             fn load(lib: &libloading::Library) -> Fns {
@@ -89,7 +89,8 @@ fns! {
 
 pub struct Nvml {
     f: Fns,
-    _lib: libloading::Library,
+    /// None in tests, which call their own functions.
+    _lib: Option<libloading::Library>,
 }
 
 /// What a clock reading is of.
@@ -99,14 +100,9 @@ pub const MEM: c_int = 2;
 impl Nvml {
     /// The driver's library, initialised; None without an NVIDIA driver.
     pub fn load() -> Option<Nvml> {
-        let names: &[&str] = if cfg!(windows) {
-            &["nvml.dll", r"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll"]
-        } else {
-            &["libnvidia-ml.so.1", "libnvidia-ml.so"]
-        };
-        let lib = names.iter().find_map(|n| open_system_lib(n))?;
+        let lib = driver_lib()?;
         let f = Fns::load(&lib);
-        let nv = Nvml { f, _lib: lib };
+        let nv = Nvml { f, _lib: Some(lib) };
         (nv.call(nv.f.nvmlInit_v2, |f| unsafe { f() })).then_some(nv)
     }
 
@@ -286,6 +282,21 @@ impl Nvml {
     }
 }
 
+/// The driver's library, not started yet.
+pub fn driver_lib() -> Option<libloading::Library> {
+    #[cfg(windows)]
+    return open_system_lib("nvml.dll").or_else(|| open_system_lib(&nvsmi(crate::nvtask::program_files()?)));
+    #[cfg(not(windows))]
+    ["libnvidia-ml.so.1", "libnvidia-ml.so"].iter().find_map(|n| open_system_lib(n))
+}
+
+/// Where older drivers keep nvml.dll. The background task loads it as SYSTEM, so only from the folder Windows names as
+/// Program Files: on a PC with Windows on another drive, anyone may be able to write to C:\Program Files.
+#[cfg(windows)]
+fn nvsmi(program_files: std::path::PathBuf) -> String {
+    program_files.join(r"NVIDIA Corporation\NVSMI\nvml.dll").to_string_lossy().into_owned()
+}
+
 /// A driver library from the system's own folders (System32 on Windows, never the app's folder).
 pub fn open_system_lib(name: &str) -> Option<libloading::Library> {
     // SAFETY: loading a vendor driver library runs its initialisers, which is what using it means
@@ -305,5 +316,149 @@ pub fn open_system_lib(name: &str) -> Option<libloading::Library> {
 impl Drop for Nvml {
     fn drop(&mut self) {
         self.call(self.f.nvmlShutdown, |f| unsafe { f() });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tune::{self, NvState};
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+    fn call(what: String) -> Ret {
+        CALLS.with_borrow_mut(|c| c.push(what));
+        OK
+    }
+
+    unsafe extern "C" fn uint<const N: c_uint>(_: *mut c_void, v: *mut c_uint) -> Ret {
+        unsafe { *v = N };
+        OK
+    }
+    unsafe extern "C" fn int<const N: c_int>(_: *mut c_void, v: *mut c_int) -> Ret {
+        unsafe { *v = N };
+        OK
+    }
+    unsafe extern "C" fn uints<const LO: c_uint, const HI: c_uint>(_: *mut c_void, lo: *mut c_uint, hi: *mut c_uint) -> Ret {
+        unsafe { (*lo, *hi) = (LO, HI) };
+        OK
+    }
+    unsafe extern "C" fn ints<const LO: c_int, const HI: c_int>(_: *mut c_void, lo: *mut c_int, hi: *mut c_int) -> Ret {
+        unsafe { (*lo, *hi) = (LO, HI) };
+        OK
+    }
+    unsafe extern "C" fn count(n: *mut c_uint) -> Ret {
+        unsafe { *n = 2 };
+        OK
+    }
+    unsafe extern "C" fn handle(i: c_uint, d: *mut *mut c_void) -> Ret {
+        unsafe { *d = (i as usize + 1) as *mut c_void };
+        OK
+    }
+    /// Fills the struct at nvml.h's offsets: two cards of one model, on buses 1 and 2.
+    unsafe extern "C" fn pci(d: *mut c_void, p: *mut PciInfo) -> Ret {
+        for (at, v) in [(16, 0), (20, d as usize as u32), (24, 0), (28, 0x10de_2684), (32, 0x16f3_1043)] {
+            unsafe { p.cast::<u8>().add(at).cast::<u32>().write(v) };
+        }
+        OK
+    }
+    unsafe extern "C" fn no_temp(_: *mut c_void, _: c_int, _: *mut c_uint) -> Ret {
+        15 // NVML_ERROR_GPU_IS_LOST
+    }
+    unsafe extern "C" fn set_power(_: *mut c_void, mw: c_uint) -> Ret {
+        call(format!("power {mw} mW"))
+    }
+    unsafe extern "C" fn set_core(_: *mut c_void, mhz: c_int) -> Ret {
+        call(format!("core {mhz}"))
+    }
+    unsafe extern "C" fn set_mem(_: *mut c_void, mhz: c_int) -> Ret {
+        call(format!("memory {mhz}"))
+    }
+    unsafe extern "C" fn set_fan(_: *mut c_void, fan: c_uint, pct: c_uint) -> Ret {
+        call(format!("fan {fan} at {pct}"))
+    }
+    /// The first fan refuses.
+    unsafe extern "C" fn auto_fan(_: *mut c_void, fan: c_uint) -> Ret {
+        call(format!("fan {fan} back"));
+        if fan == 0 { 3 } else { OK }
+    }
+
+    /// A driver with a card that takes 100.5 to 450.499 W and has two fans.
+    fn driver() -> Nvml {
+        CALLS.take();
+        let f = Fns {
+            nvmlDeviceGetCount_v2: Some(count),
+            nvmlDeviceGetHandleByIndex_v2: Some(handle),
+            nvmlDeviceGetPciInfo_v3: Some(pci),
+            nvmlDeviceGetTemperature: Some(no_temp),
+            nvmlDeviceGetPowerManagementLimit: Some(uint::<320_000>),
+            nvmlDeviceGetPowerManagementLimitConstraints: Some(uints::<100_500, 450_499>),
+            nvmlDeviceGetPowerManagementDefaultLimit: Some(uint::<320_000>),
+            nvmlDeviceSetPowerManagementLimit: Some(set_power),
+            nvmlDeviceGetNumFans: Some(uint::<2>),
+            nvmlDeviceGetMinMaxFanSpeed: Some(uints::<30, 100>),
+            nvmlDeviceSetFanSpeed_v2: Some(set_fan),
+            nvmlDeviceSetDefaultFanSpeed_v2: Some(auto_fan),
+            nvmlDeviceGetGpcClkVfOffset: Some(int::<0>),
+            nvmlDeviceSetGpcClkVfOffset: Some(set_core),
+            nvmlDeviceGetGpcClkMinMaxVfOffset: Some(ints::<-1000, 1000>),
+            nvmlDeviceGetMemClkVfOffset: Some(int::<0>),
+            nvmlDeviceSetMemClkVfOffset: Some(set_mem),
+            // a negative minimum some drivers hand back as a huge number
+            nvmlDeviceGetMemClkMinMaxVfOffset: Some(ints::<4_294_966, 3000>),
+            ..Default::default()
+        };
+        Nvml { f, _lib: None }
+    }
+
+    #[test]
+    fn the_card_at_an_address_is_the_one_tuned() {
+        let nv = driver();
+        assert_eq!(nv.devices().into_iter().map(|d| (d.1, d.2)).collect::<Vec<_>>(), [("0000:01:00.0".to_string(), 1), ("0000:02:00.0".to_string(), 2)]);
+        let d = nv.by_pci("0000:02:00.0").unwrap();
+        assert_eq!((d.0 as usize, nv.pci_ids(d).unwrap()), (2, "10de2684:16f31043".to_string()));
+        assert!(nv.by_pci("0000:03:00.0").is_none());
+    }
+
+    #[test]
+    fn limits_and_offsets_reach_the_driver_in_its_own_units() {
+        let nv = driver();
+        let d = nv.by_pci("0000:01:00.0").unwrap();
+        // whole watts inside the driver's range, set in milliwatts
+        assert_eq!(nv.power_limits(d), Some((320, (101, 450), 320)));
+        assert_eq!((nv.set_power_limit(d, 300), nv.set_power_limit(d, -5).is_err()), (Ok(()), true));
+        assert_eq!(CALLS.take(), ["power 300000 mW"]);
+        assert_eq!((nv.offset(d, false), nv.offset(d, true)), (Some((0, (-1000, 1000))), Some((0, (0, 3000)))));
+        // only what differs from the card is set
+        let cfg = |v: serde_json::Value| serde_json::from_value::<tune::Cfg>(v).unwrap();
+        assert_eq!(tune::nv_apply(&nv, d, &cfg(serde_json::json!({"nv_mem_offset_mhz": 500}))), Vec::<String>::new());
+        assert_eq!(CALLS.take(), ["memory 500"]);
+        assert_eq!(tune::nv_apply(&nv, d, &cfg(serde_json::json!({"nv_power_w": 900, "nv_core_offset_mhz": -150}))), Vec::<String>::new());
+        assert_eq!(CALLS.take(), ["power 450000 mW", "core -150"]);
+        // a driver without the call says so
+        let old = Nvml { f: Fns::default(), _lib: None };
+        assert!(old.set_offset(d, false, 10).is_err() && old.power_limits(d).is_none() && old.temp(d).is_nan());
+    }
+
+    #[test]
+    fn fans_go_flat_out_without_a_temperature_and_all_go_back() {
+        let nv = driver();
+        let d = nv.by_pci("0000:01:00.0").unwrap();
+        let st: NvState = tune::nv_state(&nv, d, "");
+        assert_eq!((st.fan_range, st.fans), (Some((30, 100)), 2));
+        assert_eq!(tune::nv_fan_step(&nv, d, &[[40, 30], [80, 70]], &st, Some(40)), Ok(Some(100)));
+        assert_eq!(CALLS.take(), ["fan 0 at 100", "fan 1 at 100"]);
+        assert!(!nv.auto_fans(d, st.fans), "one refused");
+        assert_eq!(CALLS.take(), ["fan 0 back", "fan 1 back"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nvml_comes_from_the_folder_windows_names() {
+        assert_eq!(nvsmi(r"D:\Program Files".into()), r"D:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll");
+        let real = crate::nvtask::program_files().unwrap();
+        assert!(real.is_absolute() && real.is_dir(), "{real:?}");
     }
 }

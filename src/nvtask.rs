@@ -68,11 +68,17 @@ pub enum Setup {
 pub fn setup_state(status: &Value, now: u64) -> Setup {
     match status["nv_setup"].as_str() {
         None => Setup::Missing,
-        Some(v) if v != env!("CARGO_PKG_VERSION") => Setup::Outdated(v.chars().take(24).collect()),
+        // before the version: setting it up here takes it from the other account, whatever version that one has
         _ if status["nv_other"] == true => Setup::OtherAccount,
-        _ if status["at"].as_u64().is_some_and(|at| now.abs_diff(at) <= 15) => Setup::Running,
+        Some(v) if v != env!("CARGO_PKG_VERSION") => Setup::Outdated(v.chars().take(24).collect()),
+        _ if alive(status, now) => Setup::Running,
         _ => Setup::Stopped,
     }
+}
+
+/// The task wrote its status file lately: it does so once a minute, and whenever something changes.
+fn alive(status: &Value, now: u64) -> bool {
+    status["at"].as_u64().is_some_and(|at| now.abs_diff(at) <= 90)
 }
 
 /// Windows' stand-in for the Linux helper's status: AMD's (applied by the app) with the NVIDIA task's errors and hold.
@@ -94,9 +100,10 @@ pub use win::*;
 
 #[cfg(windows)]
 mod win {
-    use super::{Setup, TASK, setup_state, task_xml, tune_arg_ok};
+    use super::{Setup, TASK, alive, setup_state, task_xml, tune_arg_ok};
     use crate::nvml::{Device, Nvml};
     use crate::setup::Restart;
+    use crate::sys::wide;
     use crate::tune::{self, NvState};
     use serde_json::{Value, json};
     use std::fs;
@@ -104,17 +111,18 @@ mod win {
     use std::ptr::{null, null_mut};
     use std::time::Duration;
 
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(Some(0)).collect()
-    }
-
     fn now_ms() -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
     }
 
     /// %ProgramFiles%\Cinder\NVIDIA: only administrators can write there, so a normal program can't swap the file
-    /// that runs elevated. Asked of Windows, not read from %ProgramFiles%, which the caller could change.
+    /// that runs elevated.
     fn dir() -> Option<PathBuf> {
+        program_files().map(|p| p.join(r"Cinder\NVIDIA"))
+    }
+
+    /// Asked of Windows, not read from %ProgramFiles%, which the caller could change, nor taken to be on C:.
+    pub fn program_files() -> Option<PathBuf> {
         use windows_sys::Win32::System::Com::CoTaskMemFree;
         use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath};
         let mut p = null_mut();
@@ -123,7 +131,7 @@ mod win {
             let ok = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, null_mut(), &mut p) == 0 && !p.is_null();
             let out = ok.then(|| String::from_utf16_lossy(std::slice::from_raw_parts(p, (0..).take_while(|&k| *p.add(k) != 0).count())));
             CoTaskMemFree(p.cast());
-            out.filter(|s| !s.is_empty()).map(|s| PathBuf::from(s).join(r"Cinder\NVIDIA"))
+            out.filter(|s| !s.is_empty()).map(PathBuf::from)
         }
     }
 
@@ -233,13 +241,16 @@ mod win {
     }
 
     /// The elevated modes: `--nvidia-setup <tune.json>` and `--nvidia-remove` (started through Windows' permission
-    /// prompt) and `--nvidia-daemon <tune.json>` (the scheduled task). None for any other start.
+    /// prompt) and `--nvidia-daemon <tune.json>` (the scheduled task). And `--nvidia-mine`, which the uninstaller asks
+    /// first, as the user (whoever gives permission may be another account): 0 unless the task is for another Windows
+    /// account's tune. None for any other start.
     pub fn run_mode(args: &[String]) -> Option<i32> {
         let tune = args.get(1).map(String::as_str).filter(|a| args.len() == 2 && tune_arg_ok(a));
         Some(match (args.first()?.as_str(), tune) {
             ("--nvidia-setup", Some(t)) => setup(t),
             ("--nvidia-daemon", Some(t)) => daemon(Path::new(t)),
             ("--nvidia-remove", _) => remove_now(),
+            ("--nvidia-mine", _) => i32::from(status()["nv_other"] == true),
             ("--nvidia-setup" | "--nvidia-daemon", None) => 10,
             _ => return None,
         })
@@ -284,6 +295,29 @@ mod win {
         }
     }
 
+    /// Whether the tune may have crashed the PC since it was last applied, by the notes in the task's folder.
+    fn crashed(dir: &Path) -> bool {
+        use crate::sys::adlx::{crashed_since, noted_start, shutdown_time};
+        let boot = tune::unix_now().saturating_sub(crate::sys::uptime_s());
+        noted_start(&dir.join("applied"), &dir.join("held"), boot, shutdown_time(), crashed_since) == tune::Start::Safe
+    }
+
+    /// Deletes the task's folder. With `hold` its note about that stays in it: the saved tune outlasts the task, so
+    /// setting NVIDIA tuning up again must still hold the clock offsets back.
+    pub(super) fn clear(dir: &Path, hold: bool) -> std::io::Result<()> {
+        if !hold {
+            return fs::remove_dir_all(dir);
+        }
+        tune::write_synced(&dir.join("held"), &tune::unix_now().to_string())?;
+        for file in fs::read_dir(dir)? {
+            let file = file?;
+            if file.file_name() != "held" {
+                fs::remove_file(file.path())?;
+            }
+        }
+        Ok(())
+    }
+
     /// Elevated: stop and delete the task, set the cards back to stock (nothing is left to undo a tune), delete the folder.
     fn remove_now() -> i32 {
         let _ = schtasks(&["/End", "/TN", TASK]);
@@ -296,7 +330,8 @@ mod win {
             }
         }
         let Some(dir) = dir() else { return 0 };
-        let gone = retry(|| !dir.exists() || fs::remove_dir_all(&dir).is_ok());
+        let hold = crashed(&dir);
+        let gone = retry(|| !dir.exists() || clear(&dir, hold).is_ok());
         if let Some(parent) = dir.parent() {
             let _ = fs::remove_dir(parent); // only if it's empty
         }
@@ -313,14 +348,19 @@ mod win {
         use windows_sys::Win32::System::Threading::CreateMutexW;
         let name = wide(r"Global\io.github.cinder_app.Cinder.NvidiaTuning");
         // SAFETY: plain call; the mutex stays open for the life of the process
-        if unsafe { CreateMutexW(null(), 0, name.as_ptr()).is_null() || GetLastError() == ERROR_ALREADY_EXISTS } {
-            return 0; // already running
+        let taken = unsafe { CreateMutexW(null(), 0, name.as_ptr()).is_null() || GetLastError() == ERROR_ALREADY_EXISTS };
+        // any program can take the name: only the status file, which takes an administrator to write, says a copy runs
+        if taken && alive(&status(), tune::unix_now()) {
+            return 0;
         }
         let Some(dir) = dir() else { return 11 };
         let write = |errors: &[String], held: bool, applied_ms: u64| {
             let errors: Vec<String> = errors.iter().map(|e| format!("NVIDIA: {e}")).collect();
             let v = json!({ "at": tune::unix_now(), "applied_ms": applied_ms, "errors": errors, "safe_start": held, "tune": path.to_string_lossy() });
-            let _ = crate::settings::save_atomic(&dir.join("status.json"), v.to_string().as_bytes());
+            // (not `save_atomic`, which waits for the disk: that would hold up the fan curve, and this is out of date in a
+            // minute anyway)
+            let tmp = dir.join("status.tmp");
+            let _ = fs::write(&tmp, v.to_string()).and_then(|()| fs::rename(&tmp, dir.join("status.json")));
         };
         // the driver may still be starting at sign-in
         let Some(nv) = (0..30).find_map(|i| {
@@ -329,20 +369,15 @@ mod win {
             }
             Nvml::load()
         }) else {
-            write(&["the driver's library (nvml.dll) didn't load".into()], false, 0);
+            write(&["the driver's library (nvml.dll) didn't load or didn't start".into()], false, 0);
             return 1;
         };
         // an older copy may have been stopped mid-curve, for a card this tune doesn't name
         for (d, ..) in nv.devices() {
             tune::nv_release_fans(&nv, d);
         }
-        let raw = fs::read_to_string(dir.join("applied")).ok();
-        let applied = raw.as_ref().and_then(|s| s.trim().parse().ok());
-        // there but unreadable: a crash cut its write short
-        let cut_short = applied.is_none() && dir.join("applied").exists();
-        let boot = tune::unix_now().saturating_sub(crate::sys::uptime_s());
         // Leave (the task restarted in the boot it last applied in) applies in full too: only what differs is set
-        let mut held = tune::start_mode(applied, boot, crate::sys::adlx::shutdown_time(), cut_short || dir.join("held").exists() || crate::sys::adlx::crashed_since(applied)) == tune::Start::Safe;
+        let mut held = crashed(&dir);
         let (mut seen, mut curve, mut pct, mut errors, mut applied_ms) = (None, None::<Curve>, None, Vec::new(), 0);
         let (mut tick, mut last_ms, mut retries, mut fan_fails) = (0u64, now_ms(), 0, 0u32);
         loop {
@@ -406,7 +441,7 @@ mod win {
                     }
                 }
             }
-            if tick % 5 == 4 {
+            if tick % 60 == 59 {
                 write(&errors, held, applied_ms);
             }
             tick += 1;
@@ -496,7 +531,42 @@ mod tests {
         assert_eq!(setup_state(&json!({"nv_setup": me}), 1000), Setup::Stopped);
         assert_eq!(setup_state(&json!({"nv_setup": me, "at": 990}), 1000), Setup::Running);
         assert_eq!(setup_state(&json!({"nv_setup": me, "at": 990, "nv_other": true}), 1000), Setup::OtherAccount);
+        // another account's task from an older version: setting it up here moves it, so that comes first
+        assert_eq!(setup_state(&json!({"nv_setup": "0.19.2", "at": 990, "nv_other": true}), 1000), Setup::OtherAccount);
+        // it writes its status once a minute
+        assert_eq!(setup_state(&json!({"nv_setup": me, "at": 930}), 1000), Setup::Running);
         assert_eq!(setup_state(&json!({"nv_setup": me, "at": 900}), 1000), Setup::Stopped); // stale status
+        // a name taken by some other program doesn't stop the task: no copy of it has written its status lately
+        assert!(alive(&json!({"at": 930}), 1000) && !alive(&json!({"at": 900}), 1000) && !alive(&json!({}), 1000));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_task_set_up_again_still_holds_back_a_tune_that_crashed_the_pc() {
+        use crate::sys::adlx::noted_start;
+        use crate::tune::Start;
+        let dir = crate::tune::TestDir::new("nvtask-clear");
+        let fill = || {
+            std::fs::create_dir_all(&*dir).unwrap();
+            for file in ["cinder.exe", "version.txt", "status.json"] {
+                std::fs::write(dir.join(file), "x").unwrap();
+            }
+            std::fs::write(dir.join("applied"), "1000").unwrap();
+        };
+        // the PC was last shut down before the tune went on, and has started since: it crashed
+        let start = |shutdown| noted_start(&dir.join("applied"), &dir.join("held"), 2_000, Some(shutdown), |_| false);
+        fill();
+        assert_eq!(start(900), Start::Safe);
+        clear(&dir, true).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&*dir).unwrap().map(|f| f.unwrap().file_name()).collect();
+        assert_eq!(left, ["held"]);
+        assert_eq!(start(2_500), Start::Safe, "whatever happened between the removal and the new setup");
+        // removing it again keeps the note, and without a crash nothing stays
+        clear(&dir, true).unwrap();
+        assert!(dir.join("held").exists());
+        fill();
+        clear(&dir, false).unwrap();
+        assert!(!dir.exists());
     }
 
     #[test]

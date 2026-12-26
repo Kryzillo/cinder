@@ -11,4 +11,4 @@ case "$v" in
         exit 1 ;;
 esac
 ./cinder --install
-echo "Open Cinder from your app menu. You can delete this folder now."
+echo "If Cinder is already open, quit it first (Ctrl+Q). Then open Cinder from your app menu. You can delete this folder now."

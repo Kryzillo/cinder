@@ -6,7 +6,7 @@ use crate::app::App;
 use crate::display::{Monitor, hz, mode};
 use crate::edid::Edid;
 use crate::theme::*;
-use crate::vrr::{Diagnosis, Fps, Place, State, Step, Verdict};
+use crate::vrr::{Diagnosis, Fps, Place, Setting, State, Step, Verdict};
 use crate::widgets::*;
 use egui::{Align2, Color32, Rect, RichText, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use egui_phosphor::regular as icon;
@@ -26,8 +26,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     page(ui, &list, loading, &frame_rate(ui));
 }
 
-/// The frame rate to hold against a monitor's range: on Windows, from the game overlay's frame counter while that
-/// runs (this never starts it); Linux has no source.
+/// The frame rate to hold against a monitor's range: on Windows, from Cinder's frame counter while the game overlay or
+/// a game session has it running (this never starts it); Linux has no source.
 fn frame_rate(ui: &Ui) -> Fps {
     #[cfg(windows)]
     {
@@ -42,8 +42,7 @@ fn frame_rate(ui: &Ui) -> Fps {
                 ui.data_mut(|d| d.insert_temp(id, (now, fps.clone())));
                 fps
             }
-            crate::fps::DENIED => Fps::Denied,
-            _ => Fps::Off,
+            code => Fps::stopped(code),
         }
     }
     #[cfg(not(windows))]
@@ -66,7 +65,7 @@ fn page(ui: &mut Ui, list: &[Monitor], loading: bool, fps: &Fps) {
         return;
     }
     for m in list {
-        let groups = [("Monitor", monitor_rows(m)), ("Connection", connection_rows(m))];
+        let groups = [("Monitor", monitor_rows(m)), ("Connection", connection_rows(m, std::env::var_os("WAYLAND_DISPLAY").is_some()))];
         let side = ui.available_width() >= 900.0;
         let group_h = |n: usize| 24.0 + n as f32 * 34.0;
         let (a, b) = (group_h(groups[0].1.len()), group_h(groups[1].1.len()));
@@ -175,6 +174,8 @@ fn vrr_card(ui: &mut Ui, d: &Diagnosis) {
         let rate = match (d.fps, d.place) {
             (Some(f), Some(Place::Inside)) => format!("{f:.0} FPS, inside the range"),
             (Some(f), Some(Place::Below)) => format!("{f:.0} FPS, below the range"),
+            // above the mode's own rate, which can be well inside the monitor's range
+            (Some(f), Some(Place::Above)) if d.range.as_ref().is_some_and(|g| f as f64 <= g.hi) => format!("{f:.0} FPS, above the refresh rate"),
             (Some(f), Some(Place::Above)) => format!("{f:.0} FPS, above the range"),
             (Some(f), None) => format!("{f:.0} FPS"),
             (None, _) => "Not available".into(),
@@ -274,7 +275,8 @@ fn monitor_rows(m: &Monitor) -> Vec<(&'static str, String)> {
     v
 }
 
-fn connection_rows(m: &Monitor) -> Vec<(&'static str, String)> {
+/// `wayland`: Cinder runs in a Wayland session.
+fn connection_rows(m: &Monitor, wayland: bool) -> Vec<(&'static str, String)> {
     let mut v = Vec::new();
     if let Some(p) = m.port.or(m.edid.as_ref().and_then(|e| e.interface)) {
         v.push(("Port", p.to_string()));
@@ -282,6 +284,9 @@ fn connection_rows(m: &Monitor) -> Vec<(&'static str, String)> {
     v.push(("Status", if m.off { "Connected, turned off in display settings" } else { "Connected" }.to_string()));
     if let Some((w, h, r)) = m.mode {
         v.push(("Current mode", mode(w, h, r)));
+    } else if cfg!(target_os = "linux") && !m.off && !wayland {
+        // only a Wayland compositor tells Cinder the mode
+        v.push(("Current mode", "Not available: needs a Wayland session".into()));
     }
     if let Some(s) = m.scale {
         v.push(("Scale", format!("{}%", num((s * 100.0) as f32, 0))));
@@ -289,9 +294,13 @@ fn connection_rows(m: &Monitor) -> Vec<(&'static str, String)> {
     if let Some(on) = m.hdr_on {
         v.push(("HDR", if on { "On" } else { "Off" }.to_string()));
     }
-    if let Some(vrr) = m.vrr {
+    if let Some(setting) = m.vrr_seen.setting {
         // a setting, named as one: the rows around it are live state
-        v.push(("Variable refresh setting", vrr.to_string()));
+        v.push(("Variable refresh setting", match setting {
+            Setting::Off => "Off",
+            Setting::On => "On",
+            Setting::Auto => "Automatic (full-screen apps)",
+        }.to_string()));
     }
     if let Some(b) = m.bpc {
         v.push(("Bits per colour", b.to_string()));
@@ -348,7 +357,7 @@ mod tests {
         assert_eq!(get(&mon, "Variable refresh").as_deref(), Some("HDMI VRR 40–120 Hz"));
         assert_eq!(get(&mon, "HDR").as_deref(), Some("HDR10 · HLG"));
         assert_eq!(get(&mon, "HDR brightness").as_deref(), Some("993 nits peak · 604 nits full screen"));
-        let conn = connection_rows(&m);
+        let conn = connection_rows(&m, false);
         assert_eq!(get(&conn, "Current mode").as_deref(), Some("3840×2160 @ 119.88 Hz"));
         assert_eq!(get(&conn, "Fastest link").as_deref(), Some("HDMI 2.1 FRL · 48 Gbit/s (4 lanes × 12)"));
         assert_eq!(get(&conn, "HDMI features").as_deref(), Some("Auto low latency · Display Stream Compression"));
@@ -357,9 +366,13 @@ mod tests {
             assert_eq!(get(&conn, k), None, "{k}");
         }
         // the compositor's or driver's switch is a setting, never a row that reads as "variable refresh is on"
-        let conn = connection_rows(&Monitor { vrr: Some("On"), ..m.clone() });
+        let conn = connection_rows(&Monitor { vrr_seen: crate::vrr::Seen { setting: Some(Setting::On), ..Default::default() }, ..m.clone() }, true);
         assert_eq!((get(&conn, "Variable refresh setting").as_deref(), get(&conn, "Variable refresh")), (Some("On"), None));
         assert_eq!(monitor_rows(&Monitor::default()).len(), 1);
+        // Linux knows the mode from a Wayland compositor only: without one the row says so, unless there's no mode to know
+        let mode = |off: bool, wayland: bool| get(&connection_rows(&Monitor { off, mode: None, ..m.clone() }, wayland), "Current mode");
+        assert_eq!(mode(false, false).is_some_and(|t| t.contains("needs a Wayland session")), cfg!(target_os = "linux"));
+        assert_eq!((mode(true, false), mode(false, true)), (None, None));
     }
 
     /// Everything the page draws as text for these monitors, in a window `width` wide.
@@ -404,7 +417,11 @@ mod tests {
         for what in ["40 FPS, below the range", "Frame rate 40 FPS", "game.exe", "That's an inference"] {
             assert!(has(&texts, what), "{what}: {texts:#?}");
         }
-        for (fps, what) in [(Fps::Off, "frame counter is off"), (Fps::Denied, "Set up FPS"), (Fps::Quiet, "No program other than Cinder")] {
+        // a rate the monitor's range has but its mode doesn't
+        let slow = Monitor { mode: Some((2560, 1440, 60.0)), ..crate::vrr::demo().remove(0) };
+        let texts = drawn(1024.0, &[slow], false, &Fps::Rate(100.0, "game.exe".into()));
+        assert!(has(&texts, "100 FPS, above the refresh rate") && has(&texts, "Not at this refresh rate"), "{texts:#?}");
+        for (fps, what) in [(Fps::Off, "frame counter is off"), (Fps::Denied, "Allow FPS"), (Fps::Failed(1450), "code 1450"), (Fps::Quiet, "No program other than Cinder")] {
             assert!(has(&drawn(1024.0, &crate::vrr::demo()[..1], false, &fps), what), "{what}");
         }
         // a monitor that says nothing at all still gets its card, with unknowns

@@ -8,11 +8,10 @@
 //! tests run them. Nothing here ever asks a drive to do anything but answer: no self-test, no setting, no write.
 
 use crate::sampler::{Control, Disk, Shared};
-use crate::tune::unix_now;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Seconds between readings (UDisks2 itself reads its drives every 10 minutes), and the age past which a reading is
@@ -159,7 +158,7 @@ pub struct Reading {
 /// what to do. Bit 1 is a threshold crossing, the others the drive's own failure flags.
 pub const NVME_FLAGS: [(Verdict, &str, &str); 6] = [
     (Verdict::Critical, "Spare storage is running out", "The drive has used up its reserve of spare storage and can no longer replace worn-out areas. Back up what's on it now and replace it."),
-    (Verdict::Attention, "Temperature outside its limits", "The drive is hotter (or colder) than its own limit right now, and slows down to protect itself. Give it more airflow or a heatsink."),
+    (Verdict::Attention, "Temperature outside its limits", "The drive is hotter (or colder) than its own limit right now. One that's too hot may slow down to protect itself: give it more airflow or a heatsink."),
     (Verdict::Critical, "Reliability is degraded", "The drive says it can no longer be relied on, because of storage or internal errors. Back up what's on it now and replace it."),
     (Verdict::Critical, "The drive is read-only", "The drive has stopped accepting writes to protect what's on it. Copy your files off it and replace it."),
     (Verdict::Critical, "Power-loss protection failed", "The drive's backup for data in flight has failed, so a power cut could lose recent writes. Back up what's on it and replace it."),
@@ -187,9 +186,14 @@ pub fn spare(left: u8, min: u8, warn: u8) -> (Option<u8>, Option<u8>) {
 
 /// "12 Dec 2026" for a day number (days since 1970).
 pub fn date(day: u32) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let (y, m, d) = crate::history::date_of(day as i64);
-    format!("{d} {} {y}", MONTHS[m.clamp(1, 12) as usize - 1])
+    format!("{d} {} {y}", crate::history::MONTHS[m.clamp(1, 12) as usize - 1])
+}
+
+/// The day a Unix time falls on where local time is `offset` seconds ahead of it (see `history::clock`), as `date`
+/// takes it.
+pub fn day_of(unix: u64, offset: i64) -> u32 {
+    (unix as i64 + offset).div_euclid(86400) as u32
 }
 
 /// "40 minutes", "5 hours", "3 days".
@@ -315,6 +319,9 @@ pub struct Errors {
     /// What the counters are counted from: Linux's start over at each boot (its boot id); empty on Windows, whose
     /// log outlives a restart.
     pub epoch: String,
+    /// The record numbers of the log's entries (Windows, where `corrected` is only how many were read); None where
+    /// the system counts the errors itself.
+    pub records: Option<Vec<u64>>,
 }
 
 /// Whether the memory corrects errors, and its error counts. No counts is "not reported" with the reason in `gap`,
@@ -345,7 +352,7 @@ impl Memory {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Day {
-    /// Days since 1970 (UTC).
+    /// Days since 1970 on this PC's calendar (UTC days before Cinder 1.0: at most one off).
     pub day: u32,
     pub used: Option<u8>,
     pub written: Option<u64>,
@@ -378,23 +385,36 @@ pub struct Tally {
     /// told at most once a day, however often a module logs one.
     pub alerted: u64,
     pub unsaid: u64,
+    /// The highest record number seen in Windows' log; 0 = none yet.
+    pub newest: u64,
 }
 
 impl Tally {
     /// Takes in what the system counts now and gives how many of those are new.
-    pub fn add(&mut self, epoch: &str, now: [u64; 2], at: u64) -> [u64; 2] {
-        let back = now[0] < self.last[0] || now[1] < self.last[1];
-        let new = if self.since == 0 || self.epoch != epoch || (back && !epoch.is_empty()) {
+    pub fn add(&mut self, e: &Errors, at: u64) -> [u64; 2] {
+        let now = [e.corrected, e.uncorrected.unwrap_or(0)];
+        let new = if let Some(records) = &e.records {
+            // Windows' log drops its oldest entries and only so many are read, so their number tells nothing: an
+            // entry is new when it's numbered above the last one seen
+            let newest = records.iter().copied().max().unwrap_or(self.newest);
+            let new = if newest < self.newest {
+                now[0] // the log was cleared and its numbering started over
+            } else if self.newest == 0 && self.last[0] > 0 {
+                now[0].saturating_sub(self.last[0]) // a tally from before Cinder kept the number
+            } else {
+                records.iter().filter(|n| **n > self.newest).count() as u64
+            };
+            self.newest = newest;
+            [new, 0]
+        } else if self.since == 0 || self.epoch != e.epoch || now[0] < self.last[0] || now[1] < self.last[1] {
             now // a first look, a new boot, or counters that were reset: everything they show is new
-        } else if back {
-            [0, 0] // Windows' log dropped old events: what's left isn't new
         } else {
             [now[0] - self.last[0], now[1] - self.last[1]]
         };
         if self.since == 0 {
             self.since = at;
         }
-        (self.epoch, self.last) = (epoch.to_string(), now);
+        (self.epoch, self.last) = (e.epoch.clone(), now);
         self.total = [self.total[0].saturating_add(new[0]), self.total[1].saturating_add(new[1])];
         new
     }
@@ -428,16 +448,9 @@ pub struct Store {
 impl Store {
     pub fn load_from(path: PathBuf) -> Self {
         let read = || -> Result<Loaded, String> {
-            match std::fs::metadata(&path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Loaded::default()),
-                Err(e) => Err(e.to_string()),
-                Ok(m) if !m.is_file() => Err("it isn't a file".into()),
-                Ok(m) if m.len() > 4 << 20 => Err(format!("it is {} MB, far larger than Cinder writes", m.len() >> 20)),
-                Ok(_) => {
-                    let file: Loaded = serde_json::from_slice(&std::fs::read(&path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-                    if file.version > VERSION { Err(format!("it was written by a newer Cinder (format {})", file.version)) } else { Ok(file) }
-                }
-            }
+            let Some(bytes) = crate::settings::read_saved(&path, 4 << 20)? else { return Ok(Loaded::default()) };
+            let file: Loaded = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            if file.version > VERSION { Err(format!("it was written by a newer Cinder (format {})", file.version)) } else { Ok(file) }
         };
         let aside = path.with_extension("bad.json");
         let kept = |done: bool| if done { format!(" The old file was kept as {}.", aside.display()) } else { " The old file couldn't be set aside, so it's left as it is and nothing is saved until Cinder is restarted.".to_string() };
@@ -457,14 +470,14 @@ impl Store {
                 let (load_error, keep) = if unread == 0 {
                     (None, true)
                 } else {
-                    let copied = std::fs::copy(&path, &aside).is_ok();
+                    let copied = crate::settings::set_aside(&path, &aside, std::fs::copy);
                     crate::diag::log(&format!("drive health: {unread} drives' saved history unreadable"));
                     (Some(format!("{unread} drives' saved health history couldn't be read and is left out.{}", kept(copied))), copied)
                 };
                 Store { drives, memory: file.memory, load_error, save_error: None, path: keep.then_some(path) }
             }
             Err(e) => {
-                let moved = std::fs::rename(&path, &aside).is_ok();
+                let moved = crate::settings::set_aside(&path, &aside, std::fs::rename);
                 crate::diag::log(&format!("drive health: saved history unreadable ({e})"));
                 Store { load_error: Some(format!("The saved drive health history couldn't be read ({e}), so wear over time starts again from today.{}", kept(moved))), path: moved.then_some(path), ..Default::default() }
             }
@@ -494,25 +507,36 @@ impl Store {
 
     /// Keeps a day's first reading of a drive as that day's snapshot; true when one was added.
     fn record(&mut self, key: &str, r: &Reading, day: u32) -> bool {
-        // a day saved while the clock ran ahead would hold up every snapshot until it came: it goes. Only a few
-        // such days, though: a clock that fell back leaves the whole real past ahead of it, and that stays (as it
-        // does when today's date can't be right at all: before Cinder 0.20 existed, 1 Jan 2026).
+        // 1 Dec 2026: Cinder 1.0 is newer, so an earlier date can't be right
+        const OLDEST: u32 = 20_788;
+        // days saved while the clock ran ahead go. Only a few, though: a clock that fell back leaves the whole real
+        // past ahead of it, and that stays (as it does when today's date can't be right at all). More than that stay
+        // in the file until they come, and the page isn't given them.
         // shortcut: the two can't be told apart for 3 days or fewer, so a clock set back that little loses them
-        if day >= 20_454
+        if day >= OLDEST
             && let Some(past) = self.drives.iter_mut().find(|d| d.drive == key)
             && past.days.iter().filter(|d| d.day > day + 1).count() <= 3
         {
             past.days.retain(|d| d.day <= day + 1);
         }
         let snap = Day { day, used: r.used, written: r.written_bytes, media: r.media_errors, spare: r.spare, hours: r.power_on_h, bad: r.bad_sectors };
-        // a drive that reports none of these leaves no empty days behind; a clock set back adds none either
-        if snap == (Day { day, ..Default::default() }) || self.drives.iter().any(|d| d.drive == key && d.days.last().is_some_and(|d| d.day >= day)) {
+        // a drive that reports none of these leaves no empty days behind. Nor does one that gave only its hours, which
+        // nothing shows: the day waits for a reading with the rest
+        if snap == (Day { day, hours: snap.hours, ..Default::default() }) {
             return false;
         }
         let days = &mut self.past(key).days;
-        days.push(snap);
-        days.drain(..days.len().saturating_sub(KEEP_DAYS));
-        true
+        match days.binary_search_by_key(&day, |d| d.day) {
+            Ok(_) => false,
+            // a clock that fell back to long ago adds nothing. A date that can be right does, even before everything
+            // saved: Cinder's first days here may have been the ones with the wrong date
+            Err(0) if !days.is_empty() && day < OLDEST => false,
+            Err(i) => {
+                days.insert(i, snap);
+                days.drain(..days.len().saturating_sub(KEEP_DAYS));
+                true
+            }
+        }
     }
 }
 
@@ -557,27 +581,35 @@ impl Health {
 const ASLEEP: &str = "Not read: this drive is asleep (or the system won't say whether it is), and Cinder never wakes a drive to read it. Press Refresh while the drive is in use.";
 
 /// What a pass's readings add up to. `readings` are in `disks` order; `None` is a drive that wasn't asked (a hard
-/// drive that's asleep, or that is only read at the start and on request), which keeps the reading it had in
-/// `before`. Gives the drives for the page, the notifications to raise (title, body) and whether the store changed.
-fn digest(disks: &[Disk], readings: Vec<Option<Reading>>, before: &[Drive], store: &mut Store, today: u32) -> (Vec<Drive>, Vec<(String, String)>, bool) {
+/// drive that's asleep, or that is only read at the start, when it's new and on request), which keeps the reading it had in
+/// `before`. `today` is the day here, where local time is `offset` seconds ahead of Unix time. Gives the drives for the
+/// page, the notifications to raise (title, body) and whether the store changed.
+fn digest(disks: &[Disk], readings: Vec<Option<Reading>>, before: &[Drive], store: &mut Store, today: u32, offset: i64) -> (Vec<Drive>, Vec<(String, String)>, bool) {
     let (mut alerts, mut changed) = (Vec::new(), false);
     let drives = disks.iter().zip(readings.into_iter().chain(std::iter::repeat(None))).map(|(d, read)| {
-        let reading = read.or_else(|| before.iter().find(|b| b.key == d.key).map(|b| b.reading.clone())).unwrap_or_else(|| Reading { gap: Gap::Unsupported(ASLEEP.into()), ..Default::default() });
+        // an older reading (kept from before, or one UDisks2 took before the drive went to sleep) says nothing about
+        // today: saved as today's it would date what grew to a day the drive wasn't read
+        let fresh = read.as_ref().is_some_and(|r| r.at == 0 || day_of(r.at, offset) == today);
+        // (a failed one isn't kept: a drive that wasn't asked this time was found, and is asleep)
+        let reading = read.or_else(|| before.iter().find(|b| b.key == d.key && !matches!(b.reading.gap, Gap::Failed(_))).map(|b| b.reading.clone())).unwrap_or_else(|| Reading { gap: Gap::Unsupported(ASLEEP.into()), ..Default::default() });
         let name = if d.model.is_empty() { d.name.clone() } else { d.model.clone() };
         // first, so that a day the clock wrongly ran ahead to is gone before anything is compared with it
-        changed |= store.record(&d.key, &reading, today);
+        changed |= fresh && store.record(&d.key, &reading, today);
         let past = store.past(&d.key);
+        // never a day that hasn't come (one ahead can be a UTC day from before Cinder 1.0)
+        let days: Vec<Day> = past.days.iter().filter(|x| x.day <= today + 1).cloned().collect();
         // against the last earlier day's snapshot, so what grew today reads as grown all day
-        let (verdict, warnings) = judge(&reading, past.days.iter().rev().find(|x| x.day < today).or(past.days.last()));
-        // an unreadable drive hasn't stopped being critical
-        if verdict != Verdict::Unknown && past.critical != (verdict == Verdict::Critical) {
+        let (verdict, warnings) = judge(&reading, days.iter().rev().find(|x| x.day < today).or(days.last()));
+        // a drive whose own verdict couldn't be read hasn't stopped being critical, whatever else is known of it
+        let own = reading.nvme_warn.is_some() || reading.failing.is_some();
+        if own && past.critical != (verdict == Verdict::Critical) {
             (past.critical, changed) = (verdict == Verdict::Critical, true);
             if let Some(worst) = warnings.first().filter(|_| past.critical) {
                 alerts.push((format!("{name}: {}", worst.title), worst.text.clone()));
             }
         }
         let kind = if reading.kind.is_empty() { d.kind } else { reading.kind };
-        Drive { key: d.key.clone(), name: d.name.clone(), model: d.model.clone(), size_gb: d.size_gb, kind: kind.into(), verdict, warnings, days: store.past(&d.key).days.clone(), reading }
+        Drive { key: d.key.clone(), name: d.name.clone(), model: d.model.clone(), size_gb: d.size_gb, kind: kind.into(), verdict, warnings, days, reading }
     }).collect();
     (drives, alerts, changed)
 }
@@ -588,10 +620,10 @@ fn digest(disks: &[Disk], readings: Vec<Option<Reading>>, before: &[Drive], stor
 fn count(memory: &Memory, store: &mut Store, at: u64) -> (Option<(String, String, bool)>, bool) {
     let Some(e) = &memory.errors else { return (None, false) };
     let before = store.memory.clone();
-    let [ce, ue] = store.memory.add(&e.epoch, [e.corrected, e.uncorrected.unwrap_or(0)], at);
+    let [ce, ue] = store.memory.add(e, at);
     let t = &mut store.memory;
     // what Windows' log already held at Cinder's first look is old news: shown on the page, not notified as new
-    let old = before.since == 0 && e.epoch.is_empty();
+    let old = before.since == 0 && e.records.is_some();
     if !old {
         t.unsaid = t.unsaid.saturating_add(ce);
     }
@@ -615,21 +647,50 @@ static REFRESH: AtomicBool = AtomicBool::new(false);
 /// has; it never tells a drive or UDisks2 to take a fresh measurement.
 pub fn refresh() {
     REFRESH.store(true, Relaxed);
+    wake();
 }
 
-/// Starts the health thread beside the sampler: it reads every 10 minutes and on request, and stores what it reads
-/// in `Shared::health` under a short lock.
+/// The health thread, once it runs.
+static WORKER: OnceLock<std::thread::Thread> = OnceLock::new();
+
+/// Has the health thread look at once whether there is something to read: the sampler found the drives again.
+pub fn wake() {
+    if let Some(worker) = WORKER.get() {
+        worker.unpark();
+    }
+}
+
+/// How long the health thread waits before it looks again whether a reading is `due`, `read` being the time since the
+/// last one. Until the first, the sampler may find the drives at any moment. A minute at most: on Windows a wait
+/// doesn't count the time the PC slept, and the readings are old when it wakes.
+fn next_wait(read: Option<Duration>) -> Duration {
+    read.map_or(Duration::from_millis(500), |ago| Duration::from_secs(EVERY_S).saturating_sub(ago).min(Duration::from_secs(60)))
+}
+
+/// Whether to read now: asked for, never done, long enough ago, or this PC's drives are no longer the ones on the page.
+fn due(asked: bool, read: Option<Duration>, disks: &[Disk], drives: &[Drive]) -> bool {
+    asked || read.is_none_or(|ago| ago >= Duration::from_secs(EVERY_S)) || !disks.iter().map(|d| (&d.key, &d.name)).eq(drives.iter().map(|d| (&d.key, &d.name)))
+}
+
+/// Starts the health thread beside the sampler: it reads every 10 minutes, on request and when a drive comes or goes,
+/// and stores what it reads in `Shared::health` under a short lock.
 pub fn spawn(shared: Arc<Mutex<Shared>>, ctl: Arc<Control>) {
     let run = move || {
         let mut store = Store::load_from(crate::settings::health_path());
         let mut read: Option<Instant> = None;
+        let _ = WORKER.set(std::thread::current());
         loop {
-            std::thread::sleep(Duration::from_millis(500));
+            // (a `wake` that comes while a reading runs ends the next wait)
+            std::thread::park_timeout(next_wait(read.map(|t| t.elapsed())));
             let asked = REFRESH.swap(false, Relaxed);
-            if !asked && read.is_some_and(|t| t.elapsed() < Duration::from_secs(EVERY_S)) {
+            let look = || {
+                let g = shared.lock().unwrap();
+                due(asked, read.map(|t| t.elapsed()), &g.info.disks, &g.health.drives)
+            };
+            if !look() {
                 continue;
             }
-            // hard drives are asked at the start and on request only (see sys/windows/health.rs)
+            // hard drives are asked at the start, on request and when they're new only (see sys/windows/health.rs)
             if pass(&shared, &ctl, &mut store, asked || read.is_none()) {
                 read = Some(Instant::now());
             } else {
@@ -642,9 +703,17 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, ctl: Arc<Control>) {
     }
 }
 
+/// Which of `disks` may be asked even if they spin: all of them when that was `asked` for, else the ones that weren't
+/// there at the last reading (`before`), or that it couldn't read (Windows had given the drive another number, and the
+/// page says that Cinder looks again). A drive just plugged in is spinning anyway; the others' sleep timers run on.
+fn ask(disks: &[Disk], before: &[Drive], asked: bool) -> Vec<bool> {
+    disks.iter().map(|d| asked || !before.iter().any(|b| b.key == d.key && !matches!(b.reading.gap, Gap::Failed(_)))).collect()
+}
+
 /// One reading of every drive and the memory, as the health thread takes it: the day's snapshots go to `store`'s
 /// file, the notifications are raised, and the page's copy in `Shared::health` is replaced. `asked` also reads the
-/// hard drives. False when the sampler hasn't found the drives yet: nothing was read.
+/// hard drives; without it only those that weren't there or failed at the last reading. False when the sampler hasn't
+/// found the drives yet: nothing was read.
 fn pass(shared: &Mutex<Shared>, ctl: &Control, store: &mut Store, asked: bool) -> bool {
     // under the lock the window draws under: copies only
     let (disks, before) = {
@@ -655,14 +724,12 @@ fn pass(shared: &Mutex<Shared>, ctl: &Control, store: &mut Store, asked: bool) -
         g.health.busy = true;
         (g.info.disks.clone(), g.health.drives.clone())
     };
-    let readings = crate::sys::health::drives(&disks, asked);
+    let readings = crate::sys::health::drives(&disks, &ask(&disks, &before, asked));
     let memory = crate::sys::health::memory();
-    let now = unix_now();
-    let (drives, alerts, changed) = digest(&disks, readings, &before, store, (now / 86400) as u32);
+    let (now, offset) = crate::history::clock();
+    let (drives, alerts, changed) = digest(&disks, readings, &before, store, day_of(now, offset), offset);
     let (alert, counted) = count(&memory, store, now);
-    if changed || counted {
-        store.save();
-    }
+    let problems = settle(store, changed || counted, crate::drivekey::temporary());
     if ctl.health_alerts.load(Relaxed) {
         for (title, body) in &alerts {
             crate::sys::notify(title, body, true);
@@ -674,8 +741,18 @@ fn pass(shared: &Mutex<Shared>, ctl: &Control, store: &mut Store, asked: bool) -
     let mut g = shared.lock().unwrap();
     let h = &mut g.health;
     (h.drives, h.memory, h.tally, h.read_at, h.busy) = (drives, memory, store.memory.clone(), now, false);
-    h.problems = store.load_error.iter().chain(&store.save_error).cloned().collect();
+    h.problems = problems;
     true
+}
+
+/// Saves what a reading `added`, and gives what the page says is wrong with the saved history. `temporary` drive keys
+/// (`drivekey::temporary`) match nothing that is saved: kept, each start's would push out the drives' real history.
+fn settle(store: &mut Store, added: bool, temporary: Option<&str>) -> Vec<String> {
+    if added && temporary.is_none() {
+        store.save();
+    }
+    let lost = temporary.map(|what| format!("Cinder can't {what} {}, so it can't tell which saved history belongs to which drive. Nothing on this page is saved until your account can {what} that file and Cinder is restarted.", crate::settings::drive_salt_path().display()));
+    store.load_error.iter().chain(&store.save_error).cloned().chain(lost).collect()
 }
 
 /// An NVMe drive's health log (log page 2, 512 bytes, little-endian) as Windows hands it over raw. None for an
@@ -807,15 +884,16 @@ pub fn win_temps(b: &[u8]) -> [Option<f32>; 3] {
     [Some(at(26)).filter(|t| at(12) > 0.0 && (1.0..=150.0).contains(t)), limit(10), limit(8)]
 }
 
-/// How many events `wevtutil … /f:xml` printed.
+/// The record number of each event `wevtutil … /f:xml` printed (0 for one without a number: it still counts as an
+/// event, never as a new one).
 #[cfg(any(windows, test))]
-pub fn whea_count(xml: &str) -> u64 {
-    xml.matches("<Event xmlns").count() as u64
+pub fn whea_records(xml: &str) -> Vec<u64> {
+    xml.split("<Event xmlns").skip(1).map(|e| e.split_once("<EventRecordID>").and_then(|(_, n)| n.split('<').next()?.trim().parse().ok()).unwrap_or(0)).collect()
 }
 
 /// Whether Windows may be asked for a drive's health now. Asking a hard drive sends it a command, which wakes a
-/// sleeping one and restarts its sleep timer, so a spinning drive is asked only at Cinder's start and on Refresh
-/// (`asked`), and only when Windows says it is awake; when Windows won't say (`None`), it's left alone.
+/// sleeping one and restarts its sleep timer, so a spinning drive is asked only at Cinder's start, when it's plugged in
+/// and on Refresh (`asked`), and only when Windows says it is awake; when Windows won't say (`None`), it's left alone.
 #[cfg(any(windows, test))]
 pub fn may_ask(spins: bool, asked: bool, awake: Option<bool>) -> bool {
     !spins || (asked && awake == Some(true))
@@ -828,19 +906,19 @@ pub fn may_spin(spins: bool, answered: bool, bus: u32) -> bool {
     spins || (!answered && matches!(bus, 0 | 7))
 }
 
-/// Windows' memory picture: the firmware's error-correction code (SMBIOS, see `ECC_KINDS`) and how many
-/// corrected-memory-error events its log holds (at most `cap`, the most that were asked for). With no events and
+/// Windows' memory picture: the firmware's error-correction code (SMBIOS, see `ECC_KINDS`) and the corrected-memory-
+/// error events its log holds, by record number (at most `cap`, the most that were asked for). With no events and
 /// memory that isn't known to correct errors, "none logged" can't be told from "not reported", so no count is given.
 #[cfg(any(windows, test))]
-pub fn windows_memory(code: Option<u8>, events: Result<u64, Gap>, cap: u64) -> Memory {
+pub fn windows_memory(code: Option<u8>, events: Result<Vec<u64>, Gap>, cap: u64) -> Memory {
     let ecc_kind = code.and_then(|c| ECC_KINDS.get(c as usize)).copied().unwrap_or("").to_string();
     let ecc = ecc_of(&ecc_kind);
     let (errors, gap) = match events {
         Err(gap) => (None, gap),
-        Ok(0) if ecc == Some(false) => (None, Gap::Unsupported("Not reported on this PC: its memory isn't error-correcting, so nothing counts its errors.".into())),
-        Ok(0) if ecc.is_none() => (None, Gap::Unsupported("Not reported on this PC: Windows has logged no memory errors, but the firmware doesn't say whether the memory is error-correcting, so that may only mean nothing counts them.".into())),
+        Ok(r) if r.is_empty() && ecc == Some(false) => (None, Gap::Unsupported("Not reported on this PC: its memory isn't error-correcting, so nothing counts its errors.".into())),
+        Ok(r) if r.is_empty() && ecc.is_none() => (None, Gap::Unsupported("Not reported on this PC: Windows has logged no memory errors, but the firmware doesn't say whether the memory is error-correcting, so that may only mean nothing counts them.".into())),
         // an error Windows can't correct stops the PC rather than being counted
-        Ok(n) => (Some(Errors { corrected: n, uncorrected: None, span: if n >= cap { format!("among the newest {cap} entries of Windows' event log") } else { "in Windows' event log".into() }, ..Default::default() }), Gap::None),
+        Ok(r) => (Some(Errors { corrected: r.len() as u64, uncorrected: None, span: if r.len() as u64 >= cap { format!("among the newest {cap} entries of Windows' event log") } else { "in Windows' event log".into() }, records: Some(r), ..Default::default() }), Gap::None),
     };
     Memory { ecc, ecc_kind, errors, gap }
 }
@@ -899,7 +977,7 @@ pub fn demo(now: u64) -> Health {
         drive(2, "Example SATA SSD 500GB", 500.1, "SATA SSD", sata, Vec::new()),
         drive(3, "Example USB HDD 4TB", 4000.8, "Hard drive", hdd, Vec::new()),
     ];
-    let errors = Errors { corrected: 2, uncorrected: Some(0), span: "in the last 3 days".into(), modules: vec![("DIMM_A2".into(), 2, 0), ("DIMM_B2".into(), 0, 0)], epoch: "example".into() };
+    let errors = Errors { corrected: 2, uncorrected: Some(0), span: "in the last 3 days".into(), modules: vec![("DIMM_A2".into(), 2, 0), ("DIMM_B2".into(), 0, 0)], epoch: "example".into(), records: None };
     let memory = Memory { ecc: Some(true), ecc_kind: "Multi-bit ECC".into(), errors: Some(errors), gap: Gap::None };
     Health { drives, memory, tally: Tally { epoch: "example".into(), last: [2, 0], total: [5, 0], since: now - 40 * 86400, ..Default::default() }, read_at: now, busy: false, problems: Vec::new() }
 }
@@ -1062,7 +1140,7 @@ mod tests {
 
     #[test]
     fn windows_rules_for_hard_drives_and_memory() {
-        // a hard drive is asked only at the start or on Refresh, and only when Windows says it is awake
+        // a hard drive is asked only at the start, when it's new or on Refresh, and only when Windows says it is awake
         assert!(may_ask(false, false, None) && may_ask(false, true, Some(false)), "anything that doesn't spin, any time");
         assert!(may_ask(true, true, Some(true)));
         for (asked, awake) in [(false, Some(true)), (true, Some(false)), (true, None), (false, None)] {
@@ -1073,19 +1151,19 @@ mod tests {
         assert!(may_spin(true, true, 11) && may_spin(false, false, 7) && may_spin(false, false, 0));
         assert!(!may_spin(false, true, 7) && !may_spin(false, true, 0) && !may_spin(false, false, 17) && !may_spin(false, false, 11) && !may_spin(false, false, 14));
         // error-correcting memory with nothing logged: a real zero, with what it covers
-        let m = windows_memory(Some(6), Ok(0), 1000);
+        let m = windows_memory(Some(6), Ok(Vec::new()), 1000);
         assert_eq!((m.ecc, m.ecc_kind.as_str(), m.verdict(), &m.gap), (Some(true), "Multi-bit ECC", Verdict::Good, &Gap::None));
         let e = m.errors.unwrap();
         assert_eq!((e.corrected, e.uncorrected, e.span.as_str(), e.epoch.as_str()), (0, None, "in Windows' event log", ""));
         // ordinary memory (or firmware that doesn't say) with nothing logged: not reported, never zero
         for (code, words) in [(Some(3), "isn't error-correcting"), (Some(4), "isn't error-correcting"), (Some(2), "doesn't say"), (None, "doesn't say"), (Some(200), "doesn't say")] {
-            let m = windows_memory(code, Ok(0), 1000);
+            let m = windows_memory(code, Ok(Vec::new()), 1000);
             assert!(m.errors.is_none() && m.verdict() == Verdict::Unknown && matches!(&m.gap, Gap::Unsupported(why) if why.starts_with("Not reported on this PC") && why.contains(words)), "{code:?}: {m:?}");
         }
         // logged errors are shown whatever the firmware says; a full answer says it may not be all
-        let m = windows_memory(Some(3), Ok(2), 1000);
+        let m = windows_memory(Some(3), Ok(vec![12, 9]), 1000);
         assert_eq!((m.errors.as_ref().map(|e| e.corrected), m.verdict()), (Some(2), Verdict::Attention));
-        assert!(windows_memory(Some(6), Ok(1000), 1000).errors.unwrap().span.contains("newest 1000"));
+        assert!(windows_memory(Some(6), Ok((0..1000).collect()), 1000).errors.unwrap().span.contains("newest 1000"));
         // a log that couldn't be read is its own state
         let m = windows_memory(Some(6), Err(Gap::Failed("…".into())), 1000);
         assert!(m.errors.is_none() && m.ecc == Some(true) && matches!(m.gap, Gap::Failed(_)));
@@ -1105,8 +1183,9 @@ mod tests {
         assert_eq!(win_temps(&b), [None, None, None]);
         assert_eq!(win_temps(&[]), [None, None, None]);
         let event = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-WHEA-Logger'/><EventID>47</EventID><EventRecordID>9</EventRecordID></System><EventData><Data Name='ErrorSource'>1</Data></EventData></Event>";
-        assert_eq!(whea_count(&format!("{event}\r\n{event}\r\n")), 2);
-        assert_eq!(whea_count(""), 0);
+        let older = event.replace("<EventRecordID>9<", "<EventRecordID>7<");
+        assert_eq!(whea_records(&format!("{event}\r\n{older}\r\n{}", event.replace("EventRecordID", "Other"))), [9, 7, 0]);
+        assert!(whea_records("").is_empty());
     }
 
     #[test]
@@ -1202,27 +1281,50 @@ mod tests {
     #[test]
     fn memory_errors_are_tallied_across_boots() {
         let mut t = Tally::default();
-        assert_eq!(t.add("boot-1", [0, 0], 100), [0, 0]);
+        let counts = |epoch: &str, [corrected, uncorrected]: [u64; 2]| Errors { corrected, uncorrected: Some(uncorrected), epoch: epoch.into(), ..Default::default() };
+        assert_eq!(t.add(&counts("boot-1", [0, 0]), 100), [0, 0]);
         assert_eq!((t.since, t.total), (100, [0, 0]), "a first look with no errors starts the tally");
-        assert_eq!(t.add("boot-1", [2, 0], 200), [2, 0]);
-        assert_eq!(t.add("boot-1", [2, 0], 300), [0, 0]);
+        assert_eq!(t.add(&counts("boot-1", [2, 0]), 200), [2, 0]);
+        assert_eq!(t.add(&counts("boot-1", [2, 0]), 300), [0, 0]);
         // a new boot starts the system's counters over: what they show is new
-        assert_eq!(t.add("boot-2", [1, 1], 400), [1, 1]);
-        assert_eq!(t.add("boot-2", [4, 1], 500), [3, 0]);
+        assert_eq!(t.add(&counts("boot-2", [1, 1]), 400), [1, 1]);
+        assert_eq!(t.add(&counts("boot-2", [4, 1]), 500), [3, 0]);
         // counters reset by hand within a boot
-        assert_eq!(t.add("boot-2", [1, 0], 600), [1, 0]);
+        assert_eq!(t.add(&counts("boot-2", [1, 0]), 600), [1, 0]);
         assert_eq!((t.total, t.since, t.last), ([7, 1], 100, [1, 0]));
-        // Windows' log outlives a restart (no epoch): old events dropping out of it are not new errors
-        let mut w = Tally::default();
-        assert_eq!(w.add("", [5, 0], 100), [5, 0]);
-        assert_eq!(w.add("", [3, 0], 200), [0, 0]);
-        assert_eq!(w.add("", [4, 0], 300), [1, 0]);
-        assert_eq!(w.total, [6, 0]);
         assert_eq!(Memory::default().verdict(), Verdict::Unknown, "no counts is never 'no errors'");
         let mem = |corrected, uncorrected| Memory { errors: Some(Errors { corrected, uncorrected, ..Default::default() }), ..Default::default() };
         assert_eq!([mem(0, Some(0)).verdict(), mem(0, None).verdict(), mem(3, Some(0)).verdict(), mem(3, Some(1)).verdict()], [Verdict::Good, Verdict::Good, Verdict::Attention, Verdict::Critical]);
         assert_eq!([ecc_of("Multi-bit ECC"), ecc_of("Single-bit ECC"), ecc_of("None"), ecc_of("Parity"), ecc_of("Unknown"), ecc_of("")], [Some(true), Some(true), Some(false), Some(false), None, None]);
         assert_eq!(ECC_KINDS[6], "Multi-bit ECC");
+    }
+
+    #[test]
+    fn windows_memory_errors_are_told_apart_by_their_record_numbers() {
+        let log = |records: std::ops::Range<u64>| windows_memory(Some(6), Ok(records.rev().collect()), 1000).errors.unwrap();
+        let mut t = Tally::default();
+        assert_eq!(t.add(&log(100..105), 100), [5, 0], "a first look");
+        assert_eq!(t.add(&log(100..105), 200), [0, 0]);
+        // the log dropped its three oldest while two came, then all of them, then one came
+        assert_eq!(t.add(&log(103..107), 300), [2, 0]);
+        assert_eq!(t.add(&log(0..0), 400), [0, 0]);
+        assert_eq!(t.add(&log(107..108), 500), [1, 0]);
+        // a log that was cleared numbers its entries from the start again
+        assert_eq!(t.add(&log(3..5), 600), [2, 0]);
+        assert_eq!((t.total, t.last, t.newest), ([10, 0], [2, 0], 4));
+        // as many entries as are ever read, both times: the five that came since are counted, and notified
+        let mut store = Store::default();
+        let mem = |records| Memory { errors: Some(log(records)), ..Default::default() };
+        assert_eq!(count(&mem(1..1001), &mut store, 100), (None, true));
+        assert_eq!(count(&mem(1..1001), &mut store, 700), (None, false));
+        assert!(count(&mem(6..1006), &mut store, 1300).0.unwrap().1.contains("corrected 5 new errors."));
+        assert_eq!(store.memory.total, [1005, 0]);
+        // a tally from before the numbers were kept: what its log held isn't new, one that came since is
+        let mut old: Tally = serde_json::from_str(r#"{"epoch":"","last":[4,0],"total":[4,0],"since":100,"alerted":0,"unsaid":0}"#).unwrap();
+        assert_eq!([old.add(&log(50..54), 200), old.add(&log(50..55), 300)], [[0, 0], [1, 0]]);
+        // its log was empty: the first error is new
+        let mut old = Tally { since: 100, ..Default::default() };
+        assert_eq!(old.add(&log(50..51), 200), [1, 0]);
     }
 
     fn disk(n: u32) -> Disk {
@@ -1235,40 +1337,50 @@ mod tests {
         let bad = Reading { nvme_warn: Some(4), ..good.clone() };
         let (disks, mut store) = ([disk(1), disk(2)], Store::default());
         // the first pass: both read, one snapshot each, nothing to notify
-        let (drives, alerts, changed) = digest(&disks, vec![Some(good.clone()), Some(good.clone())], &[], &mut store, 20_800);
+        let (drives, alerts, changed) = digest(&disks, vec![Some(good.clone()), Some(good.clone())], &[], &mut store, 20_800, 0);
         assert!(alerts.is_empty() && changed && drives.iter().all(|d| d.verdict == Verdict::Good && d.days.len() == 1 && d.kind == "NVMe SSD"), "{drives:?}");
         // later the same day nothing new is kept
-        let (_, alerts, changed) = digest(&disks, vec![Some(good.clone()), Some(good.clone())], &drives, &mut store, 20_800);
+        let (_, alerts, changed) = digest(&disks, vec![Some(good.clone()), Some(good.clone())], &drives, &mut store, 20_800, 0);
         assert!(alerts.is_empty() && !changed);
         // a drive turns critical: one notification that names it and says what to do, and the store remembers
-        let (drives, alerts, changed) = digest(&disks, vec![Some(good.clone()), Some(bad.clone())], &drives, &mut store, 20_800);
+        let (drives, alerts, changed) = digest(&disks, vec![Some(good.clone()), Some(bad.clone())], &drives, &mut store, 20_800, 0);
         assert_eq!(alerts, [("Example SSD 2TB: Reliability is degraded".to_string(), NVME_FLAGS[2].2.to_string())]);
         assert!(changed && drives[1].verdict == Verdict::Critical && store.drives[1].critical);
         // still critical at the next pass, the next day and after a restart (the saved flag): no second notification
-        let (_, alerts, _) = digest(&disks, vec![Some(good.clone()), Some(bad.clone())], &drives, &mut store, 20_801);
+        let (_, alerts, _) = digest(&disks, vec![Some(good.clone()), Some(bad.clone())], &drives, &mut store, 20_801, 0);
         assert!(alerts.is_empty());
         assert_eq!(store.drives[1].days.len(), 2);
-        let (_, alerts, _) = digest(&disks, vec![Some(good.clone()), Some(bad.clone())], &[], &mut store, 20_801);
+        let (_, alerts, _) = digest(&disks, vec![Some(good.clone()), Some(bad.clone())], &[], &mut store, 20_801, 0);
         assert!(alerts.is_empty());
         // a pass that couldn't read it doesn't clear that; a good reading does, and turning critical again notifies again
         let lost = Reading { gap: Gap::Failed("…".into()), ..Default::default() };
-        let (drives, alerts, _) = digest(&disks, vec![Some(good.clone()), Some(lost)], &drives, &mut store, 20_801);
+        let (drives, alerts, _) = digest(&disks, vec![Some(good.clone()), Some(lost)], &drives, &mut store, 20_801, 0);
         assert!(alerts.is_empty() && store.drives[1].critical && drives[1].verdict == Verdict::Unknown);
-        digest(&disks, vec![Some(good.clone()), Some(good.clone())], &drives, &mut store, 20_801);
+        digest(&disks, vec![Some(good.clone()), Some(good.clone())], &drives, &mut store, 20_801, 0);
         assert!(!store.drives[1].critical);
-        assert_eq!(digest(&disks, vec![Some(good.clone()), Some(bad)], &drives, &mut store, 20_802).1.len(), 1);
+        assert_eq!(digest(&disks, vec![Some(good.clone()), Some(bad.clone())], &drives, &mut store, 20_802, 0).1.len(), 1);
         // a drive that wasn't asked keeps the reading it had; one never read says it's asleep and is unknown
-        let (kept, _, _) = digest(&disks, vec![None, None], &[Drive { key: "key-1".into(), reading: good.clone(), ..Default::default() }], &mut store, 20_802);
+        let (kept, _, _) = digest(&disks, vec![None, None], &[Drive { key: "key-1".into(), reading: good.clone(), ..Default::default() }], &mut store, 20_802, 0);
         assert_eq!((kept[0].reading.clone(), kept[0].verdict), (good.clone(), Verdict::Good));
         assert!(kept[1].verdict == Verdict::Unknown && matches!(&kept[1].reading.gap, Gap::Unsupported(why) if why.contains("asleep")), "{:?}", kept[1].reading.gap);
         // the two drives swap places in the list: each keeps its own past
         let swapped = [disk(2), disk(1)];
-        let (drives, _, _) = digest(&swapped, vec![Some(good.clone()), Some(good.clone())], &[], &mut store, 20_803);
+        let (drives, _, _) = digest(&swapped, vec![Some(good.clone()), Some(good.clone())], &[], &mut store, 20_803, 0);
         assert_eq!((drives[0].key.as_str(), drives[1].key.as_str(), store.drives[0].drive.as_str(), store.drives.len()), ("key-2", "key-1", "key-1", 2));
         assert_eq!((drives[0].days.len(), drives[1].days.len(), drives[0].days[0].day), (4, 4, 20_800));
         // a drive that reports nothing leaves no empty days; a missing reading list doesn't panic
-        let (drives, _, changed) = digest(&[disk(3)], Vec::new(), &[], &mut store, 20_803);
+        let (drives, _, changed) = digest(&[disk(3)], Vec::new(), &[], &mut store, 20_803, 0);
         assert!(!changed && drives[0].days.is_empty());
+        // the drive's own verdict unread while the kernel's alarm says it is hot: a warning, and still critical, so
+        // reading it again is no news
+        let mut store = Store::default();
+        let hot = Reading { temp_alarm: Some(true), ..Default::default() };
+        let told: Vec<usize> = [(Verdict::Critical, &bad), (Verdict::Attention, &hot), (Verdict::Critical, &bad)].map(|(want, r)| {
+            let (drives, alerts, _) = digest(&[disk(1)], vec![Some(r.clone())], &[], &mut store, 20_800, 0);
+            assert_eq!(drives[0].verdict, want);
+            alerts.len()
+        }).into();
+        assert_eq!(told, [1, 0, 0]);
         // new memory errors notify, uncorrected ones first; none, and no counts at all, don't
         let mem = |corrected, uncorrected| Memory { errors: Some(Errors { corrected, uncorrected: Some(uncorrected), epoch: "boot-1".into(), ..Default::default() }), ..Default::default() };
         assert_eq!(count(&mem(0, 0), &mut store, 100), (None, true));
@@ -1278,7 +1390,7 @@ mod tests {
         assert_eq!(count(&Memory::default(), &mut store, 500), (None, false));
         assert_eq!(store.memory.total, [3, 2]);
         // Windows: what its log already held at the first look is tallied without a notification; later ones notify
-        let (mut win, log) = (Store::default(), |n| windows_memory(Some(6), Ok(n), 1000));
+        let (mut win, log) = (Store::default(), |n| windows_memory(Some(6), Ok((1..=n).collect()), 1000));
         assert_eq!(count(&log(4), &mut win, 100), (None, true));
         assert!(count(&log(5), &mut win, 200).0.unwrap().1.contains("corrected 1 new error."));
         assert_eq!(win.memory.total, [5, 0]);
@@ -1330,8 +1442,108 @@ mod tests {
         // what grew is never counted from a day that hasn't come
         let mut store = Store::default();
         store.record("key-1", &Reading { media_errors: Some(1), ..good.clone() }, 21_166);
-        let (drives, _, changed) = digest(&[disk(1)], vec![Some(Reading { media_errors: Some(3), ..good.clone() })], &[], &mut store, 20_802);
+        let (drives, _, changed) = digest(&[disk(1)], vec![Some(Reading { media_errors: Some(3), ..good.clone() })], &[], &mut store, 20_802, 0);
         assert!(changed && days(&store) == [20_802] && !drives[0].warnings[0].text.contains("more than"), "{:?}", drives[0].warnings);
+        // more days ahead than are taken for a slip stay in the file, and hold up none of the real ones
+        let mut store = Store::default();
+        assert!([20_800, 20_801, 21_166, 21_167, 21_168, 21_169].iter().all(|day| store.record("key-1", &good, *day)));
+        assert!(store.record("key-1", &good, 20_802) && store.record("key-1", &good, 20_803) && !store.record("key-1", &good, 20_803));
+        assert_eq!(days(&store), [20_800, 20_801, 20_802, 20_803, 21_166, 21_167, 21_168, 21_169]);
+        // but the page isn't given them, and nothing is said to have grown since one of them
+        let mut store = Store::default();
+        (21_166..21_170).for_each(|day| assert!(store.record("key-1", &Reading { media_errors: Some(1), ..good.clone() }, day)));
+        let none = digest(&[disk(1)], vec![None], &[Drive { key: "key-1".into(), reading: Reading { media_errors: Some(3), ..good.clone() }, ..Default::default() }], &mut store, 20_802, 0).0;
+        assert!(none[0].days.is_empty() && !none[0].warnings[0].text.contains("more than"), "{:?}", none[0].warnings);
+        // the first real day is saved although every other one lies ahead of it
+        assert!(store.record("key-1", &Reading { media_errors: Some(2), ..good.clone() }, 20_801));
+        let (drives, _, changed) = digest(&[disk(1)], vec![Some(Reading { media_errors: Some(3), ..good.clone() })], &[], &mut store, 20_802, 0);
+        assert!(changed && drives[0].days.iter().map(|d| d.day).eq([20_801, 20_802]) && store.drives[0].days.len() == 6);
+        assert!(drives[0].warnings[0].text.contains(": 3, 1 more than on 14 Dec 2026."), "{:?}", drives[0].warnings);
+    }
+
+    #[test]
+    fn a_reading_is_due_on_request_after_ten_minutes_and_when_a_drive_comes_or_goes() {
+        let ago = |s: u64| Some(Duration::from_secs(s));
+        // nothing read yet: soon again. Later the rest of the ten minutes, a minute at a time
+        assert_eq!([None, ago(0), ago(570), ago(600), ago(5000)].map(next_wait), [500, 60_000, 30_000, 0, 0].map(Duration::from_millis));
+        let page = |disks: &[Disk]| digest(disks, Vec::new(), &[], &mut Store::default(), 20_800, 0).0;
+        let (one, two) = ([disk(1)], [disk(1), disk(2)]);
+        assert!(!due(false, ago(599), &two, &page(&two)), "the same drives, read lately");
+        assert!(due(true, ago(1), &two, &page(&two)) && due(false, ago(600), &two, &page(&two)) && due(false, None, &[], &[]));
+        assert!(due(false, ago(1), &two, &page(&one)) && due(false, ago(1), &one, &page(&two)), "plugged in, pulled out");
+        let renamed = [Disk { name: "nvme9n1".into(), ..disk(1) }];
+        assert!(due(false, ago(1), &renamed, &page(&one)), "the same drive under another name");
+        // only the new drive is asked for itself; the ones that were there only when it was asked for
+        assert_eq!([ask(&two, &page(&one), false), ask(&two, &page(&two), false), ask(&two, &page(&two), true), ask(&two, &[], false)], [[false, true], [false, false], [true, true], [true, true]]);
+        // and one whose last reading failed (its number changed before the drives were listed again): nobody has to ask
+        let mut failed = page(&one);
+        failed[0].reading.gap = Gap::Failed("…".into());
+        assert_eq!(ask(&renamed, &failed, false), [true]);
+        // found again but asleep, it says that, and no longer that it couldn't be read
+        let found = digest(&renamed, vec![None], &failed, &mut Store::default(), 20_800, 0).0;
+        assert_eq!(found[0].reading.gap, Gap::Unsupported(ASLEEP.into()));
+    }
+
+    #[test]
+    fn a_snapshot_is_of_the_day_the_drive_was_read() {
+        let hdd = |day: u64, hour: u64, bad: u64| Reading { at: (day * 24 + hour) * 3600, failing: Some(false), bad_sectors: Some(bad), ..Default::default() };
+        let days = |store: &Store| store.drives[0].days.iter().map(|d| d.day).collect::<Vec<_>>();
+        let mut store = Store::default();
+        let mut pass = |read: Option<Reading>, before: &[Drive], today: u32| digest(&[disk(1)], vec![read], before, &mut store, today, 0).0;
+        // read on one day, not asked on the next, read again on the third with more bad sectors: grown since the first
+        let first = pass(Some(hdd(20_800, 9, 5)), &[], 20_800);
+        let kept = pass(None, &first, 20_801);
+        assert_eq!((kept[0].reading.clone(), kept[0].days.len()), (hdd(20_800, 9, 5), 1), "the old reading is shown, and saved once");
+        // (and the third day's first pass, which didn't ask it either, doesn't take the place of the reading that did)
+        let kept = pass(None, &kept, 20_802);
+        let read = pass(Some(hdd(20_802, 15, 8)), &kept, 20_802);
+        assert!(read[0].warnings[0].text.contains(": 8, 3 more than on 13 Dec 2026."), "{:?}", read[0].warnings);
+        assert_eq!(days(&store), [20_800, 20_802]);
+        // the same for what UDisks2 still holds of a drive that has slept since
+        digest(&[disk(1)], vec![Some(hdd(20_802, 15, 8))], &[], &mut store, 20_803, 0);
+        assert_eq!(days(&store), [20_800, 20_802]);
+        // the day is this PC's own: 01:00 UTC on the 17th is still the 16th five hours west of it
+        assert_eq!([day_of(20_804 * 86400 + 3600, 0), day_of(20_804 * 86400 + 3600, -5 * 3600), day_of(20_804 * 86400 - 60, 3600)], [20_804, 20_803, 20_804]);
+        digest(&[disk(1)], vec![Some(hdd(20_804, 1, 8))], &[], &mut store, 20_803, -5 * 3600);
+        assert_eq!(days(&store), [20_800, 20_802, 20_803]);
+    }
+
+    #[test]
+    fn a_reading_without_the_wear_log_leaves_the_day_open() {
+        let mut store = Store::default();
+        // UDisks2 gave the drive's properties and not its attributes: the hours alone
+        assert!(!store.record("key-1", &Reading { nvme_warn: Some(0), power_on_h: Some(1234), ..Default::default() }, 20_800));
+        assert!(store.record("key-1", &nvme_log(&log(0, 310, 100, 10, 3)).unwrap(), 20_800));
+        assert_eq!((store.drives[0].days.len(), store.drives[0].days[0].used, store.drives[0].days[0].hours), (1, Some(3), Some(1234)));
+    }
+
+    #[test]
+    fn keys_of_one_run_dont_push_out_the_saved_history() {
+        let path = crate::settings::home().join(format!("drive-health-salt-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let good = nvme_log(&log(0, 310, 100, 10, 3)).unwrap();
+        // a start: reads the file, then takes a reading of four drives
+        let start = |keys: &str, day: u32, temporary: Option<&str>| {
+            let mut store = Store::load_from(path.clone());
+            let added = (0..4).filter(|n| store.record(&format!("{keys}-{n}"), &good, day)).count() == 4;
+            assert!(added);
+            settle(&mut store, added, temporary)
+        };
+        assert_eq!(start("real", 21_000, None), Vec::<String>::new());
+        let saved = std::fs::read(&path).unwrap();
+        // the salt can't be read, or a new one can't be saved, for ten starts: other keys each time, enough of them to
+        // fill every place
+        for n in 1..=10 {
+            let what = if n % 2 == 0 { "read" } else { "write" };
+            let said = start(&format!("run{n}"), 21_000 + n, Some(what));
+            assert!(said.len() == 1 && said[0].starts_with(&format!("Cinder can't {what} ")) && said[0].contains("drive-salt") && said[0].ends_with(&format!("can {what} that file and Cinder is restarted.")), "{said:?}");
+        }
+        assert!(std::fs::read(&path).unwrap() == saved, "the real history is as it was");
+        // and it goes on once the salt is back
+        assert_eq!(start("real", 21_020, None), Vec::<String>::new());
+        let back = Store::load_from(path.clone());
+        assert!(back.drives.len() == 4 && back.drives.iter().all(|d| d.drive.starts_with("real") && d.days.len() == 2));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1345,7 +1557,7 @@ mod tests {
             assert!(store.record("key-1", &Reading { used: Some((day / 100) as u8), ..good.clone() }, 20_000 + day));
         }
         assert!(!store.record("key-1", &good, 20_000), "a clock set back adds nothing");
-        store.memory.add("boot-1", [2, 0], 100);
+        store.memory.add(&Errors { corrected: 2, epoch: "boot-1".into(), ..Default::default() }, 100);
         store.past("key-1").critical = true;
         store.save();
         assert_eq!(store.save_error, None);
@@ -1425,7 +1637,8 @@ mod tests {
         // before the sampler's first sample there are no drives to read: nothing is read, nothing written
         assert!(!pass(&rig.app.shared, &rig.app.ctl, &mut store, true) && store.drives.len() == had);
         (0..2).for_each(|_| rig.tick());
-        let (disks, today) = (rig.disks(), (unix_now() / 86400) as u32);
+        let (now, offset) = crate::history::clock();
+        let (disks, today) = (rig.disks(), day_of(now, offset));
         let began = Instant::now();
         assert!(pass(&rig.app.shared, &rig.app.ctl, &mut store, true));
         let took = began.elapsed();

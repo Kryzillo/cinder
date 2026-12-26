@@ -1,24 +1,28 @@
 # Changelog
 
-Version numbers: while Cinder is in beta they read **Beta 0.N.P**, where N is the number of the beta release and P
-counts changes made between releases. The betas before this one were numbered 3.0.0-beta.N.
+Version numbers: before 1.0.0 the releases are called **Beta 0.N.P**, where N is the number of the beta release and P
+counts changes made between releases. Cinder itself shows only the number since 0.20.0-pre.2. The betas before 0.19.0
+were numbered 3.0.0-beta.N.
 
 ## Beta 0.20.0
 
-Not finished yet: **pre-release 1** (`0.20.0-pre.1`, 2026-12-25) is out for testing. Cinder offers the finished
-Beta 0.20.0 to anyone running it, but not a later pre-release.
+Not finished yet: **pre-release 1** (`0.20.0-pre.1`, 2026-12-25) and **pre-release 2** (`0.20.0-pre.2`, 2026-12-26) are
+out for testing. Pre-release 2 is mostly fixes: they are at the end of this entry, under "Fixed since pre-release 1".
+Cinder offers a finished version to anyone running a pre-release, but not a later pre-release: that one you install
+over it yourself, after quitting Cinder (Ctrl+Q).
 
-Five new things: a thermal throttling history, a much fuller Processor tab, processor and graphics stress tests, and
-variable refresh rate diagnostics. Most of it has only run on one Linux PC (Intel processor, AMD graphics card) and a
-Windows virtual machine without a graphics card; [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md) says exactly what ran where.
+Five new things: updates from inside Cinder, a thermal throttling history, a much fuller Processor tab, processor and
+graphics stress tests, and variable refresh rate diagnostics. Most of it has only run on one Linux PC (Intel
+processor, AMD graphics card) and a Windows virtual machine without a graphics card;
+[SUPPORT_MATRIX.md](SUPPORT_MATRIX.md) says exactly what ran where.
 
 Five more came after those: a Health page for drives and memory, a drive benchmark, a history of drive activity, a
 game library, and a record of every game session. None of them needs root or administrator rights, except frame
 rates in game sessions on Windows: those need the one-time FPS permission, which Windows asks an administrator to
-approve. They
-have run end to end on the same Linux PC (three NVMe drives), though never in its window on the real desktop, and
-on Windows in the same virtual machine (one virtual SATA disk, no NVMe drive, no graphics card), where every new
-page was used without administrator rights. No real game has been played with either: a stand-in program took its place.
+approve. They have run end to end on the same Linux PC (three NVMe drives), though never in its window on the real
+desktop, and on Windows in the same virtual machine (one virtual SATA disk, no NVMe drive, no graphics card), where
+every new page was used without administrator rights. No real game has been played with either: a stand-in program took
+its place.
 
 - Linux: the background service changed, so Cinder asks you to click Set up… (your password) once more. On Intel PCs
   Setup now also loads the kernel's `msr` driver (and adds `/etc/modules-load.d/cinder-msr.conf`, which uninstalling
@@ -28,8 +32,9 @@ page was used without administrator rights. No real game has been played with ei
 **Updates from inside Cinder**
 
 - Cinder now asks GitHub once each time it starts whether a newer stable version is out. If so, a notice shows both
-  version numbers; if not, or if the check fails, it says nothing. It never checks again by itself while it's open,
-  and **Settings → Updates → Check when Cinder starts** turns it off. (Until now Cinder made no connection by itself.)
+  version numbers; if not, or if the check fails, it says nothing. If GitHub can't be reached yet, it tries up to
+  three more times in the next few minutes; after that it never checks again by itself while it's open, and **Settings
+  → Updates → Check when Cinder starts** turns it off. (Until now Cinder made no connection by itself.)
 - **Settings → Updates** shows the installed and the newest version, what's new, and buttons to check, download and
   install. Nothing is downloaded until you click **Download and install**, and nothing changes until you click
   **Restart and update**.
@@ -61,8 +66,8 @@ page was used without administrator rights. No real game has been played with ei
   graph of temperature and clock around it. **Clear history** asks first.
 - Where the reasons come from:
   - Linux: Intel processors' own thermal throttle counters; with the background service, Intel's power and current
-    limit flags too; AMD graphics cards (RX 7000 and newer) and AMD processors with built-in graphics, from the
-    driver's metrics table; Intel graphics' throttle reasons; NVIDIA's driver.
+    limit flags too; AMD graphics cards (RX 5000 and newer; so far only tried on an RX 7900 XTX) and AMD processors
+    with built-in graphics, from the driver's metrics table; Intel graphics' throttle reasons; NVIDIA's driver.
   - Windows: NVIDIA's, AMD's and Intel's graphics drivers. Windows never passes on the processor's own
     throttling. Where the firmware has thermal zones (mostly laptops), Cinder records when one of them is limiting,
     worded "Limited by a thermal zone of this PC", since the zone may not be the processor's.
@@ -111,7 +116,7 @@ page was used without administrator rights. No real game has been played with ei
 - Where a temperature can't be read (the processor on Windows), the page and the warning say plainly that Cinder
   can't stop the test for heat.
 - While a test runs: time left, temperature against its limit, clock, power, score, fans, live graphs, the clock of
-  every core, and whether the part is being held back and by what. Where the PC doesn't report throttling, it says
+  every thread, and whether the part is being held back and by what. Where the PC doesn't report throttling, it says
   it can't be told. The graphics test also shows the memory temperature where the card reports one, and a fan that
   only reports a percentage shows that.
 - The last 50 results are saved and listed; click one to open it. Readings the PC didn't have say "not reported",
@@ -145,7 +150,8 @@ page was used without administrator rights. No real game has been played with ei
 - Windows: NVIDIA's driver reports supported, requested and active (driver 525 or newer); AMD's driver reports
   supported and switched on, with no "active" state; Intel: what the monitor lists only. A driver that couldn't
   be asked gives "Can't be verified", never "Not supported". The frame rate is placed
-  against the range while the game overlay's FPS counter is running.
+  against the range while Cinder's frame counter runs: with the overlay showing FPS or frame times, or during a game
+  session that records frame rates.
 - Monitors: FreeSync ranges above 255 Hz, DisplayPort Adaptive-Sync ranges and continuous-frequency ranges are now
   read.
 
@@ -172,21 +178,22 @@ page was used without administrator rights. No real game has been played with ei
   temperature that comes from the drive's last health read, not from a live sensor, is marked "when read".
 - Cinder only reads what the drives report: it never starts a self-test or changes a setting. It is built not to wake
   a sleeping hard drive: on Linux it reads what UDisks2 already holds; on Windows it goes by Windows' own word on
-  whether the drive is awake, not yet tried on a real one. It reads every 10 minutes and when you press **Refresh**,
-  and keeps one reading per drive a day (two years at most) for the wear graph and for "5 more than on 13 Dec 2026".
+  whether the drive is awake, not yet tried on a real one. It reads every 10 minutes, when you press **Refresh** and
+  when a drive is plugged in or pulled out, and keeps one reading per drive a day (two years at most) for the wear
+  graph and for "5 more than on 13 Dec 2026".
 - **Health alerts** (Settings, on by default): a notification when a drive turns critical or the memory reports
   new errors; errors the memory corrected itself notify at most once a day.
 - Where it comes from:
   - Linux: the system's UDisks2 service (NVMe drives need UDisks2 2.10 or newer). Without UDisks2, only the
     temperature, its limits and the too-hot alarm from the kernel's own sensor. Memory errors from the kernel's
     EDAC counters.
-  - Windows: an NVMe drive's health log, other drives' SMART verdict and attributes, asked for without
-    administrator rights. A spinning hard drive is read only when Cinder starts and when you press Refresh, and
-    only while it is awake. A SATA drive Windows has no temperature for, and a hard drive (which is never asked
-    for one), show the temperature from the drive's own SMART attribute (194, else 190) as it was at the last
-    health read, and a note says so. The limits a SATA drive sets for its attributes ("Fails at") are left out:
-    Windows shows them only to administrators. Memory: corrected errors from Windows' event log; Windows stops
-    the PC on an error it can't correct rather than counting it, and the page says so.
+  - Windows: an NVMe drive's health log, other drives' SMART verdict and attributes, asked for without administrator
+    rights. A spinning hard drive is read only when Cinder starts, when it's plugged in and when you press Refresh,
+    and only while it is awake. A SATA drive Windows has no temperature for, and a hard drive (which is never asked
+    for one), show the temperature from the drive's own SMART attribute (194, else 190) as it was at the last health
+    read, and a note says so. The limits a SATA drive sets for its attributes ("Fails at") are left out: Windows shows
+    them only to administrators. Memory: corrected errors from Windows' event log; Windows stops the PC on an error it
+    can't correct rather than counting it, and the page says so.
 - No serial number is shown or saved. Cinder tells drives apart across restarts by a key made by scrambling the
   model, size and serial number with a random value kept on this PC (a salted hash); the serial number itself is
   dropped.
@@ -238,10 +245,10 @@ page was used without administrator rights. No real game has been played with ei
   KB/s", not 0.
 - The last hour is always there, from memory, so it only has what Cinder has read since it started. Until Cinder
   has run for an hour, the graph and the totals are headed "Since Cinder started 12 min ago", and a line says
-  that what was recorded before is under the longer ranges. Those come from what Cinder saves each minute while it
+  that what was recorded before is under the longer ranges. Those come from what Cinder keeps of each minute while it
   is open: for 30 days, 90 days (the default) or a year, or not at all. Older months are thinned to 15-minute
-  points, and a month is deleted whole, when Cinder starts, once all of it is past the limit. It writes every
-  five minutes and when the window closes.
+  points, and a month is deleted whole, when Cinder starts, once all of it is past the limit and enough newer months
+  are saved. It writes every five minutes and when the window closes.
 - What a drive doesn't report reads "Not reported", never zero, and times Cinder wasn't running are gaps.
 - Each drive's temperature is saved with it every ten minutes; the Health page's longer temperature graphs come
   from there.
@@ -260,15 +267,16 @@ page was used without administrator rights. No real game has been played with ei
     drive; hidden games aren't offered). Any game can be renamed or hidden (a hidden game gets no sessions); one
     you added can be removed. No file is touched.
   - A game installed or removed while Cinder runs shows within about a minute, or at once with **Rescan**.
-  - Not read, and the page says so: the EA app, Ubisoft Connect, Battle.net, Rockstar Games, Riot, Amazon Games
-    and itch on Windows; Lutris, Bottles, itch and games added to Heroic by hand on Linux.
+  - Not read, and the page says so: Heroic, Legendary, the EA app, Ubisoft Connect, Battle.net, Rockstar Games, Riot,
+    Amazon Games and itch on Windows; Lutris, Bottles, itch, and Amazon games or games added by hand in Heroic on
+    Linux.
 - **Sessions**: while Cinder is open, a session opens once a library game has run for 15 seconds and closes 15
   seconds after it has gone. Its times and figures run from when the game was first seen to when it was last
   seen (Cinder looks every 5 seconds): the first seconds of play are in its averages, and the idle seconds after
   the game aren't. Frame rates and the drive's figures count from when the session opens.
   - Each keeps its start, end and length; the lowest, average and highest of the graphics card's usage, clocks,
     temperature, hotspot, memory temperature, power, fan and VRAM, the processor's usage, clock, temperature and
-    power, each core's average usage, and RAM (the page shows the averages and peaks, and graphs of usage,
+    power, each thread's average usage, and RAM (the page shows the averages and peaks, and graphs of usage,
     temperature, power, clock and memory, with the cores as one "Busiest core" line); how long each part was held back
     and by what, with the session's events in the thermal history a click away; and what it ran on (hardware, drivers,
     system, the tune and processor profile, the screens' modes, the drive the game is on and what was read from and
@@ -289,7 +297,7 @@ page was used without administrator rights. No real game has been played with ei
 - **Drive activity**: Off, 30 days, 90 days or 1 year. Off keeps nothing new and deletes nothing; a shorter time
   removes older history when Cinder next starts.
 - **Programs using the drives**, **Game sessions**, **Frame rates in game sessions** (Windows) and **Health
-  alerts**. Everything is on to begin with, and each line says that what it keeps stays on this PC.
+  alerts**. Everything is on to begin with, and each line says that Cinder never sends what it keeps anywhere.
 
 **Also**
 
@@ -308,6 +316,132 @@ page was used without administrator rights. No real game has been played with ei
   stays with its page. Games, Health, Tuning, Stress test and Game overlay have no number key.
 - Fixed: in the dark theme the shadow under the box that follows the pointer over a graph was far too faint.
 - The apply message now reads "Tune applied".
+
+**Fixed since pre-release 1**
+
+All of Cinder was gone through again after pre-release 1, and more than 350 things were fixed. These are the ones you may
+have met; some are older than pre-release 1. The fixes passed the automatic tests on the Linux PC and in the Windows
+virtual machine. On the Linux PC the readings, the stress tests, the drive benchmark, the drive activity and a game
+session with a stand-in program were run too. **No tune, fan speed or power limit has been written to real hardware by
+the new code yet**, and it hasn't run on NVIDIA or Intel graphics, a Ryzen, a laptop, a Steam Deck, a PC with two
+graphics cards, or Windows with a real graphics card.
+
+- **Linux: click Set up… once more**, also if you did so for pre-release 1. The background service changed again, and
+  its fixes below only work after that. Cinder asks for it by itself; until then the service that is running keeps
+  your tune and fans going.
+- **Tuning and fans**
+  - Case fans (Linux): a fan Cinder ran at 100% goes back to the motherboard's control when it should. If the fan
+    driver refuses, the fan runs at full speed instead of staying at a low one, and the Case fans tab says so. The
+    motherboard's own fan settings can't get lost any more through a full disk, a crash or a failed reading, and a fan
+    already given back is left to other programs. Your rules apply again within about 10 seconds of the PC waking up,
+    also to a fan the BIOS puts back at a fixed speed. A fan that had a fixed speed before Cinder goes to full speed
+    when it's given back, until the PC restarts, and the tab says so.
+  - When saved processor settings are no longer in force, for example after a change of Windows power plan, there is an
+    **Apply again** button. It warns you if it also brings back graphics clocks and voltage held back after a crash.
+  - From your next Apply on, an AMD tune belongs to the card it was made for: after you swap the card, none of its
+    graphics card settings are applied until you choose to use the old tune or start from stock. Processor and case fan
+    settings still are. A new NVIDIA tune always goes to the card you made it for. In a PC with a Radeon and an NVIDIA
+    card, Stock settings and presets change only the card you're looking at, and the Graphics tab says which one that
+    is. The System page no longer shows one card's power limit under the other's name.
+  - After a crash, clocks and voltage now also stay at stock where that was missed: an AMD tune that freezes a Windows
+    PC the first time it is applied, a PC whose clock was wrong, and Cinder or its NVIDIA tuning removed and set up
+    again. On Windows a clock correction is no longer taken for a crash.
+  - What you didn't tune is left alone: with no graphics card settings saved, the Linux service doesn't touch the
+    card, and applying a tune without processor settings no longer changes boost or the energy preference.
+  - Linux laptops: checking the tune no longer wakes a sleeping AMD graphics card, and the tune isn't lost when the
+    card sleeps. The tune guard no longer pauses itself after a few sleeps in a day, or over a limit the BIOS locks.
+  - Linux: Apply no longer reports problems that aren't there on RX 6000 and older cards and on Ryzen processors. RX
+    400/500 and Vega 56/64 no longer show a clock control that did nothing. Graphics built into a Ryzen processor or a
+    Steam Deck are no longer tuned: the power profile and power limit Cinder offered for them are gone.
+  - Linux: with an encrypted home folder, your tune is applied shortly after you log in. On Ubuntu 22.04 and similar
+    systems, Apply asks for your password instead of failing. Cinder says why setup failed, or that the service stopped.
+  - A graphics fan curve that would slow the fan as the card gets hotter is refused, and settings the card refused are
+    listed on the Graphics tab. After an update, the Processor tab no longer shows your own tune as Stock. Windows:
+    Cinder says that applying an AMD tune resets AMD Software's Tuning page.
+- **Readings**
+  - Thermal history (Linux): an RX 7900 XTX with its hotspot at 100 to 106 °C is no longer recorded as throttling. On
+    both systems the breaks within an event no longer count as throttled time, and an event keeps its full length when
+    you close Cinder during it. Events saved before keep their old figures. Linux: plugging in a drive no longer ends an
+    event or blanks the fan speeds.
+  - A drive at its warning temperature is no longer called throttled: Cinder says it may be slowing down. Choosing
+    another graphics card starts its peaks, averages and graphs afresh. The Power chart no longer calls the graphics
+    card's power alone the PC's total.
+  - Windows: graphics card usage no longer reads too high on cards with several engines of one kind, network speed no
+    longer counts twice with Hyper-V or some VPNs, Swap shows what is really in the page file, clocks are right on
+    processors with P-cores and E-cores, and processors with more than 64 threads are shown in full.
+  - Linux: Intel graphics usage shows a dash instead of 0% where the kernel doesn't report it. Readings for each core
+    are right when some cores are switched off, a stopped case fan reads 0 RPM instead of disappearing, and network
+    traffic includes adapters plugged in later. A laptop's graphics card that slept when Cinder started shows its
+    readings once it wakes.
+  - Processes: Linux shows each program's graphics use on newer Intel graphics, and says so where the driver doesn't
+    report it (NVIDIA) instead of showing 0%. End process can no longer hit a different program when the one you
+    picked has already closed. On Windows it now also ends programs without a window.
+- **Drives and health**
+  - A PC that starts with its date far in the future no longer loses its whole drive activity history. The longer
+    ranges no longer jump to the top every few minutes, and their times are right across a summer or winter time
+    change. The Activity page says so when Cinder can't tell your drives apart after a restart.
+  - Formatting on Linux: Cinder stays open until the drive is done, so it isn't left without a filesystem, a drive
+    can't be formatted while Cinder can't see what is mounted, and eMMC boot areas and hidden NVMe entries are no
+    longer offered. Clicking Format on a drive that has stopped answering no longer freezes Cinder.
+  - Health: a drive plugged in shows as soon as it does on the Drives page, the wear history no longer misses days or
+    stops after the PC's clock was wrong, and a critical drive isn't announced again after one failed reading.
+    Windows: corrected memory errors are still counted when the event log already holds 1,000 of them.
+  - Saved benchmark and stress test results that can't be read are never written over.
+- **Games and sessions**
+  - A session stays with the graphics card it started with, so picking another one in Settings no longer mixes two
+    cards' figures. A game you quit just before closing Cinder is no longer marked as cut short, and a change made in
+    the library just then is kept.
+  - Linux: a game on a filesystem spread over several drives says "Not known" instead of naming one of them, and
+    another Windows program started from a game's folder no longer counts as that game. Windows: a game that starts
+    with Direct3D and then draws with Vulkan or OpenGL keeps its frame rates.
+  - Adding an AppImage no longer turns its whole folder into that game. One you added with pre-release 1 keeps doing
+    so until you remove it and add it again.
+  - Epic, GOG, Heroic and Legendary games on a drive you connect later show up by themselves, and a damaged cover
+    picture can no longer close Cinder.
+- **Stress tests and benchmark**
+  - Windows no longer goes to sleep by itself during a stress test or a drive benchmark. On Linux a stress test ends
+    as stopped when the PC sleeps, and the page tells you to turn automatic sleep off for long tests.
+  - The graphics test no longer starts on a PC with two graphics cards Cinder can't tell apart, where it might have
+    watched the wrong one's temperature. Picking another card in Settings stops it, and a test that can't run says
+    why. Linux: it also stops for safety when a card that was asleep wakes up for the test and gives no temperature.
+  - Windows: the benchmark's write tests now use the drive's own cache, as on Linux. **Write results from pre-release
+    1 on Windows don't compare with new ones.** On both systems, figures in doubt are marked in comparisons and past
+    runs too.
+  - Linux on Ryzen: the single-core test runs on the core that boosts highest, so its score may differ from before. The
+    list of past tests shows the full start time in the smallest window too.
+- **Display and overlay**
+  - Linux: removing the overlay, or Cinder, puts your own MangoHud settings back.
+  - Linux: the game overlay no longer shows "0 W" when the processor's power isn't known. Total power is right with
+    AMD graphics built into the processor, and left out with NVIDIA and Intel cards, where it can't be read. An
+    overlay you set up with an older version is brought up to date at the first start: you don't have to click Apply
+    again. If Cinder's settings get damaged, the overlay layout in your games stays until you apply a new one.
+  - The Display page goes by the refresh rate in use: a 144 Hz monitor left at 60 Hz is no longer called "inside the
+    range" at 100 FPS. Linux shows the range of more DisplayPort monitors with AMD graphics.
+- **The window and settings**
+  - A damaged settings file is no longer silently replaced: Cinder tells you and keeps the old one as
+    `settings.bad.json`. It then records no drive activity and no game sessions and doesn't look for updates until you
+    turn them on again. Settings, tunes and histories also survive a freeze or power cut right after they were saved.
+  - Names in Chinese, Japanese, Korean, Arabic and other scripts are drawn instead of empty boxes (except in safe mode),
+    also in the Windows overlay, and so are symbols and emoji in Cinder's window.
+  - The window opens at the size you left it, and minimizing it right after the start no longer leads to safe mode.
+    Linux: "Try normal mode" really goes back to drawing with the graphics card.
+  - Linux: the processor's temperature alert starts at 100 °C for new users (it was 95 °C). If you already have
+    settings, yours stays as it is. Temperature alerts are now ordinary notifications, no longer marked as urgent. The
+    alert for a drive that turns critical still is.
+  - Windows: Open at login shows off when Task Manager has disabled it, and "Open GitHub issue" opens your browser
+    instead of the Documents folder.
+- **Updates and installing**
+  - The check at start tries again, up to three times, when the network is still coming up. Settings → Updates shows
+    the date of the last check, and Cinder's own version number no longer has the word Beta in front.
+  - Linux: after installing you can delete the download while Cinder is still open, and Install no longer says
+    "Installed" when the download is already gone. Windows: uninstalling puts an AMD card that Cinder tuned back to
+    its defaults, and leaves NVIDIA tuning alone if another Windows account set it up.
+  - The downloads now include the licenses of every font, icon set and library built into Cinder.
+- **Using less power** (Linux): on boards such as the ASUS one tested, asking the fan chip was the largest part of what
+  Cinder used with its window open. It now asks a fifth as often, except on the Tuning, Sensors and Game overlay pages.
+  On that PC Cinder took 1.1% of one processor core with its window open, where pre-release 1 took 3.5 to 3.7%.
+  Minimized it takes about 0.3%, as before. The background service wakes once a second instead of ten times. Cinder
+  needs about 105 MB of memory instead of 97 MB; the extra is fonts for Chinese, Japanese, Korean and emoji.
 
 ## Beta 0.19.2
 
@@ -432,9 +566,9 @@ card, AMD processor or NVIDIA card.
   Display, Drives) and **Tools** (Tuning, Game overlay), with Settings at the bottom as before. Ctrl+1 onwards follow
   the new order: on Linux Drives is now Ctrl+8, Tuning Ctrl+9 and Game overlay has no number key. In a short or
   narrow window the section names become thin lines, or are left out, so Settings stays visible.
-- The taskbar and app menu show the new ember logo after an update, without signing out: installing now tells KDE
-  and GNOME that the icon changed (before, Plasma kept the old icon until you signed out), and the Windows installer
-  tells Explorer to refresh its icons.
+- The taskbar and app menu should now show the new ember logo after an update, without signing out: installing now
+  tells KDE and GNOME that the icon changed (before, Plasma kept the old icon until you signed out), and the Windows
+  installer tells Explorer to refresh its icons.
 
 ## 3.0.0-beta.15
 

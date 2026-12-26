@@ -3,6 +3,7 @@
 //! filesystem can't be benchmarked. The run itself is `App::bench` (src/bench.rs).
 
 use super::kv_rows;
+use super::stress::span;
 use super::tuning::setting_row;
 use crate::app::App;
 use crate::bench::{self, DEPTHS, Kind, Live, Note, Plan, Record, SIZES, TIMES, TestResult, Volume};
@@ -19,11 +20,11 @@ const LIMITS: [&str; 3] = [
     "Write tests wear a solid-state drive a little. Each is limited in how much it writes, and the most a run can write is shown before it starts.",
     "Figures compare best between runs with the same set-up; the comparison says what differs.",
 ];
-// Windows keeps this from apps without administrator rights
-const NO_BITLOCKER: &str = "Windows doesn't tell apps whether BitLocker encrypts a drive, so that isn't noted on a result.";
+// the documented way (WMI) needs administrator rights, and the shell's own property for it isn't documented
+const NO_BITLOCKER: &str = "Cinder can't tell whether BitLocker encrypts a drive, so that isn't noted on a result.";
 const WHERE: &str = if cfg!(windows) { "Volume" } else { "Filesystem" };
 const RESTRICTED: &str = "Cinder may not create files here as this user, and it never asks for administrator rights to run a benchmark. Pick another filesystem on this drive, if it has one.";
-const NOT_MOUNTED: &str = "None of this drive's filesystems is in use (mounted) right now, so there's nowhere to put the benchmark's file. Cinder never benchmarks a bare drive: that would destroy what's on it. Open the drive in your file manager, then come back.";
+const NOT_MOUNTED: &str = "Cinder found no filesystem on this drive that it can use, so there's nowhere to put the benchmark's file. Either none is in use (mounted) right now, or it's a kind Cinder can't match to a drive: a ZFS pool on Linux, or a volume without a drive letter on Windows. Cinder never benchmarks a bare drive: that would destroy what's on it. If the drive just isn't open yet, open it in your file manager, then come back.";
 const SPANNED: &str = "This filesystem spans several drives. A benchmark on it measures the set, not this drive alone, and Cinder can't check it against one drive's counters, so every figure would be marked “not verified”.";
 /// How long the dialog's Start stays unarmed: longer than a double-click on the button that opened it.
 const ARM_S: f64 = 0.6;
@@ -126,16 +127,6 @@ fn bytes_text(bytes: u64) -> String {
     size_text(bytes / bench::MIB)
 }
 
-/// "42 s", "3 min 10 s".
-fn span(secs: f32) -> String {
-    let s = if secs.is_finite() { secs.max(0.0).round().min(4e9) as u64 } else { 0 };
-    match s {
-        s if s < 60 => format!("{s} s"),
-        s if s % 60 == 0 => format!("{} min", s / 60),
-        s => format!("{} min {} s", s / 60, s % 60),
-    }
-}
-
 /// "66 µs", "2.40 ms", "125 ms": how long a request took.
 fn ms_text(ms: f64) -> String {
     match ms {
@@ -219,9 +210,10 @@ fn summary(p: &Plan) -> [String; 3] {
 /// What sets these runs apart, for the comparison: figures from different set-ups aren't like for like.
 fn differences(runs: &[&Record]) -> Vec<&'static str> {
     type Same<'a> = &'a dyn Fn(&Record, &Record) -> bool;
-    let all: [(&'static str, Same); 7] = [
+    let all: [(&'static str, Same); 8] = [
         ("drive", &|a, b| a.drive == b.drive && a.model == b.model),
         ("filesystem", &|a, b| a.fs == b.fs),
+        ("encryption", &|a, b| a.notes.contains(&Note::Encrypted) == b.notes.contains(&Note::Encrypted)),
         ("file size", &|a, b| a.size_mib == b.size_mib),
         ("time per test", &|a, b| a.secs == b.secs),
         ("queue depth", &|a, b| a.qd == b.qd),
@@ -232,13 +224,6 @@ fn differences(runs: &[&Record]) -> Vec<&'static str> {
 }
 
 // ---------------------------------------------------------------- small parts
-
-fn empty(ui: &mut Ui, title: &str, body: &str) {
-    card(ui, |ui| {
-        ui.label(RichText::new(title).font(semibold(TITLE)).color(pal().text));
-        ui.add(egui::Label::new(RichText::new(body).font(regular(BODY)).color(pal().text2)).wrap());
-    });
-}
 
 /// An icon in `color` and a sentence beside it: the icon and the words carry the meaning, the colour only helps.
 fn said(ui: &mut Ui, ic: &str, color: Color32, text: &str, ink: Color32) {
@@ -369,7 +354,7 @@ fn setup_card(app: &mut App, ui: &mut Ui, data: &Shared) {
             return said(ui, icon::LOCK, pal().warn, RESTRICTED, pal().text2);
         }
         // (the sizes go up, so the ones that fit come first)
-        let fitting = SIZES.iter().filter(|s| bench::fits(**s, vol.free, vol.total)).count();
+        let fitting = SIZES.iter().filter(|s| bench::fits(**s, vol.free, vol.total) && bench::takes(&vol.fs, **s)).count();
         if fitting == 0 {
             let short = format!("Not enough free space. The smallest file is {} and Cinder keeps {} clear beside it, but only {} is free here.", size_text(SIZES[0]), bytes_text(bench::margin(vol.total)), bytes_text(vol.free));
             return said(ui, icon::WARNING, pal().warn, &short, pal().text2);
@@ -394,6 +379,7 @@ fn setup_card(app: &mut App, ui: &mut Ui, data: &Shared) {
         let sizes: Vec<String> = SIZES[..fitting].iter().map(|s| size_text(*s)).collect();
         let hint = match SIZES.len() - fitting {
             0 => "A larger file takes longer to fill, but shows more of the drive than its fast first gigabytes.".to_string(),
+            _ if bench::fits(SIZES[fitting], vol.free, vol.total) => "FAT32 can't hold a file of 4 GiB or more.".to_string(),
             1 => format!("{} doesn't fit in the free space here.", size_text(SIZES[fitting])),
             _ => format!("{} and larger don't fit in the free space here.", size_text(SIZES[fitting])),
         };
@@ -512,7 +498,7 @@ fn live_view(app: &mut App, ui: &mut Ui, l: &Live, f: bool) {
         let warmth = l.temp.map_or("—".to_string(), |t| num(temp_val(t, f), 0));
         let limit = match (l.temp, l.plan.disk.warn_c) {
             (None, _) => "Not reported".to_string(),
-            (_, Some(w)) => format!("Slows down at {}", temp(w, f)),
+            (_, Some(w)) => format!("Warning at {}", temp(w, f)),
             _ => String::new(),
         };
         metric(ui.painter(), pos2(fr.left() + fr.width() / 2.0, fr.top() + 4.0), "Drive temperature", &warmth, temp_unit(f), &limit, FIGURE, pal().text);
@@ -528,6 +514,8 @@ fn live_view(app: &mut App, ui: &mut Ui, l: &Live, f: bool) {
         for (i, s) in l.specs.iter().enumerate() {
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
             let state = match l.done.get(i) {
+                // (what puts it in doubt is said in the result, which opens when the run ends)
+                Some(t) if t.notes.iter().any(|n| n.doubt()) => format!("{} {}", icon::WARNING, figures_text(t)),
                 Some(t) => figures_text(t),
                 None if i == at && !l.filling => format!("Running: {}%", num(l.frac.clamp(0.0, 1.0) * 100.0, 0)),
                 None => "Waiting".to_string(),
@@ -552,7 +540,7 @@ fn live_view(app: &mut App, ui: &mut Ui, l: &Live, f: bool) {
 fn rows(r: &Record, f: bool) -> Vec<(&'static str, String)> {
     let drive: Vec<String> = [r.model.clone(), r.kind.clone(), if r.size_gb > 0.0 { format!("{} GB", num(r.size_gb, 0)) } else { String::new() }].into_iter().filter(|s| !s.is_empty()).collect();
     let warmth = match (r.temp_start, r.temp_max) {
-        (Some(a), Some(b)) => format!("{} at the start, {} at its hottest{}", temp(a, f), temp(b, f), r.warn_c.map_or(String::new(), |w| format!(" · slows down at {}", temp(w, f)))),
+        (Some(a), Some(b)) => format!("{} at the start, {} at its hottest{}", temp(a, f), temp(b, f), r.warn_c.map_or(String::new(), |w| format!(" · warning at {}", temp(w, f)))),
         _ => "Not reported by this drive".into(),
     };
     vec![
@@ -563,7 +551,7 @@ fn rows(r: &Record, f: bool) -> Vec<(&'static str, String)> {
         ("Drive temperature", warmth),
         ("Free space at the start", r.free_pct.map_or("—".into(), |p| format!("{}%", num(p, 0)))),
         ("Took", span(r.ran_s)),
-        ("Measured by", if r.version.is_empty() { "—".into() } else { format!("Cinder Beta {}", r.version) }),
+        ("Measured by", if r.version.is_empty() { "—".into() } else { format!("Cinder {}", r.version) }),
     ]
 }
 
@@ -633,8 +621,16 @@ fn compare(ui: &mut Ui, runs: &[&Record]) {
         return;
     }
     let differ = differences(runs);
-    let (ic, color, text) = if differ.is_empty() { (icon::CHECK_CIRCLE, pal().good, "Same drive and set-up: these figures are like for like.".to_string()) } else { (icon::WARNING, pal().warn, format!("These runs differ in: {}. Keep that in mind when reading the bars.", differ.join(", "))) };
-    said(ui, ic, color, &text, pal().text2);
+    let doubt = runs.iter().any(|r| r.tests.iter().any(|t| r.doubts(t)));
+    if !differ.is_empty() {
+        said(ui, icon::WARNING, pal().warn, &format!("These runs differ in: {}. Keep that in mind when reading the bars.", differ.join(", ")), pal().text2);
+    }
+    if doubt {
+        said(ui, icon::WARNING, pal().warn, &format!("The figures marked {} are in doubt, so they don't compare well. Click that run in the list below to see why.", icon::WARNING), pal().text2);
+    }
+    if differ.is_empty() && !doubt {
+        said(ui, icon::CHECK_CIRCLE, pal().good, "Same drive and set-up: these figures are like for like.", pal().text2);
+    }
     // every test any of the runs has, in the order they run; a queue depth only some used gets its own line
     let mut tests: Vec<(Kind, u32)> = Vec::new();
     for kind in Kind::ALL {
@@ -653,12 +649,15 @@ fn compare(ui: &mut Ui, runs: &[&Record]) {
         for (i, mbs) in speeds.iter().enumerate() {
             let (color, letter) = mark(i);
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-            let shown = match (mbs, runs[i].test(kind, qd)) {
+            let test = runs[i].test(kind, qd);
+            let doubt = test.is_some_and(|t| runs[i].doubts(t));
+            let shown = match (mbs, test) {
+                (Some(_), _) if doubt => format!("{} {}", icon::WARNING, rate_text(*mbs)),
                 (Some(_), _) => rate_text(*mbs),
                 (None, Some(_)) => "nothing measured".to_string(),
                 (None, None) => "not run".to_string(),
             };
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{letter}: {shown}")));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{letter}: {shown}{}", if doubt { ", in doubt" } else { "" })));
             let (p, y) = (ui.painter(), rect.center().y);
             p.text(pos2(rect.left(), y), Align2::LEFT_CENTER, letter, medium(SMALL), pal().text2);
             let bars = Rect::from_min_max(pos2(rect.left() + 18.0, y - 4.0), pos2(rect.right() - 118.0, y + 4.0));
@@ -694,14 +693,14 @@ fn past_card(app: &mut App, ui: &mut Ui, records: &[Record]) {
             let (tick_at, body) = (Rect::from_min_max(rect.min, pos2(rect.left() + 32.0, rect.bottom())), Rect::from_min_max(pos2(rect.left() + 32.0, rect.top()), rect.max));
             let (tick, row) = (ui.interact(tick_at, egui::Id::unique("bench-tick").with(r.at), Sense::click()), ui.interact(body, egui::Id::unique("bench-row").with(r.at), Sense::click()));
             let when: String = r.when.chars().take(16).collect();
-            let (open, ticked, failed) = (app.bench_ui.open == Some(r.at), app.bench_ui.picked.contains(&r.at), !r.error.is_empty());
+            let (open, ticked, failed, doubt) = (app.bench_ui.open == Some(r.at), app.bench_ui.picked.contains(&r.at), !r.error.is_empty(), r.tests.iter().any(|t| r.doubts(t)));
             // the sequential tests with one request at a time: the two figures most runs have in common
             let speed = |kind: Kind| r.test(kind, 1).and_then(TestResult::mbs).map_or("—".to_string(), |x| num(x as f32, 0));
             let (read, write) = (speed(Kind::SeqRead), speed(Kind::SeqWrite));
             let size = size_text(r.size_mib);
             let set_up = format!("{size} · {} s · QD {}", r.secs, r.qd);
             tick.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, ticked, format!("Compare the run of {when}")));
-            row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, format!("{when}, {}, {set_up}, sequential read {read} MB/s, sequential write {write} MB/s{}", r.model, if failed { ", ended by an error" } else { "" })));
+            row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, format!("{when}, {}, {set_up}, sequential read {read} MB/s, sequential write {write} MB/s{}{}", r.model, if failed { ", ended by an error" } else { "" }, if doubt { ", with figures in doubt" } else { "" })));
             let p = ui.painter();
             if open || row.hovered() {
                 p.rect_filled(body, 8, if open { pal().selected } else { pal().hover });
@@ -721,9 +720,10 @@ fn past_card(app: &mut App, ui: &mut Ui, records: &[Record]) {
             } else {
                 p.rect_stroke(b, 4, Stroke::new(1.5, if tick.hovered() { pal().text2 } else { pal().border_hi }), egui::StrokeKind::Inside);
             }
-            // a run an error ended is marked with an icon, with the words on opening it
+            // a run an error ended, or with figures in doubt, is marked with an icon, with the words on opening it
             let started = if when.is_empty() { "—".to_string() } else { when.clone() };
-            put(p, 0, y, &if failed { format!("{} {started}", icon::WARNING_CIRCLE) } else { started }, regular(BODY), pal().text2);
+            let marked = if failed { Some(icon::WARNING_CIRCLE) } else { doubt.then_some(icon::WARNING) };
+            put(p, 0, y, &marked.map_or(started.clone(), |ic| format!("{ic} {started}")), regular(BODY), pal().text2);
             put(p, 1, y, if r.model.is_empty() { "—" } else { &r.model }, regular(BODY), pal().text);
             put(p, 2, y, &format!("{size} · {} s", r.secs), regular(BODY), pal().text2);
             put(p, 3, y, &read, medium(BODY), pal().text);
@@ -899,6 +899,8 @@ mod tests {
             app.bench_ui.vols.set(Some(Vec::new()));
             let text = draw(&ctx, &mut app, &mut data, width);
             assert!(text.contains("nowhere to put the benchmark's file") && text.contains("never benchmarks a bare drive") && !text.contains("Start…"), "{text}");
+            // (a drive in a ZFS pool looks the same from here, and is in use)
+            assert!(text.contains("a ZFS pool on Linux") && !text.contains("None of this drive's filesystems is in use"), "{text}");
         }
     }
 
@@ -1006,6 +1008,29 @@ mod tests {
     }
 
     #[test]
+    fn a_fat32_drive_is_offered_only_files_it_can_hold() {
+        let (ctx, mut app, mut data) = fresh();
+        demo(&mut app, &mut data, Demo::Idle);
+        // as Linux and Windows name it, with room for a 16 GiB file; exFAT has no such limit
+        for (fs, fat) in [("vfat", true), ("FAT32", true), ("exfat", false), ("exFAT", false)] {
+            let mut vols = demo_volumes(&data.info.disks);
+            vols[0].1 = vec![Volume { fs: fs.into(), free: 28 << 30, total: 29 << 30, ..vols[0].1[0].clone() }];
+            app.bench_ui.vols.set(Some(vols));
+            app.bench_ui.size = 3;
+            let text = draw(&ctx, &mut app, &mut data, 1024.0);
+            has(&text, &["256 MiB", "Start…"], fs);
+            assert_eq!((text.contains("FAT32 can't hold a file of 4 GiB or more."), text.contains("16 GiB"), app.bench_ui.size), (fat, !fat, if fat { 1 } else { 3 }), "{fs}\n{text}");
+            assert!(!text.contains("fit in the free space here"), "{fs}\n{text}");
+        }
+        // too little room for 4 GiB as well: that is what's said
+        let mut vols = demo_volumes(&data.info.disks);
+        vols[0].1 = vec![Volume { fs: "vfat".into(), free: 3 << 30, total: 29 << 30, ..vols[0].1[0].clone() }];
+        app.bench_ui.vols.set(Some(vols));
+        let text = draw(&ctx, &mut app, &mut data, 1024.0);
+        has(&text, &["4 GiB and larger don't fit in the free space here."], "little room");
+    }
+
+    #[test]
     fn a_run_starts_only_through_its_dialog() {
         let (ctx, mut app, mut data) = fresh();
         for width in [1024.0, 624.0] {
@@ -1054,7 +1079,7 @@ mod tests {
                     "MB/s",
                     "Drive temperature",
                     "47",
-                    "Slows down at 70 °C",
+                    "Warning at 70 °C",
                     "4 of 8 done",
                     "2,410 MB/s · 2,298 requests a second",
                     "Running: 60%",
@@ -1064,6 +1089,11 @@ mod tests {
                 "running",
             );
             assert!(!text.contains("Start…") && !text.contains("Set up"), "no second run can be set up meanwhile\n{text}");
+            // a finished test that's in doubt is marked at once
+            assert!(!text.contains(&format!("{} 2,410 MB/s", icon::WARNING)), "{text}");
+            app.bench.state.lock().unwrap().live.as_mut().unwrap().done[0].notes = vec![Note::Busy];
+            let text = draw(&ctx, &mut app, &mut data, width);
+            has(&text, &[&format!("{} 2,410 MB/s · 2,298 requests a second", icon::WARNING)], "in doubt");
             // filling the file, on a drive that reports no temperature: said, not shown as a number
             let mut st = app.bench.state.lock().unwrap();
             let l = st.live.as_mut().unwrap();
@@ -1095,7 +1125,7 @@ mod tests {
                     "ext4 on Linux",
                     "2026-12-18 21:14:31",
                     "1 GiB file · 5 s a test · queue depth 32",
-                    "41 °C at the start, 58 °C at its hottest · slows down at 70 °C",
+                    "41 °C at the start, 58 °C at its hottest · warning at 70 °C",
                     "52%",
                     "Sequential read · queue depth 1",
                     "2,410 MB/s · 2,298 requests a second",
@@ -1124,7 +1154,7 @@ mod tests {
         // °F reaches the temperatures
         app.settings.fahrenheit = true;
         let text = draw(&ctx, &mut app, &mut data, 1024.0);
-        assert!(text.contains("106 °F at the start, 136 °F at its hottest · slows down at 158 °F") && !text.contains("°C"), "{text}");
+        assert!(text.contains("106 °F at the start, 136 °F at its hottest · warning at 158 °F") && !text.contains("°C"), "{text}");
     }
 
     #[test]
@@ -1141,12 +1171,18 @@ mod tests {
                     "2026-12-11 19:02 · Example SSD 1TB · 4 GiB file · 5 s a test · queue depth 32",
                     "2026-12-18 21:14 · Example SSD 1TB · 1 GiB file · 5 s a test · queue depth 32",
                     "These runs differ in: file size. Keep that in mind when reading the bars.",
+                    "are in doubt, so they don't compare well.",
                     "Random write · queue depth 32",
                     "2,410 MB/s",
                     "2,241 MB/s",
                 ],
                 "compare",
             );
+            // the test that memory helped with is marked beside its bar, and no other is; so is its run in the list
+            let marks: Vec<&str> = text.lines().filter(|l| l.starts_with(icon::WARNING) && l.ends_with(" MB/s")).collect();
+            assert_eq!(marks, [format!("{} 3,236 MB/s", icon::WARNING)], "{text}");
+            has(&text, &[&format!("{} 2026-12-11 19:02", icon::WARNING)], "past runs");
+            assert!(!text.contains(&format!("{} 2026-12-18 21:14", icon::WARNING)), "{text}");
             // each run has its letter beside its bars, not only a colour
             assert!(text.lines().filter(|l| *l == "A").count() >= 9 && text.lines().filter(|l| *l == "B").count() >= 9, "{text}");
             // with the run an error ended: the tests it never reached say so
@@ -1154,6 +1190,20 @@ mod tests {
             app.bench_ui.picked = vec![at[2], at[1]];
             let text = draw(&ctx, &mut app, &mut data, width);
             has(&text, &["Same drive and set-up: these figures are like for like.", "not run"], "with a failed run");
+            assert!(!text.contains("in doubt"), "{text}");
+            // another program was using the drive during one test: the same set-up, but never called like for like
+            app.bench.state.lock().unwrap().records[2].tests[0].notes = vec![Note::Busy];
+            let text = draw(&ctx, &mut app, &mut data, width);
+            has(&text, &["are in doubt, so they don't compare well.", &format!("{} 2,410 MB/s", icon::WARNING)], "busy");
+            assert!(!text.contains("like for like") && !text.contains("These runs differ"), "{text}");
+            // the drive ran hot: that's noted once for the run, and puts every figure of it in doubt
+            {
+                let mut st = app.bench.state.lock().unwrap();
+                (st.records[2].tests[0].notes, st.records[2].notes) = (Vec::new(), vec![Note::Encrypted, Note::Hot]);
+            }
+            let text = draw(&ctx, &mut app, &mut data, width);
+            assert_eq!(text.lines().filter(|l| l.starts_with(icon::WARNING) && l.ends_with(" MB/s")).count(), 8, "{text}");
+            assert!(!text.contains("like for like"), "{text}");
             // one run ticked: nothing to compare yet, said
             app.bench_ui.picked = vec![at[2]];
             let text = draw(&ctx, &mut app, &mut data, width);
@@ -1219,8 +1269,8 @@ mod tests {
         let d = Disk { key: "a".into(), model: "Example SSD 1TB".into(), ..Default::default() };
         let base = bench::demo_record(&d, 1, "2026-12-18 21:14:31", 1024, 1.0);
         assert!(differences(&[&base, &base.clone()]).is_empty());
-        let other = Record { drive: "b".into(), size_mib: 4096, secs: 30, qd: 8, fs: "ntfs".into(), os: "Windows".into(), version: "0.19.0".into(), ..base.clone() };
-        assert_eq!(differences(&[&base, &other]), ["drive", "filesystem", "file size", "time per test", "queue depth", "system", "Cinder version"]);
+        let other = Record { drive: "b".into(), size_mib: 4096, secs: 30, qd: 8, fs: "ntfs".into(), os: "Windows".into(), version: "0.19.0".into(), notes: vec![Note::Encrypted], ..base.clone() };
+        assert_eq!(differences(&[&base, &other]), ["drive", "filesystem", "encryption", "file size", "time per test", "queue depth", "system", "Cinder version"]);
         // any one of three that's different counts
         assert_eq!(differences(&[&base, &base, &Record { secs: 10, ..base.clone() }]), ["time per test"]);
     }

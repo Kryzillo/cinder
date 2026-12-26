@@ -190,6 +190,25 @@ mod tests {
     }
 
     #[test]
+    fn damaged_tables_are_read_without_a_panic() {
+        let module: &[(usize, &[u8])] = &[(0x0C, &16384u16.to_le_bytes()), (0x10, &[1]), (0x12, &[0x1A]), (0x15, &3200u16.to_le_bytes()), (0x17, &[2]), (0x1A, &[3])];
+        let good = [
+            structure(0, &[], 0x18, &["Example Firmware Inc."]),
+            structure(16, &[(0x05, &[3]), (0x06, &[6]), (0x0D, &4u16.to_le_bytes())], 0x17, &[]),
+            structure(17, module, 0x28, &["DIMM_A2", "Example", "EXAMPLE-3600"]),
+            structure(17, module, 0x5C, &["DIMM_B2", "Example", "EXAMPLE-3600"]),
+            structure(127, &[], 4, &[]),
+        ].concat();
+        assert_eq!((memory(&good).0.len(), ecc(&good)), (2, Some(6)));
+        let mut rng = crate::bench::engine::Rng::new(1);
+        for _ in 0..5_000 {
+            let b = crate::edid::tests::damage(&mut rng, &good);
+            assert!(memory(&b).0.iter().all(|d| d.size_gb.is_finite() && d.volts.is_finite()), "{b:?}");
+            ecc(&b);
+        }
+    }
+
+    #[test]
     fn broken_tables_stop() {
         assert_eq!(memory(&[]), (Vec::new(), 0));
         assert_eq!(memory(&[17, 2, 0, 0, 0, 0]), (Vec::new(), 0)); // a length under 4

@@ -115,6 +115,36 @@ fn own(rec: &Record, plan: &str, setting: usize) -> Option<Pair> {
     Some([v(0)?, v(1)?])
 }
 
+/// The note of the plans' own values as read from its file. No file: nothing was changed. One that can't be opened may
+/// be fine the next time, so it's an error; one that's damaged (a crash or power cut while it was written) is lost.
+fn record(file: std::io::Result<Vec<u8>>, plans: &dyn Plans) -> Result<Record, String> {
+    match file {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Record::new()),
+        Err(e) => Err(format!("the note of the power plan's own values couldn't be read ({e}), so nothing was changed")),
+        Ok(b) => Ok(serde_json::from_slice(&b).unwrap_or_else(|_| lost(plans))),
+    }
+}
+
+/// What to put back when the note is lost: Windows' own defaults, for the settings of the active plan that look like
+/// Cinder's (boost off, one clock ceiling for mains and battery). Others are left out, as they're the plan's own.
+/// shortcut: a plan that isn't in use now keeps what Cinder set (nothing tells it was changed), until its defaults are
+/// restored in Windows' power options; go through every plan if someone gets stuck there
+fn lost(plans: &dyn Plans) -> Record {
+    crate::diag::log("power plan: the note of its own values is damaged, so limits that look like Cinder's go back to Windows' defaults");
+    let Ok(plan) = plans.active() else { return Record::new() };
+    let own: Record = (0..NAMES.len())
+        .filter_map(|i| {
+            let back = match plans.read(&plan, i)? {
+                [0, 0] if i == BOOST => [BOOST_ON; 2],
+                [a, b] if i != BOOST && a == b && a != 0 => [0, 0],
+                _ => return None,
+            };
+            Some((NAMES[i].to_string(), json!(back)))
+        })
+        .collect();
+    if own.is_empty() { own } else { Record::from_iter([(plan, Value::Object(own))]) }
+}
+
 /// Put the processor part of `cfg` on the active plan. A setting gets its plan's own value recorded (and `save`d)
 /// before its first change; one that's no longer in `cfg` goes back to that value on every plan Cinder changed.
 /// Returns the problems, in plain words.
@@ -340,8 +370,7 @@ mod win {
 
     fn put(cfg: &Cfg) -> Result<(), String> {
         let path = crate::settings::tune_path().with_file_name("power-plan-own.json");
-        // an unreadable note is the same as none: what the plan has now is all that's known of it
-        let mut rec: Record = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut rec = record(std::fs::read(&path), &Win)?;
         let mut save = |r: &Record| crate::settings::save_atomic(&path, Value::Object(r.clone()).to_string().as_bytes()).map_err(|e| e.to_string());
         match apply(&mut Win, cfg, kinds_of(classes()), &mut rec, &mut save).into_iter().next() {
             None => Ok(()),
@@ -496,6 +525,33 @@ mod tests {
         let mut rec: Record = obj(json!({"balanced": 7}));
         assert!(run(&mut f, json!({"cpu_turbo": false}), 1, &mut rec).is_empty());
         assert_eq!(rec["balanced"], json!({"boost": [2, 2]}));
+    }
+
+    #[test]
+    fn a_damaged_note_still_puts_boost_and_clocks_back() {
+        // Cinder's own limits on the plan, and the note of what was there before empty, zero-filled or not a record
+        for bad in ["", "\0\0\0\0", "[1]", "{\"balanced\": {\"boo"] {
+            let mut f = Fake::new();
+            run(&mut f, json!({"cpu_turbo": false, "cpu_p_max_mhz": 4500, "cpu_e_max_mhz": 3000}), 2, &mut Record::new());
+            let mut rec = record(Ok(bad.into()), &f).unwrap();
+            assert!(run(&mut f, json!({}), 2, &mut rec).is_empty() && rec.is_empty());
+            assert_eq!(f.get("balanced"), Fake::new().get("balanced"), "{bad:?}");
+        }
+        // Applied again instead: Cinder's own values don't become the plan's
+        let mut f = Fake::new();
+        run(&mut f, json!({"cpu_turbo": false}), 2, &mut Record::new());
+        let mut rec = record(Ok(Vec::new()), &f).unwrap();
+        run(&mut f, json!({"cpu_turbo": false}), 2, &mut rec);
+        assert_eq!(rec["balanced"], json!({"boost": [2, 2]}));
+        // what Cinder never writes is the plan's own and stays: another boost mode, a ceiling on battery only
+        let mut f = Fake::new();
+        f.values.insert(("balanced".into(), BOOST), [3, 4]);
+        f.values.insert(("balanced".into(), FMAX), [0, 2400]);
+        assert!(record(Ok(Vec::new()), &f).unwrap().is_empty());
+        // no note, and a good one, are as before; one that can't be opened changes nothing
+        assert!(record(Err(std::io::ErrorKind::NotFound.into()), &f).unwrap().is_empty());
+        assert_eq!(record(Ok(br#"{"saver": {"boost": [0, 0]}}"#.to_vec()), &f).unwrap()["saver"], json!({"boost": [0, 0]}));
+        assert!(record(Err(std::io::ErrorKind::PermissionDenied.into()), &f).unwrap_err().contains("nothing was changed"));
     }
 
     /// One RelationProcessorCore record: a core of `class` whose logical processors are `mask` in `group`.

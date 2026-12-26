@@ -24,8 +24,6 @@ pub struct Monitor {
     pub mode: Option<(u32, u32, f64)>,
     pub scale: Option<f64>,
     pub hdr_on: Option<bool>,
-    /// The variable refresh setting, never whether it's in use: "On", "Off" or "Automatic".
-    pub vrr: Option<&'static str>,
     /// What the OS and the graphics driver said about variable refresh, for the Display page's diagnosis.
     pub vrr_seen: crate::vrr::Seen,
     /// Bits per colour and colour format sent now ("RGB", "YCbCr 4:2:0").

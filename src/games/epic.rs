@@ -8,12 +8,18 @@ use std::path::{Path, PathBuf};
 /// Nothing the launcher writes here is near this size (an item is a few KB).
 const MAX_FILE: u64 = 4 << 20;
 
-/// The game one manifest describes, if it describes a game.
-fn item(text: &str) -> Option<Game> {
+/// The game one manifest describes, if it describes a game. `windows`: whether its folder is a Windows path.
+fn item(text: &str, windows: bool) -> Option<Game> {
     let v: Value = serde_json::from_str(text).ok()?;
     let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     let list = |key: &str| v.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>()).unwrap_or_default();
-    let (app, dir) = (text("AppName")?, PathBuf::from(text("InstallLocation")?));
+    let (app, dir) = (text("AppName")?, text("InstallLocation")?);
+    // any account on the PC can add a file here, and looking at a network path signs the user in to the computer it
+    // names: only a folder on a lettered drive counts
+    if windows && crate::bench::win::letter(dir).is_none() {
+        return None;
+    }
+    let dir = PathBuf::from(dir);
     let (categories, kind) = (list("AppCategories"), text("TechnicalType").unwrap_or(""));
     let addon = categories.contains(&"addons") && !categories.contains(&"addons/launchable");
     let engine = categories.iter().any(|c| c.starts_with("plugins")) || kind.contains("plugins/engine") || list("CompatibleApps").iter().any(|a| a.starts_with("UE_")) || text("CatalogNamespace") == Some("ue") || app.starts_with("UE_");
@@ -41,10 +47,14 @@ pub fn scan_dir(manifests: &Path) -> Scan {
     let mut scan = Scan { state: State::Found, watch: vec![manifests.to_path_buf()], ..Default::default() };
     let mut unread = Vec::new();
     for file in files.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("item"))) {
-        let small = std::fs::metadata(&file).is_ok_and(|m| m.len() <= MAX_FILE);
-        match std::fs::read(&file).ok().filter(|_| small) {
-            // an install whose folder is gone is not installed
-            Some(bytes) => scan.games.extend(item(&String::from_utf8_lossy(&bytes)).filter(|g| g.dir.is_dir())),
+        match super::read_small(&file, MAX_FILE) {
+            Some(bytes) => match item(&String::from_utf8_lossy(&bytes), cfg!(windows)) {
+                Some(g) if g.dir.is_dir() => scan.games.push(g),
+                // an install whose folder is gone is not installed; on a drive that isn't there now it is watched, so
+                // it shows when it is
+                Some(g) => scan.watch.push(g.dir),
+                None => {}
+            },
             None => unread.push(file),
         }
     }
@@ -80,13 +90,13 @@ mod tests {
     fn a_manifest_is_a_game_or_it_is_not() {
         let dir = Path::new(if cfg!(windows) { r"D:\Epic\ExampleQuest" } else { "/mnt/epic/ExampleQuest" });
         let base = manifest("0A1b2c3d4e5f60718293a4b5c6d7e8f9", "Example Quest", dir);
-        let g = item(&base.to_string()).unwrap();
+        let g = item(&base.to_string(), cfg!(windows)).unwrap();
         assert_eq!((g.id.as_str(), g.name.as_str(), g.source, g.dir.as_path()), ("epic:0a1b2c3d4e5f60718293a4b5c6d7e8f9", "Example Quest", Source::Epic, dir));
         assert_eq!(g.exe, Some(dir.join("Binaries").join("Win64").join("ExampleQuest.exe")));
         let with = |key: &str, value: Value| {
             let mut m = base.clone();
             m[key] = value;
-            item(&m.to_string())
+            item(&m.to_string(), cfg!(windows))
         };
         // no name: the folder's; no program named: none
         assert_eq!(with("DisplayName", json!("")).map(|g| g.name), Some("ExampleQuest".into()));
@@ -108,8 +118,18 @@ mod tests {
             assert_eq!(with(key, value), None, "{why}");
         }
         assert!(with("AppCategories", json!(["public", "games", "addons", "addons/launchable"])).is_some(), "an add-on that runs on its own is listed");
+        // on Windows only a folder on a lettered drive: looking at a network path signs the user in to that computer
+        let on_windows = |dir: &str| {
+            let mut m = base.clone();
+            m["InstallLocation"] = json!(dir);
+            item(&m.to_string(), true).is_some()
+        };
+        assert!(on_windows(r"D:\Epic\ExampleQuest") && on_windows("d:/Epic/ExampleQuest"));
+        for network in [r"\\server\share\ExampleQuest", "//server/share/ExampleQuest", r"\\?\UNC\server\share\ExampleQuest"] {
+            assert!(!on_windows(network), "{network}");
+        }
         for junk in ["", "[]", "{", "7", "{\"AppName\": 7}"] {
-            assert_eq!(item(junk), None, "{junk}");
+            assert_eq!(item(junk, cfg!(windows)), None, "{junk}");
         }
     }
 
@@ -130,10 +150,12 @@ mod tests {
         put(&manifests.join("BBBB.item"), "{ cut off");
         put(&manifests.join("notes.txt"), manifest("notes", "Example Notes", &quest).to_string());
         let found = scan(&env);
-        assert_eq!((found.state.clone(), found.games.len(), found.games[0].name.as_str(), found.watch.clone()), (State::Found, 1, "Example Quest", vec![manifests.clone()]));
+        assert_eq!((found.state.clone(), found.games.len(), found.games[0].name.as_str(), found.watch.clone()), (State::Found, 1, "Example Quest", vec![manifests.clone(), gone]), "a folder that isn't there may be on a drive that isn't: watched");
         // a manifest that can't be read is said by name; the rest still count
         fs::File::create(manifests.join("CCCC.item")).unwrap().set_len(MAX_FILE + 1).unwrap();
+        let before = crate::games::tests::bytes_read();
         let failed = scan(&env);
+        assert!(crate::games::tests::bytes_read() - before < MAX_FILE, "too large to be one: not read at all");
         assert!(matches!(&failed.state, State::Failed(why) if why.contains("CCCC.item couldn't be read")), "{:?}", failed.state);
         assert_eq!(failed.games.len(), 1);
         let _ = fs::remove_dir_all(&tmp);

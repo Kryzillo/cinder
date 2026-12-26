@@ -192,7 +192,8 @@ fn gpu_makers_from_pci_ids() {
 /// window reports, then to dark, Cinder's original look.
 pub fn follow(ctx: &egui::Context, appearance: u8) {
     use egui::ThemePreference as P;
-    let desktop = crate::sys::desktop_light();
+    // asking starts a program on Linux, so not for an answer nobody uses; Windows' title bar needs it with every choice
+    let desktop = if cfg!(windows) || !matches!(appearance, 1 | 2) { crate::sys::desktop_light() } else { None };
     let want = match appearance {
         1 => P::Light,
         2 => P::Dark,
@@ -210,6 +211,19 @@ pub fn follow(ctx: &egui::Context, appearance: u8) {
     LIGHT_ON.store(ctx.theme() == egui::Theme::Light, Relaxed);
     #[cfg(windows)]
     hold_title_bar(ctx, (desktop, appearance));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_forced_appearance_doesnt_ask_the_desktop() {
+    let ctx = egui::Context::default();
+    let asks = |appearance: u8| {
+        let before = crate::sys::ASKED.get();
+        follow(&ctx, appearance);
+        crate::sys::ASKED.get() - before
+    };
+    // (anything else a settings file can hold counts as System)
+    assert_eq!([1, 2, 0, 7].map(asks), [0, 0, 1, 1]);
 }
 
 /// On every settings broadcast Windows' title bar is redrawn from winit's idea of the theme, which lags a change
@@ -275,7 +289,9 @@ pub fn install(ctx: &egui::Context) {
         fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
     }
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-    // Geist has Latin only: egui's Ubuntu covers Greek and Cyrillic in process, fan and adapter names
+    // Geist has Latin only: egui's Ubuntu covers Greek and Cyrillic in process, fan and adapter names, and its two
+    // emoji fonts the symbols (both only with egui's feature monochrome_emoji_fonts). For what none of these has (Chinese,
+    // Japanese, Korean, Arabic, Thai…) eframe asks the system for one of its fonts, with its feature system_fonts
     let fallback: Vec<String> = ["phosphor", "Ubuntu-Light", "NotoEmoji-Regular", "emoji-icon-font"]
         .iter()
         .filter(|n| fonts.font_data.contains_key(**n))
@@ -287,6 +303,19 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
     ctx.style_mut_of(egui::Theme::Dark, |s| style(s, &DARK, true));
     ctx.style_mut_of(egui::Theme::Light, |s| style(s, &LIGHT, false));
+}
+
+/// Symbols people put in fan and preset names, and games in their titles, have a glyph in every weight.
+#[test]
+fn symbols_and_emoji_have_glyphs() {
+    let ctx = egui::Context::default();
+    install(&ctx);
+    ctx.run_ui(egui::RawInput::default(), |_| ()).textures_delta.clear();
+    for font in [regular(BODY), medium(BODY), semibold(BODY)] {
+        for c in "aЖΩ★♥♪✔⚠🔥".chars() {
+            assert!(ctx.fonts_mut(|f| f.has_glyph(&font, c)), "{c} in {font:?}");
+        }
+    }
 }
 
 fn style(s: &mut egui::Style, p: &Palette, dark: bool) {

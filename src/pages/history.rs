@@ -2,7 +2,7 @@
 //! each of the last 30 days, and a timeline of events with filters and each event's readings.
 
 use crate::app::App;
-use crate::history::{CPU, Event, GPU, Severity, date_of, day_number, severity};
+use crate::history::{CPU, Event, GPU, MONTHS, Severity, date_of, day_number, severity};
 use crate::sampler::{Shared, Throttle, why};
 use crate::theme::*;
 use crate::widgets::*;
@@ -32,7 +32,6 @@ impl HistoryUi {
 
 /// How far back the timeline goes, in seconds.
 const RANGES: [(&str, u64); 4] = [("All", u64::MAX), ("30 days", 30 * 86400), ("7 days", 7 * 86400), ("24 hours", 86400)];
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const PARTS: [&str; 2] = ["Processor", "Graphics card"];
 
 /// "42 s", "6 min 52 s", "1 h 29 min".
@@ -88,13 +87,15 @@ fn explain(thr: Throttle, asleep: bool, note: &str, live: &[&Event], said: Optio
     }
     if thr.can == 0 {
         let gap = if note.is_empty() { "This PC doesn't report what holds it back." } else { note };
-        return format!("{gap} Cinder can't tell whether it throttles, so nothing is recorded for it.");
+        return format!("{gap} Cinder can't tell whether it throttles, so none of its own throttling is recorded.");
     }
     let mut text = format!("Watching for: {}. {note}", why::text(thr.can).to_lowercase());
     for e in live {
         let what = said.unwrap_or(if e.thermal() { "Thermal throttling" } else { "At a limit" });
         let during = e.activity.as_ref().map_or(String::new(), |a| format!(", since {a} was running"));
-        text += &format!(" {what} for {} so far{during}.", dur(e.secs));
+        // an event stays open for a while after the limit lets go, when the status already says so
+        let on = thr.now & thr.can & if e.thermal() { why::THERMAL } else { !why::THERMAL } != 0;
+        text += &format!(" {what} for {} {}{during}.", dur(e.secs), if on { "so far" } else { "until a moment ago" });
     }
     text
 }
@@ -114,7 +115,7 @@ fn per_day<'a>(events: impl Iterator<Item = &'a Event>, today: i64) -> [[f32; 2]
     for e in events {
         let ago = today - day_number(e.at[0], e.at[1], e.at[2]);
         if (0..30).contains(&ago) {
-            days[29 - ago as usize][!e.thermal() as usize] += e.secs / 60.0;
+            days[29 - ago as usize][!e.thermal() as usize] += e.held_s() / 60.0;
         }
     }
     days
@@ -123,10 +124,6 @@ fn per_day<'a>(events: impl Iterator<Item = &'a Event>, today: i64) -> [[f32; 2]
 /// An event's readings as label and value. A line with no value is a heading: what was measured and what is an
 /// estimate are kept under their own.
 fn facts(e: &Event, live: bool, today: [u32; 6], f: bool) -> Vec<(String, String)> {
-    let ghz = |mhz: f32| {
-        let (value, unit) = clock(mhz);
-        format!("{value} {unit}")
-    };
     let mut rows: Vec<(String, String)> = vec![
         ("Started".into(), format!("{}, {:02}:{:02}:{:02}", date(e.at, today), e.at[3], e.at[4], e.at[5])),
         ("Lasted".into(), if live { format!("{} so far", dur(e.secs)) } else if e.cut_short { format!("{} or more (Cinder stopped during it)", dur(e.secs)) } else { dur(e.secs) }),
@@ -134,7 +131,8 @@ fn facts(e: &Event, live: bool, today: [u32; 6], f: bool) -> Vec<(String, String
         ("Reasons reported".into(), why::text(e.why)),
     ];
     if !e.detail.is_empty() {
-        rows.push(("The driver said".into(), e.detail.clone()));
+        // a processor's is Windows' word on the PC's thermal zones: no driver said it
+        rows.push(((if e.device == CPU { "Reported as" } else { "The driver said" }).into(), e.detail.clone()));
     }
     rows.push(("Running".into(), e.activity.clone().unwrap_or_else(|| "Not known".into())));
     rows.push(("Measured while throttled".into(), String::new()));
@@ -142,8 +140,8 @@ fn facts(e: &Event, live: bool, today: [u32; 6], f: bool) -> Vec<(String, String
     for (label, t) in [("Highest temperature", e.temp_max), ("Hottest spot", e.hot_max), ("Highest memory temperature", e.mem_temp_max)] {
         rows.extend(t.map(|t| (label.to_string(), temp(t, f))));
     }
-    rows.extend(e.clock_before.map(|c| ("Clock just before".into(), ghz(c))));
-    rows.extend(e.clock_avg.zip(e.clock_min).map(|(avg, min)| ("Clock".into(), format!("{} average, {} lowest", ghz(avg), ghz(min)))));
+    rows.extend(e.clock_before.map(|c| ("Clock just before".into(), clock_text(c))));
+    rows.extend(e.clock_avg.zip(e.clock_min).map(|(avg, min)| ("Clock".into(), format!("{} average, {} lowest", clock_text(avg), clock_text(min)))));
     rows.extend(e.power_avg.zip(e.power_max).map(|(avg, max)| ("Power".into(), format!("{} W average, {} W highest", num(avg, 0), num(max, 0)))));
     rows.extend(e.use_avg.map(|u| ("Load".into(), format!("{}% average", num(u, 0)))));
     rows.extend(e.throttled_ms.map(|ms| ("Throttled, by the processor's own count".into(), dur(ms as f32 / 1000.0))));
@@ -389,14 +387,6 @@ fn day_chart(ui: &mut Ui, events: &[(&Event, bool)], other_limits: bool, reports
     });
 }
 
-/// One line of text starting at `left`, cut with "…" at `width`.
-fn cell(p: &egui::Painter, left: f32, width: f32, y: f32, text: &str, font: egui::FontId, color: Color32) {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
-    let g = p.layout_job(job);
-    p.galley(pos2(left, y - g.size().y / 2.0), g, color);
-}
-
 /// A row of the timeline: severity, when, how long, which part, why, and what was running. Clicking opens its readings.
 fn event_row(ui: &mut Ui, e: &Event, live: bool, open: bool, today: [u32; 6]) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
@@ -540,6 +530,9 @@ mod tests {
             assert!(!text.contains("Watching"));
         }
         assert!(explain(Throttle::default(), false, "", &[], None).starts_with("This PC doesn't report"));
+        // Windows, with no zone limiting: a zone's limits are recorded, so it can't say that nothing is
+        let text = explain(Throttle::default(), false, "When a zone does limit, that is recorded here.", &[], None);
+        assert!(text.ends_with("so none of its own throttling is recorded."), "{text}");
         // only a part that reports, and reports nothing in force, is "not throttling"
         assert_eq!(status(Throttle { can: all, now: 0 }, false, None).1, "Not throttling");
         assert_eq!(status(Throttle { can: all, now: why::THERMAL | why::POWER }, false, None).1, "Thermal throttling now");
@@ -553,6 +546,12 @@ mod tests {
         let live = Event { why: why::THERMAL, secs: 182.0, activity: Some("Example Quest II".into()), ..Default::default() };
         let text = explain(Throttle { can: why::THERMAL | why::POWER, now: why::THERMAL }, false, "Read from the firmware.", &[&live], None);
         assert_eq!(text, "Watching for: temperature, power limit. Read from the firmware. Thermal throttling for 3 min 2 s so far, since Example Quest II was running.");
+        // the limit has let go and the event is still open: not "so far" under a status of "Not throttling"
+        let text = |now: u8, e: &Event| explain(Throttle { can: why::THERMAL | why::POWER, now }, false, "Read from the firmware.", &[e], None);
+        assert!(text(0, &live).ends_with(" Thermal throttling for 3 min 2 s until a moment ago, since Example Quest II was running."), "{}", text(0, &live));
+        assert!(text(why::POWER, &live).contains("until a moment ago"), "another limit isn't heat");
+        let power = Event { why: why::POWER, ..live.clone() };
+        assert!(text(why::POWER, &power).contains("At a limit for 3 min 2 s so far") && text(why::THERMAL, &power).contains("until a moment ago"));
         // Windows' thermal zones are the PC's word, not the processor's: what limits is called a zone, never its throttling
         let zone = Some("Limited by a thermal zone of this PC");
         assert_eq!(status(Throttle { can: all, now: why::THERMAL }, false, zone).1, "Limited by a thermal zone of this PC: temperature");
@@ -569,6 +568,9 @@ mod tests {
         let days = per_day(events.iter(), day_number(2026, 12, 22));
         assert_eq!((days[29], days[28], days[0]), ([3.0, 0.0], [0.0, 10.0], [0.5, 0.0]));
         assert_eq!(days.iter().flatten().sum::<f32>(), 13.5, "31 days ago and tomorrow (a clock set back) are outside");
+        // an hour of short spikes counts for the time they lasted
+        let spikes = Event { held: 300.0, ..e((2026, 12, 22), 3600.0, why::THERMAL) };
+        assert_eq!(per_day([spikes].iter(), day_number(2026, 12, 22))[29], [5.0, 0.0]);
     }
 
     #[test]
@@ -596,6 +598,8 @@ mod tests {
         let get = |label: &str| rows.iter().find(|r| r.0 == label).map(|r| r.1.as_str());
         assert_eq!((get("Lasted"), get("Part"), get("Running"), get("Readings")), (Some("30 s or more (Cinder stopped during it)"), Some("Processor"), Some("Not known"), Some("None reported for this part")));
         assert!(get("Performance lost").unwrap().starts_with("Unknown"), "no estimate is never shown as 0%");
+        let zone = facts(&Event { detail: "Limited by a thermal zone of this PC".into(), ..bare.clone() }, false, today, false);
+        assert!(zone.contains(&("Reported as".into(), "Limited by a thermal zone of this PC".into())) && zone.iter().all(|r| r.0 != "The driver said"), "no driver said it: {zone:?}");
         assert_eq!(facts(&Event { throttled_ms: Some(18_400), ..bare.clone() }, true, today, false).iter().filter(|r| r.0 == "Lasted" || r.0.starts_with("Throttled")).map(|r| r.1.as_str()).collect::<Vec<_>>(), ["30 s so far", "18 s"]);
     }
 

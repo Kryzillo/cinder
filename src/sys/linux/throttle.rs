@@ -68,7 +68,7 @@ pub fn amd_gap(table: Option<&[u8]>, what: &str) -> String {
 
 /// Intel processors count their own thermal throttling (the thermal_throttle files): the count rises when throttling
 /// starts, and the time is added when it ends. This follows the two from one read to the next.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct CpuHeat {
     seen: Option<(u64, u64)>,
     /// An episode started and hasn't been seen to end.

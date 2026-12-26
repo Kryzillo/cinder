@@ -51,7 +51,14 @@ pub const LIMITS: &[&str] = &[
     "It draws with OpenGL on Linux and Direct3D 12 on Windows, so scores from the two systems don't compare either.",
     "Light and Medium pause between frames on purpose, and other programs drawing at the same time take a share of the card.",
     "Leave the test window visible for scores you want to compare: minimised or covered it gets its turn less often, and the score is lower.",
-    "On a PC with two graphics cards the desktop decides which one draws: Cinder asks for the card it shows and says so if another one answered.",
+    #[cfg(not(windows))]
+    "The PC must stay awake for the whole test: Cinder doesn't keep it from going to sleep, and ends the test if it does. Turn automatic sleep off before you leave a long test alone.",
+    #[cfg(not(windows))]
+    "On a PC with two graphics cards the desktop decides which one draws. Cinder asks for the card it shows and ends the test if another maker's card, or an NVIDIA card of another name, answered. Between two AMD or two Intel cards it relies on the driver doing as asked.",
+    #[cfg(not(windows))]
+    "It doesn't run on a PC with two NVIDIA cards that NVIDIA's driver gives the same name, which it also does for some versions of a card (a GeForce RTX 4060 Ti with 8 GB and one with 16 GB): Cinder can't tell which of them would be loaded, so it might watch the wrong one's temperature.",
+    #[cfg(windows)]
+    "It doesn't run on a PC with two graphics cards of the same model number, which close relatives share too (a Radeon RX 9070 and a 9070 XT): Cinder can't tell which of them Windows would load, so it might watch the wrong one's temperature.",
 ];
 
 /// The `--gpu-stress` program itself: `Some(exit code)` when `args` asked for it. `--gpu-stress <level> <seconds>
@@ -285,6 +292,23 @@ fn renderer_fits(vendor: &str, renderer: &str) -> bool {
     }
 }
 
+/// Whether NVIDIA's OpenGL renderer ("NVIDIA GeForce RTX 4070/PCIe/SSE2") is the card its driver library calls `name`:
+/// how two NVIDIA cards are told apart. The whole name counts ("RTX 4070" is also the start of "RTX 4070 Ti"); a
+/// renderer in any other form passes.
+fn nvidia_fits(name: &str, renderer: &str) -> bool {
+    renderer.split_once("/PCIe").is_none_or(|(card, _)| card.trim_start_matches("NVIDIA ") == name.trim_start_matches("NVIDIA "))
+}
+
+/// The names of the shown card and of a second one in the PC that it can't be told from once the test is sent off: the
+/// test would then run with its limits watching what may be the idle one. The test on Windows finds its card by the PCI
+/// ids, which different models can share, and NVIDIA's own driver on Linux gives nothing but its name for a card to
+/// check; Mesa is given the card's address.
+fn twin(info: &Info, windows: bool) -> Option<(&str, &str)> {
+    let (key, name) = info.gpus.iter().find(|g| g.0 == info.gpu_key)?;
+    let same = |i: usize, other: &str| if windows { info.gpu_models.get(i).map(String::as_str) == card_ids(&info.gpu_ids) } else { info.gpu_driver.starts_with("NVIDIA") && other == name };
+    info.gpus.iter().enumerate().find(|(i, g)| g.0 != *key && same(*i, &g.1)).map(|(_, g)| (name.as_str(), g.1.as_str()))
+}
+
 /// The environment that makes OpenGL draw on the card at PCI address `key` rather than the desktop's default one:
 /// Mesa's DRI_PRIME takes the card's PCI tag, NVIDIA's own driver its render-offload switches.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -315,6 +339,8 @@ struct Running {
     stopped: bool,
     /// The card's PCI vendor, when the PC has more than one card and the renderer's name is worth checking.
     expect: Option<String>,
+    /// The card's name in NVIDIA's words, when the PC has another NVIDIA card that could answer instead.
+    named: Option<String>,
     #[cfg(target_os = "linux")]
     key: String,
     #[cfg(target_os = "linux")]
@@ -322,12 +348,14 @@ struct Running {
 }
 
 impl Running {
-    fn hear(&mut self, line: &str, errors: &mut Vec<String>) {
+    fn hear(&mut self, line: &str) {
         match Line::parse(line) {
             Some(Line::Ready(renderer)) => {
                 (self.ready, self.alive) = (true, Instant::now());
-                if self.expect.as_deref().is_some_and(|vendor| !renderer_fits(vendor, &renderer)) {
-                    errors.push(format!("The test is drawing on “{renderer}”, which doesn't look like the graphics card Cinder shows: this PC's desktop sent it to its other card, so the readings beside it are for a card that isn't loaded."));
+                if self.expect.as_deref().is_some_and(|vendor| !renderer_fits(vendor, &renderer)) || self.named.as_deref().is_some_and(|name| !nvidia_fits(name, &renderer)) {
+                    // the limits would be watching a card that isn't loaded
+                    self.said.fatal = Some(format!("This PC's desktop drew the test on “{renderer}”, which isn't the graphics card Cinder shows. No temperature limit could stop it there, so Cinder ended the test. To test the card it was drawn on, pick that one in Settings → Troubleshooting → Graphics card."));
+                    end(&mut self.child);
                 }
             }
             Some(Line::Beat(_, passes)) if passes > self.passes => (self.passes, self.alive) = (passes, Instant::now()),
@@ -344,14 +372,14 @@ impl Load for Running {
         let mut errors = Vec::new();
         let lines: Vec<String> = self.lines.try_iter().collect();
         for line in lines {
-            self.hear(&line, &mut errors);
+            self.hear(&line);
         }
         if self.dead.is_none() && !self.stopped {
             let ending = match self.child.try_wait() {
                 Ok(Some(status)) => {
                     // its last words may still be on their way through the pipe, which closes right after
                     while let Ok(line) = self.lines.recv_timeout(Duration::from_millis(500)) {
-                        self.hear(&line, &mut errors);
+                        self.hear(&line);
                     }
                     Some(ended(status.into(), &self.said))
                 }
@@ -383,7 +411,10 @@ impl Load for Running {
     }
 
     fn stop(&mut self) {
-        self.stopped = true;
+        // once is enough, also for a program that `end` couldn't get rid of: the window may be waiting to close
+        if std::mem::replace(&mut self.stopped, true) || self.dead.is_some() {
+            return;
+        }
         self.stdin = None;
         let until = Instant::now() + Duration::from_secs(2);
         while Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
@@ -416,7 +447,7 @@ pub fn start(level: usize, secs: u32, info: &Info) -> Result<Box<dyn Load>, Stri
     if crate::diag::safe_on() {
         return Err("The graphics stress test is off in safe mode, which is there because the graphics driver gave trouble.".into());
     }
-    let exe = std::env::current_exe().map_err(|e| format!("Couldn't find Cinder's own program to start the test with: {e}."))?;
+    let exe = crate::setup::program().map_err(|e| format!("Couldn't find Cinder's own program to start the test with: {e}."))?;
     spawn(&exe, level, secs, info).map(|r| Box::new(r) as Box<dyn Load>)
 }
 
@@ -429,6 +460,12 @@ fn spawn(exe: &std::path::Path, level: usize, secs: u32, info: &Info) -> Result<
     if info.gpu_key.is_empty() {
         return Err("No graphics card was found to test.".into());
     }
+    if let Some((name, other)) = twin(info, cfg!(windows)) {
+        return Err(format!("Cinder can't tell this PC's “{name}” from its other graphics card, “{other}”, once the test runs. It might watch the wrong one's temperature, so it doesn't run the test."));
+    }
+    // (a laptop with one NVIDIA card has nothing to tell apart: the maker is enough there)
+    #[cfg(target_os = "linux")]
+    let nvidia = |key: &str| std::fs::read_to_string(crate::sys::sys(&format!("/sys/bus/pci/devices/{key}/vendor"))).is_ok_and(|v| v.trim() == "0x10de");
     let mut cmd = Command::new(exe);
     cmd.arg("--gpu-stress").arg(level.to_string()).arg(secs.to_string()).args(card_ids(&info.gpu_ids));
     #[cfg(target_os = "linux")]
@@ -459,6 +496,10 @@ fn spawn(exe: &std::path::Path, level: usize, secs: u32, info: &Info) -> Result<
         closed: false,
         stopped: false,
         expect: (cfg!(target_os = "linux") && info.gpus.len() > 1).then(|| info.gpu_ids.chars().take(4).collect()),
+        #[cfg(target_os = "linux")]
+        named: (info.gpu_driver.starts_with("NVIDIA") && info.gpus.iter().any(|g| g.0 != info.gpu_key && nvidia(&g.0))).then(|| info.gpu_name.clone()),
+        #[cfg(not(target_os = "linux"))]
+        named: None,
         #[cfg(target_os = "linux")]
         key: info.gpu_key.clone(),
         #[cfg(target_os = "linux")]
@@ -650,6 +691,62 @@ mod tests {
     }
 
     #[test]
+    fn two_cards_of_one_maker_are_told_apart_or_the_test_doesnt_run() {
+        // (the card's name from NVIDIA's library, the renderer that answered) → the same card?
+        for (name, renderer, same) in [
+            ("NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 4090/PCIe/SSE2", true),
+            ("NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 3060/PCIe/SSE2", false),
+            ("NVIDIA GeForce RTX 4070", "NVIDIA GeForce RTX 4070 Ti/PCIe/SSE2", false),
+            ("NVIDIA GeForce RTX 4070 Ti", "NVIDIA GeForce RTX 4070/PCIe/SSE2", false),
+            // older drivers leave the maker out
+            ("GeForce GTX 1080", "GeForce GTX 1080/PCIe/SSE2", true),
+            ("NVIDIA GeForce GTX 1080", "GeForce GTX 1080/PCIe/SSE2", true),
+            // not in the form NVIDIA's driver uses: nothing to compare
+            ("NVIDIA GeForce RTX 4090", "NV192", true),
+        ] {
+            assert_eq!(nvidia_fits(name, renderer), same, "{name} {renderer}");
+        }
+        // the second card is the one shown
+        let pc = |driver: &str, cards: [(&str, &str); 2]| Info {
+            gpu_key: "0000:02:00.0".into(),
+            gpu_ids: format!("{} rev a1 · board 1043:0000", cards[1].1),
+            gpu_driver: driver.into(),
+            gpus: vec![("0000:01:00.0".into(), cards[0].0.into()), ("0000:02:00.0".into(), cards[1].0.into())],
+            gpu_models: cards.map(|c| c.1.to_string()).into(),
+            ..Default::default()
+        };
+        let (nv, amd) = ("NVIDIA 580.95", "32.0.21030.2001");
+        let (rtx3060, lhr, rtx4090) = (("NVIDIA GeForce RTX 3060", "10de:2503"), ("NVIDIA GeForce RTX 3060", "10de:2504"), ("NVIDIA GeForce RTX 4090", "10de:2684"));
+        let (xt, rx9070, rx7600) = (("AMD Radeon RX 9070 XT", "1002:7550"), ("AMD Radeon RX 9070", "1002:7550"), ("AMD Radeon RX 7600", "1002:7480"));
+        // (driver, the two cards, on Windows?) → too alike to run?
+        for (driver, cards, windows, alike) in [
+            // NVIDIA's driver on Linux answers with a name, the same one for two versions of a card
+            (nv, [rtx3060, rtx3060], false, true),
+            (nv, [rtx3060, lhr], false, true),
+            (nv, [rtx4090, rtx3060], false, false),
+            // Mesa is sent to the card's address
+            ("nouveau 6.16", [rtx3060, rtx3060], false, false),
+            ("amdgpu 6.16", [xt, rx9070], false, false),
+            // Windows is asked by the ids: two models can share them, and one name can have two
+            (nv, [rtx3060, rtx3060], true, true),
+            (nv, [rtx3060, lhr], true, false),
+            (nv, [rtx4090, rtx3060], true, false),
+            (amd, [xt, rx9070], true, true),
+            (amd, [rx7600, rx9070], true, false),
+        ] {
+            let want = alike.then_some((cards[1].0, cards[0].0));
+            assert_eq!(twin(&pc(driver, cards), windows), want, "{driver} {cards:?} {windows}");
+        }
+        // one card listed twice is one card
+        let mut once = pc(nv, [rtx3060, rtx3060]);
+        once.gpus[0].0 = once.gpu_key.clone();
+        assert!(twin(&once, true).is_none() && twin(&once, false).is_none() && twin(&Info::default(), true).is_none());
+        // and nothing is started then
+        let why = spawn(std::path::Path::new("/nonexistent/cinder"), 0, 60, &pc(nv, [rtx3060, rtx3060])).err().unwrap();
+        assert!(why.starts_with("Cinder can't tell this PC's “NVIDIA GeForce RTX 3060” from its other graphics card"), "{why}");
+    }
+
+    #[test]
     fn the_test_is_sent_to_the_card_cinder_shows() {
         assert_eq!(offload_env("0000:03:00.0", "amdgpu 6.16"), [("DRI_PRIME", "pci-0000_03_00_0".to_string())]);
         assert_eq!(offload_env("0000:00:02.0", "i915 6.16"), [("DRI_PRIME", "pci-0000_00_02_0".to_string())]);
@@ -678,6 +775,21 @@ mod tests {
         assert!(spawn(exe, 0, 60, &info).err().unwrap().contains("Couldn't start"));
     }
 
+    /// Asks for beats until `done` says so, and returns that one with every error reported on the way.
+    fn until(load: &mut Running, done: &dyn Fn(&Beat) -> bool) -> Beat {
+        let mut errors = Vec::new();
+        for _ in 0..200 {
+            let mut beat = load.beat();
+            errors.append(&mut beat.errors);
+            if done(&beat) {
+                beat.errors = errors;
+                return beat;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the stand-in program never got there");
+    }
+
     /// The watching side against a stand-in program (a shell script) that plays the test program's part: its lines
     /// are counted, its ending is explained once, and stopping or dropping the load ends it.
     #[cfg(unix)]
@@ -688,24 +800,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let script = |name: &str, body: &str| {
             let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            // written by a program of its own: one that another test starts meanwhile would hold a file open here, and
+            // the script couldn't run ("Text file busy")
+            let wrote = Command::new("sh").args(["-c", "printf '%s\\n' \"$1\" > \"$0\""]).arg(&path).arg(format!("#!/bin/sh\n{body}")).status();
+            assert!(wrote.unwrap().success());
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             path
         };
         let info = Info { gpu_key: "0000:03:00.0".into(), gpu_ids: "1002:744c rev c8 · board 1eae:7901".into(), ..Default::default() };
-        let until = |load: &mut Running, done: &dyn Fn(&Beat) -> bool| {
-            let mut errors = Vec::new();
-            for _ in 0..200 {
-                let mut beat = load.beat();
-                errors.append(&mut beat.errors);
-                if done(&beat) {
-                    beat.errors = errors;
-                    return beat;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            panic!("the stand-in program never got there");
-        };
 
         // draws, then crashes: the passes are kept, and the crash is both the ending and a problem found, once
         let mut load = spawn(&script("crash", "echo ready Test renderer; echo beat 3 40; echo driver chatter; echo beat 9 120; kill -SEGV $$"), 0, 60, &info).unwrap();
@@ -726,6 +828,19 @@ mod tests {
         let beat = until(&mut load, &|b| b.dead.is_some());
         assert_eq!((beat.dead.as_deref(), beat.errors.len(), beat.closed), (Some("This PC is drawing with a software renderer."), 0, false));
 
+        // the desktop sent it to the other card: ended there and then, and not that card's fault
+        let two = Info { gpus: vec![("0000:03:00.0".into(), "AMD Radeon RX 7900 XTX".into()), ("0000:00:02.0".into(), "UHD Graphics 770".into())], ..info.clone() };
+        let wrong = script("wrong", "echo 'ready Mesa Intel(R) UHD Graphics 770 (ADL-S GT1)'; echo beat 1 5; exec sleep 600");
+        let beat = until(&mut spawn(&wrong, 0, 60, &two).unwrap(), &|b| b.dead.is_some());
+        assert!(beat.dead.as_deref().unwrap().contains("drew the test on “Mesa Intel(R) UHD Graphics 770 (ADL-S GT1)”") && beat.errors.is_empty() && !beat.closed, "{:?} {:?}", beat.dead, beat.errors);
+
+        // NVIDIA's driver sent it to its other card
+        let mut load = spawn(&script("named", "echo ready NVIDIA GeForce RTX 3060/PCIe/SSE2; exec sleep 600"), 0, 60, &info).unwrap();
+        assert!(load.named.is_none(), "nothing to tell apart on a PC with one card");
+        load.named = Some("NVIDIA GeForce RTX 4090".into());
+        let beat = until(&mut load, &|b| b.dead.is_some());
+        assert!(beat.dead.as_deref().unwrap().contains("drew the test on “NVIDIA GeForce RTX 3060/PCIe/SSE2”") && beat.errors.is_empty(), "{:?} {:?}", beat.dead, beat.errors);
+
         // a lost context is a fault, in the driver's words
         let mut load = spawn(&script("lost", "echo ready Test renderer; echo lost OpenGL reported a lost context; exit 1"), 0, 60, &info).unwrap();
         let beat = until(&mut load, &|b| b.dead.is_some());
@@ -743,6 +858,16 @@ mod tests {
         let after = load.beat();
         assert!(after.dead.is_none() && after.errors.is_empty() && after.work == 7.0);
 
+        // one that's still there after it was stopped, or killed for hanging, isn't waited for a second time
+        for hung in [false, true] {
+            let mut load = spawn(&script("stays", "echo ready Test renderer; exec sleep 600"), 0, 60, &info).unwrap();
+            (load.stopped, load.dead) = (!hung, hung.then(|| "It stopped responding.".into()));
+            let t = Instant::now();
+            load.stop();
+            assert!(t.elapsed() < Duration::from_secs(1), "hung: {hung}");
+            end(&mut load.child);
+        }
+
         // ignores its input closing: it's killed, and dropping the load is enough to do it
         let load = spawn(&script("deaf", "echo ready Test renderer; exec sleep 600"), 0, 60, &info).unwrap();
         let (pid, t) = (load.child.id() as libc::pid_t, Instant::now());
@@ -750,6 +875,51 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(4));
         // SAFETY: as above
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "the program is gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same on Windows, where the pipe, the exit codes and ending a program all work differently; its stand-ins
+    /// are batch files.
+    #[cfg(windows)]
+    #[test]
+    fn the_watching_side_follows_a_windows_program_from_start_to_end() {
+        let dir = std::env::temp_dir().join(format!("cinder-gpu-stress-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = |name: &str, body: &[&str]| {
+            let path = dir.join(format!("{name}.cmd"));
+            std::fs::write(&path, format!("@echo off\r\n{}\r\n", body.join("\r\n"))).unwrap();
+            path
+        };
+        let info = Info { gpu_key: "0000:03:00.0".into(), gpu_ids: "1002:744c rev c8 · board 1eae:7901".into(), ..Default::default() };
+
+        // keeps drawing until its input closes: stopping ends it promptly and isn't reported as a crash
+        let mut load = spawn(&script("runs", &["echo ready Test renderer", "echo beat 1 7", "set /p x="]), 0, 60, &info).unwrap();
+        let beat = until(&mut load, &|b| b.work == 7.0);
+        assert!(beat.dead.is_none() && beat.errors.is_empty(), "{:?} {:?}", beat.dead, beat.errors);
+        let t = Instant::now();
+        load.stop();
+        assert!(t.elapsed() < Duration::from_secs(2), "closing its input was enough");
+        assert!(matches!(load.child.try_wait(), Ok(Some(_))), "the program is gone");
+        let after = load.beat();
+        assert!(after.dead.is_none() && after.errors.is_empty() && after.work == 7.0);
+
+        // says the window was closed and leaves: an ending, not a fault
+        let mut load = spawn(&script("closed", &["echo ready Test renderer", "echo beat 1 5", "echo closed", "exit 0"]), 0, 60, &info).unwrap();
+        let beat = until(&mut load, &|b| b.dead.is_some());
+        assert_eq!((beat.dead.as_deref(), beat.errors.len(), beat.work, beat.closed), (Some("The test window was closed."), 0, 5.0, true));
+
+        // ends with the code of an access violation: a crash, which is both the ending and a problem found
+        let mut load = spawn(&script("crash", &["echo ready Test renderer", "echo beat 3 40", "exit -1073741819"]), 0, 60, &info).unwrap();
+        let beat = until(&mut load, &|b| b.dead.is_some());
+        let why = beat.dead.clone().unwrap();
+        assert!(why.contains("0xC0000005") && beat.errors.first() == Some(&why) && !beat.closed && beat.work == 40.0, "{why} {:?}", beat.errors);
+
+        // ignores its input closing: it's killed. (A loop of its own: anything it started would outlive it.)
+        let mut load = spawn(&script("deaf", &["echo ready Test renderer", ":again", "goto again"]), 0, 60, &info).unwrap();
+        let t = Instant::now();
+        load.stop();
+        assert!(t.elapsed() < Duration::from_secs(4));
+        assert!(matches!(load.child.try_wait(), Ok(Some(_))), "the program is gone");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

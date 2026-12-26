@@ -113,22 +113,28 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
                     ui.add_sized([70.0, 20.0], egui::Label::new(RichText::new(temp(v as f32, fahrenheit)).font(medium(BODY)).color(pal().text)));
                     ui.add_space(8.0);
                     ui.allocate_ui(egui::vec2(240.0, 28.0), |ui| {
-                        if slider(ui, &mut v, range, 1, None, label).changed() {
+                        let r = slider(ui, &mut v, range, 1, None, label);
+                        if r.changed() {
                             *value = v as f32;
-                            changed = true;
                         }
+                        // saved once it's let go of, not at every degree on the way: the window waits for the file
+                        changed |= r.drag_stopped() || (r.changed() && !r.dragged());
                     });
                 });
             }
         }
         if crate::app::page_shown(crate::app::Page::Tuning) && cfg!(target_os = "linux") {
             divider(ui);
-            row(ui, "Tune restored", "Notify me when the tune guard puts my GPU tune back", |ui| {
+            row(ui, "Tune restored", "Notify me when the tune guard puts my tune back", |ui| {
                 changed |= toggle(ui, &mut s.alert_tune, "Tune restored").changed();
             });
         }
         ui.add_space(12.0);
         if button(ui, Some(icon::BELL_RINGING), "Send a test notification", Kind::Secondary).clicked() {
+            #[cfg(target_os = "linux")]
+            if !super::overlay::in_path(&["notify-send"]) {
+                toast = Some((sys::NO_NOTIFY.into(), false));
+            }
             notify("Cinder", "Test notification", false);
         }
     });
@@ -150,7 +156,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     card(ui, |ui| {
         card_title(ui, icon::CLOCK_COUNTER_CLOCKWISE, "History and recording", "What Cinder keeps on this PC while it's open");
         ui.add_space(12.0);
-        row(ui, "Drive activity", "Keeps what each drive read and wrote each minute, how quickly it answered and its temperature. Off keeps nothing new and deletes nothing; a shorter time removes older history when Cinder next starts. It stays on this PC.", |ui| {
+        row(ui, "Drive activity", "Keeps what each drive read and wrote each minute, how quickly it answered and its temperature. Off keeps nothing new and deletes nothing; a shorter time removes older history when Cinder next starts. Cinder never sends it anywhere.", |ui| {
             let opts = [0, 30, 90, 365];
             let mut i = opts.iter().position(|v| *v == s.storage_days).unwrap_or(2);
             if segmented(ui, "storage-days", &mut i, &["Off", "30 days", "90 days", "1 year"]) {
@@ -160,23 +166,23 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         });
         if s.storage_days != 0 {
             divider(ui);
-            row(ui, "Programs using the drives", "Shows which programs are reading and writing on the Drives page, and keeps the names of the three busiest in each busy minute. They stay on this PC.", |ui| {
+            row(ui, "Programs using the drives", "Shows which programs are reading and writing on the Drives page, and keeps the names of the three busiest in each busy minute. Cinder never sends them anywhere.", |ui| {
                 changed |= toggle(ui, &mut s.storage_procs, "Programs using the drives").changed();
             });
         }
         divider(ui);
-        row(ui, "Game sessions", "Keeps when each game ran and how hot, loaded and fast the PC was while it did. It stays on this PC.", |ui| {
+        row(ui, "Game sessions", "Keeps when each game ran and how hot, loaded and fast the PC was while it did. Cinder never sends it anywhere.", |ui| {
             changed |= toggle(ui, &mut s.games_record, "Game sessions").changed();
         });
         // Linux has no frame counter Cinder can rely on, so there's nothing to switch there
         if cfg!(windows) && s.games_record {
             divider(ui);
-            row(ui, "Frame rates in game sessions", "Keeps each session's frame rates, once Windows lets Cinder count frames: the Games page's Sessions tab offers that one-time step. They stay on this PC.", |ui| {
+            row(ui, "Frame rates in game sessions", "Keeps each session's frame rates, once Windows lets Cinder count frames: the Games page's Sessions tab offers that one-time step. Cinder never sends them anywhere.", |ui| {
                 changed |= toggle(ui, &mut s.games_fps, "Frame rates in game sessions").changed();
             });
         }
         divider(ui);
-        row(ui, "Health alerts", "Notify me when a drive turns critical or the memory reports new errors. The Health page keeps one reading per drive a day either way, on this PC.", |ui| {
+        row(ui, "Health alerts", "Notify me when a drive turns critical or the memory reports new errors. The Health page keeps one reading per drive a day either way, and Cinder never sends them anywhere.", |ui| {
             changed |= toggle(ui, &mut s.health_alerts, "Health alerts").changed();
         });
     });
@@ -185,8 +191,8 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         card(ui, |ui| {
             card_title(ui, icon::SHIELD_CHECK, "Background service", "");
             ui.add_space(12.0);
-            let state = if app.setup_needed { "Not installed or out of date" } else { "Installed" };
-            row(ui, state, "Applies your tune at boot, guards it, runs the case-fan boost and reads CPU power", |ui| {
+            let state = if app.setup_needed { "Not installed, not running or out of date" } else { "Installed" };
+            row(ui, state, "Applies your tune at boot, guards it, runs your case-fan curves and reads CPU power", |ui| {
                 let label = if app.setup_needed { "Set up…" } else { "Reinstall…" };
                 if ui.add_enabled_ui(app.busy.is_none(), |ui| button(ui, None, label, Kind::Secondary)).inner.clicked() {
                     app.run_setup(&ctx, false);
@@ -200,6 +206,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             card_title(ui, icon::SLIDERS_HORIZONTAL, "Graphics tuning", "Experimental");
             ui.add_space(12.0);
             let desc = "Power limit, clocks, voltage and fan curve for AMD Radeon cards, through AMD's driver. Tried on one card so far. \
+                        Each time Cinder applies a tune, also when it starts, everything set on AMD Software's Tuning page is reset first. \
                         Turning it off leaves the card as it is: click Stock settings, then Apply, to undo a tune first.";
             row(ui, "AMD graphics tuning", desc, |ui| {
                 if toggle(ui, &mut app.settings.amd_tuning, "AMD graphics tuning").changed() {
@@ -247,6 +254,9 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
                 egui::ComboBox::from_id_salt("gpu-pick").width(260.0).icon(caret).selected_text(current).show_ui(ui, |ui| {
                     for (key, name) in &data.info.gpus {
                         if ui.selectable_label(*key == data.info.gpu_key, name).clicked() {
+                            if *key != data.info.gpu_key {
+                                app.tuning.drop_gpu_edits();
+                            }
                             app.settings.gpu = Some(key.clone());
                             *app.ctl.gpu_pref.lock().unwrap() = Some(key.clone());
                             app.ctl.rediscover.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -298,7 +308,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     card(ui, |ui| {
         card_title(ui, icon::INFO, "About", "");
         ui.add_space(10.0);
-        ui.label(RichText::new(format!("Cinder Beta {}", env!("CARGO_PKG_VERSION"))).font(medium(BODY)).color(pal().text));
+        ui.label(RichText::new(crate::NAME).font(medium(BODY)).color(pal().text));
         ui.label(RichText::new("Made by Kyle and Claude").font(regular(BODY)).color(pal().text2));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -310,7 +320,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             }
         });
         ui.add_space(6.0);
-        ui.label(RichText::new("Built with Rust and egui. Geist typeface (SIL Open Font License) and Phosphor icons (MIT).").font(regular(SMALL)).color(pal().text3));
+        ui.label(RichText::new("Built with Rust and egui. Geist typeface (SIL Open Font License) and Phosphor icons (MIT). THIRD-PARTY-LICENSES.txt in the download has the licenses of everything built in.").font(regular(SMALL)).color(pal().text3));
         ui.label(RichText::new(format!("Shortcuts: {} · Ctrl+R record · Ctrl+Q quit", crate::app::page_keys_text())).font(regular(SMALL)).color(pal().text3));
         if !app.renderer.is_empty() {
             ui.label(RichText::new(format!("Drawing with {}", app.renderer)).font(regular(SMALL)).color(pal().text3));
@@ -343,7 +353,7 @@ fn bug_dialog(app: &mut App, ctx: &egui::Context, data: &Shared) {
             edit.request_focus();
         }
         ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new("Save bug report puts this and a test report (hardware, readings and logs, with your name and addresses removed) in a zip on your Desktop for you to send. Open GitHub issue fills in a new issue that you check before submitting; it needs access to the Cinder repository.").font(regular(SMALL)).color(pal().text3)).wrap());
+        ui.add(egui::Label::new(RichText::new("Save bug report puts this and a test report (hardware, readings and logs, with your name and addresses removed) in a zip on your Desktop for you to send. Open GitHub issue fills in a new issue that you check before submitting; it needs a GitHub account.").font(regular(SMALL)).color(pal().text3)).wrap());
         ui.add_space(16.0);
         let ready = !text.trim().is_empty();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -355,7 +365,7 @@ fn bug_dialog(app: &mut App, ctx: &egui::Context, data: &Shared) {
             });
             ui.add_enabled_ui(ready, |ui| {
                 if button(ui, Some(icon::GITHUB_LOGO), "Open GitHub issue", Kind::Secondary).clicked() {
-                    sys::open(std::path::Path::new(&issue_url(text.trim(), data, &app.renderer)));
+                    sys::open(std::path::Path::new(&issue_url(text.trim(), data, &app.renderer, super::system::desktop())));
                 }
             });
             if button(ui, None, "Cancel", Kind::Ghost).clicked() {
@@ -370,14 +380,14 @@ fn bug_dialog(app: &mut App, ctx: &egui::Context, data: &Shared) {
 }
 
 /// A prefilled new-issue link: the tester's words plus version and hardware, with names and addresses removed.
-fn issue_url(text: &str, data: &Shared, renderer: &str) -> String {
+fn issue_url(text: &str, data: &Shared, renderer: &str, desktop: Option<String>) -> String {
     let i = &data.info;
     // names and addresses come out before anything is cut, so a cut can't leave part of one behind
     let text = crate::diag::scrub(text);
     let title: String = text.lines().next().unwrap_or("").trim().chars().take(70).collect();
     let system = crate::diag::scrub(&format!(
-        "**System**\n\n- Cinder Beta {}\n- {} · {}\n- Processor: {}\n- Graphics: {} · {}\n- Drawing with: {renderer}\n",
-        env!("CARGO_PKG_VERSION"), i.os, i.kernel, i.cpu_name, i.gpu_name, i.gpu_driver
+        "**System**\n\n- {}\n- {} · {}\n{}- Processor: {}\n- Graphics: {} · {}\n- Drawing with: {renderer}\n",
+        crate::NAME, i.os, i.kernel, desktop.map(|d| format!("- Desktop: {d}\n")).unwrap_or_default(), i.cpu_name, i.gpu_name, i.gpu_driver
     ));
     let link = |words: &str| format!("{REPO}/issues/new?title={}&body={}", encode(&title), encode(&format!("**What went wrong**\n\n{words}\n\n{system}")));
     // Windows hands links to the browser through the shell, which cuts them at about 2,000 characters; the saved
@@ -393,10 +403,14 @@ fn issue_url(text: &str, data: &Shared, renderer: &str) -> String {
 
 #[test]
 fn issue_links_stay_openable() {
-    let url = issue_url(&"Вентилятор не крутится после перезагрузки. ".repeat(60), &Shared::default(), "wgpu");
+    let url = issue_url(&"Вентилятор не крутится после перезагрузки. ".repeat(60), &Shared::default(), "wgpu", None);
     assert!(url.len() <= 2000 && url.starts_with(REPO), "{}", url.len());
     assert!(url.contains("%E2%80%A6")); // the "…" that marks the cut
-    assert!(issue_url("Fans stop", &Shared::default(), "wgpu").contains("Fans%20stop"));
+    let url = issue_url("Fans stop", &Shared::default(), "wgpu", None);
+    assert!(url.contains("Fans%20stop") && !url.contains("Desktop"), "{url}");
+    // where the system names its desktop, so does the issue
+    let url = issue_url("Fans stop", &Shared::default(), "wgpu", Some("KDE Plasma · Wayland".into()));
+    assert!(url.contains(&encode("\n- Desktop: KDE Plasma · Wayland\n- Processor: ")), "{url}");
 }
 
 /// Percent-encodes everything but unreserved URL characters.
@@ -424,10 +438,59 @@ fn the_history_and_recording_card_has_every_switch() {
     for title in want {
         assert!(drawn.iter().any(|t| t == title), "{title}: {drawn:?}");
     }
-    // each says that what it keeps stays here
-    assert!(drawn.iter().filter(|t| t.contains("on this PC.")).count() >= 4, "{drawn:?}");
+    // each says that what it keeps goes nowhere. (Not that it stays on this PC: Windows copies a roaming profile to others)
+    assert!(drawn.iter().filter(|t| t.contains("Cinder never sends ")).count() >= 4 && !drawn.iter().any(|t| t.contains("stay on this PC") || t.contains("stays on this PC")), "{drawn:?}");
     // a switch that's off takes the ones that depend on it away
     (app.settings.storage_days, app.settings.games_record) = (0, false);
     let drawn = crate::pages::tests::texts(&ctx, &mut app, show);
     assert!(!drawn.iter().any(|t| t == "Programs using the drives" || t == "Frame rates in game sessions"), "{drawn:?}");
+}
+
+#[test]
+fn an_alert_limit_is_saved_when_the_slider_is_let_go() {
+    use egui_kittest::kittest::Queryable;
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut app = App::build(&egui::Context::default(), false, None);
+    app.settings = settings::Settings { alerts: true, alert_gpu_c: 70.0, ..Default::default() };
+    let mut data = Shared::default();
+    data.info.gpu_key = "a card".into();
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1024.0, 3000.0)).with_accessibility_check(false).build_ui_state(
+        |ui, (app, data): &mut (App, Shared)| {
+            crate::theme::install(ui.ctx());
+            show(app, ui, data);
+        },
+        (app, data),
+    );
+    // every save also sends the update rate on: whether that was done since the last look, and the limit now
+    let saved = |h: &mut egui_kittest::Harness<(App, Shared)>| {
+        h.run_steps(2);
+        let app = &h.state().0;
+        (app.ctl.interval_ms.swap(1, Relaxed) != 1, app.settings.alert_gpu_c)
+    };
+    saved(&mut h);
+    let r = h.get_by(|n| n.role() == egui::accesskit::Role::Slider && n.label().as_deref() == Some("GPU")).rect();
+    let at = |x: f32| egui::pos2(r.left() + r.width() * x, r.center().y);
+    h.drag_at(at(0.1));
+    h.run_steps(2);
+    let mut last = 70.0;
+    for x in [0.3, 0.5, 0.7] {
+        h.hover_at(at(x));
+        let (wrote, limit) = saved(&mut h);
+        assert!(!wrote && limit > last, "{x}: {wrote} {limit}");
+        last = limit;
+    }
+    h.drop_at(at(0.7));
+    assert_eq!(saved(&mut h), (true, last));
+    assert_eq!(saved(&mut h), (false, last), "once");
+    // a click on the rail and an arrow key are one change each
+    h.drag_at(at(0.5));
+    h.drop_at(at(0.5));
+    assert_eq!(saved(&mut h), (true, 90.0));
+    h.get_by(|n| n.role() == egui::accesskit::Role::Slider && n.label().as_deref() == Some("GPU")).focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowRight);
+    assert_eq!(saved(&mut h), (true, 91.0));
+    // the tests share a home: leave no settings behind in it
+    h.state_mut().0.settings = Default::default();
+    h.state_mut().0.sync_settings();
 }

@@ -36,7 +36,7 @@ pub struct Edid {
     pub freesync_version: u8,
     /// The monitor takes any rate inside `v_range` ("continuous frequency", EDID 1.4), and its range descriptor is
     /// the plain "range limits only" kind. Linux's drivers want both before they use a DisplayPort monitor's range
-    /// for variable refresh (drm_get_monitor_range in drm_edid.c).
+    /// for variable refresh (drm_get_monitor_range in drm_edid.c); amdgpu up to 6.12 makes do with the second.
     pub continuous: bool,
     pub range_only: bool,
     /// VESA Adaptive-Sync range in Hz (DisplayID 2.x Adaptive-Sync block).
@@ -253,6 +253,53 @@ pub mod tests {
             block[127] = 0;
             block[127] = 0u8.wrapping_sub(block.iter().fold(0u8, |s, x| s.wrapping_add(*x)));
         }
+    }
+
+    /// `good` with a few places damaged: a byte changed or set to 0xFF, a piece repeated, the end cut off.
+    pub fn damage(rng: &mut crate::bench::engine::Rng, good: &[u8]) -> Vec<u8> {
+        let mut b = good.to_vec();
+        for _ in 0..1 + rng.next() % 6 {
+            let at = rng.next() as usize % b.len().max(1);
+            match rng.next() % 16 {
+                0 => b.truncate(at),
+                1 => {
+                    let piece = b[at..b.len().min(at + 40)].to_vec();
+                    b.splice(at..at, piece);
+                }
+                2..5 if at < b.len() => b[at] = 0xFF,
+                _ if at < b.len() => b[at] = rng.next() as u8,
+                _ => {}
+            }
+        }
+        b
+    }
+
+    /// What a monitor hands over is its own, and a panic here would close Cinder at every start on that PC.
+    #[test]
+    fn damaged_blocks_are_read_without_a_panic() {
+        let hdr: &[u8] = &[0xE6, 0x06, 0x0D, 0x01, 138, 115, 20];
+        let hdmi: &[u8] = &[0x67, 0x03, 0x0C, 0x00, 0x10, 0x00, 0x38, 68];
+        let forum: &[u8] = &[0x6B, 0xD8, 0x5D, 0xC4, 0x01, 120, 0x80, 0x60, 0x02, 0x40 | 40, 0x20, 0x80];
+        let amd: &[u8] = &[0x6F, 0x1A, 0x00, 0x00, 0x03, 0x01, 48, 255, 0x00, 0x00, 0, 0, 0, 0, 0x68, 0x01];
+        let mut good = sample("Example 27A", &[hdr, hdmi, forum, amd]);
+        good.extend(displayid_block(&[&[0x20, 0x00, 4, 1, 2, 3, 4], &[0x2B, 0x00, 6, 0x01, 0, 48, 239, 0, 0]]));
+        good[126] = 2;
+        seal(&mut good);
+        let e = parse(&good).unwrap();
+        assert!(e.hdr.is_some() && e.freesync.is_some() && e.adaptive_sync.is_some(), "both extensions are read");
+        let (mut rng, mut read) = (crate::bench::engine::Rng::new(1), 0);
+        for _ in 0..5_000 {
+            let mut b = damage(&mut rng, &good);
+            // the header and the checksums are put right, or nearly all of it would stop at those checks
+            let n = b.len().min(8);
+            b[..n].copy_from_slice(&HEADER[..n]);
+            seal(&mut b);
+            let Some(e) = parse(&b) else { continue };
+            read += 1;
+            let hdr = e.hdr.map_or([None; 3], |h| [h.max_nits, h.avg_nits, h.min_nits]);
+            assert!(e.native.is_none_or(|n| n.2.is_finite()) && hdr.iter().flatten().all(|n| n.is_finite()), "{b:?}");
+        }
+        assert!(read > 3_000, "most got past the checks: {read}");
     }
 
     fn descriptor(tag: u8, body: &[u8]) -> [u8; 18] {

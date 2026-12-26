@@ -26,10 +26,10 @@
 //! Times are Unix seconds; bytes are bytes; null is "not reported", which is never the same as 0.
 
 use crate::procio::{Pass, Prog, Programs};
-use crate::sampler::{Control, Disk, DiskStat, Info, Sample};
+use crate::sampler::{Control, Disk, DiskStat, GAP_S, Info, Sample};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::{Seek, Write};
+use std::io::{BufRead, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
@@ -40,11 +40,9 @@ pub const MEMORY_S: i64 = 3600;
 const FLUSH_S: i64 = 300;
 /// A temperature line covers this long.
 const TEMP_S: i64 = 600;
-/// Months that ended this long ago are thinned to points this long.
-const THIN_AFTER_S: i64 = 30 * 86400;
+/// Months that ended this long ago (in days) are thinned to points this long.
+const THIN_AFTER: u32 = 30;
 const THIN_S: i64 = 900;
-/// Samples further apart than this (the PC slept, the clock was set) aren't joined into one measurement.
-const GAP_S: f64 = 30.0;
 /// A minute's busiest programs are kept when together they moved at least this much.
 const NOTABLE: u64 = 64 << 20;
 /// What the writer keeps while the folder can't be written, newest first to go last: about a day of busy drives.
@@ -445,11 +443,11 @@ pub struct TempPoint {
 /// A drive's saved temperature history between two Unix times, oldest first, one point per ten minutes Cinder was
 /// recording (drive activity recording must be on in Settings; times it wasn't, or Cinder wasn't running, have no
 /// point: draw a gap, not a line through). Drives without a temperature sensor have none. The newest ten minutes or
-/// so aren't saved yet: `Activity::recent_temps` has those. Reads files: call it from a worker thread, never from the
-/// window's thread or under the `Shared` lock.
-pub fn temp_history(key: &str, from: i64, to: i64) -> Result<Vec<TempPoint>, String> {
-    let mut out: Vec<TempPoint> = load(&crate::settings::storage_dir(), from, to)?.recs.into_iter().filter_map(|r| match r {
-        Rec::Temp { t, key: k, from: a, to: b, temp: Some([min, avg, max]) } if k == key => Some(TempPoint { t: t + a as i64, secs: b.saturating_sub(a), min, avg, max }),
+/// so aren't saved yet: `Activity::recent_temps` has those, and `unsaved` (`Activity::unsaved`) what waits since a
+/// save failed. Reads files: call it from a worker thread, never from the window's thread or under the `Shared` lock.
+pub fn temp_history(key: &str, from: i64, to: i64, unsaved: Vec<Rec>) -> Result<Vec<TempPoint>, String> {
+    let mut out: Vec<TempPoint> = load(&crate::settings::storage_dir(), from, to)?.recs.into_iter().chain(unsaved).filter_map(|r| match r {
+        Rec::Temp { t, key: k, from: a, to: b, temp: Some([min, avg, max]) } if k == key && t < to && t + TEMP_S > from => Some(TempPoint { t: t + a as i64, secs: b.saturating_sub(a), min, avg, max }),
         _ => None,
     }).collect();
     out.sort_by_key(|p| p.t);
@@ -604,6 +602,9 @@ fn queue(pending: &mut Vec<Rec>, live: &mut Live, key: &str, rec: Rec) {
     pending.push(rec);
 }
 
+/// While saving fails: why the last save did, and the lines that wait for the next. None = the last one worked.
+type Status = Arc<Mutex<Option<(String, Vec<Rec>)>>>;
+
 /// The activity kept in memory (`Shared::storage`), for the Drives page's Activity tab. The default keeps nothing on
 /// disk, so tests and `Shared::default()` never write.
 #[derive(Default)]
@@ -626,8 +627,8 @@ pub struct Activity {
     /// What the last per-program pass found, and the minute's programs so far.
     programs: Option<Programs>,
     prog_minute: (i64, HashMap<String, [u64; 2]>),
-    /// Why the last save failed, set by the writer.
-    status: Arc<Mutex<Option<String>>>,
+    /// Set by the writer.
+    status: Status,
 }
 
 /// Lines that are due to be saved: taken out under the lock by `Activity::due`, written by `write` outside it.
@@ -637,7 +638,7 @@ pub struct Due {
     /// The run's first hand-over also thins and prunes the old months: how many days are kept.
     compact: Option<u32>,
     now: i64,
-    status: Arc<Mutex<Option<String>>>,
+    status: Status,
     /// Dropped by the writer once the lines are in their files: `write_and_wait` waits for that.
     done: Option<std::sync::mpsc::Sender<()>>,
 }
@@ -664,7 +665,7 @@ impl Activity {
 
     /// Why the history couldn't be saved the last time it was tried, until a save works again.
     pub fn error(&self) -> Option<String> {
-        self.status.lock().ok()?.clone()
+        self.status.lock().ok()?.as_ref().map(|s| s.0.clone())
     }
 
     /// What the last per-program pass found (every 5 s while programs are recorded).
@@ -693,8 +694,9 @@ impl Activity {
     }
 
     fn feed_at(&mut self, s: &Sample, info: &Info, now: i64) {
-        self.started.get_or_insert(now);
-        // `Sample::t` starts again when the hardware is found again, and the clock can jump: neither is a measurement
+        // (a start still ahead of the clock was noted while it ran ahead: those samples are dropped below)
+        self.started = Some(self.started.map_or(now, |s| s.min(now)));
+        // the PC may have slept since the last sample, and the clock can jump: neither is a measurement
         let before = self.last.replace((s.t, now));
         let dt = match before {
             Some((t, at)) if s.t > t && s.t - t <= GAP_S && (0..=GAP_S as i64).contains(&(now - at)) => Some(s.t - t),
@@ -722,7 +724,8 @@ impl Activity {
             live.counters = [st.read_bytes, st.write_bytes];
             live.seen = now;
             live.recent.push_back(Point { t: now, acc: acc.unwrap_or_default(), temp });
-            while live.recent.front().is_some_and(|p| now - p.t > MEMORY_S) {
+            // (one from after now was taken while the clock ran ahead)
+            while live.recent.front().is_some_and(|p| !(0..=MEMORY_S).contains(&(now - p.t))) {
                 live.recent.pop_front();
             }
             if on {
@@ -767,7 +770,7 @@ impl Activity {
 
     #[cfg(test)]
     pub fn fail_for_tests(&mut self, why: &str) {
-        *self.status.lock().unwrap() = Some(why.into());
+        *self.status.lock().unwrap() = Some((why.into(), Vec::new()));
     }
 
     /// Closes the minutes and ten minutes that ended before `now`, and forgets drives that are long gone.
@@ -785,8 +788,8 @@ impl Activity {
                 let temp = (s.n > 0).then(|| [s.min, (s.sum / s.n as f64) as f32, s.max]);
                 queue(pending, live, key, Rec::Temp { t: s.t, key: key.clone(), from: (s.from - s.t).clamp(0, TEMP_S) as u32, to: (s.to - s.t).clamp(0, TEMP_S) as u32, temp });
             }
-            // a drive that was pulled out mid-period: the period ends where it was last seen
-            if now - live.seen > SLOW_CLEAR_S as i64 {
+            // a drive that was pulled out mid-period (or the clock was set back): the period ends where it was last seen
+            if (now - live.seen).abs() > SLOW_CLEAR_S as i64 {
                 for w in 0..2 {
                     if let Some(run) = live.slow[w].run.take().filter(|r| r.windows >= SLOW_OPEN) {
                         let p = run.period(key, w == 1, false);
@@ -798,7 +801,8 @@ impl Activity {
                 }
             }
         }
-        drives.retain(|_, l| now - l.seen <= MEMORY_S);
+        // either way: after the clock was set back an hour or more, nothing in memory is from the last hour
+        drives.retain(|_, l| (now - l.seen).abs() <= MEMORY_S);
         if self.prog_minute.0 != minute {
             let (t, map) = std::mem::replace(&mut self.prog_minute, (minute, HashMap::new()));
             self.pending.extend(top_programs(t, map));
@@ -839,7 +843,8 @@ impl Activity {
 
     /// What isn't in the files yet, as the lines it will become: the page adds them to what it reads.
     pub fn unsaved(&self) -> Vec<Rec> {
-        let mut out = Vec::new();
+        // what a failed save left waiting, oldest first
+        let mut out = self.status.lock().ok().and_then(|s| Some(s.as_ref()?.1.clone())).unwrap_or_default();
         for (key, live) in &self.drives {
             out.push(Rec::Drive { t: live.seen, key: key.clone(), model: live.disk.model.clone(), size_gb: live.disk.size_gb, kind: live.disk.kind.into() });
             if let Some((t, acc)) = live.minute {
@@ -926,20 +931,21 @@ pub fn write(due: Due) {
         let (tx, rx) = std::sync::mpsc::channel::<Due>();
         let run = move || {
             let mut w = Writer::default();
-            for mut due in rx {
-                let done = due.done.take();
-                w.job(due);
-                drop(done); // whoever waits for these lines can go on
-            }
+            rx.into_iter().for_each(|due| w.take(due));
         };
-        // without a thread the channel has no other end, and every hand-over says so below
+        // without a thread the channel has no other end, and every hand-over is written below
         let _ = std::thread::Builder::new().name("storage".into()).spawn(run);
         tx
     });
-    if let Err(lost) = tx.send(due)
-        && let Ok(mut s) = lost.0.status.lock()
-    {
-        *s = Some("the writer could not be started".into());
+    static HERE: std::sync::LazyLock<Mutex<Writer>> = std::sync::LazyLock::new(Mutex::default);
+    hand_over(tx, &HERE, due);
+}
+
+/// `due` to the writer thread at the other end of `tx`. Without one (the PC is out of threads) it is written at once
+/// by `here`: the sampler then waits for the disk every five minutes, but no line is lost.
+fn hand_over(tx: &std::sync::mpsc::Sender<Due>, here: &Mutex<Writer>, due: Due) {
+    if let Err(back) = tx.send(due) {
+        here.lock().unwrap_or_else(|e| e.into_inner()).take(back.0);
     }
 }
 
@@ -949,7 +955,7 @@ pub fn write_and_wait(mut due: Due) {
     let (tx, rx) = std::sync::mpsc::channel();
     due.done = Some(tx);
     write(due);
-    // the sender is only ever dropped: by the writer when it is done, or with a hand-over that had no writer
+    // the sender is only ever dropped, by the writer when it is done
     let _ = rx.recv_timeout(std::time::Duration::from_secs(3));
 }
 
@@ -969,6 +975,12 @@ struct Writer {
 }
 
 impl Writer {
+    fn take(&mut self, mut due: Due) {
+        let done = due.done.take();
+        self.job(due);
+        drop(done); // whoever waits for these lines can go on
+    }
+
     /// One hand-over: the lines are added to their months' files. When that fails (a full disk, a folder that can't
     /// be written) the reason goes to the page and the log once, the lines wait, and nothing is tried again until
     /// the next hand-over, five minutes later.
@@ -989,8 +1001,10 @@ impl Writer {
             self.backlog.drain(..over);
         }
         self.failed = done.is_err();
+        // (copied before the lock is taken: the window waits for it)
+        let status = done.err().map(|e| (e.to_string(), self.backlog.clone()));
         if let Ok(mut s) = due.status.lock() {
-            *s = done.err().map(|e| e.to_string());
+            *s = status;
         }
     }
 
@@ -1035,29 +1049,42 @@ impl Writer {
 }
 
 /// Tidies the saved months, once per run and only in one that began with recording on: a month that ended more than
-/// `days` days ago is deleted, one that ended more than 30 days ago is thinned to 15-minute points.
+/// `days` days ago is deleted, one that ended more than 30 days ago is thinned to 15-minute points. Each waits until
+/// as many newer months are there as a PC used every day has by then: a clock that is years ahead must not cost the
+/// whole history, and after a long absence the old months go one by one as new ones are recorded.
 fn compact(dir: &Path, days: u32, now: i64) -> std::io::Result<()> {
     let files = match std::fs::read_dir(dir) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    for path in files.flatten().map(|e| e.path()) {
+    let months: Vec<((u32, u32), PathBuf)> = files.flatten().map(|e| e.path()).filter_map(|path| {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         // storage-YYYY-MM.jsonl, and nothing else in the folder
-        let Some(month) = name.strip_prefix("storage-").and_then(|n| n.strip_suffix(".jsonl")).and_then(|n| n.split_once('-')).and_then(|(y, m)| Some((y.parse().ok()?, m.parse().ok()?))).filter(|(_, m)| (1..=12).contains(m)) else { continue };
-        let age = now - month_end(month);
-        if days > 0 && age > days as i64 * 86400 {
-            std::fs::remove_file(&path)?;
-        } else if days > 0 && age > THIN_AFTER_S {
-            let m = parse_month(&String::from_utf8_lossy(&std::fs::read(&path)?));
+        let month = name.strip_prefix("storage-").and_then(|n| n.strip_suffix(".jsonl")).and_then(|n| n.split_once('-')).and_then(|(y, m)| Some((y.parse().ok()?, m.parse().ok()?))).filter(|(_, m)| (1..=12).contains(m))?;
+        Some((month, path))
+    }).collect();
+    // the months those days fill, and the one that has just begun. (Months still to come are left from a wrong clock)
+    let over = |month, days: u32| now - month_end(month) > days as i64 * 86400 && months.iter().filter(|m| m.0 > month && m.0 <= month_of(now)).count() >= days as usize / 31 + 2;
+    let mark = json!(["v", VERSION, "thinned"]).to_string();
+    for (month, path) in &months {
+        if days > 0 && over(*month, days) {
+            std::fs::remove_file(path)?;
+        } else if days > 0 && over(*month, THIN_AFTER) {
+            // thinned at an earlier start: its first line says so, and the rest needn't be read
+            let mut first = Vec::new();
+            std::io::BufReader::new(std::fs::File::open(path)?).read_until(b'\n', &mut first)?;
+            if first.trim_ascii_end() == mark.as_bytes() {
+                continue;
+            }
+            let m = parse_month(&String::from_utf8_lossy(&std::fs::read(path)?));
             if !m.thinned && !m.newer {
-                let mut text = format!("{}\n", json!(["v", VERSION, "thinned"]));
+                let mut text = format!("{mark}\n");
                 for r in thinned(m.recs) {
                     text.push_str(&r.line());
                     text.push('\n');
                 }
-                crate::settings::save_atomic(&path, text.as_bytes())?;
+                crate::settings::save_atomic(path, text.as_bytes())?;
             }
         }
     }
@@ -1142,10 +1169,8 @@ pub mod tests {
         }).collect()
     }
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("cinder-test-{}-storage-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    fn temp_dir(tag: &str) -> crate::tune::TestDir {
+        crate::tune::TestDir::new(&format!("storage-{tag}"))
     }
 
     #[test]
@@ -1286,12 +1311,43 @@ pub mod tests {
         assert_eq!(live.total.bytes, [(3 + 1 + 5 + 1 + 1) * MB, (1 + 77) * MB]);
         assert_eq!(live.total.secs, 5.0);
         assert_eq!(live.recent.iter().map(|p| p.acc.secs).collect::<Vec<_>>(), [0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0]);
-        // the sampler's clock starting again (the hardware was found again) and a jump of the PC's clock measure nothing
+        // a time before the last one, a jump of the PC's clock and a break in the samples measure nothing
         let mut b = recording(Path::new("unused"));
         for (t, at) in [(100.0, NOON), (101.0, NOON + 1), (0.5, NOON + 2), (1.5, NOON + 3), (2.5, NOON + 400), (3.5, NOON + 401), (60.0, NOON + 402)] {
             b.feed_at(&sample(t, &[stat([1.0, 0.0], [0.2, 1.0])]), &info(&disks), at);
         }
         assert_eq!(b.drives["key-a"].total.bytes[0], 3 * MB);
+    }
+
+    #[test]
+    fn the_last_hour_starts_over_when_the_clock_is_set_back() {
+        let disks = [disk("nvme0n1", "key-a", "NVMe SSD")];
+        let times = |a: &Activity| (a.drives["key-a"].recent.front().unwrap().t - NOON, a.drives["key-a"].recent.len());
+        // Cinder started while the clock was half an hour ahead, or a day: once it is right, only what came since stays
+        for ahead in [1800, 86400] {
+            let mut a = recording(Path::new("unused"));
+            run(&mut a, &disks, NOON + ahead, NOON + ahead + 60, [1.0, 1.0]);
+            run(&mut a, &disks, NOON, NOON + 30, [1.0, 1.0]);
+            assert_eq!((times(&a), a.started()), ((0, 30), Some(NOON)), "{ahead} s ahead");
+        }
+        // a drive pulled out while the clock was a day ahead isn't kept until that day comes
+        let both = [disks[0].clone(), disk("sda", "key-b", "USB drive")];
+        let mut a = recording(Path::new("unused"));
+        run(&mut a, &both, NOON + 86400, NOON + 86400 + 5, [1.0, 1.0]);
+        run(&mut a, &disks, NOON, NOON + 5, [1.0, 1.0]);
+        assert_eq!(a.drives.keys().collect::<Vec<_>>(), ["key-a"]);
+        // the usual small correction, a second back, costs nothing: the hour, the minute and the start stay
+        let mut a = recording(Path::new("unused"));
+        run(&mut a, &disks, NOON, NOON + 630, [1.0, 1.0]);
+        run(&mut a, &disks, NOON + 628, NOON + 640, [1.0, 1.0]);
+        assert_eq!((times(&a), a.started()), ((0, 642), Some(NOON)));
+        assert!(minutes(&a.unsaved()).iter().any(|m| (m.0, m.3) == (NOON + 600, 41.0)), "{:?}", minutes(&a.unsaved()));
+        // a slow period that was going on when the clock went back a day is saved as far as it was seen
+        let slow = |a: &mut Activity, from: i64, to: i64| (from..to).for_each(|t| a.feed_at(&sample(t as f64, &[stat([10.0, 0.0], [20.0, 1.0])]), &info(&disks), t));
+        let mut a = recording(Path::new("unused"));
+        slow(&mut a, NOON + 86400, NOON + 86400 + 41);
+        slow(&mut a, NOON, NOON + 5);
+        assert_eq!(a.pending.iter().filter_map(|r| if let Rec::Slow(p) = r { Some((p.start - NOON, p.secs)) } else { None }).collect::<Vec<_>>(), [(86400, 40)]);
     }
 
     #[test]
@@ -1350,7 +1406,6 @@ pub mod tests {
         w.job(a.due_at(feb + 500).unwrap());
         let more = read("storage-2026-02.jsonl");
         assert_eq!((more.matches("[\"v\",").count(), more.matches("[\"k\",").count(), more.matches("[\"m\",").count()), (1, 1, 8), "{more}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1400,6 +1455,24 @@ pub mod tests {
     }
 
     #[test]
+    fn without_a_writer_thread_no_minute_is_lost() {
+        let dir = temp_dir("no-thread");
+        let disks = [disk("nvme0n1", "key-a", "NVMe SSD")];
+        let mut a = recording(&dir);
+        let (tx, here) = (std::sync::mpsc::channel().0, Mutex::default()); // the thread at the other end never started
+        run(&mut a, &disks, NOON, NOON + 301, [1.0, 1.0]);
+        // the folder can't be written either: the lines wait, as the page says
+        std::fs::write(dir.join("taken"), "").unwrap();
+        hand_over(&tx, &here, Due { dir: dir.join("taken"), ..a.due().unwrap() });
+        assert!(a.error().is_some() && minutes(&a.unsaved()).len() == 6);
+        run(&mut a, &disks, NOON + 301, NOON + 602, [1.0, 1.0]);
+        let (tell, told) = std::sync::mpsc::channel();
+        hand_over(&tx, &here, Due { done: Some(tell), ..a.due().unwrap() });
+        assert_eq!((minutes(&load(&dir, NOON, NOON + 3600).unwrap().recs).len(), a.error()), (10, None));
+        assert!(told.recv_timeout(std::time::Duration::ZERO) == Err(std::sync::mpsc::RecvTimeoutError::Disconnected), "nobody waits for it for nothing");
+    }
+
+    #[test]
     fn closing_saves_the_minute_in_the_making() {
         let dir = temp_dir("closing");
         let disks = [disk("nvme0n1", "key-a", "NVMe SSD")];
@@ -1423,13 +1496,11 @@ pub mod tests {
         let mut off = Activity { days: 0, ..recording(&dir) };
         run(&mut off, &disks, NOON, NOON + 91, [2.0, 1.0]);
         assert!(off.closing().is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn old_months_are_thinned_and_older_ones_deleted() {
         let dir = temp_dir("tidy");
-        std::fs::create_dir_all(&dir).unwrap();
         let io = |t: i64, key: &str, mb: u64| Rec::Io { t, span: 60, key: key.into(), acc: Acc { secs: 60.0, bytes: [mb * MB, 0], ops: [Some(10.0), None], lat_ms: [Some(20.0), None], peak: [mb as f32, 0.0], peak_ms: [Some(mb as f32), None], ..Default::default() } };
         let month = |name: &str, t: i64| {
             let recs = [Rec::Drive { t, key: "key-a".into(), model: "Example SSD 1TB".into(), size_gb: 1000.2, kind: "NVMe SSD".into() }, io(t, "key-a", 1), io(t + 60, "key-a", 3), io(t + 60, "key-b", 7), io(t + 840, "key-a", 2), io(t + 900, "key-a", 5), Rec::Temp { t, key: "key-a".into(), from: 0, to: 600, temp: None }];
@@ -1438,6 +1509,7 @@ pub mod tests {
         };
         let day = |y, m, d| crate::history::day_number(y, m, d) * 86400;
         month("storage-2025-09.jsonl", day(2025, 9, 10));
+        month("storage-2025-10.jsonl", day(2025, 10, 10));
         month("storage-2025-11.jsonl", day(2025, 11, 10));
         month("storage-2025-12.jsonl", day(2025, 12, 20));
         month("storage-2026-01.jsonl", day(2026, 1, 10));
@@ -1445,16 +1517,16 @@ pub mod tests {
         std::fs::write(dir.join("storage-2020-13.jsonl"), "not a month").unwrap();
         let now = day(2026, 1, 15);
         let names = || {
-            let mut n: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            let mut n: Vec<String> = std::fs::read_dir(&*dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
             n.sort();
             n
         };
-        // 0 days never tidies; 90 days: September ended 106 days ago and goes, November (45 days) is thinned,
-        // December (14 days) and January are left as they are
+        // 0 days never tidies; 90 days: September ended 106 days ago and goes, October (76 days) and November (45) are
+        // thinned, December (14 days) and January are left as they are
         compact(&dir, 0, now).unwrap();
-        assert_eq!(names().len(), 6);
+        assert_eq!(names().len(), 7);
         compact(&dir, 90, now).unwrap();
-        assert_eq!(names(), ["notes.txt", "storage-2020-13.jsonl", "storage-2025-11.jsonl", "storage-2025-12.jsonl", "storage-2026-01.jsonl"]);
+        assert_eq!(names(), ["notes.txt", "storage-2020-13.jsonl", "storage-2025-10.jsonl", "storage-2025-11.jsonl", "storage-2025-12.jsonl", "storage-2026-01.jsonl"]);
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
         let nov = read("storage-2025-11.jsonl");
         assert!(nov.starts_with("[\"v\",1,\"thinned\"]\n"), "{nov}");
@@ -1479,13 +1551,52 @@ pub mod tests {
         assert_eq!(names(), ["notes.txt", "storage-2020-13.jsonl", "storage-2025-12.jsonl", "storage-2026-01.jsonl"]);
         // a folder that isn't there yet is nothing to tidy
         assert!(compact(&dir.join("none"), 30, now).is_ok());
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_clock_far_ahead_deletes_no_history() {
+        let dir = temp_dir("ahead");
+        let day = |y, m, d| crate::history::day_number(y, m, d) * 86400;
+        let add = |y: u32, m: u32| std::fs::write(dir.join(file_name((y, m))), format!("[\"v\",1]\n{}\n", Rec::Io { t: day(y, m, 5), span: 60, key: "key-a".into(), acc: Acc { secs: 60.0, bytes: [MB, 0], ..Default::default() } }.line())).unwrap();
+        let there = |months: &[(u32, u32)]| months.iter().map(|m| dir.join(file_name(*m)).exists()).collect::<Vec<_>>();
+        let real = [(2025, 11), (2025, 12), (2026, 1)];
+        real.iter().for_each(|m| add(m.0, m.1));
+        // January 2026, and Cinder starts with the date ten years ahead: not a month goes
+        compact(&dir, 90, day(2036, 1, 15)).unwrap();
+        assert_eq!(there(&real), [true; 3]);
+        // that start saved its first minutes under the wrong date; the next one, still wrong, spares the rest too
+        add(2036, 1);
+        compact(&dir, 90, day(2036, 1, 20)).unwrap();
+        assert_eq!(there(&real), [true; 3]);
+        // and so does the first one in the wrong date's next month
+        compact(&dir, 90, day(2036, 2, 1)).unwrap();
+        assert_eq!(there(&real), [true; 3]);
+        // the date is right again: what's really old goes on time, whatever the wrong date left behind
+        for m in [(2026, 2), (2026, 3)] {
+            add(m.0, m.1);
+        }
+        compact(&dir, 90, day(2026, 3, 2)).unwrap();
+        assert_eq!(there(&real), [false, true, true], "November ended 91 days ago, December 60");
+        // back after most of a year, with nothing recorded meanwhile: the old months stay for this start...
+        compact(&dir, 90, day(2026, 12, 10)).unwrap();
+        assert_eq!(there(&[(2025, 12), (2026, 1), (2026, 2), (2026, 3)]), [true; 4]);
+        // ... and go one by one as new ones are recorded after them
+        add(2026, 12);
+        compact(&dir, 90, day(2027, 1, 3)).unwrap();
+        assert_eq!(there(&[(2025, 12), (2026, 1), (2026, 2), (2026, 3), (2026, 12)]), [false, true, true, true, true]);
+        for m in 1..4 {
+            add(2027, m);
+        }
+        compact(&dir, 90, day(2027, 3, 3)).unwrap();
+        assert_eq!(there(&[(2026, 1), (2026, 2), (2026, 3), (2026, 12), (2027, 1)]), [false, false, false, true, true]);
+        // the shortest setting keeps the newest real month too
+        compact(&dir, 30, day(2036, 2, 1)).unwrap();
+        assert_eq!(there(&[(2027, 2), (2027, 3)]), [false, true]);
     }
 
     #[test]
     fn a_damaged_line_costs_only_itself() {
         let dir = temp_dir("damaged");
-        std::fs::create_dir_all(&dir).unwrap();
         let good = |t: i64| Rec::Io { t, span: 60, key: "key-a".into(), acc: Acc { secs: 60.0, bytes: [MB, MB], ..Default::default() } }.line();
         // a line cut short by a crash with the next write glued on, bytes that aren't text, a line of a kind this
         // version doesn't know, and an empty line
@@ -1508,20 +1619,21 @@ pub mod tests {
         std::fs::write(dir.join("storage-2026-02.jsonl"), format!("[\"v\",2]\n{}\n", good(NOON + 86400 * 30))).unwrap();
         let got = load(&dir, NOON, NOON + 86400 * 40).unwrap();
         assert_eq!((minutes(&got.recs).len(), got.newer), (2, true));
-        // and it is never thinned or rewritten
-        compact(&dir, 365, NOON + 86400 * 300).unwrap();
+        // and it is never thinned or rewritten, old as it gets
+        for m in [3, 4] {
+            std::fs::write(dir.join(file_name((2026, m))), "[\"v\",1]\n").unwrap();
+        }
+        compact(&dir, 365, NOON + 86400 * 150).unwrap();
         assert!(std::fs::read_to_string(dir.join("storage-2026-02.jsonl")).unwrap().starts_with("[\"v\",2]\n"));
         // a file that can't be read at all is the error, not an empty month
         std::fs::remove_file(dir.join("storage-2026-01.jsonl")).unwrap();
         std::fs::create_dir(dir.join("storage-2026-01.jsonl")).unwrap();
         assert!(load(&dir, NOON, NOON + 60).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_unwritable_folder_is_reported_once_and_tried_again_only_at_the_next_save() {
         let base = temp_dir("unwritable");
-        std::fs::create_dir_all(&base).unwrap();
         // the folder's place is taken by a file: nothing can be made in it, whoever runs the test
         let dir = base.join("storage");
         std::fs::write(&dir, "in the way").unwrap();
@@ -1535,17 +1647,29 @@ pub mod tests {
         assert!(a.error().is_some());
         let waiting = w.backlog.len();
         assert_eq!((w.tries, w.failed, minutes(&w.backlog).len()), (1, true, 5));
+        // and the page's longer ranges get them: no hole where the save failed
+        let unsaved = |a: &Activity| {
+            let mut t: Vec<i64> = minutes(&a.unsaved()).iter().map(|m| (m.0 - NOON) / 60).collect();
+            t.sort_unstable();
+            t
+        };
+        assert_eq!(unsaved(&a), [0, 1, 2, 3, 4, 5]);
         // sampling goes on for minutes without another try: only the next hand-over is one
         run(&mut a, &disks, NOON + 301, NOON + 600, [1.0, 1.0]);
         assert_eq!((w.tries, a.due().is_none()), (1, true));
         run(&mut a, &disks, NOON + 600, NOON + 602, [1.0, 1.0]);
         w.job(a.due().unwrap());
         assert!(w.tries == 2 && w.backlog.len() > waiting && a.error().is_some());
+        assert_eq!(unsaved(&a), (0..=10).collect::<Vec<_>>(), "each once, with those of the second failed save");
+        // the temperatures that wait are there for the Health page's graph
+        let temps = temp_history("key-a", NOON - 600, NOON + 1200, a.unsaved()).unwrap();
+        assert_eq!(temps, [TempPoint { t: NOON, secs: 600, min: 40.0, avg: 40.0, max: 40.0 }]);
         // the folder can be written again: everything that waited is saved, in order, and the notice goes
         std::fs::remove_file(&dir).unwrap();
         run(&mut a, &disks, NOON + 602, NOON + 902, [1.0, 1.0]);
         w.job(a.due().unwrap());
         assert_eq!((w.tries, w.failed, w.backlog.len(), a.error()), (3, false, 0, None));
+        assert_eq!(unsaved(&a), [15], "only the minute in the making: the rest is in the file");
         let got = load(&dir, NOON, NOON + 3600).unwrap();
         assert_eq!((minutes(&got.recs).iter().map(|m| (m.0 - NOON) / 60).collect::<Vec<_>>(), got.damaged), ((0..15).collect(), 0));
         // a hand-over with nothing to write doesn't touch the disk
@@ -1557,7 +1681,6 @@ pub mod tests {
         let lines = (0..BACKLOG as i64 + 50).map(|i| Rec::Prog { t: NOON + i, name: "example".into(), bytes: [1, 1] }).collect();
         w.job(Due { dir: dir.clone(), recs: lines, compact: None, now: NOON, status: a.status.clone(), done: None });
         assert_eq!((w.backlog.len(), w.backlog[0].t()), (BACKLOG, NOON + 50));
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1682,7 +1805,6 @@ pub mod tests {
         w.job(a.due().unwrap());
         let got = load(&dir, NOON, NOON + 3600).unwrap();
         assert_eq!((minutes(&got.recs).iter().map(|m| (m.0 - NOON) / 60).collect::<Vec<_>>(), got.damaged, w.backlog.len()), ((0..20).collect(), 0, 0));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

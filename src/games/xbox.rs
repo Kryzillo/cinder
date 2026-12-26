@@ -93,8 +93,7 @@ fn text(b: &[u8]) -> String {
 fn game(title: &Path) -> Option<Game> {
     let dir = [title.join("Content"), title.to_path_buf()].into_iter().find(|d| d.join("MicrosoftGame.config").is_file())?;
     let file = dir.join("MicrosoftGame.config");
-    let small = std::fs::metadata(&file).is_ok_and(|m| m.len() <= 1 << 20);
-    let c = config(&text(&std::fs::read(&file).ok().filter(|_| small)?));
+    let c = config(&text(&super::read_small(&file, 1 << 20)?));
     let folder = title.file_name()?.to_string_lossy().into_owned();
     let join = |rel: &str| rel.split(['/', '\\']).fold(dir.clone(), |p, piece| p.join(piece));
     // only the plain file: the scaled variants beside it go by other names
@@ -120,6 +119,9 @@ pub fn scan_drives(drives: &[PathBuf]) -> Scan {
                 }
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // the drive itself can't be opened (locked, or in another system's format): that says nothing about the
+            // Xbox app
+            Err(_) if std::fs::read_dir(drive).is_err() => continue,
             Err(e) => {
                 scan.state = State::Failed(format!("{} couldn't be read ({e})", marker.display()));
                 continue;
@@ -143,11 +145,8 @@ fn drives() -> Vec<PathBuf> {
     use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
     // SAFETY: no arguments; the answer is a bit per letter
     let mask = unsafe { GetLogicalDrives() };
-    let fixed = |root: &String| {
-        let wide: Vec<u16> = root.encode_utf16().chain(Some(0)).collect();
-        // SAFETY: a NUL-terminated root path. 3 is DRIVE_FIXED: network and removable drives are never woken
-        unsafe { GetDriveTypeW(wide.as_ptr()) == 3 }
-    };
+    // SAFETY: a NUL-terminated root path. 3 is DRIVE_FIXED: network and removable drives are never woken
+    let fixed = |root: &String| unsafe { GetDriveTypeW(crate::sys::wide(root).as_ptr()) == 3 };
     (0..26u8).filter(|i| mask & (1 << i) != 0).map(|i| format!("{}:\\", (b'A' + i) as char)).filter(fixed).map(PathBuf::from).collect()
 }
 
@@ -234,7 +233,12 @@ mod tests {
         put(&c.join("XboxGames/Example Notes App/Content/AppxManifest.xml"), "<Package/>");
         put(&c.join("XboxGames/readme.txt"), "");
         put(&c.join("Elsewhere/Example Hidden/Content/MicrosoftGame.config"), CONFIG);
+        // nor a config far too large to be one, which isn't read at all
+        put(&c.join("XboxGames/Example Huge/Content/MicrosoftGame.config"), CONFIG);
+        std::fs::File::options().write(true).open(c.join("XboxGames/Example Huge/Content/MicrosoftGame.config")).unwrap().set_len((1 << 20) + 1).unwrap();
+        let before = crate::games::tests::bytes_read();
         let found = scan_drives(&[c.clone(), d.clone(), e.clone()]);
+        assert!(crate::games::tests::bytes_read() - before < 1 << 20);
         assert_eq!(found.state, State::Found);
         let got: Vec<(&str, &str)> = found.games.iter().map(|g| (g.id.as_str(), g.name.as_str())).collect();
         assert_eq!(got, [("xbox:examplestudio.examplequest", "Example Quest & Friends"), ("xbox:example.rogue", "Example Rogue")]);
@@ -250,6 +254,20 @@ mod tests {
         assert!(matches!(&failed.state, State::Failed(why) if why.contains(".GamingRoot isn't in the form the Xbox app writes")), "{:?}", failed.state);
         assert_eq!(failed.games.len(), 1);
         assert_eq!(scan(&Env::fake(&tmp)).state, State::NotInstalled, "nothing of the real PC is read in tests");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_drive_that_cant_be_opened_says_nothing_about_the_xbox_app() {
+        // a drive locked by BitLocker, or one in another system's format: here a file, which can't be opened as a folder
+        let tmp = scratch("xbox-locked");
+        put(&tmp.join("locked"), "");
+        let locked = scan_drives(&[tmp.join("locked")]);
+        assert_eq!((locked.state, locked.watch), (State::NotInstalled, vec![tmp.join("locked").join(".GamingRoot")]), "watched, so unlocking it is seen");
+        // a marker that can't be read on a drive that can be is still said
+        std::fs::create_dir_all(tmp.join("open").join(".GamingRoot")).unwrap();
+        let open = scan_drives(&[tmp.join("open")]);
+        assert!(matches!(&open.state, State::Failed(why) if why.contains(".GamingRoot couldn't be read")), "{:?}", open.state);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

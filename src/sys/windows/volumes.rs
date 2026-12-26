@@ -1,9 +1,9 @@
 //! Windows' side of the drive benchmark: the lettered volumes on a drive (from each volume's disk extents), which
-//! of them can be benchmarked, their free space, the temporary file itself (unbuffered, write-through and
+//! of them can be benchmarked, their free space, the temporary file itself (unbuffered and
 //! delete-on-close, so it goes when Cinder does) and the drive's own byte counters. Nothing here needs
 //! administrator rights. What can be decided without Windows is in bench/win.rs, where it's tested on any system.
 
-use super::{from_wide, ioctl, open_device, wide, with_drive};
+use super::{from_wide, ioctl, wide, with_drive};
 use crate::bench::{Handle, Note, Target, Volume, win};
 use std::fs;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -12,13 +12,12 @@ use std::path::PathBuf;
 use std::ptr::null_mut;
 
 const CHANGED: &str = "What's on that drive letter has changed since you picked it. Pick the volume again.";
-/// FSCTL_SET_COMPRESSION and IOCTL_DISK_PERFORMANCE.
+/// FSCTL_SET_COMPRESSION.
 const SET_COMPRESSION: u32 = 0x0009_C040;
-const DISK_PERFORMANCE: u32 = 0x0007_0020;
 
 /// The volume at `root` ("D:\") as it is now: its filesystem, room, and the drives it lies on. Queries only.
 fn volume(root: &str) -> Volume {
-    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS};
+    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW};
     let w = wide(root);
     let (mut free, mut total) = (0u64, 0u64);
     // SAFETY: a NUL-terminated path and two numbers to fill; the first is what this user may still use
@@ -29,9 +28,6 @@ fn volume(root: &str) -> Volume {
     let known = unsafe { GetVolumeInformationW(w.as_ptr(), null_mut(), 0, null_mut(), null_mut(), &mut flags, name.as_mut_ptr(), name.len() as u32) } != 0;
     // SAFETY: a NUL-terminated path
     let kind = unsafe { GetDriveTypeW(w.as_ptr()) };
-    let mut b = [0u8; 8 + 24 * 8];
-    let extents = open_device(&format!(r"\\.\{}", root.trim_end_matches('\\')), |h| ioctl(h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], &mut b)) == Some(true);
-    let disks = if extents { win::extent_disks(&b) } else { Vec::new() };
     // FILE_READ_ONLY_VOLUME
     let refused = win::refusal(kind, known && flags & 0x0008_0000 != 0).or((!sized).then_some("Its free space couldn't be read."));
     let local = dirs::data_local_dir();
@@ -44,7 +40,7 @@ fn volume(root: &str) -> Volume {
         refused: refused.map(String::from),
         // (whether this user may make the folder shows only on trying, which looking doesn't do)
         restricted: false,
-        disks: disks.iter().map(|n| format!("Drive {n}")).collect(),
+        disks: super::volume_disks(root).iter().map(|n| format!("Drive {n}")).collect(),
         notes: Vec::new(),
     }
 }
@@ -70,14 +66,9 @@ pub fn volume_at(dir: &std::path::Path) -> Option<(String, Volume)> {
     Some((v.disks.first()?.clone(), v))
 }
 
-/// The bytes "Drive N" has read and written since Windows started (IOCTL_DISK_PERFORMANCE, which needs no access
-/// to the drive's contents); `None` when Windows gives no counters for it.
+/// The bytes "Drive N" has read and written so far; `None` when Windows gives no counters for it.
 fn counters(n: u32) -> Option<[u64; 2]> {
-    with_drive(n, |h| {
-        let mut b = [0u8; 88];
-        ioctl(h, DISK_PERFORMANCE, &[], &mut b).then(|| win::perf_bytes(&b)).flatten()
-    })
-    .flatten()
+    with_drive(n, super::disk_bytes).flatten()
 }
 
 /// The benchmark's file. Windows deletes it when its last handle closes, however Cinder ends; a power cut or a

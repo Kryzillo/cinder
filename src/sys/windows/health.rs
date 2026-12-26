@@ -7,21 +7,20 @@
 //! errors (WHEA-Logger event 47). What Windows hands over raw is decoded in src/health.rs, where every platform's
 //! tests run it.
 
-use crate::health::{Gap, Memory, Reading, attr_temp, may_ask, nvme_query, nvme_reply, predict_failure, whea_count, win_temps, windows_memory};
+use crate::health::{Gap, Memory, Reading, attr_temp, may_ask, nvme_query, nvme_reply, predict_failure, whea_records, win_temps, windows_memory};
 use crate::sampler::Disk;
 use std::ptr::null_mut;
-use std::time::Duration;
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError, HANDLE};
 use windows_sys::Win32::System::Ioctl::{IOCTL_STORAGE_PREDICT_FAILURE, IOCTL_STORAGE_QUERY_PROPERTY, StorageDeviceProperty, StorageDeviceTemperatureProperty};
 
 /// The most events asked of the log.
 const CAP: u64 = 1000;
 
-/// Every drive's health in `disks` order. `None` is a hard drive that wasn't asked: between requests (`asked` is
-/// the first pass and the Refresh button), or asleep.
-pub fn drives(disks: &[Disk], asked: bool) -> Vec<Option<Reading>> {
+/// Every drive's health in `disks` order. `None` is a hard drive that wasn't asked: between requests (`ask` says for
+/// each drive whether this is one: the first pass, the Refresh button, or the drive is new or failed), or asleep.
+pub fn drives(disks: &[Disk], ask: &[bool]) -> Vec<Option<Reading>> {
     let now = crate::tune::unix_now();
-    disks.iter().map(|d| drive(d, asked, now)).collect()
+    disks.iter().zip(ask).map(|(d, asked)| drive(d, *asked, now)).collect()
 }
 
 fn lost(gap: Gap) -> Reading {
@@ -43,7 +42,7 @@ fn drive(d: &Disk, asked: bool, now: u64) -> Option<Reading> {
     if d.kind == "Hard drive" && !asked {
         return None;
     }
-    let gone = || Some(lost(Gap::Failed("Windows no longer has this drive where it was when Cinder started (it was unplugged, or its number changed). Restart Cinder to read it.".into())));
+    let gone = || Some(lost(Gap::Failed("Windows no longer has this drive where Cinder last found it (it was unplugged, or its number changed). Cinder looks again by itself within about half a minute. If this stays, restart Cinder.".into())));
     let Some(n) = d.name.strip_prefix("Drive ").and_then(|n| n.parse::<u32>().ok()) else { return gone() };
     // Windows hands an unplugged drive's number to the next one plugged in: the key says whether it's still this
     // drive (identical drives end in "#2", "#3" in the list)
@@ -66,9 +65,9 @@ fn drive(d: &Disk, asked: bool, now: u64) -> Option<Reading> {
         }
         let mut r = if bus == 17 { nvme(h) } else { sata(h) };
         if unsure {
-            r.notes.push("This drive doesn't say whether it is a spinning hard drive, so Cinder treats it as one: its health is read only when Cinder starts and when you press Refresh, and only while it's awake. Cinder never asks Windows for its temperature: asking can keep a hard drive from going to sleep.".into());
+            r.notes.push("This drive doesn't say whether it is a spinning hard drive, so Cinder treats it as one: its health is read only when Cinder starts, when it's plugged in and when you press Refresh, and only while it's awake. Cinder never asks Windows for its temperature: asking can keep a hard drive from going to sleep.".into());
         } else if spins {
-            r.notes.push("A spinning hard drive is read only when Cinder starts and when you press Refresh, and only while it's awake. Cinder never asks Windows for its temperature: asking can keep it from going to sleep.".into());
+            r.notes.push("A spinning hard drive is read only when Cinder starts, when it's plugged in and when you press Refresh, and only while it's awake. Cinder never asks Windows for its temperature: asking can keep it from going to sleep.".into());
         } else {
             let mut b = [0u8; 512];
             if super::storage_query(h, StorageDeviceTemperatureProperty, &mut b) {
@@ -117,30 +116,43 @@ pub fn memory() -> Memory {
 
 /// The firmware's error-correction code for the system memory (see `smbios::ecc`).
 fn ecc_code() -> Option<u8> {
-    use windows_sys::Win32::System::SystemInformation::{GetSystemFirmwareTable, RSMB};
-    // SAFETY: a size query, then a buffer of that size
-    let n = unsafe { GetSystemFirmwareTable(RSMB, 0, null_mut(), 0) };
-    let mut b = vec![0u8; n as usize];
-    if n < 8 || unsafe { GetSystemFirmwareTable(RSMB, 0, b.as_mut_ptr(), n) } != n {
-        return None;
-    }
-    // RawSMBIOSData: version bytes and the table's length, then the table
-    let len = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
-    crate::smbios::ecc(b.get(8..8 + len).unwrap_or(&b[8..]))
+    super::smbios_table().and_then(|b| crate::smbios::ecc(&b))
 }
 
-/// How many corrected memory errors Windows' System log holds (WHEA-Logger event 47), at most `CAP`.
-fn logged_errors() -> Result<u64, Gap> {
+/// Whether Windows keeps this account from reading an event log, asked with the read wevtutil makes: what wevtutil
+/// prints about it is in the display language.
+fn log_denied(log: &str) -> bool {
+    use windows_sys::Win32::System::EventLog::{EvtClose, EvtQuery, EvtQueryChannelPath};
+    let (log, all) = (super::wide(log), super::wide("*"));
+    // SAFETY: NUL-terminated strings; the answer's handle is closed once
+    unsafe {
+        let h = EvtQuery(0, log.as_ptr(), all.as_ptr(), EvtQueryChannelPath);
+        if h == 0 {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        EvtClose(h);
+    }
+    false
+}
+
+#[test]
+fn a_closed_event_log_is_told_from_a_silent_one() {
+    // the Security log opens only for an administrator: wevtutil gets in exactly where Cinder isn't refused
+    let got_in = super::quiet(r"System32\wevtutil.exe").args(["qe", "Security", "/c:1"]).output().unwrap().status.success();
+    assert_eq!(log_denied("Security"), !got_in);
+    assert!(!log_denied("Cinder has no such log"), "a log that isn't there wasn't refused");
+}
+
+/// The corrected memory errors Windows' System log holds (WHEA-Logger event 47) by their record numbers, the newest
+/// `CAP` of them.
+fn logged_errors() -> Result<Vec<u64>, Gap> {
     let mut ask = super::quiet(r"System32\wevtutil.exe");
     ask.args(["qe", "System", "/f:xml", "/rd:true", &format!("/c:{CAP}"), "/q:*[System[Provider[@Name='Microsoft-Windows-WHEA-Logger'] and (EventID=47)]]"]);
     let failed = || Gap::Failed("Windows' event log didn't answer, so its record of memory errors couldn't be read.".into());
-    // asked from a thread of its own and given ten seconds: an event log that doesn't answer mustn't hang the reader
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tx.send(ask.output()));
-    let out = rx.recv_timeout(Duration::from_secs(10)).map_err(|_| failed())?.map_err(|_| failed())?;
+    let out = super::output_within(ask, 10).ok_or_else(failed)?;
     if out.status.success() {
-        Ok(whea_count(&String::from_utf8_lossy(&out.stdout)))
-    } else if String::from_utf8_lossy(&out.stderr).contains("Access is denied") {
+        Ok(whea_records(&String::from_utf8_lossy(&out.stdout)))
+    } else if log_denied("System") {
         Err(Gap::Restricted("Windows doesn't let this account read its event log, where memory errors are recorded. Cinder doesn't ask for administrator rights.".into()))
     } else {
         Err(failed())

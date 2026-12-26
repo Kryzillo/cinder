@@ -87,7 +87,8 @@ pub struct SpeedTest {
     /// Cloudflare's data centre that answered (an airport code such as "FRA").
     pub server: Option<String>,
     pub error: Option<String>,
-    pub finished: Option<Instant>,
+    /// When it ended, in unix seconds: Linux's `Instant` stands still while the PC sleeps.
+    pub finished: Option<u64>,
 }
 
 /// Runs the test on its own thread; a second click while one runs does nothing.
@@ -101,6 +102,9 @@ pub fn start(state: Arc<Mutex<SpeedTest>>, ctx: egui::Context) {
     }
     std::thread::spawn(move || {
         let result = run(&state, &ctx);
+        if let Err(e) = &result {
+            crate::diag::log(&format!("speed test failed: {e}"));
+        }
         let mut s = state.lock().unwrap();
         if let Err(e) = result {
             // a running figure from the stage that failed isn't a result
@@ -113,7 +117,7 @@ pub fn start(state: Arc<Mutex<SpeedTest>>, ctx: egui::Context) {
         }
         s.running = false;
         s.stage = "";
-        s.finished = Some(Instant::now());
+        s.finished = Some(crate::tune::unix_now());
         ctx.request_repaint();
     });
 }

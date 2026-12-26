@@ -59,7 +59,14 @@ fn read(scan: &mut Scan, file: &Path, games: impl FnOnce(&Value) -> Vec<Game>) {
     match json(file) {
         Ok(None) => {}
         Ok(Some(v)) => {
-            scan.games.extend(games(&v).into_iter().filter(|g| g.dir.is_dir() && !scan.games.iter().any(|x| x.id == g.id)).collect::<Vec<_>>());
+            for g in games(&v) {
+                if !g.dir.is_dir() {
+                    // on a drive that isn't there now: watched, so it shows when it is
+                    scan.watch.push(g.dir);
+                } else if !scan.games.iter().any(|x| x.id == g.id) {
+                    scan.games.push(g);
+                }
+            }
             if scan.state == State::NotInstalled {
                 scan.state = State::Found;
             }
@@ -148,7 +155,8 @@ mod tests {
         let quest = found.games.iter().find(|g| g.name == "Example Quest").unwrap();
         assert_eq!((quest.dir.clone(), quest.exe.clone()), (games.join("ExampleQuest"), Some(games.join("ExampleQuest").join("Binaries/Win64/ExampleQuest.exe"))));
         assert_eq!(found.games.iter().find(|g| g.id == "gog:1234567890").unwrap().exe, None, "no program named");
-        assert_eq!(found.watch.len(), 4, "both lists of both Heroics");
+        assert_eq!(found.watch.len(), 5, "both lists of both Heroics, and the folder that isn't there");
+        assert!(found.watch.contains(&games.join("Example Removed")), "it may be on a drive that isn't there now: {:?}", found.watch);
 
         // Legendary on its own keeps the same file elsewhere; the Flatpak Heroic keeps its own under ~/.var
         put(&env.config.join("legendary/installed.json"), json!({"solo": {"app_name": "solo", "install_path": dir("Example Rogue"), "title": "Example Rogue"}}).to_string());

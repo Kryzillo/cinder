@@ -47,6 +47,12 @@ pub fn clock(mhz: f32) -> (String, &'static str) {
     if mhz.is_finite() && mhz >= 1000.0 { (num(mhz / 1000.0, 2), "GHz") } else { (num(mhz, 0), "MHz") }
 }
 
+/// `clock` as one text: "3.90 GHz", "772 MHz".
+pub fn clock_text(mhz: f32) -> String {
+    let (n, unit) = clock(mhz);
+    format!("{n} {unit}")
+}
+
 pub fn rate(mbs: f32) -> String {
     match mbs {
         x if !x.is_finite() => "—".into(),
@@ -105,6 +111,22 @@ pub fn row(ui: &mut Ui, h: f32, weights: &[f32]) -> Vec<Rect> {
             r
         })
         .collect()
+}
+
+/// A card with only a title and a sentence: why there's nothing else to show.
+pub fn empty(ui: &mut Ui, title: &str, body: &str) {
+    card(ui, |ui| {
+        ui.label(egui::RichText::new(title).font(semibold(TITLE)).color(pal().text));
+        ui.add(egui::Label::new(egui::RichText::new(body).font(regular(BODY)).color(pal().text2)).wrap());
+    });
+}
+
+/// One line of text starting at `left`, cut with "…" at `width`.
+pub fn cell(p: &Painter, left: f32, width: f32, y: f32, text: &str, font: FontId, color: Color32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    let g = p.layout_job(job);
+    p.galley(pos2(left, y - g.size().y / 2.0), g, color);
 }
 
 /// Icon + title at the top of a card, with optional muted detail.
@@ -316,7 +338,7 @@ pub fn chart(ui: &mut Ui, c: &Chart, hist: &VecDeque<Frame>, now: f64, range: f6
     }
     if !lo.is_finite() {
         let waiting = hist.front().is_none_or(|f| now - f.t < 5.0);
-        p.text(rect.center(), Align2::CENTER_CENTER, if waiting { "Waiting for data…" } else { "Not reported on this PC" }, regular(SMALL), pal().text3);
+        p.text(rect.center(), Align2::CENTER_CENTER, if waiting { "Waiting for data…" } else { "No readings" }, regular(SMALL), pal().text3);
         return;
     }
     // a flat line still gets a readable scale: at least 5 units (or the chart's own top, if lower), or 10% of the value
@@ -632,6 +654,8 @@ pub fn slider(ui: &mut Ui, value: &mut i64, range: (i64, i64), step: i64, stock:
         *value = snap(lo + ((hi - lo) as f32 * t).round() as i64);
     }
     if resp.has_focus() {
+        // the arrows are the slider's: egui would also move the focus to the next control in that direction
+        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
         let mult = if ui.input(|i| i.modifiers.shift) { 10 } else { 1 };
         ui.input(|i| {
             if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp) {
@@ -664,7 +688,6 @@ pub fn slider(ui: &mut Ui, value: &mut i64, range: (i64, i64), step: i64, stock:
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// A status chip with its right edge at `right_center`: the dot carries the state's colour, the text says it.
 /// A centred dialog over a dimmed page.
 pub fn modal(id: &str) -> egui::Modal {
     let frame = egui::Frame::new().fill(pal().popup).stroke(Stroke::new(1.0, pal().border_hi)).corner_radius(16).inner_margin(24);
@@ -676,6 +699,7 @@ pub fn chip_width(p: &Painter, text: &str) -> f32 {
     25.0 + galley(p, text, medium(SMALL), pal().text).size().x + 12.0
 }
 
+/// A status chip with its right edge at `right_center`: the dot carries the state's colour, the text says it.
 pub fn chip_at(p: &Painter, right_center: Pos2, text: &str, color: Color32) -> Rect {
     let tg = galley(p, text, medium(SMALL), pal().text);
     let w = chip_width(p, text);
@@ -834,6 +858,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn arrow_keys_stay_with_the_slider_that_has_the_focus() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut values = [50i64, 50];
+        let mut pass = |keys: &[egui::Key], focus: bool| {
+            let events = keys.iter().map(|&key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }).collect();
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))), events, ..Default::default() };
+            let mut focused = [false; 2];
+            let mut out = ctx.run_ui(input, |ui| {
+                for (i, v) in values.iter_mut().enumerate() {
+                    let r = slider(ui, v, (0, 100), 1, None, "Example");
+                    if focus && i == 0 {
+                        r.request_focus();
+                    }
+                    focused[i] = r.has_focus();
+                }
+            });
+            out.textures_delta.clear();
+            (values, focused)
+        };
+        pass(&[], false);
+        pass(&[], true);
+        pass(&[], false); // egui takes the filter from a control that had the focus a pass ago
+        pass(&[egui::Key::ArrowDown], false);
+        assert_eq!(pass(&[egui::Key::ArrowDown], false), ([48, 50], [true, false]));
+        assert_eq!(pass(&[egui::Key::ArrowRight], false), ([49, 50], [true, false]));
+        // Tab still leaves it
+        pass(&[egui::Key::Tab], false);
+        assert_eq!(pass(&[], false).1, [false, true]);
     }
 
     #[test]

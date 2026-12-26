@@ -241,6 +241,9 @@ fn span(secs: u64) -> String {
 
 /// How long ago, in the largest whole unit: "less than an hour ago", "5 hours ago", "3 days ago", "2 months ago".
 fn since(now: u64, at: u64) -> String {
+    if at > now + 3600 {
+        return "at an unknown time".into(); // the clock ran ahead then
+    }
     let ago = now.saturating_sub(at);
     let (n, unit) = match ago {
         0..3600 => return "less than an hour ago".into(),
@@ -348,7 +351,7 @@ fn looked(ui: &mut Ui, status: &[Status]) {
         for s in status {
             let (value, color) = match (&s.state, s.found) {
                 (State::NotInstalled, _) => ("Not found on this PC".to_string(), pal().text3),
-                (State::Found, 0) => ("No games installed".into(), pal().text2),
+                (State::Found, 0) => ("No games found".into(), pal().text2),
                 (State::Found, n) => (count(n), pal().text),
                 (State::Failed(_), 0) => ("Couldn't be read".into(), pal().warn),
                 (State::Failed(_), n) => (format!("{}, some files couldn't be read", count(n)), pal().warn),
@@ -368,8 +371,8 @@ fn nothing(ui: &mut Ui, status: &[Status]) -> bool {
     let text = match (missing.is_empty(), there.is_empty()) {
         (true, true) => "Cinder doesn't read any game launcher on this system.".to_string(),
         (false, true) => format!("Cinder looked for {missing} and found none of them on this PC."),
-        (true, false) => format!("Cinder found {there} on this PC, but no installed game."),
-        (false, false) => format!("Cinder found {there} on this PC, but no installed game. It also looked for {missing}."),
+        (true, false) => format!("Cinder found {there} on this PC, but found no installed game it can read."),
+        (false, false) => format!("Cinder found {there} on this PC, but found no installed game it can read. It also looked for {missing}."),
     };
     card(ui, |ui| {
         ui.label(RichText::new("No games found").font(semibold(TITLE)).color(pal().text));
@@ -567,7 +570,8 @@ fn add_dialog(state: &mut LibraryUi, ui: &mut Ui, lib: &Lib, seen: &dyn Fn() -> 
         ui.set_width(dialog_width(ui, 460.0));
         ui.label(RichText::new("Add a game").font(semibold(TITLE)).color(pal().text));
         ui.add_space(4.0);
-        body(ui, "Type or paste the game's folder, or the path of its program file. Every program in that folder then counts as the game.");
+        let appimage = if cfg!(windows) { "" } else { " An AppImage counts on its own." };
+        body(ui, &format!("Type or paste the game's folder, or the path of its program file. Every program in that folder then counts as the game.{appimage}"));
         ui.add_space(12.0);
         let path = field(ui, &mut add.path, if cfg!(windows) { r"D:\Games\Example Game" } else { "/home/alex/Games/Example Game" });
         let enter = path.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -614,7 +618,7 @@ fn add_dialog(state: &mut LibraryUi, ui: &mut Ui, lib: &Lib, seen: &dyn Fn() -> 
         });
         if add.to.is_none() {
             ui.add_space(4.0);
-            field(ui, &mut add.name, "Name (left empty: the folder's name)");
+            field(ui, &mut add.name, "Name (left empty: taken from the folder or the program)");
         }
         if let Some(why) = &add.error {
             ui.add_space(4.0);
@@ -947,6 +951,7 @@ mod tests {
             assert_eq!(since(NOW, NOW - ago), want, "{ago}");
         }
         assert_eq!(since(5, 9), "less than an hour ago", "a clock set back");
+        assert_eq!(since(NOW, NOW + 86_400), "at an unknown time", "played while the clock ran a day ahead");
         assert_eq!((list(&[]), list(&["A"]), list(&["A", "B"]), list(&["A", "B", "C"])), (String::new(), "A".into(), "A and B".into(), "A, B and C".into()));
         assert_eq!((count(1), count(0), count(12)), ("1 game".into(), "0 games".into(), "12 games".into()));
     }
@@ -978,7 +983,7 @@ mod tests {
             let lib: Lib = Arc::new(Mutex::new(games::demo(Vec::new(), found(&[("Steam", State::Found, 0), ("Heroic", State::NotInstalled, 0)]))));
             // (one library per window in the app: a new one here needs a new page)
             let d = draw(&ctx, width, &mut LibraryUi::default(), &lib);
-            assert!(d.has("Cinder found Steam on this PC, but no installed game. It also looked for Heroic.") && d.has("No games installed"), "{width}: {:?}", d.texts);
+            assert!(d.has("Cinder found Steam on this PC, but found no installed game it can read. It also looked for Heroic.") && !d.has("No games installed"), "{width}: {:?}", d.texts);
             // a system Cinder reads no launcher on
             let lib: Lib = Arc::new(Mutex::new(games::demo(Vec::new(), Vec::new())));
             let d = draw(&ctx, width, &mut LibraryUi::default(), &lib);
@@ -1113,7 +1118,8 @@ mod tests {
         assert_eq!(state.add.as_ref().unwrap().running.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Example Space Sim", "example-chat"]);
         for width in [1100.0, 600.0] {
             let d = draw(&ctx, width, &mut state, &lib);
-            assert!(d.has("Add a game") && d.has("Or pick a program that's running now") && d.has("example-chat") && d.has("A new game") && d.has("Name (left empty") && d.has("Cancel"), "{width}: {:?}", d.texts);
+            assert!(d.has("Add a game") && d.has("Or pick a program that's running now") && d.has("example-chat") && d.has("A new game") && d.has("Name (left empty: taken from the folder or the program)") && d.has("Cancel"), "{width}: {:?}", d.texts);
+            assert_eq!(d.has("An AppImage counts on its own."), !cfg!(windows), "{width}: {:?}", d.texts);
         }
         // a path that isn't there: the dialog stays and says so
         let d = draw(&ctx, 1100.0, &mut state, &lib);

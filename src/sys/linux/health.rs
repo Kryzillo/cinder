@@ -105,8 +105,8 @@ fn busctl(args: &[&str]) -> Result<String, Fail> {
 }
 
 /// Every drive's health in `disks` order. Always `Some`: what UDisks2 holds is read without touching the drive,
-/// so there's no drive to leave alone (`_asked` matters on Windows only).
-pub fn drives(disks: &[Disk], _asked: bool) -> Vec<Option<Reading>> {
+/// so there's no drive to leave alone (`_ask` matters on Windows only).
+pub fn drives(disks: &[Disk], _ask: &[bool]) -> Vec<Option<Reading>> {
     let simulated = std::env::var_os("CINDER_FAKE_ROOT").is_some();
     read(disks, super::root(), crate::tune::unix_now(), &|args| if simulated { Err(Fail::Simulated) } else { busctl(args) })
 }
@@ -235,9 +235,7 @@ fn sensor(root: &Path, name: &str, r: &mut Reading) -> bool {
     if rd(block.join("queue/rotational")).as_deref() == Some("1") {
         return false;
     }
-    let dev = block.join("device");
-    // SATA drives (drivetemp) keep theirs in device/hwmon/hwmonN, NVMe drives in device/hwmonN
-    let Some(hw) = crate::tune::hwmon(&dev).or_else(|| std::fs::read_dir(&dev).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("hwmon")))) else { return false };
+    let Some(hw) = super::drive_hwmon(&block) else { return false };
     let c = |f: &str| rd(hw.join(f)).and_then(|s| s.parse::<f32>().ok()).map(|milli| milli / 1000.0);
     // a limit outside 40 to 110 °C is a drive that didn't fill it in
     let limit = |f: &str| c(f).filter(|t| (40.0..=110.0).contains(t));
@@ -293,6 +291,7 @@ fn memory_at(root: &Path) -> Memory {
         modules,
         // the counters start over at every boot; a few characters of the boot's random id tell boots apart
         epoch: rd(root.join("proc/sys/kernel/random/boot_id")).map(|id| id.chars().take(8).collect()).unwrap_or_default(),
+        records: None,
     };
     Memory { ecc, ecc_kind, errors: Some(errors), gap: Gap::None }
 }

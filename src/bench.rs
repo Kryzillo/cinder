@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-mod engine;
+pub(crate) mod engine;
 pub mod win;
 
 pub const MIB: u64 = 1 << 20;
@@ -145,6 +145,12 @@ pub fn fits(size_mib: u64, free: u64, total: u64) -> bool {
     free >= size_mib.saturating_mul(MIB).saturating_add(margin(total))
 }
 
+/// Whether the filesystem `fs` (as the platform names it) can hold a file of `size_mib` at all: FAT's largest is one
+/// byte short of 4 GiB.
+pub fn takes(fs: &str, size_mib: u64) -> bool {
+    size_mib < 4096 || !["vfat", "msdos", "fat32", "fat"].contains(&fs.to_ascii_lowercase().as_str())
+}
+
 /// Whether a file of `size` bytes fits beside the margin now, with `space` the bytes free and the filesystem's size
 /// as just read: the platform asks as it makes the file, since the space may have gone while the dialog was open.
 pub fn room(size: u64, space: Option<(u64, u64)>) -> Result<(), String> {
@@ -188,8 +194,8 @@ impl Note {
             Note::Cached => "Cached: the drive's own counters show less data than this test moved, so part of it came from memory. The drive is slower than this.",
             Note::Unverified => "Not verified: Cinder couldn't compare this test with the drive's own counters, so it can't rule out that the system's cache helped.",
             Note::Busy => "Other programs were using the drive during this test, so it shows less than the drive alone would.",
-            Note::Capped => "Ended early at the write limit, so it measured for less than the set time. A larger file raises the limit.",
-            Note::Hot => "The drive reached its own warning temperature, where it slows itself down: these figures are likely lower than a cool drive's.",
+            Note::Capped => "Ended early at the write limit, so it measured for less than the set time. The limit is higher with a 4 GiB file, and highest with 16 GiB.",
+            Note::Hot => "The drive reached its own warning temperature. A drive that hot may slow itself down, so these figures may be lower than a cool drive's.",
             Note::Full => "The filesystem was nearly full (under 15% free). Many drives write slower then.",
             Note::Usb => "Connected over USB: the port, cable and enclosure limit the speed, not only the drive.",
             Note::Encrypted => "Encrypted: every read and write also passes through the processor, which can hold a fast drive back.",
@@ -279,6 +285,11 @@ impl Record {
     pub fn test(&self, kind: Kind, qd: u32) -> Option<&TestResult> {
         self.tests.iter().find(|t| t.kind == kind && t.qd == qd)
     }
+
+    /// Whether the figure of `t`, one of its tests, is in doubt: by the test's own notes, or by the whole run's.
+    pub fn doubts(&self, t: &TestResult) -> bool {
+        t.mbs().is_some() && self.notes.iter().chain(&t.notes).any(|n| n.doubt())
+    }
 }
 
 /// The run in progress.
@@ -328,6 +339,8 @@ pub struct State {
 struct Store {
     path: Option<PathBuf>,
     gate: Mutex<()>,
+    /// The thread of the newest `save_soon`.
+    writer: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Store {
@@ -352,10 +365,7 @@ pub struct Bench {
 impl Default for Bench {
     /// With the results earlier runs saved (one small file, read once).
     fn default() -> Self {
-        let path = crate::settings::bench_path();
-        let (records, notice) = load_kept(&path);
-        let b = Bench::with(records, Some(path));
-        lock(&b.state).notice = notice;
+        let b = Bench::load(crate::settings::bench_path());
         // (not in the tests, which build the window many times over)
         if !cfg!(test) {
             std::thread::spawn(|| sweep(&crate::settings::bench_marker_path(), &|| true));
@@ -365,8 +375,16 @@ impl Default for Bench {
 }
 
 impl Bench {
+    /// With the results saved in `path`, and saving there from now on, unless that would lose some that couldn't be read.
+    fn load(path: PathBuf) -> Self {
+        let (records, notice, keep) = load_kept(&path);
+        let b = Bench::with(records, keep.then_some(path));
+        lock(&b.state).notice = notice;
+        b
+    }
+
     fn with(records: Vec<Record>, path: Option<PathBuf>) -> Self {
-        Bench { state: Arc::new(Mutex::new(State { records, ..Default::default() })), guard: Arc::default(), store: Arc::new(Store { path, gate: Mutex::new(()) }) }
+        Bench { state: Arc::new(Mutex::new(State { records, ..Default::default() })), guard: Arc::default(), store: Arc::new(Store { path, gate: Mutex::default(), writer: Mutex::default() }) }
     }
 
     /// A copy of the state to draw from, so the lock is held only for the copy.
@@ -396,11 +414,18 @@ impl Bench {
     /// On a thread: these are called while the window draws.
     fn save_soon(&self) {
         let (state, store) = (self.state.clone(), self.store.clone());
-        std::thread::spawn(move || {
+        let writer = std::thread::spawn(move || {
             if let Err(e) = store.save(&state) {
                 lock(&state).error = Some(format!("Couldn't save the results: {e}."));
             }
         });
+        *lock(&self.store.writer) = Some(writer);
+    }
+
+    /// Cinder is closing: the write that is still going on, if any, to wait for. The newest is enough: it writes the
+    /// list as it is by then.
+    pub fn closing(&self) -> Option<JoinHandle<()>> {
+        lock(&self.store.writer).take()
     }
 }
 
@@ -491,44 +516,34 @@ fn verdict(write: bool, moved: u64, before: Option<[u64; 2]>, after: Option<[u64
 
 // ---------------------------------------------------------------- saved results
 
-/// Saved results, oldest first. A missing, oversized or unreadable file gives none, and entries that don't parse are
-/// left out: an old result is never worth failing over. With them, how many entries were left out, and why the whole
-/// file couldn't be read if it couldn't.
+/// The saved results (see `settings::read_list`).
 fn read(path: &Path) -> (Vec<Record>, usize, Option<String>) {
-    let all: Result<Vec<serde_json::Value>, String> = match std::fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()), // nothing saved yet
-        Err(e) => Err(e.to_string()),
-        Ok(m) if !m.is_file() => Err("it isn't a file".into()),
-        Ok(m) if m.len() > 8 << 20 => Err(format!("it is {} MB, far larger than Cinder writes", m.len() >> 20)),
-        Ok(_) => std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())),
-    };
-    let (all, broken) = all.map_or_else(|e| (Vec::new(), Some(e)), |all| (all, None));
-    let n = all.len();
-    let mut recs: Vec<Record> = all.into_iter().filter(|v| v.is_object()).filter_map(|v| serde_json::from_value(v).ok()).collect();
-    let lost = n - recs.len();
-    recs.drain(..recs.len().saturating_sub(KEEP));
-    (recs, lost, broken)
+    crate::settings::read_list(path, 8 << 20, KEEP)
 }
 
 /// The saved results for the window, which saves over the file after the next run: a file that can't be read is
-/// moved aside first, and one with entries that can't be read is copied aside, with a sentence for the page.
-fn load_kept(path: &Path) -> (Vec<Record>, Option<String>) {
+/// moved aside first, and one with entries that can't be read is copied aside, with a sentence for the page. False
+/// when that failed: nothing may be saved over the file then.
+fn load_kept(path: &Path) -> (Vec<Record>, Option<String>, bool) {
     let (recs, lost, broken) = read(path);
     let aside = path.with_extension("bad.json");
     // (the copy's name, not its folder: the page may end up in a screenshot)
-    let kept = |what: &str, ok: bool| if ok { format!(" {what} was kept as {} beside it.", aside.file_name().unwrap_or_default().to_string_lossy()) } else { String::new() };
+    let kept = |what: &str, ok: bool| if ok { format!(" {what} was kept as {} beside it.", aside.file_name().unwrap_or_default().to_string_lossy()) } else { " The old file couldn't be set aside, so it's left as it is and nothing is saved until Cinder is restarted.".to_string() };
+    let mut keep = true;
     let said = match broken {
         Some(e) => {
             crate::diag::log(&format!("benchmark results: unreadable ({e})"));
-            Some(format!("The saved benchmark results couldn't be read ({e}), so the list of past runs starts empty.{}", kept("The old file", std::fs::rename(path, &aside).is_ok())))
+            keep = crate::settings::set_aside(path, &aside, std::fs::rename);
+            Some(format!("The saved benchmark results couldn't be read ({e}), so the list of past runs starts empty.{}", kept("The old file", keep)))
         }
         None if lost > 0 => {
             crate::diag::log(&format!("benchmark results: {lost} unreadable entries left out"));
-            Some(format!("{lost} saved {} couldn't be read and {} left out of the past runs.{}", if lost == 1 { "result" } else { "results" }, if lost == 1 { "was" } else { "were" }, kept("A copy of the file as it was", std::fs::copy(path, &aside).is_ok())))
+            keep = crate::settings::set_aside(path, &aside, std::fs::copy);
+            Some(format!("{lost} saved {} couldn't be read and {} left out of the past runs.{}", if lost == 1 { "result" } else { "results" }, if lost == 1 { "was" } else { "were" }, kept("A copy of the file as it was", keep)))
         }
         None => None,
     };
-    (recs, said)
+    (recs, said, keep)
 }
 
 /// Writes the newest `KEEP` results.
@@ -726,6 +741,8 @@ struct Cleanup<'a>(&'a Mutex<State>, &'a dyn Fn());
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
         crate::activity::set_bench(None);
+        #[cfg(windows)]
+        crate::stress::stay_awake(false);
         lock(self.0).live = None;
         (self.1)();
     }
@@ -737,6 +754,8 @@ impl Drop for Cleanup<'_> {
 fn run(state: &Mutex<State>, asked: &AtomicU8, plan: &Plan, repaint: &dyn Fn(), make: impl FnOnce(u64) -> Result<Box<dyn Target>, String>, probe: &dyn Fn() -> Option<f32>, store: &Store, timing: Timing) {
     let _cleanup = Cleanup(state, repaint);
     crate::activity::set_bench(Some(NAME));
+    #[cfg(windows)]
+    crate::stress::stay_awake(true);
     let (size, specs, began) = (plan.size_mib * MIB, plan.specs(), Instant::now());
     // in the log before the load starts (never the folder or the drive's key: the log goes into test reports)
     crate::diag::log(&format!("drive benchmark starting: {} MiB file, {} tests of {} s", plan.size_mib, specs.len(), plan.secs));
@@ -925,7 +944,9 @@ pub fn demo(phase: Demo, plan: &Plan) -> Bench {
     failed.tests.truncate(2);
     failed.error = "Reading failed 412 MiB into the file: Input/output error (os error 5)".into();
     let mut new = demo_record(d, 1_797_600_000, "2026-12-18 21:14:31", 1024, 1.0);
-    new.notes = vec![Note::Encrypted];
+    for r in [&mut old, &mut failed, &mut new] {
+        r.notes = vec![Note::Encrypted];
+    }
     let b = Bench::with(vec![old, failed, new.clone()], None);
     let mut st = lock(&b.state);
     match phase {
@@ -1100,9 +1121,30 @@ mod tests {
         assert!(b.status().is_none());
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(!saved.contains("/home") && saved.contains("\"drive\": \"example-key\""), "{saved}");
-        let (again, notice) = load_kept(&path);
+        let (again, notice, _) = load_kept(&path);
         assert_eq!((again.as_slice(), notice), (st.records.as_slice(), None));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_stays_awake_for_as_long_as_a_benchmark_runs() {
+        use std::sync::atomic::AtomicU32;
+        use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+        // the runner's thread asks for it, and only that thread can say what it asked for: setting it anew gives the old
+        // SAFETY: only sets flags that belong to the calling thread
+        let was = |now: u32| unsafe { SetThreadExecutionState(now) };
+        let b = Bench::with(Vec::new(), None);
+        let (during, after) = (Arc::new(AtomicU32::new(u32::MAX)), Arc::new(AtomicU32::new(u32::MAX)));
+        let (d, a, state) = (during.clone(), after.clone(), b.state.clone());
+        let seen = Seen { moved: Arc::default(), bad: Arc::default(), dropped: Arc::default() };
+        let (moved, bad, dropped) = (seen.moved.clone(), seen.bad.clone(), seen.dropped.clone());
+        let make = move |size: u64| Ok::<Box<dyn Target>, String>(Box::new(Fake { fault: Fault::None, size, moved, bad, dropped }));
+        // (the window is told once more when the run is over)
+        let repaint = move || if lock(&state).live.is_none() { a.store(was(ES_CONTINUOUS), Relaxed) };
+        launch(&b, plan(), repaint, make, move || { d.fetch_and(was(ES_CONTINUOUS | ES_SYSTEM_REQUIRED), Relaxed); None }, FAST).unwrap();
+        wait_for("the end", || after.load(Relaxed) != u32::MAX);
+        assert_eq!((during.load(Relaxed), after.load(Relaxed)), (ES_CONTINUOUS | ES_SYSTEM_REQUIRED, ES_CONTINUOUS));
     }
 
     #[test]
@@ -1122,6 +1164,27 @@ mod tests {
         assert!(!b.view().stopped);
         wait_for("the second run", || b.view().live.is_none());
         assert_eq!(b.view().records.len(), 1);
+    }
+
+    #[test]
+    fn a_result_deleted_just_before_closing_is_gone() {
+        let dir = crate::tune::TestDir::new("bench-closing");
+        let path = dir.join("results.json");
+        let b = Bench::with(vec![Record { at: 1, ..Default::default() }, Record { at: 2, ..Default::default() }], Some(path.clone()));
+        b.store.save(&b.state).unwrap();
+        assert!(b.closing().is_none());
+        // a disk that takes its time over the write before this one
+        let store = b.store.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _busy = lock(&store.gate);
+            tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+        });
+        rx.recv().unwrap();
+        b.delete(1);
+        b.closing().expect("a write to wait for").join().unwrap();
+        assert_eq!(load_kept(&path).0.iter().map(|r| r.at).collect::<Vec<_>>(), [2]);
     }
 
     #[test]
@@ -1317,7 +1380,7 @@ mod tests {
         let recs: Vec<Record> = (0..KEEP as u64 + 5).map(|i| demo_record(&disk(), i, "2026-12-18 21:14:31", 1024, 1.0)).collect();
         save(&path, &recs).unwrap();
         // bounded: the newest are kept
-        let (back, notice) = load_kept(&path);
+        let (back, notice, _) = load_kept(&path);
         assert_eq!((back.len(), back[0].at, back.last().unwrap().at, notice), (KEEP, 5, KEEP as u64 + 4, None));
         // (what a result is told by and made of; times are saved to the nanosecond, which made-up ones here aren't)
         let made_of = |r: &Record| (r.at, r.model.clone(), r.notes.clone(), r.tests.iter().map(|t| (t.kind, t.qd, t.ops, t.bytes, t.p999.is_some())).collect::<Vec<_>>());
@@ -1325,18 +1388,45 @@ mod tests {
         // entries from a newer Cinder, or mangled ones, are left out and said; the file is copied aside
         let odd = serde_json::json!([recs[0], {"at": 9, "tests": [{"kind": "SeqRead", "notes": ["NotInvented"]}]}, 7, {"at": "soon"}, {"at": 11, "surprise": true}]);
         std::fs::write(&path, serde_json::to_vec(&odd).unwrap()).unwrap();
-        let (back, notice) = load_kept(&path);
+        let (back, notice, _) = load_kept(&path);
         assert_eq!(back.iter().map(|r| r.at).collect::<Vec<_>>(), [0, 11]);
         let notice = notice.unwrap();
         assert!(notice.starts_with("3 saved results couldn't be read and were left out of the past runs.") && notice.contains(".bad.json beside it"), "{notice}");
         assert!(!notice.contains("cinder-test-home"), "no folder on screen: {notice}");
         // a file that isn't JSON at all is moved aside, and the list starts empty
         std::fs::write(&path, b"{ not json").unwrap();
-        let (back, notice) = load_kept(&path);
+        let (back, notice, _) = load_kept(&path);
         assert!(back.is_empty() && notice.unwrap().starts_with("The saved benchmark results couldn't be read (") && !path.exists());
         // nothing saved yet is nothing to say
-        assert_eq!(load_kept(&path), (Vec::new(), None));
-        let _ = std::fs::remove_file(path.with_extension("bad.json"));
+        assert_eq!(load_kept(&path), (Vec::new(), None, true));
+        // the copy taken before that one is still there, under a name of its own
+        let ours = format!("{}.bad", path.file_stem().unwrap().to_string_lossy());
+        let copies: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&ours)).map(|e| e.path()).collect();
+        assert_eq!(copies.len(), 2, "{copies:?}");
+        copies.iter().for_each(|c| std::fs::remove_file(c).unwrap());
+    }
+
+    #[test]
+    fn results_that_cant_be_set_aside_are_never_written_over() {
+        let path = scratch("stuck");
+        // something lies where the copy would go, so neither a rename nor a copy gets there
+        let aside = path.with_extension("bad.json");
+        std::fs::create_dir_all(aside.join("x")).unwrap();
+        let good = serde_json::to_string(&demo_record(&disk(), 1, "2026-12-18 21:14:31", 1024, 1.0)).unwrap();
+        for (text, left) in [("{ not json".to_string(), 0), (format!("[{good}, {{\"at\": \"soon\"}}]"), 1)] {
+            std::fs::write(&path, &text).unwrap();
+            let b = Bench::load(path.clone());
+            let st = b.view();
+            assert!(st.records.len() == left && st.notice.as_deref().is_some_and(|n| n.ends_with(" The old file couldn't be set aside, so it's left as it is and nothing is saved until Cinder is restarted.")), "{:?}", st.notice);
+            // a finished run and a deleted result, which save the list: the file stays as it was
+            go(&b, plan(), Fault::None, None);
+            wait_for("the run", || b.view().live.is_none());
+            b.delete(1);
+            b.store.save(&b.state).unwrap();
+            assert!(b.view().records.len() == 1 && b.view().error.is_none());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        let _ = (std::fs::remove_file(&path), std::fs::remove_dir_all(&aside));
     }
 
     #[test]
@@ -1510,9 +1600,9 @@ mod tests {
 
     /// On a real drive: a run that is killed outright (SIGKILL; this test starts itself again as the run, and kills
     /// that) while its read tests are under way. On Linux the file has no name by then, so nothing is left to clean
-    /// up and its space comes back; on Windows the next start's sweep removes it by the note. Then the one case that
-    /// does leave a named file on Linux, a kill in the instant between making the file and taking its name away, as
-    /// that instant leaves things (made by hand: it can't be hit on purpose): the sweep removes that file and the
+    /// up and its space comes back; on Windows the system deletes it as the run dies (`DELETE_ON_CLOSE`), and the note of
+    /// it goes at the next start. Then what does leave a named file, a kill on Linux in the instant between making the
+    /// file and taking its name away, or a power cut on Windows, as that leaves things (made by hand: it can't be hit on purpose): the sweep removes that file and the
     /// note, and nothing else in the folder.
     #[test]
     #[ignore = "writes 64 MiB to a real drive"]
@@ -1547,7 +1637,7 @@ mod tests {
         println!("killed mid read test ({status}): {} files left, the note is there: {}; free space: {} MiB less while it ran, {} MiB less after", left.len(), marker.exists(), free.saturating_sub(during) >> 20, free.saturating_sub(free_at(&dir)) >> 20);
         assert!(!status.success() && status.code() != Some(9), "it was killed, it didn't end by itself");
         if cfg!(windows) {
-            assert!(left.len() == 1 && marker.exists(), "Windows keeps the file by its name, and the note of it");
+            assert!(left.is_empty() && marker.exists(), "Windows deletes the file, and the note of it waits for the next start");
             sweep(&marker, &|| true);
         } else {
             assert!(left.is_empty() && !marker.exists(), "nothing has a name to be left behind");

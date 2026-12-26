@@ -6,6 +6,8 @@ use crate::sessions::Running;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
 
 /// The process list, kept between passes so a program's path is asked for once.
 #[derive(Default)]
@@ -32,11 +34,52 @@ impl Scanner {
     }
 }
 
+/// The app Steam says is running; none when it says 0, or has never run here.
+pub fn steam_app() -> Option<u32> {
+    super::reg_dword(HKEY_CURRENT_USER, "Software\\Valve\\Steam", "RunningAppID").filter(|app| *app != 0)
+}
+
 /// The drive ("Drive 1", as `Info::disks` names it) that holds `path`, when its volume sits on exactly one.
 pub fn drive_of(path: &Path) -> Option<String> {
-    let letter = crate::sessions::drive_letter(&path.to_string_lossy())?;
-    // shortcut: the first 16 drives; a PC with more names no drive for a game on the rest
-    (0..16).map(|n| format!("Drive {n}")).find(|drive| super::drive_letters(drive).iter().any(|l| l.eq_ignore_ascii_case(&letter)))
+    only_drive(&super::volume_disks(&crate::sessions::drive_letter(&path.to_string_lossy())?))
+}
+
+/// The one drive of a volume; none for a spanned or striped volume, whose figures are no single drive's.
+fn only_drive(disks: &[u32]) -> Option<String> {
+    if let [n] = disks { Some(format!("Drive {n}")) } else { None }
+}
+
+#[test]
+fn a_game_on_two_drives_names_neither() {
+    // VOLUME_DISK_EXTENTS: how many pieces, then 24 bytes for each, starting with its drive's number
+    let mut b = [0u8; 8 + 24 * 2];
+    (b[0], b[8]) = (1, 1);
+    assert_eq!(only_drive(&crate::bench::win::extent_disks(&b)).as_deref(), Some("Drive 1"));
+    // two pieces of one drive are still that drive
+    (b[0], b[32]) = (2, 1);
+    assert_eq!(only_drive(&crate::bench::win::extent_disks(&b)).as_deref(), Some("Drive 1"));
+    b[32] = 3;
+    assert_eq!(only_drive(&crate::bench::win::extent_disks(&b)), None);
+    assert_eq!(only_drive(&[]), None);
+}
+
+/// The program a window belongs to; 0 when there's no such window.
+pub fn program_of(window: HWND) -> u32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetClassNameW, GetWindowThreadProcessId};
+    let (mut pid, mut class) = (0, [0u16; 32]);
+    // SAFETY: plain calls that take any window handle; the class buffer is passed with its length
+    unsafe {
+        GetWindowThreadProcessId(window, &mut pid);
+        // a Microsoft Store (UWP) game's window belongs to Windows' frame host; the game owns the window inside it
+        let n = GetClassNameW(window, class.as_mut_ptr(), 32).max(0) as usize;
+        if String::from_utf16_lossy(&class[..n]) == "ApplicationFrameWindow" {
+            let inner = FindWindowExW(window, null_mut(), wide("Windows.UI.Core.CoreWindow").as_ptr(), null());
+            if !inner.is_null() {
+                GetWindowThreadProcessId(inner, &mut pid);
+            }
+        }
+    }
+    pid
 }
 
 /// The program whose window is in front and fills its screen, by its file's name; `None` when there's none or no way
@@ -47,11 +90,11 @@ pub fn game_now() -> Option<String> {
     use windows_sys::Win32::Foundation::{CloseHandle, RECT};
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     use windows_sys::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
     // Windows has no list of games: the program whose window is in front and fills its screen is the best there is.
     // Only its file name is used, never its window title (a title can carry a document's or a person's name).
-    // SAFETY: plain calls on the window in front; every out-parameter is a local of the right type, the class and
-    // path buffers are passed with their lengths, and the process handle is closed once
+    // SAFETY: plain calls on the window in front; every out-parameter is a local of the right type, the path buffer is
+    // passed with its length, and the process handle is closed once
     unsafe {
         let front = GetForegroundWindow();
         let (mut rect, mut mi): (RECT, MONITORINFO) = std::mem::zeroed();
@@ -63,17 +106,7 @@ pub fn game_now() -> Option<String> {
         if rect.left > screen.left || rect.top > screen.top || rect.right < screen.right || rect.bottom < screen.bottom {
             return None;
         }
-        let mut pid = 0;
-        GetWindowThreadProcessId(front, &mut pid);
-        // a Microsoft Store (UWP) game's window belongs to Windows' frame host; the game owns the window inside it
-        let mut class = [0u16; 32];
-        let n = GetClassNameW(front, class.as_mut_ptr(), 32).max(0) as usize;
-        if String::from_utf16_lossy(&class[..n]) == "ApplicationFrameWindow" {
-            let inner = FindWindowExW(front, null_mut(), wide("Windows.UI.Core.CoreWindow").as_ptr(), null());
-            if !inner.is_null() {
-                GetWindowThreadProcessId(inner, &mut pid);
-            }
-        }
+        let pid = program_of(front);
         if pid == 0 || pid == GetCurrentProcessId() {
             return None;
         }

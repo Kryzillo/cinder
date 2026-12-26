@@ -120,7 +120,7 @@ fn same_port(a: &str, b: &str) -> bool {
 fn merge(list: &mut Vec<Monitor>, outputs: Vec<Monitor>) {
     for o in outputs {
         if let Some(m) = list.iter_mut().find(|m| same_port(&m.connector, &o.connector)) {
-            (m.mode, m.scale, m.hdr_on, m.vrr, m.vrr_seen) = (o.mode, o.scale, o.hdr_on, o.vrr, o.vrr_seen);
+            (m.mode, m.scale, m.hdr_on, m.vrr_seen) = (o.mode, o.scale, o.hdr_on, o.vrr_seen);
             // with an EDID of Cinder's own, its name is the one to show: KWin's model is the serial when it has none
             if m.os_name.is_empty() && m.edid.is_none() {
                 m.os_name = o.os_name;
@@ -268,11 +268,6 @@ mod wayland {
                 mode: mode.map(|(w, h, mhz)| (w as u32, h as u32, mhz as f64 / 1000.0)),
                 scale: o.scale,
                 hdr_on: o.hdr,
-                vrr: setting.map(|s| match s {
-                    Setting::Off => "Off",
-                    Setting::On => "On",
-                    Setting::Auto => "Automatic (full-screen apps)",
-                }),
                 vrr_seen: Seen { kwin: use_kde.then_some(o.vrr_capable), setting, ..Default::default() },
                 connector: o.name,
                 os_name: super::model_name(o.model, &o.serial),
