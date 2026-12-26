@@ -439,7 +439,7 @@ graphics cards, or Windows with a real graphics card.
   - The downloads now include the licenses of every font, icon set and library built into Cinder.
 - **Using less power** (Linux): on boards such as the ASUS one tested, asking the fan chip was the largest part of what
   Cinder used with its window open. It now asks a fifth as often, except on the Tuning, Sensors and Game overlay pages.
-  On that PC Cinder took 1.1% of one processor core with its window open, where pre-release 1 took 3.5 to 3.7%.
+  On that PC Cinder took 1.6% of one processor core with its window open, where pre-release 1 took 3.4%.
   Minimized it takes about 0.3%, as before. The background service wakes once a second instead of ten times. Cinder
   needs about 105 MB of memory instead of 97 MB; the extra is fonts for Chinese, Japanese, Korean and emoji.
 
