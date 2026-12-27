@@ -6,10 +6,11 @@ were numbered 3.0.0-beta.N.
 
 ## Beta 0.20.0
 
-Not finished yet: **pre-release 1** (`0.20.0-pre.1`, 2026-12-25), **pre-release 2** (`0.20.0-pre.2`, 2026-12-26) and
-**pre-release 3** (`0.20.0-pre.3`, 2026-12-26) are out for testing. Pre-release 2 is mostly fixes: they are at the end of
-this entry, under "Fixed since pre-release 1". Pre-release 3 changes the Overview and the sidebar a little: see "Changed
-since pre-release 2".
+Not finished yet: **pre-release 1** (`0.20.0-pre.1`, 2026-12-25), **pre-release 2** (`0.20.0-pre.2`, 2026-12-26),
+**pre-release 3** (`0.20.0-pre.3`, 2026-12-26) and **pre-release 4** (`0.20.0-pre.4`, 2026-12-27) are out for testing.
+Pre-release 2 is mostly fixes: they are at the end of this entry, under "Fixed since pre-release 1". Pre-release 3
+changes the Overview and the sidebar a little: see "Changed since pre-release 2". Pre-release 4 fixes two faults on
+Linux: see "Fixed since pre-release 3".
 Cinder offers a finished version to anyone running a pre-release, but not a later pre-release: that one you install
 over it yourself, after quitting Cinder (Ctrl+Q).
 
@@ -318,6 +319,13 @@ its place.
   stays with its page. Games, Health, Tuning, Stress test and Game overlay have no number key.
 - Fixed: in the dark theme the shadow under the box that follows the pointer over a graph was far too faint.
 - The apply message now reads "Tune applied".
+
+**Fixed since pre-release 3**
+
+- Linux: cancelling the password prompt after **Apply** no longer brings up a second one (seen on Ubuntu 22.04). Cinder
+  says that the settings are saved but not applied yet.
+- Linux, after an update from Beta 0.19 and before **Set up…**: the Processor tab no longer calls your own limits the
+  motherboard's after you chose **Stock settings** and cancelled the password prompt.
 
 **Changed since pre-release 2**
 

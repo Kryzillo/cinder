@@ -447,10 +447,14 @@ exit 0"#;
     }
 
     /// What systemctl's error output asks for. The reason is its first line; "See system logs…" comes after it.
-    /// Setup stands in for Apply where a password is needed (polkit before 0.106 has no rule, nor does a remote session).
+    /// Setup stands in for Apply where a password is needed and systemctl couldn't ask for it. Where it did ask (it does
+    /// on Ubuntu 22.04, in spite of --no-ask-password), "Access denied" is the user's no: another prompt would only nag.
     fn refused_restart(stderr: &str) -> Restart {
         let all = stderr.to_lowercase();
-        if ["authenticat", "access denied", "not found"].iter().any(|s| all.contains(s)) {
+        if all.contains("access denied") {
+            return Restart::Failed("the password prompt was cancelled, or the password wasn't accepted. Your settings are saved and apply when the PC restarts.".into());
+        }
+        if ["authenticat", "not found"].iter().any(|s| all.contains(s)) {
             return Restart::NeedsSetup;
         }
         Restart::Failed(stderr.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("systemctl didn't say why").into())
@@ -715,9 +719,8 @@ exit 0"#;
         fn a_refused_restart_asks_for_the_password() {
             // systemctl's words since v249, where every reason but a missing unit is followed by a hint
             let hint = "See system logs and 'systemctl status cinder.service' for details.\n";
-            for asks in ["Failed to restart cinder.service: Interactive authentication required.\n", "Failed to restart cinder.service: Access denied\n"] {
-                assert!(matches!(refused_restart(&format!("{asks}{hint}")), Restart::NeedsSetup), "{asks}");
-            }
+            let asks = "Failed to restart cinder.service: Interactive authentication required.\n";
+            assert!(matches!(refused_restart(&format!("{asks}{hint}")), Restart::NeedsSetup));
             assert!(matches!(refused_restart("Failed to restart cinder.service: Unit cinder.service not found.\n"), Restart::NeedsSetup));
             let failed = |stderr: &str| match refused_restart(stderr) {
                 Restart::Failed(e) => e,
@@ -726,6 +729,8 @@ exit 0"#;
             let job = "Job for cinder.service failed because the control process exited with error code.";
             assert_eq!(failed(&format!("\n{job}\nSee \"systemctl status cinder.service\" and \"journalctl -xeu cinder.service\" for details.\n")), job);
             assert_eq!(failed(""), "systemctl didn't say why");
+            // systemctl's own prompt was cancelled: no second one
+            assert!(failed(&format!("Failed to restart cinder.service: Access denied\n{hint}")).starts_with("the password prompt was cancelled"));
         }
 
         #[test]

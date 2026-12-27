@@ -155,10 +155,11 @@ pub fn cpu_label(saved: &Cfg, presets: &[Preset]) -> String {
 }
 
 /// What the firmware left this boot: the background service's record where there is one (Linux), else what's live. A
-/// service from an older Cinder reports no record: what's live is then the tune's for whatever the saved tune sets.
+/// service from an older Cinder reports no record, and what's live may be from a tune it applied before the saved one
+/// changed: then stock isn't known.
 fn stock_of(data: &Shared, cs: &CpuState) -> CpuStock {
     let (rec, live) = (data.helper.as_ref().map(|h| CpuStock::from_json(&h["cpu_stock"])).unwrap_or_default(), cs.stock());
-    let own = |key: &str| cs.open_top || data.tune_saved.as_ref().is_ok_and(|saved| !saved.contains_key(key));
+    let own = |key: &str| cs.open_top || data.helper.is_none() && data.tune_saved.as_ref().is_ok_and(|saved| !saved.contains_key(key));
     CpuStock {
         pl1_uw: rec.pl1_uw.or(live.pl1_uw.filter(|_| own("cpu_pl1_w"))),
         pl2_uw: rec.pl2_uw.or(live.pl2_uw.filter(|_| own("cpu_pl2_w"))),
@@ -1134,8 +1135,14 @@ mod tests {
         fill(&mut data);
         let cs = data.cpu.clone().unwrap();
         let stock = stock_of(&data, &cs);
-        // the boost limit isn't in the tune, so what's live is the firmware's
-        assert_eq!((stock.turbo, stock.pl1_uw, stock.pl2_uw), (None, None, Some(190_000_000)));
+        assert_eq!((stock.turbo, stock.pl1_uw, stock.pl2_uw), (None, None, None));
+        // Stock settings saved but not applied (the password prompt was cancelled): the old tune is still in force
+        let saved = std::mem::replace(&mut data.tune_saved, Ok(Cfg::new()));
+        assert_eq!(stock_of(&data, &cs).pl1_uw, None);
+        // no service, so nothing applied a tune: what's live is the firmware's
+        let helper = data.helper.take();
+        assert_eq!(stock_of(&data, &cs).pl1_uw, Some(95_000_000));
+        (data.helper, data.tune_saved) = (helper, saved);
         // Windows shows what the power plan has
         assert_eq!(stock_of(&data, &CpuState { open_top: true, ..cs }).turbo, Some(false));
         let ctx = egui::Context::default();
@@ -1145,7 +1152,7 @@ mod tests {
             tab(app, ui, data, &mut Tune::default());
         });
         let has = |what: &str| drawn.iter().any(|t| t.contains(what));
-        assert!(has("The stock setting isn't known") && has("Up to 3500 MHz while boost is off") && !has("Stock: off") && !has("Stock 3500 MHz") && has("sustained not known, boost 190 W"), "{drawn:?}");
+        assert!(has("The stock setting isn't known") && has("Up to 3500 MHz while boost is off") && !has("Stock: off") && !has("Stock 3500 MHz") && has("sustained not known, boost not known"), "{drawn:?}");
         // boost switched on and off again stays off: without the setting, the service would turn it on
         let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 700.0)).with_accessibility_check(false).build_ui_state(
             move |ui, t: &mut Tune| {
