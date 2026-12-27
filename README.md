@@ -476,8 +476,8 @@ All changes are a draft until you click **Apply**.
 [Checksums](https://github.com/Kryzillo/cinder/releases/download/v0.19.2/SHA256SUMS.txt) ·
 [What's new](CHANGELOG.md) · [All releases](https://github.com/Kryzillo/cinder/releases)
 
-**For testing: [Beta 0.20.0 pre-release 3](https://github.com/Kryzillo/cinder/releases/tag/v0.20.0-pre.3).** This page
-describes pre-release 3, so some of what it says isn't true of Beta 0.19.2.
+**For testing: [Beta 0.20.0 pre-release 4](https://github.com/Kryzillo/cinder/releases/tag/v0.20.0-pre.4).** This page
+describes pre-release 4, so some of what it says isn't true of Beta 0.19.2.
 
 ### Updating
 
