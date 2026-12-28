@@ -84,7 +84,9 @@ end;
 // puts the power plan's processor settings back as Cinder found them (the Processor tab's limits) and an AMD card
 // that Cinder tuned back to AMD's defaults, and also removes "Open at login", which may have been turned on from
 // inside the app, and NVIDIA tuning's background task, which lives in Program Files (so Windows asks for permission;
-// saying no leaves it, see TESTING.md), unless it's there for another Windows account's Cinder
+// saying no leaves it, see TESTING.md), unless it's there for another Windows account's Cinder. The hardware service
+// (Program Files\Cinder\Hardware) goes the same way, through the app's --hw-remove and a permission prompt of its
+// own; it serves every account, so there's no asking whose it is. PawnIO itself stays: the user installed it.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code: Integer;
@@ -99,5 +101,7 @@ begin
       if Exec(ExpandConstant('{app}\cinder.exe'), '--nvidia-mine', '', SW_HIDE, ewWaitUntilTerminated, Code) then
         if Code = 0 then
           ShellExec('runas', ExpandConstant('{app}\cinder.exe'), '--nvidia-remove', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    if FileExists(ExpandConstant('{commonpf64}\Cinder\Hardware\cinder.exe')) then
+      ShellExec('runas', ExpandConstant('{app}\cinder.exe'), '--hw-remove', '', SW_HIDE, ewWaitUntilTerminated, Code);
   end;
 end;
