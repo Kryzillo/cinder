@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The layout's number: the app ignores a document with another one (an older or newer service still running).
-pub const LAYOUT: u32 = 1;
+pub const LAYOUT: u32 = 2;
 /// A document older than this many seconds isn't a reading of now.
 pub const FRESH_S: u64 = 3;
 
@@ -30,6 +30,15 @@ pub struct Status {
     /// Why there are no processor readings, when there are none and it isn't an error ("an AMD family Cinder doesn't
     /// know").
     pub cpu_note: String,
+    /// This pass didn't get an answer to everything it asked the processor: another monitoring program held a lock,
+    /// or a read failed in a way that may not come again. What the pass left empty has no reading this second, and
+    /// says nothing about what the processor has.
+    pub cpu_missed: bool,
+    /// Settled, not of one pass: this processor's registers give no temperature (the register Intel's are worked out
+    /// from isn't there or is empty, AMD's isn't there: a virtual machine, for one) or no power (no energy counter).
+    /// The app then says so of the reading instead of leaving it blank beside a source that reads.
+    pub cpu_no_temp: bool,
+    pub cpu_no_power: bool,
     /// Package power in W, averaged over the last pass. Measured by the processor's energy counter, never estimated.
     pub cpu_w: Option<f32>,
     /// Package temperature in °C (Intel: the package sensor; AMD: Tctl less the model's offset).
@@ -53,13 +62,18 @@ pub struct Status {
     pub pl2_w: Option<f32>,
     pub pl_tau_s: Option<f32>,
     pub pl_locked: Option<bool>,
+    /// Whether each limit is switched on: one that is configured and switched off holds the processor to nothing.
+    pub pl1_on: Option<bool>,
+    pub pl2_on: Option<bool>,
 
     /// The motherboard's sensor chip ("Nuvoton NCT6798D"); empty when it isn't read.
     pub board_chip: String,
     /// Why it isn't read: switched off (the default), none found, or one Cinder doesn't know.
     pub board_note: String,
     /// RPM of fan input n at index n-1. 0: no signal (nothing plugged in, or a stopped fan: the chip can't tell the
-    /// two apart, so the app shows an input once it has been seen turning). None: the read failed.
+    /// two apart, so the app shows an input once it has been seen turning). None: no reading this pass (the read
+    /// failed, another monitoring program held the chip's ports, or the chip didn't answer). Only a chip that isn't
+    /// read has an empty list.
     pub fans: Vec<Option<f32>>,
     /// The chip's temperature inputs under the chip's own names ("SYSTIN"), in °C. They are board sensors: none of
     /// them is the processor's own temperature.

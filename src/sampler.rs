@@ -185,6 +185,26 @@ impl Sample {
             on => on,
         }
     }
+
+    /// The hotter of the processor's two readings: the whole processor's (`m::CPU_TEMP`) and its hottest core's or
+    /// die's (`m::CPU_HOT`), whichever this PC has. What a heat limit goes by: on Intel the whole processor's reads
+    /// at or above every core's, on AMD either can be the hotter. (`f32::max` passes over one that reads nothing.)
+    pub fn cpu_hottest(&self) -> f32 {
+        self.v[m::CPU_TEMP].max(self.v[m::CPU_HOT])
+    }
+
+    /// What holds the processor back, for everything that records it or says it in one line (thermal history, game
+    /// sessions, the stress test): `cpu_thr` with `cpu_limit`, and while those say nothing is, a thermal zone of the
+    /// PC's that limits (`zone_thr`), named a zone. Windows' hardware service takes the zones out of the processor's
+    /// place; without this a zone that limits while the processor's own registers report nothing would be recorded
+    /// nowhere. The Processor tab shows the two apart and doesn't use this.
+    pub fn cpu_held(&self) -> (Throttle, Option<(Level, &'static str)>) {
+        if self.cpu_limit.is_none() && self.cpu_thr.now == 0 && self.zone_thr.now != 0 {
+            (self.zone_thr, Some((Level::Info, ZONE_LIMIT)))
+        } else {
+            (self.cpu_thr, self.cpu_limit)
+        }
+    }
 }
 
 impl Default for Sample {
@@ -323,9 +343,9 @@ impl Sensor {
 /// A reading a PC can be without altogether (not just for a pass): what `Info::gaps` says why of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reading {
-    /// The processor's package temperature (`m::CPU_TEMP`, and `m::CPU_HOT` with it).
+    /// The processor's package temperature (`m::CPU_TEMP`).
     CpuTemp,
-    /// A temperature for each core (`Core::temp`).
+    /// A temperature for each core (`Core::temp`; `m::CPU_HOT` is the hottest of them, or of AMD's dies).
     CoreTemp,
     /// The processor's power (`m::CPU_W`).
     CpuPower,
@@ -371,6 +391,9 @@ pub struct Info {
     pub cpu_limit_c: f32,
     /// `cpu_limit_c` is Cinder's assumption for this kind of processor, not a value read from it: pages say so.
     pub cpu_limit_est: bool,
+    /// The processor has a temperature sensor for each core complex die and none for each core (AMD): `m::CPU_HOT` is
+    /// the hottest die's, and its labels say "die", not "core".
+    pub cpu_dies: bool,
     pub gpu_name: String,
     pub gpu_vendor: String,
     pub gpu_ids: String,
@@ -1051,19 +1074,30 @@ pub fn hw_facts(state: &crate::hw::setup::State, live: Option<&crate::hw::status
             if st.cpu_source.is_empty() {
                 add(&CPU, why(&st.cpu_note, "The hardware service has no readings for this processor."));
             } else {
-                // what a processor has no register for is an empty list, never a list of failed reads
                 let none = |what: &str| Gap::Unsupported(format!("The hardware service {what}."));
-                if st.core_temp_c.is_empty() {
-                    add(&[CoreTemp], none("reads no temperature for each core from this processor"));
+                // what the reader settled (a register that isn't there, as in a virtual machine) is said of every
+                // pass: a blank beside a source that reads would say nothing
+                if st.cpu_no_temp {
+                    add(&[CpuTemp], none("gets no temperature from this processor's registers"));
                 }
-                if st.core_mv.is_empty() {
-                    add(&[CoreVoltage], none("reads no core voltage from this processor"));
+                if st.cpu_no_power {
+                    add(&[CpuPower], none("gets no power reading from this processor's registers"));
                 }
-                if st.cpu_why_can == 0 {
-                    add(&[LimitReasons], none("can't read what is holding this processor back"));
-                }
-                if st.pl1_w.is_none() && st.pl2_w.is_none() {
-                    add(&[PowerLimits], none("reads no power limits from this processor"));
+                // (a pass that missed reads is empty where they didn't answer: no word on what the processor has)
+                // what a processor has no register for is an empty list, never a list of failed reads
+                if !st.cpu_missed {
+                    if st.core_temp_c.is_empty() {
+                        add(&[CoreTemp], none("reads no temperature for each core from this processor"));
+                    }
+                    if st.core_mv.is_empty() {
+                        add(&[CoreVoltage], none("reads no core voltage from this processor"));
+                    }
+                    if st.cpu_why_can == 0 {
+                        add(&[LimitReasons], none("can't read what is holding this processor back"));
+                    }
+                    if st.pl1_w.is_none() && st.pl2_w.is_none() {
+                        add(&[PowerLimits], none("reads no power limits from this processor"));
+                    }
                 }
             }
             if st.board_chip.is_empty() {
@@ -1191,9 +1225,9 @@ pub fn missing_lines(gaps: &[(Reading, Gap)]) -> Vec<String> {
 }
 
 /// Windows: what the hardware service read (a live document) goes into the sample: the processor's power and
-/// temperature, each core's temperature by its place in the list, the hottest temperature as Linux counts it (the
-/// package's, the cores' and AMD's core complexes'), and the case fans. What the service has no reading of stays
-/// no reading; a fan input that answers 0 RPM is a real 0.
+/// temperature, each core's temperature by its place in the list, the hottest core's as Linux counts it (AMD has a
+/// sensor for each core complex die instead: the hottest die's), and the case fans. What the service has no reading
+/// of stays no reading; a fan input that answers 0 RPM is a real 0.
 #[cfg(any(windows, test))]
 pub fn hw_readings(s: &mut Sample, st: &crate::hw::status::Status) {
     (s.v[m::CPU_W], s.v[m::CPU_TEMP]) = (st.cpu_w.unwrap_or(f32::NAN), st.cpu_temp_c.unwrap_or(f32::NAN));
@@ -1201,7 +1235,7 @@ pub fn hw_readings(s: &mut Sample, st: &crate::hw::status::Status) {
         core.temp = c.unwrap_or(f32::NAN);
     }
     // (`f32::max` passes over the ones that read nothing)
-    s.v[m::CPU_HOT] = s.cores.iter().map(|c| c.temp).chain(st.ccd_temp_c.iter().copied()).fold(s.v[m::CPU_TEMP], f32::max);
+    s.v[m::CPU_HOT] = s.cores.iter().map(|c| c.temp).chain(st.ccd_temp_c.iter().copied()).fold(f32::NAN, f32::max);
     for (fan, rpm) in s.v[m::FAN1..].iter_mut().zip(&st.fans) {
         *fan = rpm.unwrap_or(f32::NAN);
     }
@@ -1823,7 +1857,7 @@ mod tests {
     /// What a look at a Windows PC finds of the hardware service: PawnIO's version, the Cinder version that set the
     /// service up, and the document it last wrote, at second 1000.
     fn service(driver: Option<&str>, service: Option<&str>, st: Option<crate::hw::status::Status>) -> crate::hw::setup::Found {
-        crate::hw::setup::Found { driver: driver.map(str::to_string), service: service.map(str::to_string), status: st.map(|st| crate::hw::status::Status { hw: crate::hw::status::LAYOUT, at: 1000, ..st }) }
+        crate::hw::setup::Found { driver: driver.map(str::to_string), service: service.map(str::to_string), status: st.map(|st| crate::hw::status::Status { hw: crate::hw::status::LAYOUT, at: 1000, ..st }), board: None }
     }
 
     #[test]
@@ -1881,6 +1915,24 @@ mod tests {
         assert_eq!((f.cpu_limit_c, f.fans.as_slice(), f.board_chip.as_str()), (Some(100.0), &[1, 2, 3][..], "Nuvoton NCT6798D"));
         // a reading that failed this pass (None) is not a reading the processor is without: the table stays as it is
         assert_eq!(facts(Status { cpu_w: None, cpu_temp_c: None, core_temp_c: vec![None; 4], ..intel.clone() }).gaps, f.gaps);
+        // nor is what a pass that missed reads left empty (the service says so of the pass): nothing is "not read from
+        // this processor" for it. The same document without that word is a processor that has none of them
+        let empty = Status { core_temp_c: Vec::new(), core_mv: Vec::new(), cpu_why_can: 0, pl1_w: None, pl2_w: None, ..intel.clone() };
+        assert_eq!(facts(Status { cpu_missed: true, ..empty.clone() }).gaps, f.gaps);
+        assert_eq!(facts(empty.clone()).gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CoreTemp, CoreVoltage, LimitReasons, PowerLimits, FanControl]);
+        // a processor whose registers don't answer at all (a virtual machine): the reader says it has settled that
+        // there is no temperature and no power, and both are missing with that reason, not blank beside a source
+        let vm = facts(Status { cpu_no_temp: true, cpu_no_power: true, cpu_limit_c: None, ..empty.clone() });
+        assert_eq!(vm.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CpuTemp, CpuPower, CoreTemp, CoreVoltage, LimitReasons, PowerLimits, FanControl]);
+        assert_eq!(gap(&vm, CpuTemp), Some(Gap::Unsupported("The hardware service gets no temperature from this processor's registers.".into())));
+        assert_eq!(gap(&vm, CpuPower), Some(Gap::Unsupported("The hardware service gets no power reading from this processor's registers.".into())));
+        // settled, so said of a pass that missed reads too (which still says nothing of the rest)
+        let missed = facts(Status { cpu_no_temp: true, cpu_no_power: true, cpu_missed: true, ..empty });
+        assert_eq!(missed.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CpuTemp, CpuPower, FanControl]);
+        // one without the other: power on a processor that gives no temperature
+        assert_eq!(facts(Status { cpu_no_temp: true, ..intel.clone() }).gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CpuTemp, FanControl]);
+        // and a board pass that was skipped (every input without a reading) is still a chip with those fan inputs
+        assert_eq!(facts(Status { fans: vec![None; 3], ..intel.clone() }), f);
         // an AMD processor: what it has no register for is missing, the board (switched off) for the service's reason
         let amd = facts(Status { cpu_source: "AMD temperature and energy registers".into(), cpu_temp_c: Some(60.0), ccd_temp_c: vec![58.0], board_note: "Reading the motherboard's sensor chip is switched off.".into(), ..Default::default() });
         assert_eq!(amd.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CoreTemp, CoreVoltage, LimitReasons, PowerLimits, BoardTemps, CaseFans, FanControl]);
@@ -1910,17 +1962,25 @@ mod tests {
         let st = Status { cpu_w: Some(65.5), cpu_temp_c: Some(71.0), core_temp_c: vec![Some(64.0), None, Some(78.0), Some(70.0)], fans: vec![Some(900.0), Some(0.0), None], ..Default::default() };
         hw_readings(&mut s, &st);
         assert_eq!((s.v[m::CPU_W], s.v[m::CPU_TEMP], s.v[m::CPU_HOT]), (65.5, 71.0, 78.0));
+        // the hottest core is the cores' own: the whole processor's reading, when hotter, isn't passed off as a core's
+        hw_readings(&mut s, &Status { cpu_temp_c: Some(80.0), ..st.clone() });
+        assert_eq!((s.v[m::CPU_TEMP], s.v[m::CPU_HOT], s.cpu_hottest()), (80.0, 78.0, 80.0));
+        hw_readings(&mut s, &st);
         assert_eq!(s.cores.iter().map(|c| c.temp.to_bits()).collect::<Vec<_>>(), [64.0, f32::NAN, 78.0, 70.0].map(f32::to_bits));
         assert_eq!((s.v[m::FAN1], s.v[m::FAN1 + 1]), (900.0, 0.0));
         assert!(s.v[m::FAN1 + 2..].iter().all(|rpm| rpm.is_nan()), "a failed read and the inputs the chip doesn't have: no reading, never 0");
-        // AMD: no core has a sensor of its own; the hottest is the hottest core complex, or the package where that is hotter
+        // AMD: no core has a sensor of its own; the hottest is the hottest core complex die's, and a heat limit goes
+        // by that or the whole processor's, whichever is hotter
         let amd = |pkg: Option<f32>, ccd: &[f32]| {
             let mut s = Sample { cores: cores(), ..Default::default() };
             hw_readings(&mut s, &Status { cpu_temp_c: pkg, ccd_temp_c: ccd.to_vec(), ..Default::default() });
             assert!(s.cores.iter().all(|c| c.temp.is_nan()));
-            s.v[m::CPU_HOT]
+            (s.v[m::CPU_HOT], s.cpu_hottest())
         };
-        assert_eq!([amd(Some(60.0), &[58.0, 66.5]), amd(Some(70.0), &[58.0, 66.5]), amd(None, &[58.0]), amd(Some(61.0), &[])], [66.5, 70.0, 58.0, 61.0]);
+        assert_eq!([amd(Some(60.0), &[58.0, 66.5]), amd(Some(70.0), &[58.0, 66.5]), amd(None, &[58.0])], [(66.5, 66.5), (66.5, 70.0), (58.0, 58.0)]);
+        // no die answered: no hottest die, never the whole processor's reading under its name
+        let none = amd(Some(61.0), &[]);
+        assert!(none.0.is_nan() && none.1 == 61.0);
         // a document without readings (a processor the service doesn't know) leaves everything as no reading
         let mut none = Sample { cores: cores(), ..Default::default() };
         hw_readings(&mut none, &Status::default());
@@ -2073,6 +2133,7 @@ mod tests {
         let mut s = Sample::default();
         file_zone(&mut s, zone, false);
         assert_eq!((s.cpu_thr, s.cpu_limit.map(|l| l.1), s.zone_thr, s.cpu_hot), (zone.0, Some(ZONE_LIMIT), zone.0, false));
+        assert_eq!(s.cpu_held(), (zone.0, Some((Level::Info, ZONE_LIMIT))));
         // the hardware service reads them: a zone shedding heat while the processor says it is only held by its
         // power limit is not the processor limited by heat
         let st = Status { at: unix_now(), cpu_why_can: why::THERMAL | why::POWER | why::CURRENT, cpu_why: why::POWER, core_mv: vec![1210, 0], ..Default::default() };
@@ -2080,6 +2141,14 @@ mod tests {
         file_zone(&mut s, zone, st.cpu_why_can != 0);
         merge_helper(&mut s, serde_json::to_value(&st).ok().as_ref());
         assert_eq!((s.cpu_thr, s.cpu_limit, s.zone_thr, s.cpu_hot), (Throttle { can: st.cpu_why_can, now: why::POWER }, None, zone.0, false));
+        // the processor says what holds it back: that is what is recorded
+        assert_eq!(s.cpu_held(), (s.cpu_thr, None));
+        // it says nothing does while the zone limits: the zone is recorded, as the zone's, and not lost
+        s.cpu_thr.now = 0;
+        assert_eq!(s.cpu_held(), (zone.0, Some((Level::Info, ZONE_LIMIT))));
+        // and with no zone limiting, "nothing right now" is the processor's own word
+        s.zone_thr = Throttle::default();
+        assert_eq!(s.cpu_held(), (Throttle { can: st.cpu_why_can, now: 0 }, None));
         assert!(s.cores[0].mv == 1210.0 && s.cores[1].mv.is_nan(), "a core that didn't answer (0) has no voltage");
         // and with no zone limiting, the processor's own heat limit is the processor's
         let mut s = Sample::default();

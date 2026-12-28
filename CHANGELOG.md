@@ -3,6 +3,105 @@
 Version numbers: before 1.0.0 the releases are called **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before 0.19.0 were numbered 3.0.0-beta.N.
 
+## Beta 0.21.0 pre-release 1
+
+A pre-release (`0.21.0-pre.1`). Cinder's updater never offers pre-releases, so this one has to be downloaded by hand.
+
+One new thing: on Windows, Cinder can now read the processor's temperature and power, and the case fans' speeds.
+Windows only gives those to a kernel driver, so this needs two things that are both optional and that Cinder never
+installs by itself: **PawnIO**, a signed driver you install yourself from [pawnio.eu](https://pawnio.eu/), and a small
+background service of Cinder's own, set up with one click and one permission prompt. Without them Cinder works as
+before.
+
+**None of this has run on a real Windows PC yet.** No Windows PC with real sensors could be reached, so every
+Windows hardware reading is written from public documentation and other programs' source and checked against
+simulated hardware only. Testers are wanted: [docs/windows-driver/install.md](docs/windows-driver/install.md) says
+how to set it up and remove it, [docs/windows-driver/testing.md](docs/windows-driver/testing.md) what to check and
+what to send back, and [docs/windows-driver/limits.md](docs/windows-driver/limits.md) what is known not to work.
+
+It also fixes problems found in the Linux code while the two systems were compared.
+
+- Linux: the background service changed, so Cinder asks you to click Set up… (your password) once more. The service
+  that is running keeps your tune and fans going until then.
+
+**Hardware sensors on Windows** (Settings → Hardware sensors, new)
+
+- The card says what PawnIO and Cinder's service are for, which state they are in, and offers the one thing that
+  state allows: **Get PawnIO…** (opens its site), **Set up…**, **Update…** after a Cinder update, and **Remove**.
+  Nothing is installed or set up until you click a button, and each of them goes through Windows' own permission
+  prompt. Cinder's downloads aren't code-signed yet, so the prompt shows an unknown publisher.
+- The service is a copy of Cinder in Program Files that Windows runs with system rights, because PawnIO admits nobody
+  else. It runs only while Cinder is open: it starts when Cinder opens and stops about 15 seconds after the last
+  Cinder window closed. It reads once a second and takes no commands from anyone. It sets no fan speed, power
+  limit or voltage.
+- Intel processors (Core and its relatives): the processor's temperature and each core's, the processor's own
+  temperature limit, power, the power limits the firmware set (sustained, boost, time window, locked or not; shown,
+  not changed; one that is switched off says so), what is holding the processor back, and the voltage each core
+  requests. The last two in full only on the models Cinder knows them for (Skylake to Arrow Lake; the voltage also
+  on Sandy Bridge to Broadwell).
+- AMD processors (Ryzen, Threadripper, EPYC from the first Zen on): the processor's temperature and power, and on
+  the models Cinder knows the dies of, the hottest die's temperature. The temperature limit shown is typical of the
+  kind, and marked as an assumption. AMD gives no core voltage, power limits or limit reasons that Cinder could rely
+  on, and the pages say so.
+- Cinder needs PawnIO 2.2.0 or newer and says so when it finds an older one. It never downloads, installs, updates
+  or removes PawnIO. No Windows protection (Secure Boot, Memory Integrity, driver signature enforcement) is switched
+  off or has to be; where Windows won't load the driver, Cinder says so and reads nothing.
+- PawnIO can't be updated or removed while Cinder's service has it open: close Cinder and wait a quarter of a
+  minute first.
+- Uninstalling Cinder asks Windows' permission to remove the service too. PawnIO stays: it is yours.
+
+**Motherboard sensor chip on Windows** (experimental, off until you switch it on)
+
+- A switch on the same card: fan speeds and the board's own temperatures from the motherboard's sensor chip, on 13
+  chips (Nuvoton NCT6791D to NCT6799D, ITE IT8620E, IT8628E, IT8686E, IT8688E, IT8689E). Any other chip is named and
+  left alone. Laptops usually have none of them.
+- Experimental means: it has never read a real board. It sets no fan speed, but a chip like this can't be read
+  without writing a few bytes to it first, and on Nuvoton chips Cinder opens the lock on the sensor registers when
+  the firmware closed it; [docs/windows-driver/support.md](docs/windows-driver/support.md) lists every byte.
+  Don't use it together with the board maker's own fan program.
+- No voltages and no fan control on Windows. A board temperature is shown under the chip's own input name, never as
+  the processor's.
+
+**What the pages do with it**
+
+- A reading this PC is without now says why, on both systems, and on Windows what to do about it: Overview, Sensors,
+  Tuning → Processor, Stress test, the game overlay's page and the processor temperature alert. Until now Windows
+  showed a dash or a fixed sentence.
+- Windows, once the service reads: Sensors lists the processor's temperature and power and the motherboard chip's
+  rows; total power is the processor's plus the graphics card's; a processor stress test can stop for heat; the
+  processor temperature alert and the overlay's processor temperature and power lines work; game sessions record
+  the processor's temperature and power.
+- Windows: Tuning → Processor shows the power limits as set by the firmware. Cinder doesn't change them on Windows:
+  set them in the BIOS.
+- Windows: a firmware thermal zone that is limiting has a line of its own and is no longer worded as the
+  processor's, once the service reads the processor's own reasons.
+- Windows: the average clock is now the average of the cores' own clocks, as on Linux. This is the one figure
+  that changes on Windows without the hardware service too.
+- "Hottest core" is now the hottest core's own reading, on both systems; on AMD processors it is the hottest die's
+  and is called that. A PC that only has the whole processor's temperature shows no hottest-core figure any more,
+  where it used to show a copy of the processor's. A stress test stops on the hotter of the two, as before.
+- Core voltage is called what it is everywhere: the voltage each core requests from its regulator, not a measured
+  one.
+- Test reports hold the hardware service's state, its status file and its log.
+
+**Linux fixes**
+
+- The background service's status file can now only be read by your own account and root. It carries the
+  processor's power, which other accounts on the PC have no business reading. A second account on the same PC that
+  runs Cinder no longer gets the service's power, core voltages and limit reasons.
+- A case fan whose speed can't be set goes back to the motherboard's control (or to full speed) while Cinder keeps
+  trying. Until now it stayed under Cinder's control at whatever speed it had.
+- When a temperature that the case fans went by can no longer be read, every fan with a custom setting runs at full
+  speed until it is back, fixed speeds included. A reading of 0 °C or less counts as no reading, for the case fans
+  and for an NVIDIA fan curve.
+- A boost power limit (PL2) below the sustained one (PL1) is refused by the background service too, not only by the
+  page: neither limit is changed.
+- No false power figure after sleep: the processor's power (and an Intel Arc card's) is worked out by a clock that
+  keeps counting while the PC sleeps, and never across a sleep. A counter that can no longer be read gives no
+  power, not the last figure.
+- The processor's energy counter is picked by its name, not by the order of the system's folders, so app and
+  background service always read the same one.
+
 ## Beta 0.20.0
 
 Released 2026-12-28, after four pre-releases (`0.20.0-pre.1` to `0.20.0-pre.4`, 2026-12-25 to 2026-12-27). What changed

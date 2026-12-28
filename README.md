@@ -27,18 +27,18 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 |---|---|---|
 | Graphics card readings (AMD, NVIDIA, Intel) | Yes | Yes |
 | Processor usage and clocks (AMD, Intel) | Yes | Yes |
-| Processor temperature and power | Yes (power needs the [background service](#tuning) on most PCs) | No: on Windows they can only be read through a kernel driver, and Cinder doesn't install one |
-| Motherboard sensors and case-fan speeds | Yes | No |
+| Processor temperature and power | Yes (power needs the [background service](#tuning) on most PCs) | Written, not yet run on real hardware. Needs the [PawnIO driver, which you install yourself, and Cinder's hardware service](#hardware-sensors-on-windows); without them, no |
+| Motherboard sensors and case-fan speeds | Yes | Experimental, off by default, not yet run on real hardware: fan speeds and board temperatures on 13 Nuvoton and ITE chips, with PawnIO and the hardware service |
 | Memory, drives, network, displays, processes | Yes | Yes |
 | Game overlay | Yes, drawn by [MangoHud](https://github.com/flightlessmango/MangoHud) | Yes, in Cinder's own window above the game |
 | Tuning AMD Radeon graphics cards | Yes | Experimental, off by default |
 | Tuning NVIDIA graphics cards | Alpha, off by default | Alpha, off by default |
 | Tuning Intel graphics cards | No | No |
 | Tuning the processor | Yes | Boost and maximum clock only, through the power plan |
-| Thermal throttling history | Yes, where the hardware reports it (see [Thermal history](#thermal-history)) | Graphics cards through their drivers; for the processor only a firmware thermal zone that is limiting |
-| Processor and graphics stress tests | Yes | Yes, but Cinder can't stop a processor test for heat (no processor temperature) |
+| Thermal throttling history | Yes, where the hardware reports it (see [Thermal history](#thermal-history)) | Graphics cards through their drivers; for the processor a firmware thermal zone that is limiting, and on Intel the processor's own reasons once the hardware service reads them (not yet run on real hardware) |
+| Processor and graphics stress tests | Yes | Yes. Cinder can stop a processor test for heat only where it reads the processor's temperature (the hardware service) |
 | Variable refresh rate diagnostics | Yes; the setting itself only on KDE Plasma | NVIDIA and AMD through their drivers; Intel from the monitor's data only |
-| Controlling case fans | Yes, on boards with a Nuvoton fan chip (`nct6775`) | No |
+| Controlling case fans | Yes, on boards with a Nuvoton fan chip (`nct6775`) | No: on Windows Cinder only reads their speeds |
 | Drive health | Yes, through the system's UDisks2 service; without it, temperature and its limits only | Tested on a VM only: a SATA drive, without administrator rights. NVMe drives not yet tested |
 | Memory errors | Only with error-correcting (ECC) memory; not yet tested on a PC that has it | Tested on a VM only, with no errors to count: only with ECC memory, and only errors the memory corrected |
 | Drive benchmark | Yes, on a temporary file | Tested on a VM only |
@@ -46,8 +46,11 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 | Game library | Steam; Heroic and Legendary too, not yet tested on real installs | Tested on a VM only, with made-up Steam and Epic Games installs; GOG Galaxy and the Xbox app not yet tested |
 | Game sessions | Yes, without frame rates; not yet tested with a real game | Tested on a VM only, with a stand-in for a game; frame rates after the one-time FPS permission, not yet tested with a real game |
 
-**Experimental** means it has worked on one tester's card. **Alpha** means it has not run on a real card yet. Both
-stay off until you turn them on in Settings. **Tested on a VM only** means it has run on Windows and worked, but only
+**Experimental** means it has worked on one tester's card; for the motherboard's sensor chip on Windows it means
+less, since that has not run on a real board at all. **Alpha** means it has not run on a real card yet. Both
+stay off until you turn them on in Settings. **Written, not yet run on real hardware** means the code is there and
+is checked against simulated hardware only: no Windows PC with real sensors could be reached. Testers are wanted;
+[docs/windows-driver/testing.md](docs/windows-driver/testing.md) says what to check. **Tested on a VM only** means it has run on Windows and worked, but only
 in a virtual machine with one virtual SATA disk and no graphics card, without administrator rights: never on a real
 Windows PC, a real drive or a real game. None of the last six rows needs root or administrator rights, except frame
 rates in game sessions on Windows: those need the one-time FPS permission, which Windows asks an administrator to
@@ -110,10 +113,34 @@ Everything important on one page:
 
 - **Linux**: every sensor the system has, grouped by chip: temperatures, fans, voltages, currents and power from the
   processor, graphics card, motherboard, NVMe drives, Wi-Fi, battery and more.
-- **Windows**: the processor's usage and clock, memory, and the graphics card's readings.
+- **Windows**: the processor's usage and clock, memory, and the graphics card's readings. With the
+  [hardware service](#hardware-sensors-on-windows) also the processor's temperature and power and, if you switch it
+  on, the motherboard sensor chip's fan speeds and temperatures. What this PC is without is listed under the
+  sensors, with the reason.
 - Each sensor shows the lowest and highest value Cinder has read. On Linux the sensors are read less often while this
   page is closed (every 30th reading, every 60th with the window hidden), so a short peak can be missed. Search by
   sensor or chip name. Motherboard inputs with nothing plugged in are marked as not connected.
+
+### Hardware sensors on Windows
+
+Windows gives the processor's temperature and power, and the case fans' speeds, only to a kernel driver. Cinder can
+read them through one if you want it to. **None of this has run on a real Windows PC yet**: it is written and checked
+against simulated hardware only.
+
+- Two things are needed, both optional, and Cinder installs neither by itself: **PawnIO**, a signed driver you
+  install yourself from [pawnio.eu](https://pawnio.eu/), and Cinder's **hardware service**, which you set up in
+  **Settings → Hardware sensors** with one click and one Windows permission prompt. Without them Cinder works as
+  before and says what is missing.
+- The service runs with system rights only while Cinder is open. It sets no fan speed, power limit or voltage, and
+  takes no commands from anyone. Cinder switches no Windows protection off and needs none off.
+- Intel: the processor's and each core's temperature, power, the firmware's power limits, what is holding the
+  processor back, and the voltage each core requests. AMD (Ryzen and its relatives): the processor's temperature and
+  power.
+- The motherboard's sensor chip (fan speeds, board temperatures; 13 Nuvoton and ITE chips) is a separate switch,
+  off at first and experimental.
+- [docs/windows-driver/install.md](docs/windows-driver/install.md) says how to set it up, update it and remove it,
+  [support.md](docs/windows-driver/support.md) what is read on which processor and chip, and
+  [limits.md](docs/windows-driver/limits.md) what is known not to work, with the open security concerns.
 
 ### Thermal history
 
@@ -131,8 +158,9 @@ Everything important on one page:
   count), and filters by part, by temperature limits or all limits, and by date.
 - Reported on Linux by Intel processors, AMD graphics cards (RX 5000 and newer; so far only tried on an RX 7900 XTX),
   AMD processors with built-in graphics, Intel graphics and NVIDIA's driver; on Windows by NVIDIA's, AMD's and Intel's
-  graphics drivers, and for the processor only a firmware thermal zone that is limiting (mostly laptops), named as the
-  zone's. AMD desktop processors don't report it.
+  graphics drivers, and for the processor a firmware thermal zone that is limiting (mostly laptops), named as the
+  zone's. On Intel processors the [hardware service](#hardware-sensors-on-windows) adds the processor's own reasons
+  (not yet run on real hardware). AMD desktop processors don't report it.
 
 ### Games
 
@@ -370,7 +398,9 @@ All changes are a draft until you click **Apply**.
 - Live readings: boost state, the clock held under heavy load, temperature against the processor's own limit, power
   against its limits, what is holding it back, and every thread's kind (P-core or E-core), usage, clock,
   temperature and core voltage. Core voltage and the limit reasons need an Intel Core processor (Sandy Bridge or newer) and the background
-  service on Linux; Windows has no processor temperature, power, voltage or limit reasons.
+  service on Linux. On Windows the temperature, power, voltage and limit reasons need the
+  [hardware service](#hardware-sensors-on-windows); the tab says what is missing and why. The core voltage is the one
+  each core requests from its regulator, not a measured one.
 - Linux: power limits (sustained and boost) on Intel processors, with Stock, Balanced and Eco presets worked out
   from the processor's rated power; Turbo Boost or Core boost on or off, a maximum clock (separate for P-cores and
   E-cores) and the energy preference, on Intel and AMD processors. AMD processors' power limits are the
@@ -379,7 +409,8 @@ All changes are a draft until you click **Apply**.
   for mains and battery, without administrator rights. Cinder notes the plan's own values first and puts them back
   when a setting returns to Stock or Cinder is uninstalled. Game Mode and other Windows power profiles can
   override the plan. After switching plans, click **Apply again**: the button appears under **Limits side by side**
-  while your saved settings aren't in force.
+  while your saved settings aren't in force. With the hardware service on an Intel processor, the tab also shows the
+  power limits the firmware set. Cinder doesn't change them on Windows: set them in the BIOS.
 - **Limits side by side**: in force now, saved, the firmware's own, and what Cinder can set. After Apply, every
   setting is read back and anything the firmware locked or ignored is named.
 - Save processor settings as named **profiles**. **Before and after** compares the minute before an applied change with
@@ -411,15 +442,17 @@ All changes are a draft until you click **Apply**.
   before a long one: a test ends when the PC goes to sleep.
 - 1 to 60 minutes. Cinder stops the test at temperatures you set, when a temperature it is watching disappears,
   when readings stop, when the load fails, when you press Stop and when Cinder closes. Where it can't read a
-  temperature (the processor on Windows) it says before you start that it can't stop the test for heat.
+  temperature (the processor on Windows without the hardware service) it says before you start that it can't stop
+  the test for heat.
 - While it runs: temperature, clock, power, score, fans, graphs, every thread's clock, and whether the part is being
   held back and by what, or that this PC can't tell. The last 50 results are kept; a results file that can't be read
   is set aside, not written over.
 
 ### Alerts and recordings
 
-- **Alerts**: a desktop notification when the graphics card (and on Linux the processor) passes a temperature you
-  set, and on Linux when your tune had changed and Cinder applied it again.
+- **Alerts**: a desktop notification when the graphics card or the processor passes a temperature you set (the
+  processor on Windows only with the [hardware service](#hardware-sensors-on-windows)), and on Linux when your tune
+  had changed and Cinder applied it again.
 - **Recordings**: click **Record** (Ctrl+R, unless you changed it) to save the main readings (processor, graphics card, memory, drives,
   network, power and fans) to a CSV file in `Documents/Cinder`. The other sensors on the Sensors page aren't in it.
 
@@ -469,9 +502,11 @@ All changes are a draft until you click **Apply**.
     which removes the background service and the boot option if you set them up. Then delete the folder.
   - On Windows use Settings → Apps. That also puts back the processor settings and an AMD graphics card that Cinder
     tuned. If you set up NVIDIA tuning, Windows asks for permission to remove its background task: say yes, or the task
-    stays on the PC.
+    stays on the PC. The same goes for the hardware service, with a prompt of its own. PawnIO is never removed by
+    Cinder: remove it from Windows' list of apps if you want it gone.
   - The Windows portable copy: if you tuned the graphics card or the processor, click **Stock settings**, then
-    **Apply** on that tab first, and turn off NVIDIA tuning and Open at login. Then quit Cinder and delete its folder.
+    **Apply** on that tab first, and turn off NVIDIA tuning and Open at login. If you set up the hardware service,
+    click **Remove** on the Hardware sensors card in Settings. Then quit Cinder and delete its folder.
   - If you used **Allow FPS…** on Windows, your account stays in Windows' Performance Log Users group. To leave it, run
     `net localgroup "Performance Log Users" <account> /delete` as administrator (the group's name is translated on
     Windows in other languages).
@@ -539,7 +574,8 @@ see it.
 **Create test report** saves a zip to your Desktop, or to your home folder if there is no Desktop. If it can't be saved
 there, it goes into Cinder's log folder. The message shows where. The zip has this PC's hardware and readings, Cinder's
 log, the last five crash reports, your settings without the names you typed, your saved tune, the status of the
-background service (on Windows, of NVIDIA tuning's background task), the thermal history, the drive health readings, and
+background service (on Windows, of NVIDIA tuning's background task and of the hardware service, with its log), the
+thermal history, the drive health readings, and
 the stress test and benchmark results (more on these below). **Report a bug** saves the same zip with your description
 of what went wrong. Your user and computer names, home folder, and email and MAC addresses are removed (a stock name
 that identifies nobody, such as "user" or "steamos", is left as it is), and sending the zip is up to you. **Copy system
@@ -620,6 +656,10 @@ minus that start with a symbolizer (a tool that turns addresses into function na
 - `src/sys/adlx.rs`: AMD graphics card tuning on Windows through AMD's ADLX library, loaded at run time. After
   editing its function tables, run `python3 tools/check_adlx_vtables.py <ADLX SDK>/SDK/Include`.
 - `src/nvtask.rs`: NVIDIA tuning's background task on Windows.
+- `src/hw/`: Windows' hardware service, which reads the processor's and the motherboard's sensors through the PawnIO
+  driver. `intel.rs`, `amd.rs` and `superio.rs` decode the registers and are tested against made-up hardware;
+  `pawnio.rs` talks to the driver; `service.rs` is the service; `setup.rs` sets it up and removes it.
+  [docs/windows-driver](docs/windows-driver/README.md) has its design, what it supports and its limits.
 - `src/tune.rs`: graphics card and processor tuning shared by the app and the background service.
   `src/powerplan.rs`: processor tuning on Windows, through the power plan.
 - `src/history.rs`: the thermal throttling history, fed by the sampler. `src/sys/linux/throttle.rs`: where Linux
@@ -665,6 +705,7 @@ minus that start with a symbolizer (a tool that turns addresses into function na
 
 ## License
 
-MIT. The bundled Geist font is under the SIL Open Font License (`assets/fonts/Geist-LICENSE.txt`). The licenses of all
-fonts, icons and libraries built into Cinder are in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt), which is in
-every download.
+MIT. The bundled Geist font is under the SIL Open Font License (`assets/fonts/Geist-LICENSE.txt`). The Windows version
+contains three unchanged modules of the PawnIO project, which are under the LGPL 2.1 or later. The licenses of all
+fonts, icons, libraries and modules built into Cinder are in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt),
+which is in every download.

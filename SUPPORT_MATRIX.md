@@ -1,7 +1,8 @@
 # Support matrix
 
 Only combinations Cinder has actually been run on are listed as tested. Everything else is untested, even when
-the code is written for it. Last updated for **Beta 0.20.0**. (The betas before 0.19.0 were numbered 3.0.0-beta.N.)
+the code is written for it. Last updated for **Beta 0.21.0 pre-release 1**. (The betas before 0.19.0 were numbered
+3.0.0-beta.N.)
 
 Builds: x86-64 only. Linux binaries need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35, RHEL/Alma/Rocky
 9, SteamOS 3.5 and later); Debian 11 and Ubuntu 20.04 are too old. Windows needs Windows 10 version 1809 or newer.
@@ -97,8 +98,42 @@ SATA disk, no NVMe drive and no graphics card. **On the VM** below means that, a
 | Game sessions | The user's running programs from `/proc`, matched to the library by Steam's launch line or by where the program is installed; Windows games under Wine or Proton by the path they were started with. Tested: the program list read on the PC, and a stand-in program started the way Steam starts a game, detected from start to end. A real game, and any Proton game: made-up `/proc` only. | The running programs of your account with their paths, matched by where the program is installed. On the VM: a made-up game (a console program) detected from start to end, cut short by a killed Cinder, switched off in Settings. Not tested: a real game, one that starts through a launcher or an anti-cheat program. |
 | Frame rates in game sessions | Not recorded: Linux has no reliable way to count another program's frames. | From Windows' own record of every frame (the overlay's counter). Needs the one-time FPS permission (membership of Windows' Performance Log Users group) and a sign-out. On the VM: the frame counter started and stopped with the sessions and with its switch in Settings, and a program that draws nothing got "Not recorded" with the reason. Not tested: real frame rates in a session, the permission asked for from the Sessions tab. |
 
+## Beta 0.21.0 pre-release 1's hardware readings on Windows
+
+New in this pre-release, and optional: they need the PawnIO driver, which the user installs from pawnio.eu, and
+Cinder's hardware service, set up in Settings → Hardware sensors. **None of these rows has run on real hardware.** No
+Windows PC with real sensors could be reached; the code is checked against simulated hardware only (made-up
+processor registers, a simulated sensor chip), and the part that talks to Windows and to PawnIO is compiled for
+Windows and not run by any automatic test. [docs/windows-driver/support.md](docs/windows-driver/support.md) has the
+exact lists, [docs/windows-driver/testing.md](docs/windows-driver/testing.md) the checks for a real PC and what was
+run.
+
+| Reading on Windows | On which hardware | State |
+|---|---|---|
+| Processor temperature, each core's temperature, the processor's temperature limit | Intel family 6 (Core and its relatives) that gives its limit | Written, not yet run on real hardware; testers wanted |
+| Processor power | Intel family 6, except six Atom models | Written, not yet run on real hardware; testers wanted |
+| Power limits set by the firmware (PL1, PL2, each switched on or off, time window, locked), shown and not changed | The same | Written, not yet run on real hardware; testers wanted |
+| What is holding the processor back | Intel family 6 with a package sensor: heat or a power limit. Skylake to Arrow Lake desktop and laptop models: also the regulator's current | Written, not yet run on real hardware; testers wanted |
+| Voltage each core requests (not a measured voltage) | Intel Sandy Bridge to Broadwell, and Skylake to Arrow Lake desktop and laptop models | Written, not yet run on real hardware; testers wanted |
+| Processor temperature | AMD families 17h, 19h and 1Ah (Ryzen, Threadripper, EPYC from Zen to Zen 5) | Written, not yet run on real hardware; testers wanted |
+| Core complex die temperatures, read by the service; the app shows only the hottest of them, as "hottest die" | The AMD models listed in support.md | Written, not yet run on real hardware; testers wanted |
+| Processor power | AMD processors of those families that report energy counters | Written, not yet run on real hardware; testers wanted |
+| Case fan speeds and board temperatures (experimental, off by default) | Boards with a Nuvoton NCT6791D, NCT6792D, NCT6793D, NCT6795D, NCT6796D, NCT6797D, NCT6798D or NCT6799D, or an ITE IT8620E, IT8628E, IT8686E, IT8688E or IT8689E, as the first sensor chip | Written, not yet run on real hardware; testers wanted |
+| The hardware service itself: set-up, update and removal through Windows' permission prompt, starting with Cinder and stopping after it, removal by the uninstaller | Any Windows PC with PawnIO 2.2.0 or newer | Written, not yet run on real hardware; anything run in a virtual machine is in docs/windows-driver/testing.md, "Results"; testers wanted |
+| PawnIO loading with Memory Integrity on | | Not known. Cinder needs no Windows protection off and never asks for it |
+
+Not read on Windows, with or without the service: AMD core voltage, power limits and limit reasons; Intel
+families other than 6 and AMD families before 17h; any other sensor chip, a board's second chip, fans on a laptop's
+embedded controller; voltages from the sensor chip. Nothing is set: no fan speed, no power limit.
+
 ## Written but untested
 
+- **Pre-release 1 of Beta 0.21.0, Linux changes**, checked with made-up files; no run on a real PC is recorded
+  here yet: the background service's status
+  file readable only by its own account; a case fan whose speed can't be set handed back to the motherboard; custom
+  fans at full speed when a temperature they went by goes missing; a boost limit below the sustained one refused by
+  the service; no processor power worked out across a sleep; the energy counter picked by name; "hottest core" as
+  the hottest core's (on AMD the hottest die's) own reading, empty on a PC that only has the whole processor's.
 - **Pre-release 2's changes to fans and tuning**, checked with made-up files and stand-ins for the drivers only.
   TESTING.md says how to check each one on a real PC:
   - The Linux background service: a case fan at 100% handed back to the motherboard; full speed when the fan driver
@@ -258,7 +293,9 @@ These have code paths but have never been run on the real thing:
 ## Known limits
 
 - Thermal history only knows what the hardware reports. Not reported: AMD desktop processors on Linux, every processor
-  on Windows (where the firmware has thermal zones, a zone that is limiting is recorded, named as the zone's),
+  on Windows without the hardware service, and AMD processors with it (where the firmware has thermal zones, a zone
+  that is limiting is recorded, named as the zone's; with the service an Intel processor's own reasons are read once
+  a second, which has not run on real hardware),
   graphics cards on nouveau or radeon, AMD cards older than RX 5000 on Linux. RX 5000 and RX 6000 cards should report
   it, but none has been tried. On an RX 7900 XTX the card's "hotspot"
   flag is known to stay set when cool, so on Linux Cinder ignores a temperature flag while that temperature reads more
@@ -280,7 +317,8 @@ These have code paths but have never been run on the real thing:
   processor's part of total power), power limits, core voltage and limit reasons are the first processor's only. Core
   count and clocks cover all of them, and so do core temperatures on Intel.
 - Stress tests: the processor test is a steady full load, not a torture test (no AVX2 or AVX-512, almost no memory),
-  and on Windows it can't be stopped for heat and its single-core mode isn't tied to one core. The graphics test
+  and on Windows it can be stopped for heat only where the hardware service reads the processor's temperature, and
+  its single-core mode isn't tied to one core. The graphics test
   doesn't detect wrong pixels or test video memory; a driver reset is only confirmed on Linux 6.14 or newer and
   through Windows' event log; on Linux with two graphics cards the desktop decides which one draws: Cinder ends the
   test, without a saved result, when another maker's card or an NVIDIA card of another name answered, and between two
@@ -435,8 +473,14 @@ These have code paths but have never been run on the real thing:
   is out.
 - The speed test needs curl. Windows 10 (1803 and later), Windows 11 and SteamOS include it; a few minimal Linux
   installs don't. After several tests in a row Cloudflare turns tests away for a while; Cinder says so rather than showing a wrong figure.
-- No CPU temperature on Windows, so no red throttling temperature for it (Windows gives Cinder none without a
-  kernel driver).
+- CPU temperature and power on Windows only with the PawnIO driver and Cinder's hardware service; without them
+  there is none, and so no red throttling temperature (Windows gives Cinder none without a kernel driver). With them:
+  only the first processor of a PC with two; AMD's temperature limit is an assumption; no power reading for the
+  first second and none across a sleep; the readings stay away if the service stops while Cinder is open, until
+  Cinder is closed and opened again. The motherboard's sensor chip: 13 chips, the first chip only; a chip that is
+  not found when the service starts is not looked for again until Cinder is closed and opened again. The service's
+  status file can be read by every user of the PC.
+  [docs/windows-driver/limits.md](docs/windows-driver/limits.md) has the full list and the open security concerns.
 - Spinning hard drives never show a live temperature, on purpose: asking for it can restart their spin-down timer.
   On Linux, SATA SSDs show one only with the `drivetemp` module loaded. The Health page shows the temperature
   from such a drive's last health read instead, where it has one, marked "when read".
@@ -472,11 +516,13 @@ These have code paths but have never been run on the real thing:
 
 - 32-bit and ARM computers, macOS.
 - Tuning Intel graphics cards, on Linux and Windows. On Linux also tuning graphics built into an AMD processor.
-- On Windows: processor power limits, core voltage and case-fan control (boost and maximum clock are set through
-  the power plan).
+- On Windows: setting processor power limits and controlling case fans (boost and maximum clock are set through
+  the power plan; with the hardware service the power limits and the fans' speeds are shown). Core voltage, power
+  limits and limit reasons of AMD processors.
 - On Windows: the game overlay over games in exclusive fullscreen (Cinder draws it from outside the game), and FPS
   for web browsers (they draw from a helper program).
-- CPU temperature and power on Windows (needs a kernel driver; see RELEASE_PLAN.md).
+- CPU temperature and power on Windows without the PawnIO driver and Cinder's hardware service (see "Beta 0.21.0
+  pre-release 1's hardware readings on Windows" above).
 - Game launchers other than Steam, Epic Games, GOG Galaxy and the Xbox app on Windows, and Steam, Heroic and Legendary
   on Linux (without Heroic's Amazon games). Heroic and Legendary on Windows, the EA app, Ubisoft Connect, Battle.net,
   Rockstar Games, Riot, Amazon Games, itch, Lutris and Bottles keep their records in forms Cinder can't open or that

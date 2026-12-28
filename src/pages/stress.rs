@@ -151,12 +151,14 @@ fn about_card(ui: &mut Ui, kind: Kind) {
     });
 }
 
-/// Why one of the watched temperatures can't be read here: the processor's, for the reason found with the hardware.
-fn missing_why(idx: usize, blind: bool, info: &Info) -> &str {
+/// One of the watched temperatures has no reading here: what state that is, and why. The processor's are the state
+/// and the reason found with the hardware ("Needs more rights" beside "needs the hardware service", never "not
+/// available" beside it). With no such reason this PC has the sensor and only this second is without a reading.
+fn missing(idx: usize, blind: bool, info: &Info) -> (&'static str, &str) {
     match idx {
-        m::CPU_HOT => info.gap(Reading::CpuTemp).words().map_or("No processor temperature sensor was found on this PC.", |w| w.1),
-        _ if blind => "Cinder can't read this graphics card's temperature.",
-        _ => "This graphics card doesn't report it.",
+        m::CPU_HOT => info.gap(Reading::CpuTemp).words().unwrap_or(("No reading right now", "The processor's temperature has no reading this second.")),
+        _ if blind => ("Not available on this PC", "Cinder can't read this graphics card's temperature."),
+        _ => ("Not available on this PC", "This graphics card doesn't report it."),
     }
 }
 
@@ -205,12 +207,13 @@ fn setup_card(app: &mut App, ui: &mut Ui, data: &Shared, kind: Kind, f: bool) {
         ui.label(RichText::new("Stop by itself at").font(semibold(BODY)).color(pal().text));
         let blind = stress::blind(kind, &data.now);
         for (name, idx, limit) in stress::watched(kind, &plan.stop) {
-            let (label, now) = (format!("{name} temperature"), data.now.v[idx]);
+            let (label, now) = (format!("{name} temperature"), stress::reading(&data.now, idx));
             let asleep = data.now.asleep_temps.contains(&idx);
             if !now.is_finite() && !asleep {
                 // a limit that can't be enforced is said to be so, before the test starts
-                setting_row(ui, &label, missing_why(idx, blind, &data.info), |ui| {
-                    ui.label(RichText::new("Not available on this PC").font(regular(BODY)).color(pal().text3));
+                let (state, why) = missing(idx, blind, &data.info);
+                setting_row(ui, &label, why, |ui| {
+                    ui.label(RichText::new(state).font(regular(BODY)).color(pal().text3));
                 });
                 continue;
             }
@@ -400,11 +403,12 @@ fn figures(data: &Shared, r: &Record, f: bool, setup_needed: bool) -> [(&'static
     let watch = stress::watched(r.kind, &r.stop);
     // the first watched temperature this PC has; NVIDIA and Intel cards report one, AMD's hotspot is the hotter
     let (name, idx, limit) = *watch.iter().rev().filter(|w| w.1 != m::GPU_MEMT).find(|w| v[w.1].is_finite()).unwrap_or(&watch[0]);
+    let now = stress::reading(&data.now, idx);
     let temp_label = match idx {
         m::GPU_HOT => "Hotspot",
         _ => "Temperature",
     };
-    let stops = if v[idx].is_finite() { format!("Stops at {}", temp(limit, f)) } else { format!("{name}: not reported") };
+    let stops = if now.is_finite() { format!("Stops at {}", temp(limit, f)) } else { format!("{name}: not reported") };
     let mhz = if !cpu {
         v[m::GPU_SCLK]
     } else if !r.single {
@@ -423,7 +427,7 @@ fn figures(data: &Shared, r: &Record, f: bool, setup_needed: bool) -> [(&'static
     let usage = v[if cpu { m::CPU_USE } else { m::GPU_USE }];
     let score = r.score.map_or("—".to_string(), |s| num(s as f32, if s < 100.0 { 1 } else { 0 }));
     [
-        (temp_label, num(temp_val(v[idx], f), 0), temp_unit(f), stops),
+        (temp_label, num(temp_val(now, f), 0), temp_unit(f), stops),
         (if cpu { "Clock" } else { "Core clock" }, ck, cu, clock_sub),
         ("Power", num(w, 0), "W", power_sub),
         ("Score", score, if cpu { "blocks/s" } else { "passes/s" }, if usage.is_finite() { format!("Usage {}%", num(usage, 0)) } else { String::new() }),
@@ -459,9 +463,10 @@ fn live_view(app: &mut App, ui: &mut Ui, data: &Shared, live: &Live, f: bool) {
             metric(ui.painter(), pos2(fr.left() + i as f32 * w, fr.top() + 6.0), label, value, unit, sub, FIGURE, pal().text);
         }
         // the throttling indicator: an icon and words, with how long it has added up to so far
-        let (c, ic, mut text) = throttle_now(if cpu { data.now.cpu_thr } else { data.now.gpu_thr }, part);
+        let (cpu_thr, cpu_zone) = data.now.cpu_held();
+        let (c, ic, mut text) = throttle_now(if cpu { cpu_thr } else { data.now.gpu_thr }, part);
         // Windows only knows a thermal zone is limiting, which may not be the processor's own doing
-        if let Some((_, zone)) = data.now.cpu_limit.filter(|_| cpu) {
+        if let Some((_, zone)) = cpu_zone.filter(|_| cpu) {
             text = format!("{zone}.");
         }
         if let Some(s) = r.throttle_s.filter(|s| *s > 0.0) {
@@ -483,7 +488,7 @@ fn live_view(app: &mut App, ui: &mut Ui, data: &Shared, live: &Live, f: bool) {
     });
     ui.add_space(GAP);
     let (temps, clocks, power): (Vec<Line>, [Line; 2], [Line; 1]) = if cpu {
-        (vec![("Processor", pal().cpu, m::CPU_TEMP), ("Hottest core", pal().aqua, m::CPU_HOT)], [("Average", pal().cpu, m::CPU_MHZ), ("Fastest core", pal().aqua, m::CPU_MHZ_MAX)], [("Processor", pal().cpu, m::CPU_W)])
+        (vec![("Processor", pal().cpu, m::CPU_TEMP), (if data.info.cpu_dies { "Hottest die" } else { "Hottest core" }, pal().aqua, m::CPU_HOT)], [("Average", pal().cpu, m::CPU_MHZ), ("Fastest core", pal().aqua, m::CPU_MHZ_MAX)], [("Processor", pal().cpu, m::CPU_W)])
     } else {
         // a third colour for the memory's line, whichever two the card's maker already has
         let third = if gpu_partner() == pal().yellow { pal().magenta } else { pal().yellow };
@@ -543,7 +548,7 @@ fn rows(r: &Record, f: bool, windows: bool) -> Vec<(&'static str, String)> {
     rows.push(("Score", r.score.map_or("—".into(), |s| format!("{} {}/s", num(s as f32, if s < 100.0 { 1 } else { 0 }), if r.unit.is_empty() { "units" } else { &r.unit }))));
     let limit = |c: f32| format!(" · limit {}", temp(c, f));
     let temps: Vec<(&'static str, Option<f32>, String)> = if cpu {
-        // the hottest core is what the limit watches; the package reading goes beside it when the PC has both
+        // the hotter of the processor's readings, which is what the limit goes by (`stress::reading`)
         vec![("Peak temperature", r.hot_max.or(r.temp_max), limit(r.stop.cpu_c))]
     } else {
         vec![("Peak temperature", r.temp_max, limit(r.stop.gpu_c)), ("Peak hotspot", r.hot_max, limit(r.stop.gpu_hot_c)), ("Peak memory temperature", r.mem_temp_max, limit(r.stop.gpu_mem_c))]
@@ -872,12 +877,21 @@ mod tests {
         let mut app = App::build(&ctx, false, None);
         let mut data = Shared::default();
         demo(&mut app, &mut data, Demo::Idle);
-        // a PC with no processor temperature at all (Windows without a kernel driver)
+        // a PC with no processor temperature at all (no sensor driver): the state and the reason found with the hardware
         (data.now.v[m::CPU_TEMP], data.now.v[m::CPU_HOT]) = (f32::NAN, f32::NAN);
+        data.info.gaps = vec![(Reading::CpuTemp, crate::health::Gap::Unsupported("No CPU temperature driver is loaded.".into()))];
         let text = draw(&ctx, &mut app, &data, 1024.0);
-        for want in ["Not available on this PC", "Cinder can't stop this test for heat on this PC.", "Start…"] {
+        for want in ["Not available", "No CPU temperature driver is loaded.", "Cinder can't stop this test for heat on this PC.", "Start…"] {
             assert!(text.contains(want), "no {want:?} in\n{text}");
         }
+        // one that only needs setting up (Windows without the hardware service) isn't called unavailable
+        data.info.gaps = vec![(Reading::CpuTemp, crate::health::Gap::Restricted("Needs Cinder's hardware service, which isn't set up.".into()))];
+        let text = draw(&ctx, &mut app, &data, 1024.0);
+        assert!(text.contains("Needs more rights") && text.contains("which isn't set up.") && !text.contains("Not available"), "{text}");
+        // and a second without a reading on a PC that has the sensor is said to be that
+        data.info.gaps.clear();
+        let text = draw(&ctx, &mut app, &data, 1024.0);
+        assert!(text.contains("No reading right now") && !text.contains("Not available"), "{text}");
         // a card with one temperature (NVIDIA, Intel): the other two are marked, without the warning
         (data.now.v[m::GPU_HOT], data.now.v[m::GPU_MEMT]) = (f32::NAN, f32::NAN);
         app.stress_ui.tab = 1;
@@ -1021,10 +1035,13 @@ mod tests {
         assert!(CPU_ABOUT.contains("what this PC reports of the processor") && !CPU_ABOUT.contains("kernel driver"));
         // a processor temperature that can't be read says why, in the words found with the hardware
         let mut info = Info::default();
-        assert_eq!(missing_why(m::CPU_HOT, true, &info), "No processor temperature sensor was found on this PC.");
+        assert_eq!(missing(m::CPU_HOT, true, &info), ("No reading right now", "The processor's temperature has no reading this second."));
         info.gaps = vec![(Reading::CpuTemp, crate::health::Gap::Restricted("Needs Cinder's hardware service, which isn't set up: Settings → Hardware sensors → Set up…".into()))];
-        assert!(missing_why(m::CPU_HOT, true, &info).ends_with("Settings → Hardware sensors → Set up…"));
-        assert_eq!(missing_why(m::GPU_EDGE, true, &info), "Cinder can't read this graphics card's temperature.");
+        let (state, why) = missing(m::CPU_HOT, true, &info);
+        assert!(state == "Needs more rights" && why.ends_with("Settings → Hardware sensors → Set up…"));
+        info.gaps = vec![(Reading::CpuTemp, crate::health::Gap::Failed("PawnIO refused Cinder's IntelMSR module.".into()))];
+        assert_eq!(missing(m::CPU_HOT, true, &info).0, "Couldn't be read");
+        assert_eq!(missing(m::GPU_EDGE, true, &info), ("Not available on this PC", "Cinder can't read this graphics card's temperature."));
     }
 
     #[test]

@@ -67,7 +67,8 @@ Please check these and note anything strange:
       the desktop's setting on, pick a refresh rate outside the monitor's range: the label at the top right of the card
       must not say "In use now". (The heading of that name further down is always there.)
 - [ ] **Thermal history**: what does the **Now** card say for your processor and graphics card: "Not throttling", or
-      "Not reported" with a reason? (On Windows the processor should never say "Not throttling"; on a laptop it may
+      "Not reported" with a reason? (On Windows the processor should never say "Not throttling" unless the hardware
+      service reads an Intel processor's own reasons, see "Hardware sensors (Windows)" below; on a laptop it may
       say "Limited by a thermal zone of this PC".) After a long game, are there events, and do the times and the
       game's name look right? An event when nothing was hot or loaded is worth a report.
 - [ ] **Tuning → Processor**: are your P-cores and E-cores labelled correctly, and do the clocks of both kinds match
@@ -134,6 +135,37 @@ monitoring, so skip it if you're unsure.
 - [ ] A desktop that can't ask for a password (possible in a Steam Deck's Game Mode): does Cinder say so, and what to
       do next?
 - [ ] After a system update, does **Tuning → Graphics** still work, or say what is missing?
+
+### Hardware sensors (Windows)
+
+New in Beta 0.21.0 pre-release 1, and **not yet run on any real Windows PC**: processor temperature and power, and
+optionally the motherboard's fan speeds and temperatures. It needs the PawnIO driver, which you install yourself from
+[pawnio.eu](https://pawnio.eu/), and Cinder's hardware service (**Settings → Hardware sensors → Set up…**, one
+Windows permission prompt). It sets nothing. [docs/windows-driver/install.md](docs/windows-driver/install.md) explains
+every step and how to remove it all again; [docs/windows-driver/testing.md](docs/windows-driver/testing.md) has the
+full checks for each kind of PC. The short version:
+
+- [ ] **Without PawnIO**: does the Hardware sensors card say "PawnIO isn't installed", and does everything else in
+      Cinder work as before?
+- [ ] **Set up…**: does Windows ask for permission once (it names cinder.exe, from an unknown publisher), and does
+      the card then say "Running"? If you say no at the prompt, is nothing changed?
+- [ ] **Processor temperature and power**: do they match another monitoring program, run one after the other, or
+      your firmware's (BIOS) hardware monitor page? On Intel also: each core's temperature, the power limits under
+      **Tuning → Processor**, and the core voltages. A wrong figure is the most useful thing to report here.
+- [ ] **Close Cinder**: is "Cinder hardware sensors" stopped in Windows' Services list about 20 seconds later, and
+      are the readings back within a few seconds of opening Cinder again?
+- [ ] **Motherboard sensor chip** (experimental; only if you are comfortable with it, and never together with the
+      board maker's fan program): switch it on. Does the card name your board's chip? Do the fan speeds on the
+      Sensors page match the firmware's page? Do the fans behave as always? If anything is odd, switch it off,
+      restart the PC and send a report.
+- [ ] **After a sleep**: are the readings back, with no absurd power figure?
+- [ ] **Remove**: is the service gone from Windows' Services list and `C:\Program Files\Cinder\Hardware` deleted,
+      with PawnIO still installed?
+- [ ] Never switch off Secure Boot, Memory Integrity or any other Windows protection for these checks. If it
+      doesn't work with them on, that is the result to report.
+
+Please send a test report afterwards, with your processor and motherboard model and what the other program or the
+firmware showed.
 
 ### Tuning a graphics card
 
@@ -245,8 +277,9 @@ until you confirm it there. Please send a test report afterwards either way.
 
 - [ ] **It stops at its limit.** Set **Stop by itself at** to a temperature a little above what the part has when idle
       (50 °C is the lowest for a processor). The test must end as "Stopped for safety" within a few seconds of
-      reaching it. On Windows Cinder can't read the processor's temperature, so it can't stop a processor test for
-      heat; does it say so before you start?
+      reaching it. On Windows Cinder can only read the processor's temperature through the hardware service (see
+      "Hardware sensors (Windows)"); without it, it can't stop a processor test for heat. Does it say so before you
+      start?
 - [ ] Does **Stop** end the test at once, and closing Cinder too? Do the fans calm down and the usage drop?
 - [ ] Does the result look right (score, highest temperature, clock, "Held back")?
 - [ ] Graphics test: a second window opens and draws a moving coloured pattern. Is the graphics card's usage about a
@@ -472,7 +505,8 @@ Whenever something looks wrong, and once at the end even if everything was fine:
 
 **What's in it:** your hardware model names, sensor readings, Cinder's settings and logs (with the messages it showed
 when something failed), and any crash details. On Linux also your desktop's name and whether it runs on Wayland or X11.
-Also your saved tune, the status of the background service (on Windows, of NVIDIA tuning's background task), the thermal
+Also your saved tune, the status of the background service (on Windows, of NVIDIA tuning's background task, and the
+hardware service's status file and log), the thermal
 history without the names of games, the stress test results without the names of your profiles, the saved drive health
 readings and benchmark results without the keys Cinder tells your drives apart by, and a few counts.
 
@@ -506,11 +540,16 @@ backed up to OneDrive or another cloud service, that service will copy the repor
     simplest to turn NVIDIA tuning off in Cinder's Settings first. If another Windows account set that task up, the
     uninstaller doesn't ask, and the task stays for that account. If the PC crashed while an NVIDIA tune was on, a
     small note about it may stay in `Program Files\Cinder\NVIDIA`; delete that folder too.
+  - If you set up the hardware service (Settings → Hardware sensors), the uninstaller asks Windows' permission to
+    remove it, in a prompt of its own. If you say no, it stays on the PC;
+    [docs/windows-driver/install.md](docs/windows-driver/install.md) says how to remove it by hand. PawnIO is never
+    removed by Cinder: uninstall it from Windows' list of apps if you want it gone.
   - If you clicked **Allow FPS…**, your account stays in Windows' group for reading performance data. To take it out,
     open a terminal as administrator and run `net localgroup "Performance Log Users" <your account> /delete` (the
     group's name is translated on Windows in other languages).
   - The portable version: if you tuned something, click **Stock settings**, then **Apply** on that tab of the Tuning
-    page. Turn off NVIDIA tuning and **Open at login**, quit Cinder (Ctrl+Q) and delete its folder. Your settings stay
+    page. Turn off NVIDIA tuning and **Open at login**, click **Remove** on the Hardware sensors card if you set the
+    hardware service up, quit Cinder (Ctrl+Q) and delete its folder. Your settings stay
     in `%APPDATA%\Cinder` and the logs in `%LOCALAPPDATA%\Cinder`; delete those folders too if you want everything gone.
 - **Linux:** In Cinder, go to **Settings**, then **Troubleshooting**, then **Uninstall**. If you set up the
   background service, it asks for your password to remove that too. Your settings and what Cinder recorded stay in

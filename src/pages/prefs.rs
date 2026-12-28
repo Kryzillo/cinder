@@ -352,10 +352,19 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
 }
 
 const HW_ABOUT: &str = "Windows only gives the processor's temperature and power, and the fan speeds, to a kernel driver. \
-    Cinder uses PawnIO for that, a signed driver you install yourself from pawnio.eu, and a small background service of its own that only reads and runs while Cinder is open. \
-    Nothing is installed or set up until you click a button here.";
+    Cinder uses PawnIO for that, a signed driver you install yourself from pawnio.eu, and a small background service of its own that reads the sensors, sets no fan speed, power limit or voltage, and runs while Cinder is open. \
+    Nothing is installed or set up until you click a button here. \
+    These readings are new in this pre-release and haven't been run on real hardware yet. \
+    Before updating or removing PawnIO, close Cinder: its service keeps PawnIO open until about 15 seconds after Cinder closes.";
 const HW_BOARD: &str = "Also read the motherboard's sensor chip (fan speeds, board temperatures)";
-const HW_BOARD_WARNING: &str = "It hasn't been run on real boards yet. Don't use it alongside the board maker's own fan software, which talks to the same chip. It only reads.";
+const HW_BOARD_WARNING: &str = "It hasn't been run on real boards yet. Don't use it alongside the board maker's own fan software, which talks to the same chip. It sets no fan speed. On Nuvoton chips it opens the lock on the sensor registers when the firmware closed it, as other monitoring tools do.";
+
+/// What the motherboard switch shows: once the service is set up, what the service does (its config.json, the same
+/// on every Windows account, whatever became of the set-up that last wrote it); before that, this account's choice
+/// for the set-up to come (`choice`).
+pub fn hw_board_shown(found: &Found, choice: bool) -> bool {
+    if found.service.is_some() { found.board == Some(true) } else { choice }
+}
 
 /// The hardware service's state in words: what it is, and what that means or what to do about it. `live`: its
 /// document, when that is of now. Nothing is said to be read that the document doesn't say is. `safe`: Cinder is in
@@ -376,7 +385,8 @@ pub fn hw_words(state: &State, found: &Found, live: Option<&Status>, safe: bool)
         // (nothing is wrong with it, and setting it up again would be two permission prompts for nothing)
         State::Stopped if safe => ("Set up, not running".into(), "Cinder doesn't start the service in safe mode, so its readings are off until Cinder runs in normal mode again.".into()),
         State::Stopped => ("Set up, not running".into(), "Cinder starts the service when it opens, and the service stops when Cinder closes. If it stays stopped, remove it and set it up again.".into()),
-        State::Failed(e) => ("Running, but it can't read".into(), e.clone()),
+        // (one part failing leaves the other reading: the title doesn't say that nothing is read)
+        State::Failed(e) => ("Running, with a problem".into(), e.clone()),
         State::Running => {
             let part = |what: &str, source: &str, note: &str| match (source.is_empty(), note.is_empty()) {
                 (false, _) => format!("{what}: {source}."),
@@ -384,7 +394,14 @@ pub fn hw_words(state: &State, found: &Found, live: Option<&Status>, safe: bool)
                 (true, true) => format!("{what}: no readings."),
             };
             let st = live.cloned().unwrap_or_default();
-            ("Running".into(), format!("{} {}", part("Processor", &st.cpu_source, &st.cpu_note), part("Motherboard", &st.board_chip, &st.board_note)))
+            // a source that the reader has settled gives no temperature or no power isn't named as if it read them
+            let source = match (st.cpu_source.is_empty(), st.cpu_no_temp, st.cpu_no_power) {
+                (true, ..) | (_, false, false) => st.cpu_source.clone(),
+                (_, true, true) => format!("{}, which give no temperature and no power on this processor", st.cpu_source),
+                (_, true, false) => format!("{}, which give no temperature on this processor", st.cpu_source),
+                (_, false, true) => format!("{}, which give no power reading on this processor", st.cpu_source),
+            };
+            ("Running".into(), format!("{} {}", part("Processor", &source, &st.cpu_note), part("Motherboard", &st.board_chip, &st.board_note)))
         }
     };
     // the versions, where the sentence hasn't named them already
@@ -415,6 +432,7 @@ pub fn hw_card(app: &mut App, ui: &mut Ui) {
     let state = crate::hw::setup::state(&found, at);
     let live = found.status.as_ref().filter(|st| st.live(at));
     let (ctx, idle) = (ui.ctx().clone(), app.busy.is_none());
+    let mut board = hw_board_shown(&found, app.settings.hw_board);
     card(ui, |ui| {
         card_title(ui, icon::THERMOMETER, "Hardware sensors", "");
         ui.add_space(6.0);
@@ -425,7 +443,7 @@ pub fn hw_card(app: &mut App, ui: &mut Ui) {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.add_enabled_ui(idle, |ui| {
                 if found.service.is_some() && button(ui, None, "Remove", Kind::Secondary).on_hover_text("Stops and removes Cinder's hardware service. Windows asks for permission. PawnIO stays: remove it from Windows' list of apps.").clicked() {
-                    app.hw_job(&ctx, HwJob::Remove);
+                    app.hw_job(&ctx, HwJob::Remove, board);
                 }
                 if let Some(action) = hw_action(&state) {
                     // PawnIO is the user's to install: its button only opens its site
@@ -434,21 +452,25 @@ pub fn hw_card(app: &mut App, ui: &mut Ui) {
                         if get {
                             sys::open(std::path::Path::new(crate::hw::setup::PAWNIO_SITE));
                         } else {
-                            app.hw_job(&ctx, HwJob::SetUp);
+                            // (Update… keeps what the service does; Set up… takes this account's choice)
+                            app.hw_job(&ctx, HwJob::SetUp, board);
                         }
                     }
                 }
             });
         });
         divider(ui);
-        // while the service is set up the switch is the service's: changing it sets the service up again
+        // while the service is set up the switch is the service's: it shows what the service does, and changing it
+        // sets the service up again. What it shows afterwards is what that left, whether or not it went through
         let set_up = found.service.is_some();
         let warning = format!("{HW_BOARD_WARNING}{}", if set_up { " Changing this sets the service up again, so Windows asks for permission." } else { "" });
         row(ui, &format!("{HW_BOARD} — experimental"), &warning, |ui| {
-            if ui.add_enabled_ui(idle, |ui| toggle(ui, &mut app.settings.hw_board, HW_BOARD)).inner.changed() {
-                app.sync_settings();
+            if ui.add_enabled_ui(idle, |ui| toggle(ui, &mut board, HW_BOARD)).inner.changed() {
                 if set_up {
-                    app.hw_job(&ctx, HwJob::Board);
+                    app.hw_job(&ctx, HwJob::SetUp, board);
+                } else {
+                    app.settings.hw_board = board;
+                    app.sync_settings();
                 }
             }
         });
@@ -466,12 +488,12 @@ pub fn hw_demo(app: &mut App, data: &mut Shared, state: usize) {
         cpu_source: "Intel thermal and energy registers".into(), cpu_w: Some(86.0), cpu_temp_c: Some(66.0), cpu_limit_c: Some(100.0),
         core_temp_c: vec![Some(64.0); data.now.cores.len()], core_mv: vec![1215; data.now.cores.len()],
         cpu_why_can: why::THERMAL | why::POWER | why::CURRENT, cpu_why: why::POWER,
-        pl1_w: Some(125.0), pl2_w: Some(253.0), pl_tau_s: Some(56.0), pl_locked: Some(true),
+        pl1_w: Some(125.0), pl2_w: Some(253.0), pl_tau_s: Some(56.0), pl_locked: Some(true), pl1_on: Some(true), pl2_on: Some(true),
         board_chip: "Nuvoton NCT6798D".into(), fans: vec![Some(1150.0), Some(0.0)], board_temps: vec![("SYSTIN".into(), 38.0)],
         ..Default::default()
     };
     let driver = (state > 0).then(|| "2.2.0".to_string());
-    let found = if state > 1 { Found { driver, service: Some(env!("CARGO_PKG_VERSION").into()), status: Some(status.clone()) } } else { Found { driver, ..Default::default() } };
+    let found = if state > 1 { Found { driver, service: Some(env!("CARGO_PKG_VERSION").into()), status: Some(status.clone()), board: Some(true) } } else { Found { driver, ..Default::default() } };
     let facts = crate::sampler::hw_found(&found, at, false);
     (data.info.gaps, data.info.fan_headers) = (facts.gaps, facts.fans);
     // the processor's readings as the sampler files them: none without the service, the document's with it
@@ -700,7 +722,7 @@ fn the_hardware_service_has_words_and_one_action_for_every_state() {
     use crate::hw::{setup::state, status::LAYOUT};
     let ours = env!("CARGO_PKG_VERSION");
     let live = Status { hw: LAYOUT, at: 1000, cpu_source: "Intel thermal and energy registers".into(), board_note: "Reading the motherboard's sensor chip is switched off.".into(), ..Default::default() };
-    let found = |driver: Option<&str>, service: Option<&str>, status: Option<&Status>| Found { driver: driver.map(String::from), service: service.map(String::from), status: status.cloned() };
+    let found = |driver: Option<&str>, service: Option<&str>, status: Option<&Status>| Found { driver: driver.map(String::from), service: service.map(String::from), status: status.cloned(), board: None };
     let said = |f: Found| {
         let st = state(&f, 1001);
         let (title, body) = hw_words(&st, &f, f.status.as_ref().filter(|s| s.live(1001)), false);
@@ -725,11 +747,29 @@ fn the_hardware_service_has_words_and_one_action_for_every_state() {
     let missing = found(Some("2.2.0"), None, None);
     assert_eq!(hw_words(&state(&missing, 1001), &missing, None, true), hw_words(&state(&missing, 1001), &missing, None, false));
     let failed = Status { errors: vec!["PawnIO refused Cinder's module.".into(), "second".into()], ..live.clone() };
-    assert_eq!(said(found(Some("2.2.0"), Some(ours), Some(&failed))), ("Running, but it can't read".into(), format!("PawnIO refused Cinder's module. {versions}"), None));
+    assert_eq!(said(found(Some("2.2.0"), Some(ours), Some(&failed))), ("Running, with a problem".into(), format!("PawnIO refused Cinder's module. {versions}"), None));
     // running: what it reads is what its document says, no more
     assert_eq!(said(found(Some("2.2.0"), Some(ours), Some(&live))), ("Running".into(), format!("Processor: Intel thermal and energy registers. Motherboard: Reading the motherboard's sensor chip is switched off. {versions}"), None));
     let unknown = Status { cpu_source: String::new(), cpu_note: "An AMD family Cinder doesn't know.".into(), board_note: String::new(), ..live.clone() };
     assert!(said(found(Some("2.2.0"), Some(ours), Some(&unknown))).1.starts_with("Processor: An AMD family Cinder doesn't know. Motherboard: no readings. "));
+    // a processor whose registers give nothing (a virtual machine): the source isn't named as if it read them
+    let body = |no_temp, no_power| said(found(Some("2.2.0"), Some(ours), Some(&Status { cpu_no_temp: no_temp, cpu_no_power: no_power, ..live.clone() }))).1;
+    assert!(body(true, true).starts_with("Processor: Intel thermal and energy registers, which give no temperature and no power on this processor. Motherboard: "));
+    assert!(body(true, false).starts_with("Processor: Intel thermal and energy registers, which give no temperature on this processor. "));
+    assert!(body(false, true).starts_with("Processor: Intel thermal and energy registers, which give no power reading on this processor. "));
+}
+
+#[test]
+fn the_motherboard_switch_shows_what_the_service_does_once_it_is_set_up() {
+    let found = |service: bool, board| Found { service: service.then(|| "0.21.0".to_string()), board, ..Default::default() };
+    // not set up: this account's choice for the set-up to come
+    assert!(hw_board_shown(&found(false, None), true) && !hw_board_shown(&found(false, None), false));
+    assert!(!hw_board_shown(&found(false, Some(true)), false), "a config.json left behind without a service does nothing");
+    // set up: what its config.json says, whatever this account chose (another account's set-up, settings that were
+    // reset, a set-up that failed after writing it)
+    assert!(hw_board_shown(&found(true, Some(true)), false) && !hw_board_shown(&found(true, Some(false)), true));
+    // no config.json: the service reads no chip
+    assert!(!hw_board_shown(&found(true, None), true));
 }
 
 #[test]
@@ -754,8 +794,11 @@ fn the_hardware_sensors_card_offers_only_what_the_state_allows() {
     let (cards, pages): ([Page; 3], [Page; 3]) = ([card_of::<0>, card_of::<1>, card_of::<2>], [page::<0>, page::<1>, page::<2>]);
     let cards = cards.map(|page| crate::pages::tests::texts(&ctx, &mut app, page));
     for (d, (state, action)) in cards.iter().zip([("PawnIO isn't installed", "Get PawnIO…"), ("Not set up", "Set up…"), ("Running", "Remove")]) {
-        assert!(has(d, "Hardware sensors") && has(d, "a signed driver you install yourself from pawnio.eu") && has(d, "that only reads"), "{d:?}");
-        assert!(has(d, HW_BOARD) && has(d, "experimental") && has(d, "It hasn't been run on real boards yet.") && has(d, "It only reads."), "{d:?}");
+        assert!(has(d, "Hardware sensors") && has(d, "a signed driver you install yourself from pawnio.eu") && has(d, "sets no fan speed, power limit or voltage"), "{d:?}");
+        // no more than is true: nothing here ran on real hardware, the service does write one lock bit on Nuvoton
+        // chips (so no "only reads"), and PawnIO can't be updated under an open Cinder
+        assert!(has(d, "haven't been run on real hardware yet") && has(d, "Before updating or removing PawnIO, close Cinder") && !has(d, "only reads"), "{d:?}");
+        assert!(has(d, HW_BOARD) && has(d, "experimental") && has(d, "It hasn't been run on real boards yet.") && has(d, "it opens the lock on the sensor registers"), "{d:?}");
         assert!(has(d, state), "{state}: {d:?}");
         for button in ["Get PawnIO…", "Set up…", "Update…", "Remove"] {
             assert_eq!(d.iter().any(|t| t == button), button == action, "{button} while {state}: {d:?}");
