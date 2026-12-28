@@ -8,6 +8,7 @@
 //! Windows calls are below.
 
 use super::bus::Fail;
+use super::cpuid::Vendor;
 use super::setup::{MIN_DRIVER, PAWNIO_SITE};
 
 /// The driver's device as Win32 names it. Not `\\.\PawnIO`: PawnIO 2.1.0 had no such name.
@@ -29,6 +30,10 @@ const PRIVILEGED_INSTRUCTION: u32 = 0xC000_0096;
 pub const PCI: &str = r"Global\Access_PCI";
 /// The same for the sensor chip's ports.
 pub const ISA: &str = r"Global\Access_ISABUS.HTP.Method";
+/// Who may use those locks, as Windows writes such rules: everyone, every right, which is what the other monitoring
+/// programs give them. A lock made by SYSTEM with Windows' default rights would shut them out for as long as the
+/// service runs.
+pub const LOCK_SDDL: &str = "D:(A;;GA;;;WD)";
 
 /// What running a module's function sends: the function's name in 32 bytes, filled up with zeros, then each argument
 /// as 8 bytes, lowest first. None for a name the driver would refuse: it wants "ioctl_" in front and a zero within
@@ -47,6 +52,28 @@ pub fn request(name: &str, cells: &[u64]) -> Option<Vec<u8>> {
 /// (2.2.0 is 0x00020200).
 pub fn version(raw: u32) -> [u32; 3] {
     [raw >> 16, raw >> 8 & 0xff, raw & 0xff]
+}
+
+/// Whether a control call was answered, from the driver's status (below zero: it failed), the bytes it says it
+/// answered with and the bytes asked for. Err: the status. The answer may only be read after Ok: the driver shares
+/// one buffer for both directions and leaves in it what it didn't write.
+pub fn answer(status: i32, wrote: usize, want: usize) -> Result<(), u32> {
+    match status {
+        s if s < 0 => Err(s as u32),
+        // an answer of another size isn't the answer that was asked for
+        _ if wrote != want => Err(INFO_LENGTH_MISMATCH),
+        _ => Ok(()),
+    }
+}
+
+/// PawnIO's module for this processor's registers, out of Intel's and AMD's: its name and the module itself. The
+/// other one is never loaded, and a processor of neither maker gets none.
+pub fn module_for<'a>(vendor: Vendor, intel: &'a [u8], amd: &'a [u8]) -> Option<(&'static str, &'a [u8])> {
+    match vendor {
+        Vendor::Intel => Some(("IntelMSR", intel)),
+        Vendor::Amd => Some(("AMDFamily17", amd)),
+        Vendor::Other => None,
+    }
 }
 
 /// What a failed call means to a reader. `Other` keeps the code for the log: the driver's own (0xC…) or, from the
@@ -192,7 +219,7 @@ mod win {
 
         /// One control call. Err: the driver's own status, which Windows' DeviceIoControl would translate and blur
         /// (a refused register and one the processor doesn't have must stay apart). `out` only means something
-        /// after Ok: the driver shares one buffer for both directions and leaves what it didn't write.
+        /// after Ok (see `answer`).
         fn control(&self, code: u32, input: &[u8], out: &mut [u8]) -> Result<(), u32> {
             let (from, to) = (if input.is_empty() { null() } else { input.as_ptr() }, if out.is_empty() { null_mut() } else { out.as_mut_ptr() });
             // SAFETY: both buffers are passed with their lengths and outlive the call, which the driver finishes
@@ -202,12 +229,7 @@ mod win {
                 let status = NtDeviceIoControlFile(self.0, null_mut(), None, null(), &mut io, code, from.cast(), input.len() as u32, to.cast(), out.len() as u32);
                 (status, io.Information)
             };
-            match status {
-                s if s < 0 => Err(s as u32),
-                // an answer of another size isn't the answer that was asked for
-                _ if wrote != out.len() => Err(INFO_LENGTH_MISMATCH),
-                _ => Ok(()),
-            }
+            answer(status, wrote, out.len())
         }
 
         /// A fresh handle with the signed module `blob` in it. Err: the sentence for `Status::errors`.
@@ -252,9 +274,7 @@ mod win {
         /// Err: the sentence for `Status::errors`.
         pub fn open(name: &str) -> Result<Shared, String> {
             let wide_name = wide(name);
-            // Everyone, every right: what the other monitoring programs give these locks. A lock made by SYSTEM
-            // with Windows' default rights would shut them out for as long as the service runs.
-            let handle = Descriptor::new("D:(A;;GA;;;WD)").map_or(null_mut(), |sd| {
+            let handle = Descriptor::new(LOCK_SDDL).map_or(null_mut(), |sd| {
                 let rights = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: 0 };
                 // SAFETY: the name, the rights and the descriptor they point to outlive the calls
                 unsafe {
@@ -454,6 +474,57 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_is_only_good_after_success_and_at_the_size_asked_for() {
+        assert_eq!((answer(0, 8, 8), answer(0, 4, 4), answer(0, 0, 0)), (Ok(()), Ok(()), Ok(())));
+        // a failure is the driver's status, also one that claims to have answered in full
+        assert_eq!(answer(0xC000_0022u32 as i32, 0, 8), Err(0xC000_0022));
+        assert_eq!(answer(0xC000_0005u32 as i32, 8, 8), Err(0xC000_0005));
+        assert_eq!(answer(0x8000_0005u32 as i32, 8, 8), Err(0x8000_0005), "a warning isn't an answer either");
+        // success with nothing, with half, or with more than was asked for: the buffer holds something else
+        for (wrote, want) in [(0, 8), (4, 8), (8, 4), (8, 0)] {
+            assert_eq!(answer(0, wrote, want), Err(INFO_LENGTH_MISMATCH), "{wrote} of {want}");
+        }
+    }
+
+    #[test]
+    fn only_this_processors_module_is_picked() {
+        assert_eq!(module_for(Vendor::Intel, b"intel", b"amd"), Some(("IntelMSR", &b"intel"[..])));
+        assert_eq!(module_for(Vendor::Amd, b"intel", b"amd"), Some(("AMDFamily17", &b"amd"[..])));
+        assert_eq!(module_for(Vendor::Other, b"intel", b"amd"), None);
+    }
+
+    #[test]
+    fn the_shared_locks_are_open_to_every_other_program() {
+        // one entry: allow, no flags, every right (GA), no object types, everyone (WD); a rule that named fewer
+        // would lock the other monitoring programs out of a lock the service made first
+        assert_eq!(LOCK_SDDL, "D:(A;;GA;;;WD)");
+        assert_eq!((PCI, ISA), (r"Global\Access_PCI", r"Global\Access_ISABUS.HTP.Method"));
+    }
+
+    fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn the_modules_register_writing_functions_are_named_nowhere_in_cinder() {
+        let mut files = Vec::new();
+        sources(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")), &mut files);
+        assert!(files.iter().any(|f| f.ends_with("hw/pawnio.rs")) && files.iter().any(|f| f.ends_with("main.rs")), "{files:?}");
+        // (in two halves, so that this file doesn't name it either)
+        let writing = ["ioctl_", "write"].concat();
+        for file in files {
+            assert!(!std::fs::read_to_string(&file).unwrap().contains(&writing), "{}", file.display());
+        }
+    }
+
+    #[test]
     fn the_modules_are_fetched_by_release_size_and_hash_before_the_build() {
         let script = include_str!("../../packaging/windows/pawnio-modules.ps1");
         for pin in [
@@ -468,9 +539,14 @@ mod tests {
         let at = ["$got -ne $size", "$got -ne $sha256", "ExtractToFile"].map(|part| script.find(part).expect(part));
         assert!(at.is_sorted(), "{at:?}");
         // and CI's Windows job runs it before it builds anything
+        let fetched_first = |ci: &str| {
+            // (git may give the file Windows line endings on Windows, where CI runs this test)
+            let ci = ci.replace('\r', "");
+            let windows = ci.split("\n  windows:\n").nth(1).unwrap();
+            windows.find("pawnio-modules.ps1").unwrap() < windows.find("cargo ").unwrap()
+        };
         let ci = include_str!("../../.github/workflows/build.yml");
-        let windows = ci.split("\n  windows:\n").nth(1).unwrap();
-        assert!(windows.find("pawnio-modules.ps1").unwrap() < windows.find("cargo ").unwrap());
+        assert!(fetched_first(ci) && fetched_first(&ci.replace('\r', "").replace('\n', "\r\n")));
         // the files themselves stay out of the repository
         assert!(include_str!("../../.gitignore").lines().any(|l| l == "assets/pawnio/*.bin"));
     }

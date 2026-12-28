@@ -16,7 +16,7 @@ pub const NAME: &str = "CinderHardware";
 /// Its name in Windows' Services list.
 pub const DISPLAY: &str = "Cinder hardware sensors";
 /// What the Services list says about it.
-pub const ABOUT: &str = "Reads this PC's processor and motherboard sensors through the PawnIO driver while Cinder is open, so that Cinder can show them. It changes nothing. Cinder's Settings removes it.";
+pub const ABOUT: &str = "Reads this PC's processor and motherboard sensors through the PawnIO driver while Cinder is open, so that Cinder can show them. It only reads: it sets no fan speed, power limit or voltage. Cinder's Settings removes it.";
 /// The one sentence a build without PawnIO's modules has to say.
 pub const NO_MODULES: &str = "This build of Cinder has no PawnIO modules.";
 
@@ -30,6 +30,25 @@ pub fn board_on(config: &[u8]) -> bool {
 /// session. Session 0 has no desktop; this service and NVIDIA tuning's task, both cinder.exe, run there.
 pub fn window_open(programs: &[(String, u32)]) -> bool {
     programs.iter().any(|(name, session)| *session != 0 && name.eq_ignore_ascii_case("cinder.exe"))
+}
+
+/// Whether this pass looks for a Cinder window: every fifth, which is every 5 s. `pass` counts from 0.
+pub fn looks(pass: u64) -> bool {
+    pass.is_multiple_of(5)
+}
+
+/// Whether the service stops after a look: no Cinder window is open, and none has been for 15 s. `open`: `window_open`
+/// of the running programs, None when Windows wouldn't list them (not knowing isn't a reason to stop); `without`:
+/// seconds since one was last seen.
+pub fn stop_now(open: Option<bool>, without: u64) -> bool {
+    open == Some(false) && without >= 15
+}
+
+/// Whether to try opening the driver and its modules now: something is still closed, and the last try was 10 s ago
+/// or more (`since`; None before the first). The user may be installing PawnIO, so it is tried again, but never in
+/// a loop.
+pub fn try_again(closed: bool, since: Option<u64>) -> bool {
+    closed && since.is_none_or(|s| s >= 10)
 }
 
 /// Each physical core's logical processors, numbered across processor groups in the system's order (the order of
@@ -234,8 +253,8 @@ mod win {
         /// Why the chip isn't read.
         board_note: String,
         errors: Vec<String>,
-        /// When to try opening again.
-        retry: Instant,
+        /// The last try to open, for `try_again`.
+        tried: Option<Instant>,
         /// The last processor pass, for the readers' "seconds since".
         last: Option<Instant>,
     }
@@ -243,7 +262,7 @@ mod win {
     impl Hw {
         fn new(board: bool, log: &mut Log) -> Hw {
             let board_note = if board { String::new() } else { "Motherboard sensors are switched off.".to_string() };
-            Hw { id: cpuid::this_pc(), cores: topology(log), driver: String::new(), cpu: Cpu::Closed, board_wanted: board, board: None, chip: None, board_note, errors: Vec::new(), retry: Instant::now(), last: None }
+            Hw { id: cpuid::this_pc(), cores: topology(log), driver: String::new(), cpu: Cpu::Closed, board_wanted: board, board: None, chip: None, board_note, errors: Vec::new(), tried: None, last: None }
         }
 
         /// Opens what isn't open yet: the driver, the module this processor needs and, when asked for, the board's.
@@ -286,9 +305,9 @@ mod win {
         fn pass(&mut self, log: &mut Log) -> Status {
             let mut s = Status { hw: LAYOUT, version: env!("CARGO_PKG_VERSION").into(), at: crate::tune::unix_now(), ..Status::default() };
             let now = Instant::now();
-            if (matches!(self.cpu, Cpu::Closed) || self.board_wanted) && now >= self.retry {
+            if try_again(matches!(self.cpu, Cpu::Closed) || self.board_wanted, self.tried.map(|at| now.duration_since(at).as_secs())) {
                 self.open(log);
-                self.retry = now + Duration::from_secs(10);
+                self.tried = Some(now);
             }
             (s.driver, s.errors) = (self.driver.clone(), self.errors.clone());
             let elapsed = self.last.map_or(0.0, |last| now.duration_since(last).as_secs_f64());
@@ -337,16 +356,19 @@ mod win {
 
     /// The module this processor needs and its reader. Err: a module the driver refused, as a sentence.
     fn open_cpu(id: &CpuId, blobs: &Blobs) -> Result<Cpu, String> {
+        let Some((name, blob)) = pawnio::module_for(id.vendor, blobs.intel, blobs.amd) else {
+            return Ok(Cpu::Unknown("Cinder reads Intel's and AMD's processors; this one is neither.".into()));
+        };
         Ok(match id.vendor {
             Vendor::Intel => match Intel::new(id) {
-                Ok(reader) => Cpu::Intel(Module::load("IntelMSR", blobs.intel)?, reader),
+                Ok(reader) => Cpu::Intel(Module::load(name, blob)?, reader),
                 Err(note) => Cpu::Unknown(note),
             },
-            Vendor::Amd => match Amd::new(id) {
-                Ok(reader) => Cpu::Amd(Module::load("AMDFamily17", blobs.amd)?, Shared::open(pawnio::PCI)?, reader),
+            // (AMD: a maker without a module went out above)
+            _ => match Amd::new(id) {
+                Ok(reader) => Cpu::Amd(Module::load(name, blob)?, Shared::open(pawnio::PCI)?, reader),
                 Err(note) => Cpu::Unknown(note),
             },
-            Vendor::Other => Cpu::Unknown("Cinder reads Intel's and AMD's processors; this one is neither.".into()),
         })
     }
 
@@ -367,7 +389,7 @@ mod win {
         let panics = dir.clone();
         std::panic::set_hook(Box::new(move |info| Log::new(&panics).say(&format!("the service broke off: {info}"))));
         log.say(concat!("Cinder ", env!("CARGO_PKG_VERSION"), " hardware service started"));
-        let board = fs::read(dir.join("config.json")).is_ok_and(|b| b.len() <= 65536 && board_on(&b));
+        let board = crate::hw::setup::small(&dir.join("config.json")).is_some_and(|b| board_on(&b));
         let mut hw = Hw::new(board, &mut log);
         let (mut seen, mut next, mut tick) = (Instant::now(), Instant::now(), 0u64);
         loop {
@@ -375,19 +397,17 @@ mod win {
             if let Err(e) = write(&dir, &status) {
                 log.say(&format!("couldn't write status.json: {e}"));
             }
-            if tick.is_multiple_of(5) {
-                match programs() {
-                    Some(list) if !window_open(&list) => {}
-                    Some(_) => seen = Instant::now(),
-                    // not knowing isn't a reason to stop
-                    None => {
-                        seen = Instant::now();
-                        log.say("Windows won't list the running programs, so the service can't tell when Cinder closes");
-                    }
+            if looks(tick) {
+                let open = programs().map(|list| window_open(&list));
+                if open.is_none() {
+                    log.say("Windows won't list the running programs, so the service can't tell when Cinder closes");
                 }
-                if seen.elapsed() >= Duration::from_secs(15) {
+                if stop_now(open, seen.elapsed().as_secs()) {
                     log.say("no Cinder window is open: stopping");
                     break;
+                }
+                if open != Some(false) {
+                    seen = Instant::now();
                 }
             }
             tick += 1;
@@ -425,6 +445,33 @@ mod tests {
         assert!(!window_open(&list(&[("cinder.exe", 0), ("cinder.exe", 0), ("explorer.exe", 1)])));
         assert!(!window_open(&list(&[("cinder-helper.exe", 1), ("notcinder.exe", 1), ("cinder.exe.bak", 2), ("", 1)])));
         assert!(!window_open(&[]));
+    }
+
+    #[test]
+    fn the_service_stops_15_s_after_the_last_cinder_window_and_never_for_not_knowing() {
+        assert_eq!((0..16).filter(|pass| looks(*pass)).collect::<Vec<u64>>(), [0, 5, 10, 15]);
+        // open: never, however long ago the last look was (the PC may have slept)
+        assert!(!stop_now(Some(true), 0) && !stop_now(Some(true), 3600));
+        // closed: once it has been 15 s
+        assert_eq!([0, 5, 10, 14, 15, 20].map(|without| stop_now(Some(false), without)), [false, false, false, false, true, true]);
+        // Windows wouldn't list the programs: that isn't "no window"
+        assert!(!stop_now(None, 15) && !stop_now(None, 3600));
+    }
+
+    #[test]
+    fn a_driver_that_isnt_there_is_tried_again_every_10_s_and_never_in_a_loop() {
+        assert!(try_again(true, None), "the first pass tries");
+        assert_eq!([0, 1, 9, 10, 11, 600].map(|since| try_again(true, Some(since))), [false, false, false, true, true, true]);
+        // everything is open: nothing to try, however long ago
+        assert!(!try_again(false, None) && !try_again(false, Some(600)));
+    }
+
+    #[test]
+    fn the_services_list_says_what_it_is_how_to_remove_it_and_no_more_than_is_true() {
+        assert!(ABOUT.contains("PawnIO") && ABOUT.ends_with("Cinder's Settings removes it."), "{ABOUT}");
+        // reading the sensor chip and AMD's temperature writes index registers, so "changes nothing" would be untrue;
+        // what the service never does is set anything
+        assert!(ABOUT.contains("It only reads: it sets no fan speed, power limit or voltage.") && !ABOUT.contains("nothing"), "{ABOUT}");
     }
 
     /// One core's record as 64-bit Windows lays it out, for each (group, mask) it spans.

@@ -61,6 +61,12 @@ pub fn state(found: &Found, now: u64) -> State {
     }
 }
 
+/// A small file of the service's folder; none when it isn't there or is larger than anything the service writes
+/// (64 KiB).
+pub(crate) fn small(path: &std::path::Path) -> Option<Vec<u8>> {
+    std::fs::read(path).ok().filter(|b| b.len() <= 65536)
+}
+
 /// A look at this PC: PawnIO's version from the registry, the service's version note and its status file. Cheap
 /// enough for every few seconds; needs no rights.
 pub fn found() -> Found {
@@ -207,13 +213,13 @@ pub(crate) use win::dir;
 
 #[cfg(windows)]
 mod win {
-    use super::{Found, Mode, SERVICE_PRIVILEGES, SERVICE_SDDL, Status, command, mode, remove_error, set_up_error};
+    use super::{Found, Mode, SERVICE_PRIVILEGES, SERVICE_SDDL, Status, command, mode, remove_error, set_up_error, small};
     use crate::hw::pawnio::Descriptor;
     use crate::hw::service::{ABOUT, DISPLAY, NAME};
     use crate::nvtask::{program_files, retry, run_elevated};
     use crate::sys::wide;
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::ptr::{null, null_mut};
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE, GetLastError};
@@ -227,11 +233,6 @@ mod win {
     /// from the environment.
     pub(crate) fn dir() -> Option<PathBuf> {
         program_files().map(|p| p.join(r"Cinder\Hardware"))
-    }
-
-    /// A small file of the service's folder; none when it isn't there or is larger than anything the service writes.
-    fn small(path: &Path) -> Option<Vec<u8>> {
-        fs::read(path).ok().filter(|b| b.len() <= 65536)
     }
 
     pub fn found() -> Found {
@@ -341,15 +342,16 @@ mod win {
             Err(ERROR_SERVICE_DOES_NOT_EXIST) => None,
             Err(_) => return 13,
         };
+        // the service's only setting, which it reads once, as it starts. In place before the old copy is stopped: an
+        // open Cinder may start the service again at any moment from then on
+        let config: &[u8] = if board { br#"{"board":true}"# } else { br#"{"board":false}"# };
+        if fs::create_dir_all(&dir).is_err() || crate::settings::save_atomic(&dir.join("config.json"), config).is_err() {
+            return 12;
+        }
         // a running copy must stop before its file can be replaced; again on each try, as an open Cinder may have
         // started it again
         let replace = || old.as_ref().is_none_or(stop) && fs::copy(&me, &exe).is_ok();
-        if fs::create_dir_all(&dir).is_err() || !retry(replace) {
-            return 12;
-        }
-        // the service's only setting
-        let config: &[u8] = if board { br#"{"board":true}"# } else { br#"{"board":false}"# };
-        if crate::settings::save_atomic(&dir.join("config.json"), config).is_err() {
+        if !retry(replace) {
             return 12;
         }
         // started on request, as SYSTEM (PawnIO admits only SYSTEM and administrators), in a process of its own
@@ -388,16 +390,18 @@ mod win {
         if started { 0 } else { 14 }
     }
 
-    /// Elevated: stop and delete the service and delete its folder. 0 also when there was nothing.
+    /// Elevated: delete and stop the service and delete its folder. 0 also when there was nothing.
     fn remove_now() -> i32 {
         let Ok(scm) = manager(SC_MANAGER_CONNECT) else { return 13 };
         match service(&scm, SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE) {
             Ok(svc) => {
-                stop(&svc);
+                // deleted before it is stopped: Windows starts no service that is on its way out, so an open Cinder
+                // can't bring it back (and lock its file again) before the folder goes
                 // SAFETY: our own handle. Already on its way out counts as deleted
                 if unsafe { DeleteService(svc.0) == 0 && GetLastError() != ERROR_SERVICE_MARKED_FOR_DELETE } {
                     return 13;
                 }
+                stop(&svc);
             }
             Err(ERROR_SERVICE_DOES_NOT_EXIST) => {}
             Err(_) => return 13,
@@ -479,6 +483,34 @@ mod tests {
         assert_eq!(parts.len(), 3);
         // only who may do what: no owner, no group, no audit rules
         assert!(!SERVICE_SDDL.contains("O:") && !SERVICE_SDDL.contains("G:") && !SERVICE_SDDL.contains("S:"));
+    }
+
+    #[test]
+    fn a_file_larger_than_anything_the_service_writes_isnt_read() {
+        let dir = crate::tune::TestDir::new("hw-small");
+        let file = dir.join("status.json");
+        assert_eq!(small(&file), None, "not there");
+        std::fs::write(&file, vec![b' '; 65536]).unwrap();
+        assert_eq!(small(&file).map(|b| b.len()), Some(65536));
+        std::fs::write(&file, vec![b' '; 65537]).unwrap();
+        assert_eq!(small(&file), None);
+    }
+
+    #[test]
+    fn an_open_cinder_cant_bring_the_old_service_back_half_way_through() {
+        // the app may ask Windows to start the service at any moment. (These steps only run on Windows, elevated:
+        // their order is read from the source.)
+        let code = include_str!("setup.rs");
+        let in_order = |from: &str, steps: &[&str]| {
+            let body = &code[code.find(from).unwrap()..];
+            let at: Vec<usize> = steps.iter().map(|step| body.find(step).expect(step)).collect();
+            assert!(at.is_sorted(), "{from} {at:?}");
+        };
+        // the setting is written before the old copy is stopped, so a service started again from then on reads the
+        // new one; an already running service counts as started at the end
+        in_order("fn set_up_now(", &["save_atomic(&dir.join(\"config.json\")", "is_none_or(stop)", "fs::copy(", "StartServiceW("]);
+        // marked as deleted before it is stopped: Windows won't start it again while its folder is removed
+        in_order("fn remove_now(", &["DeleteService(", "stop(&svc)", "remove_dir_all("]);
     }
 
     #[test]
