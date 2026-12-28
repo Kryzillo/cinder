@@ -261,7 +261,7 @@ mod win {
     }
 
     /// Tries `f` for up to 5 s: an exe that was just stopped can stay locked for a moment.
-    fn retry(mut f: impl FnMut() -> bool) -> bool {
+    pub(crate) fn retry(mut f: impl FnMut() -> bool) -> bool {
         (0..20).any(|i| {
             if i > 0 {
                 std::thread::sleep(Duration::from_millis(250));

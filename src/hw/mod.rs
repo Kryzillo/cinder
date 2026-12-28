@@ -12,9 +12,7 @@ pub mod amd;
 pub mod bus;
 pub mod cpuid;
 pub mod intel;
-#[cfg(windows)]
 pub mod pawnio;
-#[cfg(windows)]
 pub mod service;
 pub mod setup;
 pub mod status;
