@@ -55,8 +55,8 @@ mod live;
 mod shots;
 
 /// The program and its version, as `--version` prints them. Nothing may follow the version: the updaters released since
-/// Beta 0.20.0 take the last word for it, and refuse the update when it isn't.
-pub const NAME: &str = concat!("Cinder ", env!("CARGO_PKG_VERSION"));
+/// Beta 0.20.0 take the last word for it, and refuse the update when it isn't. "Beta" goes at 1.0.0 (a test says so).
+pub const NAME: &str = concat!("Cinder Beta ", env!("CARGO_PKG_VERSION"));
 
 #[cfg(not(windows))]
 const USAGE: &str = "Usage: cinder [option]

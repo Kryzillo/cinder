@@ -1,8 +1,8 @@
 # Release plan
 
-Where Cinder stands for a public release, and what's left. The newest version out for testing is Beta 0.20.0
-pre-release 4 (0.20.0-pre.4, 2026-12-27). 1.0.0 follows once the hardware checks below are done, all but number 8, which
-needs 1.0.0 itself. Cinder's updater never offers a pre-release, so those have to be downloaded by hand.
+Where Cinder stands for a public release, and what's left. The newest version is Beta 0.20.0 (2026-12-28). 1.0.0 follows
+once the hardware checks below are done, all but number 8, which needs 1.0.0 itself. Cinder's updater never offers a
+pre-release, so those have to be downloaded by hand.
 
 ## Before 1.0.0
 
@@ -33,8 +33,8 @@ TESTING.md.
 7. **Formatting a USB stick** on Linux and on a real Windows PC, with the second password prompt cancelled and with an
    attempt to close Cinder in the middle. ([Formatting a drive](TESTING.md#formatting-a-drive))
 8. **An update between two versions that both have the updater**, on Linux and on a real Windows PC. Pre-releases are
-   never offered, so the first real one is from a pre-release to 1.0.0 itself: try it on both systems as soon as 1.0.0
-   is up, before telling anyone about it. ([Updates](TESTING.md#updates))
+   never offered, so the first real one is from a pre-release to Beta 0.20.0. Try it again on both systems as soon as
+   1.0.0 is up, before telling anyone about it. ([Updates](TESTING.md#updates))
 9. **Uninstalling on Windows with a tuned Radeon**: the card is back at AMD's defaults and the uninstaller finishes.
    ([Tuning a graphics card](TESTING.md#tuning-a-graphics-card))
 10. **Health and the drive benchmark on a real Windows PC with an NVMe drive**, beside CrystalDiskInfo and

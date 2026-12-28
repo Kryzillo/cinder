@@ -1,7 +1,7 @@
 # Support matrix
 
 Only combinations Cinder has actually been run on are listed as tested. Everything else is untested, even when
-the code is written for it. Last updated for **Beta 0.20.0 pre-release 4**. (The betas before 0.19.0 were numbered 3.0.0-beta.N.)
+the code is written for it. Last updated for **Beta 0.20.0**. (The betas before 0.19.0 were numbered 3.0.0-beta.N.)
 
 Builds: x86-64 only. Linux binaries need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35, RHEL/Alma/Rocky
 9, SteamOS 3.5 and later); Debian 11 and Ubuntu 20.04 are too old. Windows needs Windows 10 version 1809 or newer.
@@ -147,6 +147,7 @@ SATA disk, no NVMe drive and no graphics card. **On the VM** below means that, a
 - **Beta 0.20.0's updates**: an update between two published versions that both have the updater (0.19.2 doesn't),
   and any update on a real Windows PC, where SmartScreen or an antivirus program may have a say about the unsigned
   setup program.
+- **Changing the game overlay's keybind on Windows** (Beta 0.20.0), with a real game in front.
 - **Beta 0.20.0's health, drive and game features.** Run so far only as listed above (end to end on one Linux PC
   with three NVMe drives, without its window, and on a Windows VM with one virtual SATA disk and no graphics
   card). Never run on the real thing:

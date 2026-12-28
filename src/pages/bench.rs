@@ -551,7 +551,7 @@ fn rows(r: &Record, f: bool) -> Vec<(&'static str, String)> {
         ("Drive temperature", warmth),
         ("Free space at the start", r.free_pct.map_or("—".into(), |p| format!("{}%", num(p, 0)))),
         ("Took", span(r.ran_s)),
-        ("Measured by", if r.version.is_empty() { "—".into() } else { format!("Cinder {}", r.version) }),
+        ("Measured by", if r.version.is_empty() { "—".into() } else { format!("Cinder {}{}", if r.version.starts_with("0.") { "Beta " } else { "" }, r.version) }),
     ]
 }
 

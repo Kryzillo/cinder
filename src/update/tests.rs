@@ -74,7 +74,8 @@ impl Read for Drops {
 #[test]
 fn what_version_prints_is_what_released_updaters_read() {
     assert_eq!(crate::NAME.split_whitespace().last().and_then(|v| Version::parse(v).ok()), Some(installed()));
-    assert!(crate::NAME.starts_with("Cinder ") && !crate::NAME.contains("Beta"), "{}", crate::NAME);
+    assert!(crate::NAME.starts_with("Cinder "), "{}", crate::NAME);
+    assert_eq!(crate::NAME.contains("Beta"), env!("CARGO_PKG_VERSION_MAJOR") == "0", "a beta until 1.0.0: {}", crate::NAME);
 }
 
 /// These share the update folder and its lock.

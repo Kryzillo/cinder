@@ -450,12 +450,12 @@ All changes are a draft until you click **Apply**.
 
 ## Download
 
-**Latest: Beta 0.19.2**
+**Latest: Beta 0.20.0**
 
 | | |
 |---|---|
-| **Windows 10/11** (x64) | [Installer](https://github.com/Kryzillo/cinder/releases/download/v0.19.2/Cinder-0.19.2-Setup-x64.exe) · [Portable zip](https://github.com/Kryzillo/cinder/releases/download/v0.19.2/Cinder-0.19.2-windows-x64-portable.zip) |
-| **Linux** (x86-64) | [Cinder-0.19.2-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v0.19.2/Cinder-0.19.2-linux-x86_64.tar.gz): extract it, open `cinder` and click Install (or run `./install.sh`) |
+| **Windows 10/11** (x64) | [Installer](https://github.com/Kryzillo/cinder/releases/download/v0.20.0/Cinder-0.20.0-Setup-x64.exe) · [Portable zip](https://github.com/Kryzillo/cinder/releases/download/v0.20.0/Cinder-0.20.0-windows-x64-portable.zip) |
+| **Linux** (x86-64) | [Cinder-0.20.0-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v0.20.0/Cinder-0.20.0-linux-x86_64.tar.gz): extract it, open `cinder` and click Install (or run `./install.sh`) |
 
 - **Linux** needs glibc 2.34 or newer. That means Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9 or SteamOS 3.5, or any
   later version of those. The speed test and updates use the system's `curl`, and alerts use `notify-send`;
@@ -476,18 +476,14 @@ All changes are a draft until you click **Apply**.
     `net localgroup "Performance Log Users" <account> /delete` as administrator (the group's name is translated on
     Windows in other languages).
 
-[Checksums](https://github.com/Kryzillo/cinder/releases/download/v0.19.2/SHA256SUMS.txt) ·
+[Checksums](https://github.com/Kryzillo/cinder/releases/download/v0.20.0/SHA256SUMS.txt) ·
 [What's new](CHANGELOG.md) · [All releases](https://github.com/Kryzillo/cinder/releases)
-
-**For testing: [Beta 0.20.0 pre-release 4](https://github.com/Kryzillo/cinder/releases/tag/v0.20.0-pre.4).** This page
-describes pre-release 4, so some of what it says isn't true of Beta 0.19.2.
 
 ### Updating
 
 Beta 0.19.2 and older can't update themselves: quit Cinder first (Ctrl+Q), then install the new version over it once.
-(The Windows setup program closes Cinder by itself.) Cinder never offers a pre-release, so that is installed the same
-way. From Beta 0.20.0 on, when a newer version is out, **Settings → Updates** shows both version numbers and what's
-new.
+(The Windows setup program closes Cinder by itself.) From Beta 0.20.0 and its pre-releases on, when a newer version is
+out, **Settings → Updates** shows both version numbers and what's new.
 
 1. **Download and install** fetches the file made for your system from Cinder's
    [releases](https://github.com/Kryzillo/cinder/releases) and checks its size and its SHA-256 checksums before

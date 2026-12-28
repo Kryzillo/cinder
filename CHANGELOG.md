@@ -1,18 +1,12 @@
 # Changelog
 
 Version numbers: before 1.0.0 the releases are called **Beta 0.N.P**, where N is the number of the beta release and P
-counts changes made between releases. Cinder itself shows only the number since 0.20.0-pre.2. The betas before 0.19.0
-were numbered 3.0.0-beta.N.
+counts changes made between releases. The betas before 0.19.0 were numbered 3.0.0-beta.N.
 
 ## Beta 0.20.0
 
-Not finished yet: **pre-release 1** (`0.20.0-pre.1`, 2026-12-25), **pre-release 2** (`0.20.0-pre.2`, 2026-12-26),
-**pre-release 3** (`0.20.0-pre.3`, 2026-12-26) and **pre-release 4** (`0.20.0-pre.4`, 2026-12-27) are out for testing.
-Pre-release 2 is mostly fixes: they are at the end of this entry, under "Fixed since pre-release 1". Pre-release 3
-changes the Overview and the sidebar a little: see "Changed since pre-release 2". Pre-release 4 fixes two faults on
-Linux: see "Fixed since pre-release 3".
-Cinder offers a finished version to anyone running a pre-release, but not a later pre-release: that one you install
-over it yourself, after quitting Cinder (Ctrl+Q).
+Released 2026-12-28, after four pre-releases (`0.20.0-pre.1` to `0.20.0-pre.4`, 2026-12-25 to 2026-12-27). What changed
+between those is at the end of this entry; coming from Beta 0.19.2, everything here is new.
 
 Five new things: updates from inside Cinder, a thermal throttling history, a much fuller Processor tab, processor and
 graphics stress tests, and variable refresh rate diagnostics. Most of it has only run on one Linux PC (Intel
@@ -330,6 +324,11 @@ its place.
   stays with its page. Games, Health, Tuning, Stress test and Game overlay have no number key.
 - Fixed: in the dark theme the shadow under the box that follows the pointer over a graph was far too faint.
 - The apply message now reads "Tune applied".
+
+**Changed since pre-release 4**
+
+- Keybinds can be changed: see above.
+- Cinder calls itself "Cinder Beta" again, as it will until 1.0.0. Pre-releases 2 to 4 left the word out.
 
 **Fixed since pre-release 3**
 
