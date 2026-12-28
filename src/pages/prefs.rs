@@ -358,8 +358,9 @@ const HW_BOARD: &str = "Also read the motherboard's sensor chip (fan speeds, boa
 const HW_BOARD_WARNING: &str = "It hasn't been run on real boards yet. Don't use it alongside the board maker's own fan software, which talks to the same chip. It only reads.";
 
 /// The hardware service's state in words: what it is, and what that means or what to do about it. `live`: its
-/// document, when that is of now. Nothing is said to be read that the document doesn't say is.
-pub fn hw_words(state: &State, found: &Found, live: Option<&Status>) -> (String, String) {
+/// document, when that is of now. Nothing is said to be read that the document doesn't say is. `safe`: Cinder is in
+/// safe mode, where it leaves a stopped service stopped.
+pub fn hw_words(state: &State, found: &Found, live: Option<&Status>, safe: bool) -> (String, String) {
     let driver = found.driver.as_deref().unwrap_or_default();
     let (title, body) = match state {
         State::NoDriver => ("PawnIO isn't installed".into(), "Get it from pawnio.eu and install it, then come back here to set up Cinder's service.".into()),
@@ -372,6 +373,8 @@ pub fn hw_words(state: &State, found: &Found, live: Option<&Status>) -> (String,
             let meanwhile = if live.is_some() { "It keeps reading until then." } else { "It reads nothing for this version until then." };
             ("Set up by another version of Cinder".into(), format!("The service is from Cinder {v}, and this is {}. Update it: Windows asks for permission once. {meanwhile}", env!("CARGO_PKG_VERSION")))
         }
+        // (nothing is wrong with it, and setting it up again would be two permission prompts for nothing)
+        State::Stopped if safe => ("Set up, not running".into(), "Cinder doesn't start the service in safe mode, so its readings are off until Cinder runs in normal mode again.".into()),
         State::Stopped => ("Set up, not running".into(), "Cinder starts the service when it opens, and the service stops when Cinder closes. If it stays stopped, remove it and set it up again.".into()),
         State::Failed(e) => ("Running, but it can't read".into(), e.clone()),
         State::Running => {
@@ -417,7 +420,7 @@ pub fn hw_card(app: &mut App, ui: &mut Ui) {
         ui.add_space(6.0);
         ui.add(egui::Label::new(RichText::new(HW_ABOUT).font(regular(SMALL)).color(pal().text3)).wrap());
         ui.add_space(12.0);
-        let (title, body) = hw_words(&state, &found, live);
+        let (title, body) = hw_words(&state, &found, live, app.safe.is_some());
         row(ui, &title, &body, |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.add_enabled_ui(idle, |ui| {
@@ -469,7 +472,7 @@ pub fn hw_demo(app: &mut App, data: &mut Shared, state: usize) {
     };
     let driver = (state > 0).then(|| "2.2.0".to_string());
     let found = if state > 1 { Found { driver, service: Some(env!("CARGO_PKG_VERSION").into()), status: Some(status.clone()) } } else { Found { driver, ..Default::default() } };
-    let facts = crate::sampler::hw_found(&found, at);
+    let facts = crate::sampler::hw_found(&found, at, false);
     (data.info.gaps, data.info.fan_headers) = (facts.gaps, facts.fans);
     // the processor's readings as the sampler files them: none without the service, the document's with it
     let s = &mut data.now;
@@ -700,7 +703,7 @@ fn the_hardware_service_has_words_and_one_action_for_every_state() {
     let found = |driver: Option<&str>, service: Option<&str>, status: Option<&Status>| Found { driver: driver.map(String::from), service: service.map(String::from), status: status.cloned() };
     let said = |f: Found| {
         let st = state(&f, 1001);
-        let (title, body) = hw_words(&st, &f, f.status.as_ref().filter(|s| s.live(1001)));
+        let (title, body) = hw_words(&st, &f, f.status.as_ref().filter(|s| s.live(1001)), false);
         (title, body, hw_action(&st))
     };
     let versions = format!("(PawnIO 2.2.0, service from Cinder {ours})");
@@ -713,7 +716,14 @@ fn the_hardware_service_has_words_and_one_action_for_every_state() {
     assert_eq!(body, format!("The service is from Cinder 0.20.0, and this is {ours}. Update it: Windows asks for permission once. It keeps reading until then. (PawnIO 2.2.0)"));
     assert!(said(found(Some("2.2.0"), Some("0.20.0"), None)).1.contains("It reads nothing for this version until then."));
     let (title, body, action) = said(found(Some("2.2.0"), Some(ours), None));
-    assert!(title == "Set up, not running" && body.ends_with(&versions) && action.is_none(), "{body}");
+    assert!(title == "Set up, not running" && body.starts_with("Cinder starts the service when it opens") && body.ends_with(&versions) && action.is_none(), "{body}");
+    // safe mode doesn't start it: that is why it is stopped, and nobody is sent to set it up again
+    let stopped = found(Some("2.2.0"), Some(ours), None);
+    let (title, body) = hw_words(&state(&stopped, 1001), &stopped, None, true);
+    assert!(title == "Set up, not running" && body.starts_with("Cinder doesn't start the service in safe mode") && !body.contains("set it up again") && body.ends_with(&versions), "{body}");
+    // (every other state reads the same in safe mode)
+    let missing = found(Some("2.2.0"), None, None);
+    assert_eq!(hw_words(&state(&missing, 1001), &missing, None, true), hw_words(&state(&missing, 1001), &missing, None, false));
     let failed = Status { errors: vec!["PawnIO refused Cinder's module.".into(), "second".into()], ..live.clone() };
     assert_eq!(said(found(Some("2.2.0"), Some(ours), Some(&failed))), ("Running, but it can't read".into(), format!("PawnIO refused Cinder's module. {versions}"), None));
     // running: what it reads is what its document says, no more
@@ -750,6 +760,16 @@ fn the_hardware_sensors_card_offers_only_what_the_state_allows() {
         for button in ["Get PawnIO…", "Set up…", "Update…", "Remove"] {
             assert_eq!(d.iter().any(|t| t == button), button == action, "{button} while {state}: {d:?}");
         }
+    }
+    // a service left behind after PawnIO was removed can still be removed, beside the way to get PawnIO back
+    fn left_behind(app: &mut App, ui: &mut Ui, _: &mut Shared) {
+        *app.hw.lock().unwrap() = (Found { service: Some(env!("CARGO_PKG_VERSION").into()), ..Default::default() }, crate::tune::unix_now());
+        ui.allocate_ui_with_layout(vec2(720.0, 0.0), Layout::top_down(Align::Min), |ui| hw_card(app, ui));
+    }
+    let d = crate::pages::tests::texts(&ctx, &mut app, left_behind);
+    assert!(has(&d, "PawnIO isn't installed"), "{d:?}");
+    for button in ["Get PawnIO…", "Set up…", "Update…", "Remove"] {
+        assert_eq!(d.iter().any(|t| t == button), matches!(button, "Get PawnIO…" | "Remove"), "{button} without PawnIO: {d:?}");
     }
     let drawn = pages.map(|page| crate::pages::tests::texts(&ctx, &mut app, page));
     assert!(drawn.iter().all(|d| has(d, "Hardware sensors")));

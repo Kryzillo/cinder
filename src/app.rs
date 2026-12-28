@@ -131,6 +131,20 @@ fn hw_look() -> HwLook {
     (hw::setup::found(), tune::unix_now())
 }
 
+/// Whether opening Cinder asks Windows to start the hardware service. Not in safe mode, which leaves alone what it
+/// can do without (the pages then say the readings are off for that: `sampler::hw_facts`).
+fn starts_hw(safe: bool) -> bool {
+    !safe
+}
+
+/// What a set-up that failed says: the service's own sentence, and where the service that was set up before
+/// (`before`: its version) is the one still found after, that it is. Updating one, or changing its motherboard
+/// switch, sets up over a service that reads: a "no" at Windows' prompt leaves that one as it was, and the sentence
+/// alone ("… isn't set up") would say it is gone.
+fn hw_failed(e: String, before: Option<&str>, after: Option<&str>) -> String {
+    if before.is_some() && before == after { format!("{e} The service that was set up before is still set up.") } else { e }
+}
+
 /// A question that needs a yes before Cinder acts.
 #[derive(Clone)]
 pub enum Confirm {
@@ -385,8 +399,8 @@ impl App {
             let (hw, safe) = (hw.clone(), safe.is_some());
             std::thread::spawn(move || {
                 *hw.lock().unwrap() = hw_look();
-                // asks Windows to start the service, which does nothing unless it is set up. Safe mode leaves it be
-                if !safe {
+                // asks Windows to start the service, which does nothing unless it is set up
+                if starts_hw(safe) {
                     hw::setup::start();
                 }
                 loop {
@@ -553,10 +567,13 @@ impl App {
     pub fn hw_job(&mut self, ctx: &egui::Context, what: HwJob) {
         if self.busy.is_none() {
             let (board, look) = (self.settings.hw_board, self.hw.clone());
+            let before = look.lock().unwrap().0.service.clone();
             self.spawn_job(ctx, WAITING_PERMISSION, move || {
                 // (started here too, in case setting it up left it stopped: the next start would be Cinder's next opening)
                 let r = if what == HwJob::Remove { hw::setup::remove() } else { hw::setup::set_up(board).inspect(|_| hw::setup::start()) };
-                *look.lock().unwrap() = hw_look();
+                let now = hw_look();
+                let r = r.map_err(|e| if what == HwJob::Remove { e } else { hw_failed(e, before.as_deref(), now.0.service.as_deref()) });
+                *look.lock().unwrap() = now;
                 Job::Hw(what, r)
             });
         }
@@ -740,7 +757,7 @@ impl App {
                         self.settings.hw_board = !self.settings.hw_board;
                         self.sync_settings();
                     }
-                    self.toast(e, false); // the service's own sentence: a "no" at the prompt says nothing was changed
+                    self.toast(e, false); // the service's own sentence, and what `hw_failed` adds to it
                 }
                 Job::Report(Ok(path), _) => {
                     self.toast(format!("Saved {}. Send that file to whoever asked for it; Cinder never uploads it.", path.display()), true);
@@ -1962,6 +1979,12 @@ mod tests {
         // the switch that asked for it goes back to what the service still does
         assert_eq!(said(&mut app, Job::Hw(HwJob::Board, Err(no.into()))), [(no.to_string(), false)]);
         assert!(!app.settings.hw_board);
+        // a "no" to Update… or to the switch leaves the service that was there, and the sentence says so; with none
+        // before (Set up…), or another one after (set up, but it didn't start), the service's sentence stands alone
+        assert_eq!(hw_failed(no.into(), Some("0.20.0"), Some("0.20.0")), format!("{no} The service that was set up before is still set up."));
+        assert_eq!((hw_failed(no.into(), None, None), hw_failed(no.into(), None, Some("0.21.0")), hw_failed(no.into(), Some("0.20.0"), Some("0.21.0")), hw_failed(no.into(), Some("0.20.0"), None)), (no.to_string(), no.to_string(), no.to_string(), no.to_string()));
+        // opening Cinder starts the service, but not in safe mode
+        assert!(starts_hw(false) && !starts_hw(true));
         // never looked: no state is made up, and no document is passed off as of now
         assert_eq!(app.hw_state(), (hw::setup::State::NoDriver, None));
         // the tests share a home: leave no settings behind in it

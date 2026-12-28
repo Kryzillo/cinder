@@ -6,7 +6,7 @@
 use crate::nvml::{self, Nvml};
 use crate::procs::Proc;
 use crate::hw::status::Status;
-use crate::sampler::{ADL_LIMIT_C, BoardRow, Core, Disk, HwFacts, Info, Reading, Sample, Sensor, Throttle, adl_throttle, amd_limit, board_rows, cpu_limit_of, file_zone, hw_found, hw_readings, keep_rows, m, mean_clock, missing_lines, nvidia_sample, power_parts, why_chip, zone_throttle};
+use crate::sampler::{ADL_LIMIT_C, BoardRow, Core, Disk, HwFacts, Info, Reading, Sample, Sensor, Throttle, adl_throttle, amd_limit, apu_graphics, board_heading, board_rows, file_zone, hw_cpu_limit, hw_found, hw_live, hw_look_due, hw_readings, hw_settled, keep_rows, m, mean_clock, missing_lines, nvidia_sample, power_parts, why_chip, zone_note, zone_throttle};
 use crate::tune::unix_now;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -700,10 +700,15 @@ pub struct Sampler {
     prev_net: Option<(Instant, HashMap<u64, [u64; 2]>)>,
     /// P-core (1), E-core (2) or neither (0) for each logical processor, from Windows' efficiency classes.
     kinds: Vec<u8>,
-    /// What the hardware service gave when this sampler was made (`Info` says the same), and when that was last
-    /// looked at again.
+    /// What the hardware service gave when this sampler was made (`Info` says the same), when that was last looked
+    /// at again, and what that look gave.
     hw: HwFacts,
     hw_looked: Instant,
+    hw_before: Option<HwFacts>,
+    /// Safe mode: Cinder doesn't start the service, which words why its readings are missing.
+    safe: bool,
+    /// The card shown is the graphics inside the processor, whose power the processor's covers.
+    gpu_in_cpu: bool,
     /// The service's document of the last pass, when it was of that moment.
     hw_status: Option<Status>,
     /// The motherboard chip's rows of `sensors()`, after the metrics'.
@@ -734,7 +739,7 @@ impl Sampler {
         let pick = pref.and_then(|k| found.iter().position(|a| a.key == k)).unwrap_or(0);
         let gpu = (pick < found.len()).then(|| Gpu::open(found.remove(pick), safe));
         // the processor's and the motherboard's own readings: what the hardware service gives on this PC, and why not the rest
-        let hw = hw_found(&crate::hw::setup::found(), unix_now());
+        let hw = hw_found(&crate::hw::setup::found(), unix_now(), safe);
         let mut missing = Vec::new();
         if let Some(g) = &gpu {
             match (g.a.ids.0, &g.vendor) {
@@ -770,10 +775,9 @@ impl Sampler {
             None => "No graphics card found".into(),
         };
         let all: Vec<&Adapter> = g.map(|g| &g.a).into_iter().chain(&found).collect();
-        // the limit the processor itself gives (Intel); a Ryzen gives none, and gets what's typical of its kind as on
-        // Linux, marked as that. Only beside a temperature: without the service's readings a limit says nothing
         let brand = cpus.first().map_or("", |c| c.brand());
-        let (cpu_limit_c, cpu_limit_est) = if hw.gaps.iter().any(|g| g.0 == Reading::CpuTemp) { (f32::NAN, false) } else { cpu_limit_of(hw.cpu_limit_c.unwrap_or(f32::NAN), brand.contains("Ryzen"), brand) };
+        let (cpu_limit_c, cpu_limit_est) = hw_cpu_limit(&hw, brand);
+        let gpu_in_cpu = g.is_some_and(|g| g.a.integrated || (g.a.ids.0 == 0x1002 && apu_graphics(brand, &g.a.name)));
         let mut info = Info {
             cpu_name: cpus.first().map(|c| crate::sampler::cpu_name(c.brand())).unwrap_or_else(|| "CPU".into()),
             cpu_cores: format!("{cores} cores · {threads} threads"),
@@ -845,6 +849,9 @@ impl Sampler {
             kinds: crate::powerplan::kinds(),
             hw,
             hw_looked: Instant::now(),
+            hw_before: None,
+            safe,
+            gpu_in_cpu,
             hw_status: None,
             board: Vec::new(),
         };
@@ -856,11 +863,7 @@ impl Sampler {
         // where throttle reasons come from on this PC, or why there are none, going by what the first reading gave.
         // Zones are the PC's, not the processor's: having them is no word on the processor either way
         let zones = s.pdh.as_ref().is_some_and(|q| !q.array(s.zone_reasons).is_empty() || !q.array(s.zone_limit).is_empty());
-        let cpu_note = match (info.gap(Reading::LimitReasons).words(), zones) {
-            (None, _) => "Read from the processor's own registers by Cinder's hardware service.".to_string(),
-            (Some((_, why)), true) => format!("Windows doesn't pass on the processor's own throttling, only when a thermal zone of this PC (heat control by its firmware) is limiting the devices it controls. When a zone does limit, that is shown and recorded here as the zone's, not as the processor's own throttling. The processor's own reasons: {why}"),
-            (Some((_, why)), false) => format!("Windows only passes on throttling that the PC's firmware reports as a thermal zone, and this PC has none. The processor's own reasons: {why}"),
-        };
+        let cpu_note = zone_note(info.gap(Reading::LimitReasons).words().map(|w| w.1), zones);
         let gpu_note = match (s.gpu.as_ref().map(|g| &g.vendor), probe.gpu_thr.can != 0) {
             (None, _) => "No graphics card found.",
             (Some(Vendor::Nvidia(..)), true) => "Read from NVIDIA's driver (its clock event reasons).",
@@ -884,13 +887,14 @@ impl Sampler {
 
     /// Whether the hardware service gives something else than when this sampler was made: it was set up, started,
     /// stopped or removed. `Info` says what it gives and is only made with a sampler, so the hardware is then found
-    /// again. A look reads the registry: one every 10 s, not every pass.
+    /// again. A look reads the registry: one every 10 s, not every pass, but at once when the service starts or
+    /// stops writing (`hw_look_due`); and two looks have to agree (`hw_settled`).
     pub fn hw_changed(&mut self) -> bool {
-        if self.hw_looked.elapsed().as_secs() < 10 {
+        if !hw_look_due(self.hw_looked.elapsed().as_secs(), self.hw_status.is_some(), &self.hw) {
             return false;
         }
         self.hw_looked = Instant::now();
-        hw_found(&crate::hw::setup::found(), unix_now()) != self.hw
+        hw_settled(&self.hw, &mut self.hw_before, hw_found(&crate::hw::setup::found(), unix_now(), self.safe))
     }
 
     /// The hardware service's document as the last sample took it: None unless it was written within seconds of it.
@@ -921,7 +925,7 @@ impl Sampler {
             q.collect();
         }
         // what the hardware service read, while it writes: a document from before it stopped is no reading of now
-        self.hw_status = crate::hw::setup::status().filter(|st| st.live(unix_now()));
+        self.hw_status = hw_live(crate::hw::setup::status(), unix_now());
         let pdh = self.pdh.as_ref();
         let val = |c: Option<Counter>| pdh.map_or(f32::NAN, |q| q.value(c));
         let rows = |c: Option<Counter>| pdh.map_or_else(Vec::new, |q| q.array(c));
@@ -1026,7 +1030,7 @@ impl Sampler {
             keep_rows(&mut self.board, self.hw_status.as_ref().map(board_rows).unwrap_or_default());
         }
         let v = &mut s.v;
-        let parts = power_parts(v[m::CPU_W], v[m::GPU_W], self.gpu.as_ref().is_some_and(|g| g.a.integrated));
+        let parts = power_parts(v[m::CPU_W], v[m::GPU_W], self.gpu_in_cpu);
         if !parts.is_empty() {
             v[m::TOTAL_W] = parts.iter().map(|p| p.1).sum();
         }
@@ -1044,7 +1048,7 @@ impl Sampler {
     pub fn sensors(&self) -> Vec<Sensor> {
         let gpu = self.gpu.as_ref().map_or("Graphics".to_string(), |g| format!("Graphics ({})", g.a.name));
         // the motherboard chip's temperatures have no metric: its rows follow the metrics', under the chip's name as on Linux
-        let board = format!("Motherboard ({})", self.hw.board_chip);
+        let board = board_heading(&self.hw.board_chip);
         let metrics = self.sensor_idx.iter().filter_map(|i| SENSORS.iter().find(|x| x.2 == *i)).map(|(label, unit, idx)| {
             let chip = if matches!(*idx, m::CPU_USE | m::CPU_MHZ | m::CPU_TEMP | m::CPU_W) { "Processor" } else if *idx == m::RAM { "Memory" } else { gpu.as_str() };
             Sensor::new(chip, label, unit)

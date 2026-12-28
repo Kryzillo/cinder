@@ -162,7 +162,7 @@ pub fn self_test(gpu: Option<&str>, safe: bool) -> (bool, String) {
     #[cfg(windows)]
     c.info(format!("AMD tuning: {}", if safe { "skipped in safe mode".into() } else { crate::sys::adlx::describe() }));
     #[cfg(windows)]
-    c.info(format!("hardware service: {}", hw_line(&crate::hw::setup::found(), crate::tune::unix_now())));
+    c.info(format!("hardware service: {}", hw_line(&crate::hw::setup::found(), crate::tune::unix_now(), safe)));
     let cpu_w = || crate::sampler::helper_cpu_w(crate::sampler::helper_status().as_ref());
     let mut s = sampler.sample(true, cpu_w());
     for _ in 0..2 {
@@ -267,9 +267,10 @@ fn kept() -> [(&'static str, PathBuf); 7] {
 
 /// Windows' hardware service in one line, for the self-test and the report: its state in the words Settings uses,
 /// with PawnIO's version and the service's where they are known and the service's first error where it has one.
+/// `safe`: Cinder is in safe mode.
 #[cfg(any(windows, test))]
-fn hw_line(found: &crate::hw::setup::Found, now: u64) -> String {
-    let (title, body) = crate::pages::prefs::hw_words(&crate::hw::setup::state(found, now), found, found.status.as_ref().filter(|st| st.live(now)));
+fn hw_line(found: &crate::hw::setup::Found, now: u64, safe: bool) -> String {
+    let (title, body) = crate::pages::prefs::hw_words(&crate::hw::setup::state(found, now), found, found.status.as_ref().filter(|st| st.live(now)), safe);
     format!("{title}. {body}")
 }
 
@@ -318,7 +319,7 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     let hw = crate::hw::setup::found();
     #[cfg(windows)]
     {
-        r += &format!("Hardware service: {}\n", hw_line(&hw, crate::tune::unix_now()));
+        r += &format!("Hardware service: {}\n", hw_line(&hw, crate::tune::unix_now(), safe.is_some()));
     }
     r += "\n";
     r += &format!("Kept on this PC, in counts only:\n{counts}{}", storage_counts(&settings::storage_dir()));
@@ -711,13 +712,14 @@ mod tests {
         use crate::hw::{setup::Found, status::{LAYOUT, Status}};
         let ours = env!("CARGO_PKG_VERSION");
         // one line each: the state in words, and the versions that are known
-        assert!(hw_line(&Found::default(), 1000).starts_with("PawnIO isn't installed. "));
-        let not_set_up = hw_line(&Found { driver: Some("2.2.0".into()), ..Default::default() }, 1000);
+        assert!(hw_line(&Found::default(), 1000, false).starts_with("PawnIO isn't installed. "));
+        let not_set_up = hw_line(&Found { driver: Some("2.2.0".into()), ..Default::default() }, 1000, false);
         assert!(not_set_up.starts_with("Not set up. PawnIO 2.2.0 is installed."), "{not_set_up}");
         let failed = Status { hw: LAYOUT, at: 1000, errors: vec!["PawnIO refused Cinder's module.".into(), "second".into()], ..Default::default() };
         let found = Found { driver: Some("2.2.0".into()), service: Some(ours.into()), status: Some(failed) };
-        assert_eq!(hw_line(&found, 1001), format!("Running, but it can't read. PawnIO refused Cinder's module. (PawnIO 2.2.0, service from Cinder {ours})"));
-        assert!(hw_line(&found, 2000).starts_with("Set up, not running. "), "a document from long ago says nothing about now");
+        assert_eq!(hw_line(&found, 1001, false), format!("Running, but it can't read. PawnIO refused Cinder's module. (PawnIO 2.2.0, service from Cinder {ours})"));
+        assert!(hw_line(&found, 2000, false).starts_with("Set up, not running. Cinder starts the service when it opens"), "a document from long ago says nothing about now");
+        assert!(hw_line(&found, 2000, true).starts_with("Set up, not running. Cinder doesn't start the service in safe mode"));
         // exactly these files, each only when it is there: the status however old, with every error, and the two logs
         let dir = std::env::temp_dir().join(format!("cinder-diag-hw-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();

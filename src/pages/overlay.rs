@@ -148,6 +148,20 @@ fn left_out(reading: Reading, data: &Shared, windows: bool) -> bool {
     windows && *data.info.gap(reading) != crate::health::Gap::None
 }
 
+/// A power line's figure in watts: the processor's, or the total. Windows draws the lines itself and shows the
+/// sampler's own total, the Overview's: the processor's and the card's, or the one of the two that reads. On Linux
+/// it is what MangoHud is given to show (`Overlay::options`), not `TOTAL_W`: on battery that's the whole laptop's
+/// draw, and with only one of the two readable it's that one's alone.
+fn power_w(id: &str, data: &Shared, windows: bool) -> f32 {
+    let v = &data.now.v;
+    match (id, windows) {
+        ("cpu_power", _) => v[m::CPU_W],
+        (_, true) => v[m::TOTAL_W],
+        _ if data.info.gpu_integrated => if v[m::CPU_W].is_finite() { v[m::CPU_W] } else { v[m::GPU_W] },
+        _ => v[m::CPU_W] + v[m::GPU_W],
+    }
+}
+
 /// Checked once per run: installing it means restarting Cinder.
 fn mangohud_installed() -> bool {
     if cfg!(test) || cfg!(windows) {
@@ -580,14 +594,11 @@ fn lines(o: &Overlay, data: &Shared, f: bool, screen: Vec2, frames: &Frames) -> 
                 line("CPU", c.cpu, cells)
             }
             "cpu_power" | "total_power" if gone(Reading::CpuPower) => continue,
-            "cpu_power" => small("CPU power", format!("{} W", n0(v[m::CPU_W]))),
             "total_power" if no_total(data) => continue,
-            "total_power" => {
-                // what games show (`Overlay::options`), not `TOTAL_W`: on battery that's the whole laptop's draw,
-                // and with only one of the two readable it's that one's alone
-                let whole = if v[m::CPU_W].is_finite() { v[m::CPU_W] } else { v[m::GPU_W] };
-                small("Total power", format!("{} W", n0(if data.info.gpu_integrated { whole } else { v[m::CPU_W] + v[m::GPU_W] })))
-            }
+            // Windows draws these itself: a pass without the figure leaves the line out, as MangoHud's own does, not a dash
+            "cpu_power" | "total_power" if cfg!(windows) && !power_w(&r.id, data, true).is_finite() => continue,
+            "cpu_power" => small("CPU power", format!("{} W", n0(power_w("cpu_power", data, cfg!(windows))))),
+            "total_power" => small("Total power", format!("{} W", n0(power_w("total_power", data, cfg!(windows))))),
             "vram" => {
                 let mut cells = vec![(n1(v[m::VRAM]), "GiB")];
                 cells.extend(parts("vram").map(|_| (n0(v[m::GPU_MCLK]), "MHz")));
@@ -977,6 +988,20 @@ mod tests {
             assert!(power_note(id, &d, true).is_some_and(|t| t.ends_with("Settings → Hardware sensors → Set up…")), "{id}");
         }
         assert_eq!(power_note("fps", &d, true), None);
+        // Windows' total is the sampler's own, the Overview's: beside a card without a power reading it is the
+        // processor's alone, where the sum MangoHud is given would be nothing
+        let mut d = Shared::default();
+        (d.now.v[m::CPU_W], d.now.v[m::TOTAL_W]) = (65.0, 65.0);
+        assert_eq!((power_w("cpu_power", &d, true), power_w("total_power", &d, true), power_w("cpu_power", &d, false)), (65.0, 65.0, 65.0));
+        assert!(power_w("total_power", &d, false).is_nan());
+        // a pass without the figure has none (Windows then leaves the line out, not a dash)
+        assert!(power_w("total_power", &Shared::default(), true).is_nan() && power_w("cpu_power", &Shared::default(), true).is_nan());
+        // Linux: integrated graphics are in the processor's power, and stand in for it where that isn't read
+        d.info.gpu_integrated = true;
+        d.now.v[m::GPU_W] = 9.0;
+        assert_eq!(power_w("total_power", &d, false), 65.0);
+        d.now.v[m::CPU_W] = f32::NAN;
+        assert_eq!(power_w("total_power", &d, false), 9.0);
     }
 
     #[cfg(target_os = "linux")]
