@@ -1,10 +1,13 @@
 //! Windows: CPU use, memory, drives, network and processes from sysinfo and performance counters (PDH); graphics
 //! cards from the Direct3D kernel interface (D3DKMT), with NVIDIA's NVML and AMD's ADL for the full picture.
-//! CPU temperature and power need a kernel driver, which Cinder doesn't install: they're listed as missing.
+//! The processor's temperature, power and limits and the motherboard's sensors need a kernel driver: they come from
+//! Cinder's hardware service (`hw`) where the user has set it up, and are listed as missing, with why, where not.
 
 use crate::nvml::{self, Nvml};
 use crate::procs::Proc;
-use crate::sampler::{ADL_LIMIT_C, Core, Disk, Info, Sample, Sensor, Throttle, adl_throttle, amd_limit, m, nvidia_sample, why_chip, zone_throttle};
+use crate::hw::status::Status;
+use crate::sampler::{ADL_LIMIT_C, BoardRow, Core, Disk, HwFacts, Info, Reading, Sample, Sensor, Throttle, adl_throttle, amd_limit, apu_graphics, board_heading, board_rows, file_zone, hw_cpu_limit, hw_found, hw_live, hw_look_due, hw_readings, hw_settled, keep_rows, m, mean_clock, missing_lines, nvidia_sample, power_parts, why_chip, zone_note, zone_throttle};
+use crate::tune::unix_now;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -655,7 +658,6 @@ impl Drop for adl::Adl {
 pub struct Sampler {
     sys: sysinfo::System,
     pdh: Option<Pdh>,
-    perf: Option<Counter>,
     freq: Option<Counter>,
     core_perf: Option<Counter>,
     core_freq: Option<Counter>,
@@ -698,6 +700,19 @@ pub struct Sampler {
     prev_net: Option<(Instant, HashMap<u64, [u64; 2]>)>,
     /// P-core (1), E-core (2) or neither (0) for each logical processor, from Windows' efficiency classes.
     kinds: Vec<u8>,
+    /// What the hardware service gave when this sampler was made (`Info` says the same), when that was last looked
+    /// at again, and what that look gave.
+    hw: HwFacts,
+    hw_looked: Instant,
+    hw_before: Option<HwFacts>,
+    /// Safe mode: Cinder doesn't start the service, which words why its readings are missing.
+    safe: bool,
+    /// The card shown is the graphics inside the processor, whose power the processor's covers.
+    gpu_in_cpu: bool,
+    /// The service's document of the last pass, when it was of that moment.
+    hw_status: Option<Status>,
+    /// The motherboard chip's rows of `sensors()`, after the metrics'.
+    board: Vec<BoardRow>,
 }
 
 impl Sampler {
@@ -706,7 +721,7 @@ impl Sampler {
         let sys = System::new_with_specifics(RefreshKind::nothing().with_cpu(CpuRefreshKind::nothing().with_cpu_usage()).with_memory(MemoryRefreshKind::everything()));
         let pdh = Pdh::new();
         let add = |p: &str| pdh.as_ref().and_then(|q| q.add(p));
-        let (perf, freq, core_perf) = (add(r"\Processor Information(_Total)\% Processor Performance"), add(r"\Processor Information(_Total)\Processor Frequency"), add(r"\Processor Information(*)\% Processor Performance"));
+        let (freq, core_perf) = (add(r"\Processor Information(_Total)\Processor Frequency"), add(r"\Processor Information(*)\% Processor Performance"));
         // sysinfo's own usage counters stop at 64 processors
         let (core_freq, core_idle) = (add(r"\Processor Information(*)\Processor Frequency"), add(r"\Processor Information(*)\% Idle Time"));
         let paging = add(r"\Paging File(_Total)\% Usage");
@@ -723,7 +738,9 @@ impl Sampler {
         let mut found = adapters();
         let pick = pref.and_then(|k| found.iter().position(|a| a.key == k)).unwrap_or(0);
         let gpu = (pick < found.len()).then(|| Gpu::open(found.remove(pick), safe));
-        let mut missing = vec!["CPU temperature and power: Windows only shares them with a kernel driver, which this version doesn't install".to_string()];
+        // the processor's and the motherboard's own readings: what the hardware service gives on this PC, and why not the rest
+        let hw = hw_found(&crate::hw::setup::found(), unix_now(), safe);
+        let mut missing = Vec::new();
         if let Some(g) = &gpu {
             match (g.a.ids.0, &g.vendor) {
                 (0x10de, Vendor::Basic) => missing.push(nvidia_missing(safe, nvml_there).into()),
@@ -732,9 +749,7 @@ impl Sampler {
                 _ => {}
             }
         }
-        // Windows tunes the processor through its power plan and has experimental graphics tuning; case fans are Linux-only
-        missing.push("Case fans: Linux only for now".into());
-        missing.push("Processor power limits and core voltage: Windows only shares them with a kernel driver, which this version doesn't install".into());
+        missing.extend(missing_lines(&hw.gaps));
 
         let cpus = sys.cpus();
         let threads = logical_processors();
@@ -760,11 +775,14 @@ impl Sampler {
             None => "No graphics card found".into(),
         };
         let all: Vec<&Adapter> = g.map(|g| &g.a).into_iter().chain(&found).collect();
+        let brand = cpus.first().map_or("", |c| c.brand());
+        let (cpu_limit_c, cpu_limit_est) = hw_cpu_limit(&hw, brand);
+        let gpu_in_cpu = g.is_some_and(|g| g.a.integrated || (g.a.ids.0 == 0x1002 && apu_graphics(brand, &g.a.name)));
         let mut info = Info {
             cpu_name: cpus.first().map(|c| crate::sampler::cpu_name(c.brand())).unwrap_or_else(|| "CPU".into()),
             cpu_cores: format!("{cores} cores · {threads} threads"),
-            cpu_limit_c: f32::NAN,
-            cpu_limit_est: false,
+            cpu_limit_c,
+            cpu_limit_est,
             cpu_max_mhz: f32::NAN,
             gpu_name,
             gpu_vendor: g.map_or("", |g| board_vendor(g.a.ids.2)).to_string(),
@@ -790,15 +808,16 @@ impl Sampler {
             },
             dimms,
             dimm_slots,
-            fan_headers: Vec::new(),
+            fan_headers: hw.fans.clone(),
+            // (read only: Cinder sets no fan speed on Windows)
             fan_ctl: Vec::new(),
             missing,
+            gaps: hw.gaps.clone(),
             throttle_notes: Default::default(),
         };
         let mut s = Sampler {
             sys,
             pdh,
-            perf,
             freq,
             core_perf,
             core_freq,
@@ -828,6 +847,13 @@ impl Sampler {
             last: [f32::NAN; m::N],
             prev_net: None,
             kinds: crate::powerplan::kinds(),
+            hw,
+            hw_looked: Instant::now(),
+            hw_before: None,
+            safe,
+            gpu_in_cpu,
+            hw_status: None,
+            board: Vec::new(),
         };
         // the Sensors page lists what this PC actually reports
         let probe = s.sample(false, None);
@@ -837,11 +863,7 @@ impl Sampler {
         // where throttle reasons come from on this PC, or why there are none, going by what the first reading gave.
         // Zones are the PC's, not the processor's: having them is no word on the processor either way
         let zones = s.pdh.as_ref().is_some_and(|q| !q.array(s.zone_reasons).is_empty() || !q.array(s.zone_limit).is_empty());
-        let cpu_note = if zones {
-            "Windows doesn't pass on the processor's own throttling, only when a thermal zone of this PC (heat control by its firmware) is limiting the devices it controls. When a zone does limit, that is shown and recorded here as the zone's, not as the processor's own throttling."
-        } else {
-            "Windows only passes on throttling that the PC's firmware reports as a thermal zone, and this PC has none. Anything more needs a kernel driver, which Cinder doesn't install."
-        };
+        let cpu_note = zone_note(info.gap(Reading::LimitReasons).words().map(|w| w.1), zones);
         let gpu_note = match (s.gpu.as_ref().map(|g| &g.vendor), probe.gpu_thr.can != 0) {
             (None, _) => "No graphics card found.",
             (Some(Vendor::Nvidia(..)), true) => "Read from NVIDIA's driver (its clock event reasons).",
@@ -852,7 +874,7 @@ impl Sampler {
             (Some(Vendor::Intel(_)), false) => "Intel's graphics driver didn't say what limits this card.",
             (Some(Vendor::Basic), _) => "The card's own driver library isn't loaded, and Windows itself doesn't say what limits a graphics card.",
         };
-        info.throttle_notes = [cpu_note.into(), gpu_note.into()];
+        info.throttle_notes = [cpu_note, gpu_note.into()];
         (s, info)
     }
 
@@ -861,6 +883,23 @@ impl Sampler {
     /// The card shown, the history and the sensor list stay. Gives the version of the driver it has now.
     pub fn reopen_gpu(&mut self, safe: bool) -> Option<String> {
         self.gpu.as_mut()?.reopen(adapters(), safe)
+    }
+
+    /// Whether the hardware service gives something else than when this sampler was made: it was set up, started,
+    /// stopped or removed. `Info` says what it gives and is only made with a sampler, so the hardware is then found
+    /// again. A look reads the registry: one every 10 s, not every pass, but at once when the service starts or
+    /// stops writing (`hw_look_due`); and two looks have to agree (`hw_settled`).
+    pub fn hw_changed(&mut self) -> bool {
+        if !hw_look_due(self.hw_looked.elapsed().as_secs(), self.hw_status.is_some(), &self.hw) {
+            return false;
+        }
+        self.hw_looked = Instant::now();
+        hw_settled(&self.hw, &mut self.hw_before, hw_found(&crate::hw::setup::found(), unix_now(), self.safe))
+    }
+
+    /// The hardware service's document as the last sample took it: None unless it was written within seconds of it.
+    pub fn hw_status(&self) -> Option<&Status> {
+        self.hw_status.as_ref()
     }
 
     /// shortcut: nothing is carried from `_old` when the hardware is found again in the middle of a run. The new
@@ -885,6 +924,8 @@ impl Sampler {
         if let Some(q) = &self.pdh {
             q.collect();
         }
+        // what the hardware service read, while it writes: a document from before it stopped is no reading of now
+        self.hw_status = hw_live(crate::hw::setup::status(), unix_now());
         let pdh = self.pdh.as_ref();
         let val = |c: Option<Counter>| pdh.map_or(f32::NAN, |q| q.value(c));
         let rows = |c: Option<Counter>| pdh.map_or_else(Vec::new, |q| q.array(c));
@@ -899,7 +940,7 @@ impl Sampler {
         }).collect();
         let v = &mut s.v;
         v[m::CPU_USE] = idle.iter().find(|r| r.0 == "_Total").map_or_else(|| self.sys.global_cpu_usage(), |r| busy(r.1));
-        v[m::CPU_MHZ] = val(self.perf) * base / 100.0;
+        v[m::CPU_MHZ] = mean_clock(&s.cores);
         v[m::CPU_MHZ_MAX] = s.cores.iter().map(|c| c.mhz).fold(f32::NAN, f32::max);
         let gib = 1073741824.0;
         s.ram_total_gb = self.sys.total_memory() as f32 / gib;
@@ -951,7 +992,9 @@ impl Sampler {
         }
 
         let values = |c: Option<Counter>| -> Vec<f64> { pdh.map_or_else(Vec::new, |q| q.array(c)).into_iter().map(|z| z.1).collect() };
-        (s.cpu_thr, s.cpu_limit) = zone_throttle(&values(self.zone_reasons), &values(self.zone_limit));
+        // a zone is the firmware's heat control, not the processor's word: it only stands in the processor's place
+        // while the service doesn't read the processor's own reasons (which `merge_helper` then adds)
+        file_zone(&mut s, zone_throttle(&values(self.zone_reasons), &values(self.zone_limit)), self.hw_status.as_ref().is_some_and(|st| st.cpu_why_can != 0));
         if let Some(g) = &self.gpu {
             let amd = g.sample(&mut s);
             let luid = g.a.luid.as_str();
@@ -977,9 +1020,17 @@ impl Sampler {
                 (s.gpu_thr, s.gpu_limit) = (Throttle { can, now }, chip);
             }
         }
+        // the service's readings go in here, not later with its limit reasons: the total power, and the Sensors
+        // page's copy of this pass (`last`), are made below
+        if let Some(st) = &self.hw_status {
+            hw_readings(&mut s, st);
+        }
+        // the motherboard chip's rows, once `Info` (made with this sampler) knows the chip they go under
+        if !self.hw.board_chip.is_empty() {
+            keep_rows(&mut self.board, self.hw_status.as_ref().map(board_rows).unwrap_or_default());
+        }
         let v = &mut s.v;
-        let mut parts = vec![("GPU".to_string(), v[m::GPU_W])];
-        parts.retain(|p| p.1.is_finite());
+        let parts = power_parts(v[m::CPU_W], v[m::GPU_W], self.gpu_in_cpu);
         if !parts.is_empty() {
             v[m::TOTAL_W] = parts.iter().map(|p| p.1).sum();
         }
@@ -991,20 +1042,24 @@ impl Sampler {
 
     /// How many entries `sensors()` has: one more once a reading that was missing at the start turns up.
     pub fn sensor_count(&self) -> usize {
-        self.sensor_idx.len()
+        self.sensor_idx.len() + self.board.len()
     }
 
     pub fn sensors(&self) -> Vec<Sensor> {
         let gpu = self.gpu.as_ref().map_or("Graphics".to_string(), |g| format!("Graphics ({})", g.a.name));
-        self.sensor_idx.iter().filter_map(|i| SENSORS.iter().find(|x| x.2 == *i)).map(|(label, unit, idx)| {
-            let chip = if *idx == m::CPU_USE || *idx == m::CPU_MHZ { "Processor" } else if *idx == m::RAM { "Memory" } else { gpu.as_str() };
+        // the motherboard chip's temperatures have no metric: its rows follow the metrics', under the chip's name as on Linux
+        let board = board_heading(&self.hw.board_chip);
+        let metrics = self.sensor_idx.iter().filter_map(|i| SENSORS.iter().find(|x| x.2 == *i)).map(|(label, unit, idx)| {
+            let chip = if matches!(*idx, m::CPU_USE | m::CPU_MHZ | m::CPU_TEMP | m::CPU_W) { "Processor" } else if *idx == m::RAM { "Memory" } else { gpu.as_str() };
             Sensor::new(chip, label, unit)
-        }).collect()
+        });
+        metrics.chain(self.board.iter().map(|row| Sensor::new(&board, &row.0, row.1))).collect()
     }
 
     pub fn refresh_sensors(&mut self, list: &mut [Sensor]) {
-        for (s, idx) in list.iter_mut().zip(&self.sensor_idx) {
-            s.update(self.last[*idx]);
+        let values = self.sensor_idx.iter().map(|i| self.last[*i]).chain(self.board.iter().map(|row| row.2));
+        for (s, value) in list.iter_mut().zip(values) {
+            s.update(value);
         }
     }
 }
@@ -1062,9 +1117,11 @@ fn add_seen(idx: &mut Vec<usize>, v: &[f32; m::N]) {
 }
 
 /// What the Sensors page can show on Windows: label, unit, metric.
-const SENSORS: [(&str, &str, usize); 15] = [
+const SENSORS: [(&str, &str, usize); 17] = [
     ("Usage", "%", m::CPU_USE),
     ("Effective clock", "MHz", m::CPU_MHZ),
+    ("Temperature", "°C", m::CPU_TEMP),
+    ("Power", "W", m::CPU_W),
     ("Used", "GB", m::RAM),
     ("Temperature", "°C", m::GPU_EDGE),
     ("Hotspot", "°C", m::GPU_HOT),

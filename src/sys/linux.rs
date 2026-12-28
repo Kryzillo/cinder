@@ -3,7 +3,8 @@
 //! the hardware simulations the tests and beta testers run (tune.rs, which the root helper shares, reads the real ones).
 
 use crate::nvml::{self, Nvml};
-use crate::sampler::{AMD_CPU_ONLY, AMD_LIMIT_C, Core, Dimm, Disk, DiskStat, Info, Sample, Sensor, Throttle, amd_can, amd_cpu_why, amd_limit, m, nvidia_sample, why, why_chip};
+use crate::health::Gap;
+use crate::sampler::{AMD_CPU_ONLY, AMD_LIMIT_C, Core, Dimm, Disk, DiskStat, Info, Reading, Sample, Sensor, Throttle, amd_can, amd_cpu_why, amd_limit, cpu_limit_of, m, nvidia_sample, why, why_chip};
 use crate::tune::{asleep, by_label, is_apu};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -566,7 +567,7 @@ impl Sampler {
         // each socket has a coretemp chip of its own, whose device carries the socket's number (so does its package
         // sensor's label, but older Xeons have no such sensor)
         let sockets: Vec<&PathBuf> = chips.iter().filter(|(_, n)| n == "coretemp").map(|c| &c.0).collect();
-        let core_temps = core_ids
+        let core_temps: Vec<Option<PathBuf>> = core_ids
             .iter()
             .map(|id| {
                 let (socket, core) = id.as_ref()?;
@@ -664,6 +665,33 @@ impl Sampler {
                 "No CPU temperature driver (coretemp, k10temp or zenpower) is loaded".into()
             });
         }
+        // what this PC is without, for the pages to ask (`Info::gap`): wherever a look above found no source.
+        // (Power that only root may read isn't here: that changes while Cinder runs, and `Sample::cpu_locked` says it.)
+        let mut gaps: Vec<(Reading, Gap)> = Vec::new();
+        let mut gap = |readings: &[Reading], why: &str| gaps.extend(readings.iter().map(|r| (*r, Gap::Unsupported(why.into()))));
+        if cpu_hw.is_none() {
+            gap(&[Reading::CpuTemp, Reading::CoreTemp], if rd(sys("/proc/cpuinfo")).is_some_and(|c| c.contains(" hypervisor")) {
+                "Virtual machines don't pass the processor's temperature through."
+            } else {
+                "No CPU temperature driver (coretemp, k10temp or zenpower) is loaded."
+            });
+        } else {
+            if pkg_temp.is_none() {
+                gap(&[Reading::CpuTemp], "This processor's sensor driver doesn't give a temperature for the whole processor.");
+            }
+            if core_temps.iter().all(Option::is_none) {
+                gap(&[Reading::CoreTemp], "This processor's sensor driver doesn't give a temperature for each core.");
+            }
+        }
+        if rapl.is_none() && svi2.is_empty() {
+            gap(&[Reading::CpuPower], "Linux shows no energy counter for this processor.");
+        }
+        let fan_ctl: Vec<u8> = fans.iter().copied().filter(|n| fan_hw.as_ref().is_some_and(|h| h.join(format!("pwm{n}")).exists())).collect();
+        if fans.is_empty() {
+            gap(&[Reading::CaseFans, Reading::FanControl], "Cinder reads case fans from a Nuvoton NCT67xx sensor chip (Linux's nct6775 driver), and this PC shows none with fan inputs. Cinder's setup loads the driver where the board has the chip.");
+        } else if fan_ctl.is_empty() {
+            gap(&[Reading::FanControl], "This board's fan chip only measures speeds here: Linux shows no speed control for its headers.");
+        }
         // The link the GPU negotiated with the CPU is on the first device below the root port
         // (RDNA3 cards sit behind their own PCIe switch, which always reports full speed).
         let gpu_port = g.and_then(|g| {
@@ -710,8 +738,9 @@ impl Sampler {
             dimms,
             dimm_slots,
             fan_headers: fans.clone(),
-            fan_ctl: fans.iter().copied().filter(|n| fan_hw.as_ref().is_some_and(|h| h.join(format!("pwm{n}")).exists())).collect(),
+            fan_ctl,
             missing,
+            gaps,
             throttle_notes,
         };
         if let Some(Gpu { kind: Kind::Nvidia(Some((nv, _))), .. }) = g {
@@ -1728,45 +1757,6 @@ fn if_addresses() -> HashMap<String, Vec<std::net::IpAddr>> {
     out
 }
 
-/// Laptop and handheld Ryzens: U, H, HS and HX parts, Ryzen AI, the Z series, and the Steam Deck's custom APU.
-fn mobile_ryzen(model: &str) -> bool {
-    ["Ryzen AI", "Ryzen Z", "Custom APU"].iter().any(|k| model.contains(k))
-        || model.split_whitespace().any(|w| w.get(..4).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())) && matches!(w.get(4..), Some("U" | "H" | "HS" | "HX")))
-}
-
-/// The temperature the processor throttles at, and whether it's an assumption: the one its driver reports (`crit`)
-/// when that's believable, else for a Ryzen the one typical of its kind, else not known.
-fn cpu_limit_of(crit: f32, ryzen: bool, model: &str) -> (f32, bool) {
-    if (60.0..=125.0).contains(&crit) {
-        (crit, false)
-    } else if ryzen {
-        (if mobile_ryzen(model) { 100.0 } else { 95.0 }, true)
-    } else {
-        (f32::NAN, false)
-    }
-}
-
-#[test]
-fn a_ryzens_limit_is_an_assumption() {
-    // a limit the driver reports is the processor's own; a Ryzen's is only what's typical of its kind, and marked so
-    assert_eq!(cpu_limit_of(100.0, false, "Intel Core i7-12700K"), (100.0, false));
-    assert_eq!(cpu_limit_of(105.0, true, "AMD Ryzen 7 5800H with Radeon Graphics"), (105.0, false));
-    assert_eq!(cpu_limit_of(f32::NAN, true, "AMD Ryzen 7 5800X 8-Core Processor"), (95.0, true));
-    assert_eq!(cpu_limit_of(0.0, true, "AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics"), (100.0, true));
-    let unknown = cpu_limit_of(f32::NAN, false, "CPU");
-    assert!(unknown.0.is_nan() && !unknown.1, "no limit known is not an assumed one");
-}
-
-#[test]
-fn laptop_ryzens() {
-    for m in ["AMD Ryzen 7 5800H with Radeon Graphics", "AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics", "AMD Ryzen 9 7945HX", "AMD Ryzen AI 9 HX 370 w/ Radeon 890M", "AMD Custom APU 0405", "AMD Ryzen Z1 Extreme"] {
-        assert!(mobile_ryzen(m), "{m}");
-    }
-    for m in ["AMD Ryzen 9 7950X3D 16-Core Processor", "AMD Ryzen 5 5600G with Radeon Graphics", "AMD Ryzen 7 5800X 8-Core Processor", "AMD Ryzen 5 3600 6-Core Processor"] {
-        assert!(!mobile_ryzen(m), "{m}");
-    }
-}
-
 // ---- appearance ----
 
 static SCHEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); // 0 unknown, 1 dark, 2 light
@@ -2016,6 +2006,36 @@ mod tests {
         }
         let info = super::Sampler::new(None, true).1;
         assert_eq!((info.fan_headers, info.fan_ctl), (vec![1, 2, 3, 4, 5], vec![1, 2, 3]));
+    }
+
+    #[test]
+    fn readings_this_pc_is_without_say_why() {
+        use super::{Gap, Reading::*};
+        let f = Fake::new("gaps");
+        let missing = |info: &super::Info| info.gaps.iter().map(|g| g.0).collect::<Vec<_>>();
+        // nothing at all (a container): each reading Cinder looked for and found no source of, never a fan chip's alone
+        let info = super::Sampler::new(None, true).1;
+        assert_eq!(missing(&info), [CpuTemp, CoreTemp, CpuPower, CaseFans, FanControl]);
+        assert!(info.gaps.iter().all(|g| matches!(&g.1, Gap::Unsupported(why) if why.ends_with('.'))), "{:?}", info.gaps);
+        assert!(matches!(info.gap(CpuTemp), Gap::Unsupported(why) if why.contains("coretemp, k10temp or zenpower")));
+        // a virtual machine says so
+        f.put("proc/cpuinfo", "flags\t\t: fpu vme hypervisor lahf_lm\n");
+        assert!(matches!(super::Sampler::new(None, true).1.gap(CoreTemp), Gap::Unsupported(why) if why.starts_with("Virtual machines")));
+        std::fs::remove_file(f.0.join("proc/cpuinfo")).unwrap();
+        // a Ryzen (one temperature, none for each core), an energy counter, and a fan chip that only measures
+        f.put("sys/class/hwmon/hwmon0/name", "k10temp\n");
+        f.put("sys/class/hwmon/hwmon0/temp1_label", "Tctl\n");
+        f.put("sys/class/hwmon/hwmon0/temp1_input", "45000\n");
+        f.put("sys/class/powercap/intel-rapl:0/name", "package-0\n");
+        f.put("sys/class/powercap/intel-rapl:0/energy_uj", "1000\n");
+        f.put("sys/class/hwmon/hwmon2/name", "nct6798\n");
+        f.put("sys/class/hwmon/hwmon2/fan1_input", "900\n");
+        let info = super::Sampler::new(None, true).1;
+        assert_eq!(missing(&info), [CoreTemp, FanControl]);
+        assert_eq!((info.gap(CpuTemp), info.gap(CpuPower), info.gap(CaseFans)), (&Gap::None, &Gap::None, &Gap::None));
+        // with a control for the header nothing of the fans is missing
+        f.put("sys/class/hwmon/hwmon2/pwm1", "128\n");
+        assert_eq!(missing(&super::Sampler::new(None, true).1), [CoreTemp]);
     }
 
     /// A graphics card of the made-up system: its device folder under `key`, which /sys/class/drm lists.

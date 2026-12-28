@@ -223,9 +223,15 @@ fn cpu_held(windows: bool) -> (&'static str, &'static str) {
     if windows { ("Limited by a thermal zone of this PC", "Not reported") } else { ("Processor held back", CANT_TELL) }
 }
 
+/// Whether a session's processor time is a thermal zone's word: one recorded by Windows, unless the hardware service
+/// read the processor's own reasons then. Those can tell a power limit, which no zone can.
+fn zone_only(windows: bool, held: &Held) -> bool {
+    windows && held.can & why::POWER == 0
+}
+
 /// How long each part was held back, for two sessions side by side (one session alone says it in sentences).
 fn held_lines(s: &Session, windows: bool) -> Vec<Line> {
-    [(cpu_held(windows), &s.held[0]), (("Graphics card held back", CANT_TELL), &s.held[1])].map(|((label, missing), held)| Line { label, value: held.secs.filter(|_| held.can != 0), unit: Unit::Secs, missing }).into()
+    [(cpu_held(zone_only(windows, &s.held[0])), &s.held[0]), (("Graphics card held back", CANT_TELL), &s.held[1])].map(|((label, missing), held)| Line { label, value: held.secs.filter(|_| held.can != 0), unit: Unit::Secs, missing }).into()
 }
 
 /// How long a part was held back, as a session says it. `None` is `missing` ("can't be told"), which is not "none";
@@ -1218,7 +1224,7 @@ fn graph_card(ui: &mut Ui, title: &str, unit: Unit, series: &[Series], none: &st
 fn throttle_card(ui: &mut Ui, a: &Session, data: &Shared, env: &Env, acts: &mut Vec<Act>) {
     card(ui, |ui| {
         card_title(ui, icon::THERMOMETER, "Throttling", "");
-        let (cpu, cpu_missing) = cpu_held(env.windows);
+        let (cpu, cpu_missing) = cpu_held(zone_only(env.windows, &a.held[0]));
         let mut rows = vec![(cpu, held_text(&a.held[0], a.secs(), cpu_missing)), ("Graphics card held back", held_text(&a.held[1], a.secs(), CANT_TELL))];
         if let Some(s) = a.thermal_s {
             rows.push(("Processor thermal throttling", format!("{} s, as the system itself counted", num(s, 1))));
@@ -1416,6 +1422,9 @@ mod tests {
         let cpu = |s: &Session, windows| held_lines(s, windows).into_iter().next().map(|l| (l.label, l.value, l.missing)).unwrap();
         assert_eq!((cpu(&zone, true), cpu(&Session::default(), true)), (("Limited by a thermal zone of this PC", Some(40.0), "Not reported"), ("Limited by a thermal zone of this PC", None, "Not reported")));
         assert_eq!((cpu(&zone, false).0, held_lines(&zone, true)[1].label), ("Processor held back", "Graphics card held back"));
+        // with Windows' hardware service the reasons are the processor's own: a power limit is one no zone reports
+        let own = Session { held: [Held { can: why::THERMAL | why::POWER, ..zone.held[0] }, Held::default()], ..zone.clone() };
+        assert_eq!(cpu(&own, true), ("Processor held back", Some(40.0), "Can't be told on this PC"));
         assert_eq!((cpu_held(true), cpu_held(false)), (("Limited by a thermal zone of this PC", "Not reported"), ("Processor held back", "Can't be told on this PC")));
         assert_eq!(held_text(&zone.held[0], zone.secs(), cpu_held(true).1), "About 40 s (10% of the session): temperature");
         // held back in the one reading that had it: not "none of"

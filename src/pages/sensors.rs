@@ -1,7 +1,7 @@
 //! Sensors: every hwmon reading, grouped by chip, with the lowest and highest Cinder has read.
 
 use crate::app::App;
-use crate::sampler::{Sensor, Shared};
+use crate::sampler::{Reading, Sensor, Shared};
 use crate::theme::*;
 use crate::widgets::*;
 use egui::{Align2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
@@ -67,14 +67,15 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
     };
     if let Some(msg) = empty {
         ui.label(RichText::new(msg).font(regular(BODY)).color(pal().text3));
-        return;
+        ui.add_space(GAP);
+        return without(ui, data);
     }
     if ui.available_width() < 900.0 {
         for (chip, rows) in &groups {
             chip_card(ui, chip, rows, f);
             ui.add_space(GAP);
         }
-        return;
+        return without(ui, data);
     }
     // two columns, each card going to the shorter one
     let mut split: [Vec<usize>; 2] = Default::default();
@@ -93,6 +94,20 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
             }
         }
     });
+    without(ui, data);
+}
+
+/// Under the list: the sensors this PC is without that a user would look for here, each with why (the same words for
+/// two of them are said once).
+fn without(ui: &mut Ui, data: &Shared) {
+    let why = |reading| data.info.gap(reading).words().map(|w| w.1);
+    let lines = match (why(Reading::CpuTemp), why(Reading::BoardTemps)) {
+        (Some(cpu), Some(board)) if cpu == board => vec![format!("Processor temperature, motherboard temperatures and fan speeds: {cpu}")],
+        (cpu, board) => cpu.map(|w| format!("Processor temperature: {w}")).into_iter().chain(board.map(|w| format!("Motherboard temperatures and fan speeds: {w}"))).collect(),
+    };
+    for line in lines {
+        ui.add(egui::Label::new(RichText::new(line).font(regular(SMALL)).color(pal().text3)).wrap());
+    }
 }
 
 /// What Low and High leave out on Linux, where reading every sensor costs too much to do each second.
@@ -135,6 +150,27 @@ fn chip_card(ui: &mut Ui, chip: &str, rows: &[&Sensor], f: bool) {
             p.text(pos2(colx[2], rr.center().y), Align2::RIGHT_CENTER, show_value(s, s.max, f), regular(BODY), pal().text2);
         }
     });
+}
+
+#[test]
+fn sensors_this_pc_is_without_say_why_under_the_list() {
+    use crate::health::Gap;
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, false, None);
+    let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
+        data.push(Default::default());
+        data.sensors = vec![Sensor { value: 41.0, ..Sensor::new("Graphics", "Temperature", "°C") }];
+        data.info.gaps = vec![(Reading::CpuTemp, Gap::Restricted("Needs the service: see Settings → Hardware sensors.".into())), (Reading::BoardTemps, Gap::Restricted("Needs the service: see Settings → Hardware sensors.".into()))];
+        show(app, ui, data);
+    });
+    assert!(drawn.contains(&"Processor temperature, motherboard temperatures and fan speeds: Needs the service: see Settings → Hardware sensors.".to_string()), "{drawn:?}");
+    // each for its own reason
+    let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
+        data.push(Default::default());
+        data.info.gaps = vec![(Reading::BoardTemps, Gap::Unsupported("Reading the motherboard's sensor chip is switched off.".into()))];
+        show(app, ui, data);
+    });
+    assert_eq!(drawn, ["This PC doesn't report any sensors.", "Motherboard temperatures and fan speeds: Reading the motherboard's sensor chip is switched off."]);
 }
 
 #[test]

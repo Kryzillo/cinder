@@ -5,7 +5,8 @@
 
 use super::tuning::{Tune, chip, epp_label, setting_row, slider_row, split};
 use crate::app::{App, Confirm};
-use crate::sampler::{Frame, Shared, m, why};
+use crate::hw::status::Status;
+use crate::sampler::{Frame, Reading, Shared, Throttle, m, why};
 use crate::settings::Preset;
 use crate::stress;
 use crate::theme::*;
@@ -21,7 +22,6 @@ const SETTLE: f64 = 3.0;
 const WINDOW: f64 = 60.0;
 /// Share of the whole processor in use (%) from which a reading counts as "under heavy load".
 const BUSY: f32 = 50.0;
-const NO_DRIVER: &str = "Windows only shares it with a kernel driver, which Cinder doesn't install.";
 const NEEDS_SETUP: &str = "Cinder's background service reads it. Click Set up… above to see it.";
 const NOT_RUNNING: &str = "Cinder's background service reads it, and it isn't running now. If that lasts, click Reinstall… in Settings.";
 
@@ -169,12 +169,16 @@ fn stock_of(data: &Shared, cs: &CpuState) -> CpuStock {
     }
 }
 
-/// Why the processor's own registers (core voltage, what's limiting it) aren't read on this PC.
-fn no_registers(data: &Shared, setup_needed: bool) -> &'static str {
-    if cfg!(windows) {
-        NO_DRIVER
+/// Why one of the processor's own registers (`CoreVoltage`, `LimitReasons`) isn't read on this PC: the reason found
+/// with the hardware where there is one (Windows' hardware service), else what Linux's background service says.
+fn no_registers(data: &Shared, setup_needed: bool, reading: Reading) -> &str {
+    if let Some((_, why)) = data.info.gap(reading).words() {
+        why
     } else if !data.info.cpu_name.contains("Intel") {
         "Cinder reads it from Intel Core processors only: AMD documents no register for it that Cinder could rely on."
+    } else if cfg!(windows) {
+        // (the two below are Linux's root helper; Windows' service not being there is a reason above)
+        "The processor didn't answer for it: Cinder asks only the models Intel documents it for."
     } else if setup_needed {
         NEEDS_SETUP
     } else if data.helper.is_none() {
@@ -184,14 +188,20 @@ fn no_registers(data: &Shared, setup_needed: bool) -> &'static str {
     }
 }
 
-/// Why there's no temperature or power, for the ones that are missing.
+/// Why there's no temperature or power, for the ones that are missing: the reason this PC is without the reading
+/// where finding the hardware gave one, else whether it has ever had one.
 fn missing(ui: &mut Ui, data: &Shared, setup_needed: bool, no_temp: bool, no_watts: bool) {
-    let none = if cfg!(windows) { NO_DRIVER } else { "this PC has no reading Cinder can use." };
-    if no_temp && no_watts && !data.now.cpu_locked {
+    let why = |reading: Reading, idx: usize| match data.info.gap(reading).words() {
+        Some((_, why)) => why,
+        None if data.seen[idx] => "No reading right now.",
+        None => "This PC has no reading Cinder can use.",
+    };
+    let (temp, none) = (why(Reading::CpuTemp, m::CPU_TEMP), why(Reading::CpuPower, m::CPU_W));
+    if no_temp && no_watts && !data.now.cpu_locked && temp == none {
         return note(ui, &format!("Temperature and power: {none}"));
     }
     if no_temp {
-        note(ui, &format!("Temperature: {none}"));
+        note(ui, &format!("Temperature: {temp}"));
     }
     if no_watts {
         let why = match (data.now.cpu_locked, setup_needed, data.helper.is_none()) {
@@ -262,6 +272,8 @@ fn table(ui: &mut Ui, head: &[&str], rows: &[Vec<String>], first: f32) {
 
 pub fn tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
     let (f, setup_needed) = (app.settings.fahrenheit, app.setup_needed);
+    // Windows: what the hardware service says the processor's power limits are set to
+    let hw = app.hw_state().1;
     // what the background service couldn't set when it last applied the tune
     let mut refused = false;
     for e in data.helper.iter().flat_map(|h| h["errors"].as_array().into_iter().flatten()).filter_map(|e| e.as_str()?.strip_prefix("CPU: ")) {
@@ -296,7 +308,7 @@ pub fn tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
         Some(cs) => {
             let stock = stock_of(data, cs);
             let cell = std::cell::RefCell::new(&mut *t);
-            split(ui, |ui| power_card(ui, &mut cell.borrow_mut(), cs, &stock, data), |ui| clock_card(ui, &mut cell.borrow_mut(), cs, &stock, data));
+            split(ui, |ui| power_card(ui, &mut cell.borrow_mut(), cs, &stock, data, hw.as_ref()), |ui| clock_card(ui, &mut cell.borrow_mut(), cs, &stock, data));
             ui.add_space(GAP);
             if limits_card(ui, data, cs, &stock, setup_needed, super::tuning::can_apply_again(app)) {
                 app.apply_tune(ui.ctx());
@@ -378,13 +390,16 @@ fn live_card(ui: &mut Ui, data: &Shared, cs: Option<&CpuState>, setup_needed: bo
         } else {
             "—".into()
         };
-        let thr = data.now.cpu_thr;
+        // the processor's own word. Windows' firmware thermal zones are the PC's, about whatever the firmware put in
+        // them: where one stands in the processor's place (`cpu_limit` says so) it's taken out, and gets its own line
+        let zoned = data.now.cpu_limit.is_some();
+        let (thr, zone) = if zoned { (Throttle::default(), data.now.cpu_thr) } else { (data.now.cpu_thr, data.now.zone_thr) };
         let (held, held_color) = match (thr.can, thr.now) {
             (0, _) => ("Can't tell on this PC".to_string(), pal().text2),
             (_, 0) => (format!("{} Nothing right now", icon::CHECK_CIRCLE), pal().text),
-            (_, now) => (format!("{} {}", icon::WARNING, data.now.cpu_limit.map_or(why::text(now), |l| l.1.to_string())), pal().warn),
+            (_, now) => (format!("{} {}", icon::WARNING, why::text(now)), pal().warn),
         };
-        let rows = [
+        let mut rows = vec![
             ("Boost", boost, pal().text),
             ("Fastest core", clock_text(v[m::CPU_MHZ_MAX]), pal().text),
             ("Held under heavy load, last minute", held_mhz(&data.hist, data.now.t).map_or("— (no heavy load)".into(), clock_text), pal().text),
@@ -392,6 +407,9 @@ fn live_card(ui: &mut Ui, data: &Shared, cs: Option<&CpuState>, setup_needed: bo
             ("Power", draw, pal().text),
             ("Held back by", held, held_color),
         ];
+        if zone.now != 0 {
+            rows.push(("Firmware thermal zone", format!("{} Limiting this PC: {}", icon::WARNING, why::text(zone.now).to_lowercase()), pal().warn));
+        }
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (n, (k, val, color)) in rows.iter().enumerate() {
@@ -402,8 +420,8 @@ fn live_card(ui: &mut Ui, data: &Shared, cs: Option<&CpuState>, setup_needed: bo
         // what "nothing" covers: a reason Cinder can't see is not a reason ruled out
         let all = why::THERMAL | why::POWER | why::CURRENT;
         match thr.can & all {
-            0 => note(ui, &format!("What's holding the processor back: {}", no_registers(data, setup_needed))),
-            can if can != all => note(ui, &format!("Cinder can tell here: {}. Other limits: {}", why::text(can), no_registers(data, setup_needed))),
+            0 => note(ui, &format!("What's holding the processor back: {}", no_registers(data, setup_needed, Reading::LimitReasons))),
+            can if can != all => note(ui, &format!("Cinder can tell here: {}. Other limits: {}", why::text(can), no_registers(data, setup_needed, Reading::LimitReasons))),
             _ => {}
         }
         missing(ui, data, setup_needed, !tc.is_finite(), !v[m::CPU_W].is_finite());
@@ -429,16 +447,33 @@ fn cores_card(ui: &mut Ui, data: &Shared, setup_needed: bool, f: bool) {
             .collect();
         table(ui, &["Thread", "In use", "Clock", "Temperature", "Voltage"], &rows, 0.26);
         ui.add_space(6.0);
-        if !cores.iter().any(|c| c.mv.is_finite() && c.mv > 0.0) {
-            note(ui, &format!("Voltage: {}", no_registers(data, setup_needed)));
+        if cores.iter().any(|c| c.mv.is_finite() && c.mv > 0.0) {
+            note(ui, "Voltage: the voltage each core requests from its regulator, not a measured one.");
+        } else {
+            note(ui, &format!("Voltage: {}", no_registers(data, setup_needed, Reading::CoreVoltage)));
         }
         if !cores.iter().any(|c| c.temp.is_finite()) {
-            note(ui, &format!("Temperature for each core: {}", if cfg!(windows) { NO_DRIVER } else { "this processor's sensor driver doesn't give one." }));
+            note(ui, &format!("Temperature for each core: {}", data.info.gap(Reading::CoreTemp).words().map_or("No core has a reading right now.", |w| w.1)));
         }
     });
 }
 
-fn power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: &Shared) {
+/// The limits the processor itself holds, as Windows' hardware service read them: shown, never set from here.
+fn limits_read(ui: &mut Ui, st: &Status) {
+    ui.label(RichText::new(format!("{} Set by the firmware", icon::LOCK)).font(medium(BODY)).color(pal().text2));
+    // limits past a kilowatt are a board's way of saying "none"
+    let watts = |w: f32| if w < 1000.0 { format!("{} W", num(w, 0)) } else { format!("No limit ({} W)", num(w, 0)) };
+    let mut rows = Vec::new();
+    rows.extend(st.pl1_w.map(|w| ("Sustained power (PL1)", watts(w))));
+    rows.extend(st.pl2_w.map(|w| ("Boost power (PL2)", watts(w))));
+    rows.extend(st.pl_tau_s.map(|s| ("Time window of the sustained limit", format!("{} s", num(s, if s < 10.0 { 1 } else { 0 })))));
+    rows.extend(st.pl_locked.map(|locked| ("Locked by the firmware", if locked { "Yes, until the PC restarts" } else { "No" }.to_string())));
+    ui.scope(|ui| super::kv_rows(ui, &rows));
+    ui.add_space(6.0);
+    note(ui, "What the processor is set to now, as Cinder's hardware service reads it. Cinder doesn't change it on Windows: set the limits in the BIOS.");
+}
+
+fn power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: &Shared, hw: Option<&Status>) {
     card(ui, |ui| {
         let ty = card_title(ui, icon::LIGHTNING, "Power limits", "");
         if data.now.v[m::CPU_W].is_finite() {
@@ -448,13 +483,21 @@ fn power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: 
         let set = t.cpu_pl1_w.is_some() || t.cpu_pl2_w.is_some();
         // no control to offer: say whose it is and why. A saved limit still shows its sliders, to take it off.
         if cs.pl1_uw.is_none() && !set {
-            return firmware_only(ui, if cs.open_top {
-                "Windows has no documented way to change a processor's power limits, and Cinder doesn't load a kernel driver to get around that. Set them in the BIOS."
+            if let Some(st) = hw.filter(|st| st.pl1_w.is_some() || st.pl2_w.is_some()) {
+                return limits_read(ui, st);
+            }
+            firmware_only(ui, if cs.open_top {
+                "Windows has no documented way for an app to change a processor's power limits. Set them in the BIOS."
             } else if data.info.cpu_name.contains("Intel") {
                 "Linux shows no power-limit control (RAPL) for this processor. Set its limits in the BIOS."
             } else {
                 "Linux can't change this processor's power limits. Set them in the BIOS (AMD calls them PPT)."
             });
+            // where they could at least be shown, why they aren't
+            if let Some((_, why)) = data.info.gap(Reading::PowerLimits).words() {
+                note(ui, &format!("What they are set to: {why}"));
+            }
+            return;
         }
         let presets = power_presets(cs.tdp_w);
         let now = (t.cpu_pl1_w, t.cpu_pl2_w);
@@ -758,7 +801,7 @@ fn compare_card(ui: &mut Ui, records: &[stress::Record], label: &str, blocked: O
             note(ui, "Benchmark the stock settings too, to see how each profile differs from them.");
         }
         if rows.iter().any(|r| r[4] == "—" || r[3] == "—") {
-            note(ui, &format!("Where power or temperature is missing: {}", if cfg!(windows) { NO_DRIVER } else { "this PC had no reading Cinder can use during that test." }));
+            note(ui, "Where power or temperature is missing: this PC had no reading Cinder can use during that test.");
         }
         if !other_length.is_empty() {
             note(ui, &format!("Not compared against Stock: {}. {} test ran for a different length than Stock's, and only tests of the same length compare. The button above always runs 60 seconds.", other_length.join(", "), if other_length.len() == 1 { "Its" } else { "Their" }));
@@ -772,7 +815,7 @@ fn compare_card(ui: &mut Ui, records: &[stress::Record], label: &str, blocked: O
 /// a power limit and P-core clock limit applied a minute ago.
 #[cfg(test)]
 pub fn demo_data(data: &mut Shared) {
-    use crate::sampler::{Core, Sample, Throttle};
+    use crate::sampler::{Core, Sample};
     use serde_json::json;
     data.info.cpu_name = "Intel Core i5-13600K".into();
     data.info.cpu_limit_c = 100.0;
@@ -1224,7 +1267,7 @@ mod tests {
         let mut data = Shared::default();
         data.info.cpu_name = "Intel Core i7".into();
         if !cfg!(windows) {
-            assert_eq!([true, false].map(|setup_needed| no_registers(&data, setup_needed)), [NEEDS_SETUP, NOT_RUNNING]);
+            assert_eq!([true, false].map(|setup_needed| no_registers(&data, setup_needed, Reading::CoreVoltage)), [NEEDS_SETUP, NOT_RUNNING]);
         }
     }
 
@@ -1268,6 +1311,54 @@ mod tests {
         assert_eq!((shown(&h), h.state()), (Some(5100.0), &Tune::default()));
     }
 
+    /// Windows: what the tab is missing says why in the words found with the hardware, which name Settings' card;
+    /// with the hardware service reading, the processor's limits are shown as set by the firmware.
+    #[test]
+    fn the_tab_follows_windows_hardware_service() {
+        use crate::sampler::{Core, Level, ZONE_LIMIT, file_zone};
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        // boost and clock ceilings from the power plan, no power limits to set; the service in made-up state `STATE`
+        fn data_of<const STATE: usize>(app: &mut App, data: &mut Shared) {
+            data.info.cpu_name = "Intel Core i5-13600K".into();
+            data.cpu = Some(crate::powerplan::state_from([Some([2, 2]), Some([0, 0]), Some([4200, 4200])], &[1, 1, 1, 1, 0, 0]));
+            data.now.cores = vec![Core { usage: 20.0, mhz: 4100.0, temp: f32::NAN, kind: 1, mv: f32::NAN }; 6];
+            crate::pages::prefs::hw_demo(app, data, STATE);
+        }
+        fn page<const STATE: usize>(app: &mut App, ui: &mut Ui, data: &mut Shared) {
+            data_of::<STATE>(app, data);
+            tab(app, ui, data, &mut Tune::default());
+        }
+        let has = |drawn: &[String], what: &str| drawn.iter().any(|t| t.contains(what));
+        // no PawnIO, then PawnIO without the service: each missing reading says so, and where to go
+        for (drawn, want) in [(crate::pages::tests::texts(&ctx, &mut app, page::<0>), "Needs PawnIO, a signed driver you install yourself"), (crate::pages::tests::texts(&ctx, &mut app, page::<1>), "Needs Cinder's hardware service, which isn't set up")] {
+            for note in ["Temperature and power: ", "What's holding the processor back: ", "Voltage: ", "Temperature for each core: ", "What they are set to: "] {
+                assert!(drawn.iter().any(|t| t.starts_with(&format!("{note}{want}")) && t.contains("Settings → Hardware sensors")), "{note}{want}: {drawn:?}");
+            }
+            assert!(has(&drawn, "Set by the firmware") && !has(&drawn, "kernel driver") && !has(&drawn, "Sustained power (PL1)"), "{drawn:?}");
+        }
+        // the service reads: the limits as the processor holds them, the reasons as its own, the voltage as requested
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, page::<2>);
+        for want in ["Sustained power (PL1)", "125 W", "Boost power (PL2)", "253 W", "Time window of the sustained limit", "56 s", "Locked by the firmware", "Yes, until the PC restarts", "Cinder doesn't change it on Windows", "Power limit", "Voltage: the voltage each core requests from its regulator, not a measured one.", "1.215 V"] {
+            assert!(has(&drawn, want), "{want}: {drawn:?}");
+        }
+        assert!(!has(&drawn, "Hardware sensors") && !has(&drawn, "Firmware thermal zone") && !has(&drawn, "What they are set to"), "{drawn:?}");
+        // a firmware thermal zone that limits is the PC's word, on a line of its own beside the processor's reasons
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
+            data_of::<2>(app, data);
+            file_zone(&mut data.now, (Throttle { can: why::THERMAL | why::CURRENT, now: why::THERMAL }, Some((Level::Info, ZONE_LIMIT))), true);
+            tab(app, ui, data, &mut Tune::default());
+        });
+        assert!(has(&drawn, "Firmware thermal zone") && has(&drawn, "Limiting this PC: temperature") && has(&drawn, "Power limit") && !has(&drawn, ZONE_LIMIT), "{drawn:?}");
+        // and where nothing reads the processor's own reasons, the zone isn't passed off as them
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
+            data_of::<1>(app, data);
+            file_zone(&mut data.now, (Throttle { can: why::THERMAL | why::CURRENT, now: why::THERMAL }, Some((Level::Info, ZONE_LIMIT))), false);
+            tab(app, ui, data, &mut Tune::default());
+        });
+        assert!(has(&drawn, "Can't tell on this PC") && has(&drawn, "Limiting this PC: temperature") && has(&drawn, "What's holding the processor back: Needs Cinder's hardware service") && !has(&drawn, ZONE_LIMIT), "{drawn:?}");
+    }
+
     /// Every card draws, in every state it has reasons for, without changing a tune it was only asked to show.
     #[test]
     fn processor_cards_draw_in_every_state() {
@@ -1303,7 +1394,7 @@ mod tests {
                     cores_card(ui, data, setup_needed, true);
                     if let Some(cs) = &data.cpu {
                         let stock = stock_of(data, cs);
-                        power_card(ui, &mut t, cs, &stock, data);
+                        power_card(ui, &mut t, cs, &stock, data, None);
                         clock_card(ui, &mut t, cs, &stock, data);
                         assert!(!limits_card(ui, data, cs, &stock, setup_needed, Some(true)));
                     }

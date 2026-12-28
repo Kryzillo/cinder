@@ -2,6 +2,7 @@
 //! the platform layer in `sys`.
 
 use crate::bench::engine::since_boot;
+use crate::health::Gap;
 use crate::nvml::{self, Nvml};
 use crate::tune::{STATUS_FILE, unix_now};
 use crate::{procs, sys, tune};
@@ -162,8 +163,12 @@ pub struct Sample {
     /// What the processor itself (or its driver) says is holding it back; see [`Throttle`].
     pub cpu_thr: Throttle,
     /// Where `cpu_thr` isn't the processor's own word (Windows' thermal zones), what is: the pages say that instead
-    /// of calling it the processor's throttling.
+    /// of calling it the processor's throttling. None once the processor's own reasons are read (Windows' hardware
+    /// service): `cpu_thr` is then the processor's alone, and a zone that limits is only in `zone_thr`.
     pub cpu_limit: Option<(Level, &'static str)>,
+    /// Windows: what the PC's firmware thermal zones say, whoever `cpu_thr` speaks for (`ZONE_LIMIT` is the line for
+    /// it). `can == 0` while no zone limits: zones never say "not throttling". Never the processor's own word.
+    pub zone_thr: Throttle,
     /// The same for the graphics card shown.
     pub gpu_thr: Throttle,
     /// Milliseconds the processor has spent thermal throttling since boot, where the system counts it (Intel on
@@ -207,6 +212,7 @@ impl Default for Sample {
             cpu_hot: false,
             cpu_thr: Throttle::default(),
             cpu_limit: None,
+            zone_thr: Throttle::default(),
             gpu_thr: Throttle::default(),
             cpu_throttle_ms: None,
         }
@@ -314,6 +320,47 @@ impl Sensor {
     }
 }
 
+/// A reading a PC can be without altogether (not just for a pass): what `Info::gaps` says why of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// The processor's package temperature (`m::CPU_TEMP`, and `m::CPU_HOT` with it).
+    CpuTemp,
+    /// A temperature for each core (`Core::temp`).
+    CoreTemp,
+    /// The processor's power (`m::CPU_W`).
+    CpuPower,
+    /// The voltage each core asks for (`Core::mv`).
+    CoreVoltage,
+    /// What the processor itself says is holding it back (`Sample::cpu_thr` as the processor's own word).
+    LimitReasons,
+    /// The processor's configured power limits (PL1 and PL2).
+    PowerLimits,
+    /// The motherboard sensor chip's temperatures (rows of the Sensors page: they have no metric).
+    BoardTemps,
+    /// Case fan speeds (`m::FAN1` and on).
+    CaseFans,
+    /// Setting a case fan's speed.
+    FanControl,
+}
+
+impl Reading {
+    /// As a list of what's missing names it.
+    #[cfg_attr(not(windows), allow(dead_code))] // Windows' `Info::missing` lines; tested everywhere
+    pub fn name(self) -> &'static str {
+        match self {
+            Reading::CpuTemp => "CPU temperature",
+            Reading::CoreTemp => "temperature of each core",
+            Reading::CpuPower => "CPU power",
+            Reading::CoreVoltage => "core voltage",
+            Reading::LimitReasons => "what holds the processor back",
+            Reading::PowerLimits => "processor power limits",
+            Reading::BoardTemps => "motherboard temperatures",
+            Reading::CaseFans => "case fan speeds",
+            Reading::FanControl => "case fan control",
+        }
+    }
+}
+
 /// Facts that don't change while the app runs.
 #[derive(Clone, Default)]
 pub struct Info {
@@ -357,9 +404,22 @@ pub struct Info {
     pub fan_ctl: Vec<u8>,
     /// Things the platform can't read, with why (shown on the System page and in test reports).
     pub missing: Vec<String>,
+    /// The readings this PC is without, each with why, as far as finding the hardware could tell: the pages ask
+    /// `gap` instead of testing which system they were built for. One that isn't listed is available, which is no
+    /// promise of a reading every pass (`Shared::seen`).
+    pub gaps: Vec<(Reading, Gap)>,
     /// For the processor and the graphics card: where their throttle reasons come from, or why this PC doesn't
     /// report them (the Thermal history page says it either way).
     pub throttle_notes: [String; 2],
+}
+
+impl Info {
+    /// Why this PC is without `reading`: this PC or system can't give it (`Unsupported`), it takes more rights or a
+    /// part that isn't set up (`Restricted`), or asking went wrong (`Failed`). `Gap::None` when it isn't missing.
+    pub fn gap(&self, reading: Reading) -> &Gap {
+        static AVAILABLE: Gap = Gap::None;
+        self.gaps.iter().find(|g| g.0 == reading).map_or(&AVAILABLE, |g| &g.1)
+    }
 }
 
 pub struct Frame {
@@ -568,6 +628,11 @@ pub struct Shared {
     pub stats: [Track; m::N],
     /// The case fan headers (n - 1) that have read a speed since Cinder started, whatever `reset_stats` clears.
     pub fan_turned: [bool; m::N - m::FAN1],
+    /// The metrics that have had a reading since Cinder started (or since another graphics card was picked, for
+    /// that card's), whatever `reset_stats` clears. A metric that reads nothing now: `Info::gap` first, as its
+    /// source may have gone since; where that names no reason, one seen before has no reading this pass (asleep,
+    /// skipped or failed) and one never seen is something this PC doesn't have.
+    pub seen: [bool; m::N],
     pub procs: Vec<procs::Proc>,
     pub sensors: Vec<Sensor>,
     /// Live overdrive state, refreshed every few seconds (Linux).
@@ -619,6 +684,7 @@ impl Default for Shared {
             hist: VecDeque::new(),
             stats: [Track::default(); m::N],
             fan_turned: Default::default(),
+            seen: [false; m::N],
             procs: Vec::new(),
             sensors: Vec::new(),
             tune: None,
@@ -663,7 +729,7 @@ impl Shared {
     fn set_info(&mut self, info: Info) {
         if !self.info.gpu_key.is_empty() && self.info.gpu_key != info.gpu_key {
             for i in [m::TOTAL_W, m::GPU_W, m::GPU_MEM_BUSY].into_iter().chain(m::GPU_EDGE..=m::GPU_MV) {
-                self.stats[i] = Track::default();
+                (self.stats[i], self.seen[i]) = (Track::default(), false);
                 self.hist.iter_mut().for_each(|f| f.v[i] = f32::NAN);
             }
         }
@@ -671,9 +737,10 @@ impl Shared {
     }
 
     pub fn push(&mut self, s: Sample) {
-        for (tr, x) in self.stats.iter_mut().zip(s.v) {
+        for ((tr, seen), x) in self.stats.iter_mut().zip(&mut self.seen).zip(s.v) {
             if x.is_finite() {
                 tr.add(x);
+                *seen = true;
             }
         }
         for (turned, rpm) in self.fan_turned.iter_mut().zip(&s.v[m::FAN1..]) {
@@ -899,7 +966,280 @@ pub fn zone_throttle(reasons: &[f64], passive: &[f64]) -> (Throttle, Option<(Lev
         // older Windows has only the limit: passive cooling is throttling to shed heat
         Throttle { can: why::THERMAL, now: if passive.iter().any(|p| (0.0..99.5).contains(p)) { why::THERMAL } else { 0 } }
     };
-    if thr.now == 0 { (Throttle::default(), None) } else { (thr, Some((Level::Info, "Limited by a thermal zone of this PC"))) }
+    if thr.now == 0 { (Throttle::default(), None) } else { (thr, Some((Level::Info, ZONE_LIMIT))) }
+}
+
+/// What a limiting thermal zone is called wherever it shows: the PC's firmware said it, of whatever it put in the
+/// zone, and never the processor of itself.
+#[cfg_attr(not(windows), allow(dead_code))] // Windows only; tested everywhere
+pub const ZONE_LIMIT: &str = "Limited by a thermal zone of this PC";
+
+/// Windows: files what the thermal zones say (`zone_throttle`) in a sample. Always as the zones' (`zone_thr`). In
+/// the processor's place (`cpu_thr`, named a zone by `cpu_limit`) only while nothing reads the processor's own
+/// reasons: with `own` (the hardware service reads them) that place is the processor's, filled by `merge_helper`,
+/// and a zone's heat control is never worded as the processor being held back.
+#[cfg(any(windows, test))]
+pub fn file_zone(s: &mut Sample, zone: (Throttle, Option<(Level, &'static str)>), own: bool) {
+    s.zone_thr = zone.0;
+    if !own {
+        (s.cpu_thr, s.cpu_limit) = zone;
+    }
+}
+
+/// Laptop and handheld Ryzens: U, H, HS and HX parts, Ryzen AI, the Z series, and the Steam Deck's custom APU.
+fn mobile_ryzen(model: &str) -> bool {
+    ["Ryzen AI", "Ryzen Z", "Custom APU"].iter().any(|k| model.contains(k))
+        || model.split_whitespace().any(|w| w.get(..4).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())) && matches!(w.get(4..), Some("U" | "H" | "HS" | "HX")))
+}
+
+/// The temperature the processor throttles at, and whether it's an assumption: the one the processor or its driver
+/// reports (`crit`) when that's believable, else for a Ryzen the one typical of its kind, else not known.
+pub fn cpu_limit_of(crit: f32, ryzen: bool, model: &str) -> (f32, bool) {
+    if (60.0..=125.0).contains(&crit) {
+        (crit, false)
+    } else if ryzen {
+        (if mobile_ryzen(model) { 100.0 } else { 95.0 }, true)
+    } else {
+        (f32::NAN, false)
+    }
+}
+
+/// The average clock as Linux takes it: the mean of the logical processors' own clocks, those without one left out;
+/// NaN when none has one. (Windows used to multiply two of its own averages, which is another figure.)
+#[cfg(any(windows, test))]
+pub fn mean_clock(cores: &[Core]) -> f32 {
+    let mhz: Vec<f32> = cores.iter().map(|c| c.mhz).filter(|x| x.is_finite()).collect();
+    if mhz.is_empty() { f32::NAN } else { mhz.iter().sum::<f32>() / mhz.len() as f32 }
+}
+
+/// What `Info` takes from Windows' hardware service (`hw`). `Info` is fixed when the hardware is found, so when
+/// these change (the service was set up, started or stopped) the hardware is found again.
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HwFacts {
+    pub gaps: Vec<(Reading, Gap)>,
+    /// The temperature the processor says it throttles at (Intel's TjMax), where the service read one.
+    pub cpu_limit_c: Option<f32>,
+    /// The sensor chip's fan inputs, counted from 1, and its name; none and empty while the chip isn't read.
+    pub fans: Vec<u8>,
+    pub board_chip: String,
+    /// Made from a document of now: the service was writing.
+    pub live: bool,
+}
+
+/// `HwFacts` from the state the service is in and the document it wrote, `live` only when that is of now. While it
+/// writes, only what its document is without is missing, for the reason the document gives; while it doesn't,
+/// everything it would read is, with what the user can do about it. `safe`: Cinder is in safe mode, where it
+/// leaves a stopped service stopped.
+#[cfg(any(windows, test))]
+pub fn hw_facts(state: &crate::hw::setup::State, live: Option<&crate::hw::status::Status>, safe: bool) -> HwFacts {
+    use Reading::*;
+    use crate::hw::setup::State;
+    const CPU: [Reading; 6] = [CpuTemp, CoreTemp, CpuPower, CoreVoltage, LimitReasons, PowerLimits];
+    const BOARD: [Reading; 2] = [BoardTemps, CaseFans];
+    const WHERE: &str = "Settings → Hardware sensors";
+    let mut facts = HwFacts { live: live.is_some(), ..Default::default() };
+    let mut add = |readings: &[Reading], gap: Gap| facts.gaps.extend(readings.iter().map(|r| (*r, gap.clone())));
+    match live {
+        Some(st) => {
+            // a part the service has nothing of: its own note says why, and where it left none, its error does
+            let why = |note: &str, none: &str| match (note.is_empty(), st.errors.first()) {
+                (false, _) => Gap::Unsupported(note.into()),
+                (true, Some(e)) => Gap::Failed(e.clone()),
+                (true, None) => Gap::Unsupported(none.into()),
+            };
+            if st.cpu_source.is_empty() {
+                add(&CPU, why(&st.cpu_note, "The hardware service has no readings for this processor."));
+            } else {
+                // what a processor has no register for is an empty list, never a list of failed reads
+                let none = |what: &str| Gap::Unsupported(format!("The hardware service {what}."));
+                if st.core_temp_c.is_empty() {
+                    add(&[CoreTemp], none("reads no temperature for each core from this processor"));
+                }
+                if st.core_mv.is_empty() {
+                    add(&[CoreVoltage], none("reads no core voltage from this processor"));
+                }
+                if st.cpu_why_can == 0 {
+                    add(&[LimitReasons], none("can't read what is holding this processor back"));
+                }
+                if st.pl1_w.is_none() && st.pl2_w.is_none() {
+                    add(&[PowerLimits], none("reads no power limits from this processor"));
+                }
+            }
+            if st.board_chip.is_empty() {
+                add(&BOARD, why(&st.board_note, "The hardware service doesn't read this motherboard's sensor chip."));
+            }
+        }
+        None => {
+            let gap = match state {
+                State::NoDriver => Gap::Restricted(format!("Needs PawnIO, a signed driver you install yourself, and then Cinder's hardware service: see {WHERE}.")),
+                State::OldDriver(v) => Gap::Restricted(format!("PawnIO {v} is too old for Cinder's hardware service. Update it from its site, pawnio.eu: see {WHERE}.")),
+                State::Missing => Gap::Restricted(format!("Needs Cinder's hardware service, which isn't set up: {WHERE} → Set up…")),
+                State::Outdated(v) => Gap::Restricted(format!("The hardware service was set up by Cinder {v} and doesn't read for this version: update it in {WHERE}.")),
+                State::Failed(e) => Gap::Failed(e.clone()),
+                // nothing to set up again: Cinder didn't ask Windows to start it (`app::starts_hw`)
+                State::Stopped if safe => Gap::Restricted("Hardware readings are off in safe mode: Cinder doesn't start its hardware service.".into()),
+                // (`Running` is only ever said of a live document)
+                State::Stopped | State::Running => Gap::Restricted(format!("Cinder's hardware service isn't running. If it stays stopped, set it up again in {WHERE}.")),
+            };
+            add(&CPU, gap.clone());
+            add(&BOARD, gap);
+        }
+    }
+    add(&[FanControl], Gap::Unsupported("Cinder only reads case fan speeds on Windows: it doesn't set them.".into()));
+    if let Some(st) = live.filter(|st| !st.board_chip.is_empty()) {
+        // (the metrics have room for 8)
+        facts.fans = (1..=st.fans.len().min(m::N - m::FAN1) as u8).collect();
+        facts.board_chip = st.board_chip.clone();
+    }
+    facts.cpu_limit_c = live.and_then(|st| st.cpu_limit_c);
+    facts
+}
+
+/// `hw_facts` of what a look at this PC found (`hw::setup::found`) at `now`, in Unix seconds: a document the
+/// service wrote longer ago than a few seconds says nothing about now.
+#[cfg(any(windows, test))]
+pub fn hw_found(found: &crate::hw::setup::Found, now: u64, safe: bool) -> HwFacts {
+    hw_facts(&crate::hw::setup::state(found, now), hw_live(found.status.as_ref(), now), safe)
+}
+
+/// The service's document when it is of `now` (Unix seconds): one from before the service stopped, or of another
+/// layout, is no reading of now and nothing of it is taken.
+#[cfg(any(windows, test))]
+pub fn hw_live<S: std::borrow::Borrow<crate::hw::status::Status>>(st: Option<S>, now: u64) -> Option<S> {
+    st.filter(|st| st.borrow().live(now))
+}
+
+/// Whether it is time for another look at the hardware service (a look reads the registry): every 10 s, and at
+/// once while a pass has a document of now and `Info` was made without one, or the other way round. The service is
+/// started as Cinder opens, a moment after the hardware is found: without this its readings would stand beside
+/// "the service isn't running" until the next look.
+#[cfg(any(windows, test))]
+pub fn hw_look_due(secs: u64, live: bool, built: &HwFacts) -> bool {
+    secs >= 10 || live != built.live
+}
+
+/// Whether a look at the hardware service (`fresh`) means the hardware is found again: it gives something else than
+/// `Info` was made with (`built`), and the same as the look before it (`before`, kept here). One look isn't enough:
+/// a pass the service skipped (another monitoring tool held the sensor chip) or a read that failed once writes a
+/// document without those readings, which is not a PC without them.
+#[cfg(any(windows, test))]
+pub fn hw_settled(built: &HwFacts, before: &mut Option<HwFacts>, fresh: HwFacts) -> bool {
+    let settled = fresh != *built && before.as_ref() == Some(&fresh);
+    *before = Some(fresh);
+    settled
+}
+
+/// Windows: the temperature the processor throttles at, and whether it's an assumption: the one the processor
+/// itself gives through the service (Intel); a Ryzen gives none and gets what's typical of its kind, as on Linux.
+/// Only beside a temperature: without the service's readings a limit says nothing.
+#[cfg(any(windows, test))]
+pub fn hw_cpu_limit(facts: &HwFacts, brand: &str) -> (f32, bool) {
+    if facts.gaps.iter().any(|g| g.0 == Reading::CpuTemp) { (f32::NAN, false) } else { cpu_limit_of(facts.cpu_limit_c.unwrap_or(f32::NAN), brand.contains("Ryzen"), brand) }
+}
+
+/// Windows: where the processor's throttle reasons come from on this PC, or why there are none (`why`, from the
+/// table of what's missing). `zones`: the PC's firmware has thermal zones. Zones are the PC's, not the processor's:
+/// having them is no word on the processor either way.
+#[cfg(any(windows, test))]
+pub fn zone_note(why: Option<&str>, zones: bool) -> String {
+    match (why, zones) {
+        (None, _) => "Read from the processor's own registers by Cinder's hardware service.".to_string(),
+        (Some(why), true) => format!("Windows doesn't pass on the processor's own throttling, only when a thermal zone of this PC (heat control by its firmware) is limiting the devices it controls. When a zone does limit, that is shown and recorded here as the zone's, not as the processor's own throttling. The processor's own reasons: {why}"),
+        (Some(why), false) => format!("Windows only passes on throttling that the PC's firmware reports as a thermal zone, and this PC has none. The processor's own reasons: {why}"),
+    }
+}
+
+/// Windows: the heading the motherboard chip's rows go under on the Sensors page: the chip by name, as on Linux.
+#[cfg(any(windows, test))]
+pub fn board_heading(chip: &str) -> String {
+    format!("Motherboard ({chip})")
+}
+
+/// Windows: whether the AMD graphics adapter called `gpu` is the graphics inside the processor, going by the
+/// processor's own brand, which names them ("AMD Ryzen 7 5700G with Radeon Graphics", "… w/ Radeon 780M
+/// Graphics"): their power is part of the processor's.
+// shortcut: by name only, and no Windows PC with AMD integrated graphics has been looked at. Graphics the brand
+// doesn't name (a desktop Ryzen 7000's) aren't found, and where AMD's driver reports their power the total counts
+// it beside the processor's. Find them in `sys::windows::adapters` once one has been looked at.
+#[cfg(any(windows, test))]
+pub fn apu_graphics(cpu_brand: &str, gpu: &str) -> bool {
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = words(&gpu.replace("(TM)", " ").replace("AMD", " "));
+    name.starts_with("Radeon") && words(cpu_brand).contains(&name)
+}
+
+/// `gaps` as lines for `Info::missing`: the readings that are missing for one reason share a line
+/// ("CPU temperature, CPU power: …").
+#[cfg(any(windows, test))]
+pub fn missing_lines(gaps: &[(Reading, Gap)]) -> Vec<String> {
+    let mut lines: Vec<(Vec<&str>, &str)> = Vec::new();
+    for (reading, gap) in gaps {
+        let Some((_, why)) = gap.words() else { continue };
+        match lines.iter_mut().find(|l| l.1 == why) {
+            Some(l) => l.0.push(reading.name()),
+            None => lines.push((vec![reading.name()], why)),
+        }
+    }
+    lines.into_iter().map(|(names, why)| {
+        let mut line = format!("{}: {why}", names.join(", "));
+        if let Some(first) = line.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        line
+    }).collect()
+}
+
+/// Windows: what the hardware service read (a live document) goes into the sample: the processor's power and
+/// temperature, each core's temperature by its place in the list, the hottest temperature as Linux counts it (the
+/// package's, the cores' and AMD's core complexes'), and the case fans. What the service has no reading of stays
+/// no reading; a fan input that answers 0 RPM is a real 0.
+#[cfg(any(windows, test))]
+pub fn hw_readings(s: &mut Sample, st: &crate::hw::status::Status) {
+    (s.v[m::CPU_W], s.v[m::CPU_TEMP]) = (st.cpu_w.unwrap_or(f32::NAN), st.cpu_temp_c.unwrap_or(f32::NAN));
+    for (core, c) in s.cores.iter_mut().zip(&st.core_temp_c) {
+        core.temp = c.unwrap_or(f32::NAN);
+    }
+    // (`f32::max` passes over the ones that read nothing)
+    s.v[m::CPU_HOT] = s.cores.iter().map(|c| c.temp).chain(st.ccd_temp_c.iter().copied()).fold(s.v[m::CPU_TEMP], f32::max);
+    for (fan, rpm) in s.v[m::FAN1..].iter_mut().zip(&st.fans) {
+        *fan = rpm.unwrap_or(f32::NAN);
+    }
+}
+
+/// Windows: the Power card's parts and so the total. Integrated graphics are inside the processor's package: once
+/// the processor has a reading theirs isn't added a second time, as on Linux.
+#[cfg(any(windows, test))]
+pub fn power_parts(cpu_w: f32, gpu_w: f32, integrated: bool) -> Vec<(String, f32)> {
+    let gpu_w = if integrated && cpu_w.is_finite() { f32::NAN } else { gpu_w };
+    [("CPU", cpu_w), ("GPU", gpu_w)].into_iter().filter(|p| p.1.is_finite()).map(|(name, w)| (name.to_string(), w)).collect()
+}
+
+/// A row of the Sensors page that has no metric (Windows): label, unit, value.
+#[cfg(any(windows, test))]
+pub type BoardRow = (String, &'static str, f32);
+
+/// Windows: the motherboard sensor chip's rows for the Sensors page: its temperatures under the chip's own input
+/// names (board sensors, which is why none of them is a metric), and its fan inputs that answered.
+#[cfg(any(windows, test))]
+pub fn board_rows(st: &crate::hw::status::Status) -> Vec<BoardRow> {
+    let temps = st.board_temps.iter().map(|(name, c)| (name.clone(), "°C", *c));
+    temps.chain(st.fans.iter().enumerate().filter_map(|(i, rpm)| Some((format!("Fan {}", i + 1), "RPM", (*rpm)?)))).collect()
+}
+
+/// Takes a pass's `board_rows` into the list the Sensors page keeps: a row keeps its place, reads nothing in a pass
+/// that has none for it, and a new one goes at the end. A fan input gets its row once it turns: at 0 RPM the chip
+/// can't tell a stopped fan from an empty header.
+#[cfg(any(windows, test))]
+pub fn keep_rows(kept: &mut Vec<BoardRow>, now: Vec<BoardRow>) {
+    kept.iter_mut().for_each(|r| r.2 = f32::NAN);
+    for row in now {
+        match kept.iter_mut().find(|r| r.0 == row.0 && r.1 == row.1) {
+            Some(r) => r.2 = row.2,
+            None if row.1 != "RPM" || row.2 > 0.0 => kept.push(row),
+            None => {}
+        }
+    }
 }
 
 /// Counts the passes in a row without the GPU's temperature or its usage, each once it has been there. Usage too:
@@ -994,6 +1334,12 @@ impl Feeder {
     pub fn tick(&mut self, shared: &Mutex<Shared>, ctl: &Control) {
         let tick = self.tick;
         self.tick += 1;
+        // Windows: the hardware service was set up, started or stopped. What it gives is in `Info`, which is only
+        // made when the hardware is found: it is found again
+        #[cfg(windows)]
+        if self.sampler.hw_changed() {
+            ctl.rediscover.store(true, Relaxed);
+        }
         let rediscover = ctl.rediscover.swap(false, Relaxed);
         let info = rediscover.then(|| {
             let pref = ctl.gpu_pref.lock().unwrap().clone();
@@ -1029,6 +1375,11 @@ impl Feeder {
         let read_fans = back || rediscover || reads_fans(tick, visible, ctl.want_tune.load(Relaxed), self.recording || crate::activity::heavy().is_some());
         let mut sample = self.sampler.sample(read_fans, helper_cpu_w);
         merge_helper(&mut sample, helper.as_ref());
+        // Windows: the hardware service's document names the processor's own reasons and the cores' voltages as the
+        // Linux helper's status does. Taken beside `helper`, never into it: that is AMD's and the NVIDIA task's
+        // status on Windows, whose errors and hold the pages read
+        #[cfg(windows)]
+        merge_helper(&mut sample, self.sampler.hw_status().and_then(|st| serde_json::to_value(st).ok()).as_ref());
         // Windows: a driver update without a restart leaves NVIDIA's or Intel's library answering nothing
         (self.gpu_seen, self.gpu_blank) = gpu_blank(self.gpu_seen, self.gpu_blank, [m::GPU_EDGE, m::GPU_USE].map(|i| sample.v[i].is_finite()));
         #[cfg(windows)]
@@ -1172,8 +1523,9 @@ pub fn helper_cpu_w(helper: Option<&Value>) -> Option<f32> {
     helper.filter(|h| h["at"].as_u64().is_some_and(|at| unix_now().abs_diff(at) <= 3)).and_then(|h| h["cpu_w"].as_f64()).map(|w| w as f32)
 }
 
-/// Adds what the root service reads from the processor's own registers (Linux, where they're root-only): the
-/// reasons it's held back (`cpu_why_can` and `cpu_why`, as [`why`] bits) and each core's voltage (`core_mv`).
+/// Adds what the root service reads from the processor's own registers (Linux, where they're root-only; on Windows
+/// the hardware service's document, which has the same names): the reasons it's held back (`cpu_why_can` and
+/// `cpu_why`, as [`why`] bits) and each core's voltage (`core_mv`).
 pub fn merge_helper(s: &mut Sample, helper: Option<&Value>) {
     let Some(h) = helper.filter(|h| h["at"].as_u64().is_some_and(|at| unix_now().abs_diff(at) <= 3)) else { return };
     if let (Some(can), Some(now)) = (h["cpu_why_can"].as_u64(), h["cpu_why"].as_u64()) {
@@ -1468,6 +1820,321 @@ mod tests {
         assert_eq!(zone_throttle(&[], &[100.0, 85.0]), (Throttle { can: why::THERMAL, now: why::THERMAL }, zone));
     }
 
+    /// What a look at a Windows PC finds of the hardware service: PawnIO's version, the Cinder version that set the
+    /// service up, and the document it last wrote, at second 1000.
+    fn service(driver: Option<&str>, service: Option<&str>, st: Option<crate::hw::status::Status>) -> crate::hw::setup::Found {
+        crate::hw::setup::Found { driver: driver.map(str::to_string), service: service.map(str::to_string), status: st.map(|st| crate::hw::status::Status { hw: crate::hw::status::LAYOUT, at: 1000, ..st }) }
+    }
+
+    #[test]
+    fn each_state_of_the_hardware_service_says_why_its_readings_are_missing() {
+        use Reading::*;
+        let ours = env!("CARGO_PKG_VERSION");
+        let info = |found: &crate::hw::setup::Found, now: u64| {
+            let facts = hw_found(found, now, false);
+            (Info { missing: missing_lines(&facts.gaps), gaps: facts.gaps.clone(), ..Default::default() }, facts)
+        };
+        let all = [CpuTemp, CoreTemp, CpuPower, CoreVoltage, LimitReasons, PowerLimits, BoardTemps, CaseFans];
+        // nothing writes: every reading of the service's is missing for the one reason, which says what to do
+        for (found, state, says) in [
+            (service(None, None, None), "Needs more rights", "Needs PawnIO, a signed driver you install yourself"),
+            (service(Some("2.1.0"), Some(ours), None), "Needs more rights", "PawnIO 2.1.0 is too old"),
+            (service(Some("2.2.0"), None, None), "Needs more rights", "isn't set up: Settings → Hardware sensors → Set up…"),
+            (service(Some("2.2.0"), Some("0.20.0"), None), "Needs more rights", "set up by Cinder 0.20.0"),
+            (service(Some("2.2.0"), Some(ours), None), "Needs more rights", "isn't running"),
+            // (a document from before the service stopped is not of now)
+            (service(Some("2.2.0"), Some(ours), Some(Default::default())), "Needs more rights", "isn't running"),
+        ] {
+            let (info, facts) = info(&found, 1060);
+            for reading in all {
+                let (name, why) = info.gap(reading).words().unwrap_or_else(|| panic!("{reading:?} with {found:?}"));
+                assert!(name == state && why.contains(says) && why.contains("Settings → Hardware sensors"), "{reading:?}: {name}: {why}");
+            }
+            assert!(matches!(info.gap(FanControl), Gap::Unsupported(_)), "Windows has no fan control, whatever the service does");
+            // the System page's lines are the same facts: one line for the one reason, and none promises a driver
+            assert_eq!(info.missing.len(), 2, "{:?}", info.missing);
+            assert!(info.missing[0].starts_with("CPU temperature, temperature of each core, CPU power, core voltage, what holds the processor back, processor power limits, motherboard temperatures, case fan speeds: ") && info.missing[0].contains(says), "{:?}", info.missing);
+            assert!(info.missing[1].starts_with("Case fan control: ") && !info.missing.iter().any(|m| m.contains("doesn't install")), "{:?}", info.missing);
+            assert!(facts.fans.is_empty() && facts.board_chip.is_empty() && facts.cpu_limit_c.is_none() && !facts.live);
+        }
+        // safe mode doesn't start the service: a stopped one is said to be off for that, not to be set up again
+        let stopped = service(Some("2.2.0"), Some(ours), None);
+        let safe = hw_found(&stopped, 1060, true);
+        assert!(all.iter().all(|r| matches!(safe.gaps.iter().find(|g| g.0 == *r), Some((_, Gap::Restricted(why))) if why.contains("off in safe mode") && !why.contains("set it up again"))), "{:?}", safe.gaps);
+        // and only a stopped one: what else is in the way is the same in safe mode
+        for found in [service(None, None, None), service(Some("2.2.0"), None, None), service(Some("2.2.0"), Some("0.20.0"), None)] {
+            assert_eq!(hw_found(&found, 1060, true), hw_found(&found, 1060, false));
+        }
+    }
+
+    #[test]
+    fn a_running_hardware_service_is_only_missing_what_its_document_is_without() {
+        use Reading::*;
+        use crate::hw::status::Status;
+        let ours = env!("CARGO_PKG_VERSION");
+        let facts = |st: Status| hw_found(&service(Some("2.2.0"), Some(ours), Some(st)), 1001, false);
+        let gap = |f: &HwFacts, r: Reading| f.gaps.iter().find(|g| g.0 == r).map(|g| g.1.clone());
+        // an Intel processor and a board chip, all read: only fan control is missing, which Windows doesn't have
+        let intel = Status { cpu_source: "Intel thermal and energy registers".into(), cpu_limit_c: Some(100.0), core_temp_c: vec![Some(50.0); 4], core_mv: vec![1200; 4], cpu_why_can: why::THERMAL | why::POWER, pl1_w: Some(125.0), pl2_w: Some(253.0), board_chip: "Nuvoton NCT6798D".into(), fans: vec![Some(900.0), Some(0.0), None], ..Default::default() };
+        let f = facts(intel.clone());
+        assert_eq!(f.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [FanControl]);
+        assert_eq!((f.cpu_limit_c, f.fans.as_slice(), f.board_chip.as_str()), (Some(100.0), &[1, 2, 3][..], "Nuvoton NCT6798D"));
+        // a reading that failed this pass (None) is not a reading the processor is without: the table stays as it is
+        assert_eq!(facts(Status { cpu_w: None, cpu_temp_c: None, core_temp_c: vec![None; 4], ..intel.clone() }).gaps, f.gaps);
+        // an AMD processor: what it has no register for is missing, the board (switched off) for the service's reason
+        let amd = facts(Status { cpu_source: "AMD temperature and energy registers".into(), cpu_temp_c: Some(60.0), ccd_temp_c: vec![58.0], board_note: "Reading the motherboard's sensor chip is switched off.".into(), ..Default::default() });
+        assert_eq!(amd.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CoreTemp, CoreVoltage, LimitReasons, PowerLimits, BoardTemps, CaseFans, FanControl]);
+        assert_eq!(gap(&amd, CaseFans), Some(Gap::Unsupported("Reading the motherboard's sensor chip is switched off.".into())));
+        assert!(matches!(gap(&amd, CoreVoltage), Some(Gap::Unsupported(_))) && amd.fans.is_empty() && amd.cpu_limit_c.is_none());
+        // a processor the service doesn't know: its note; one it couldn't read at all: its error, as a failure
+        let unknown = facts(Status { cpu_note: "An AMD family Cinder doesn't know.".into(), board_chip: "ITE IT8689E".into(), ..Default::default() });
+        assert_eq!((gap(&unknown, CpuTemp), gap(&unknown, PowerLimits), gap(&unknown, BoardTemps)), (Some(Gap::Unsupported("An AMD family Cinder doesn't know.".into())), Some(Gap::Unsupported("An AMD family Cinder doesn't know.".into())), None));
+        let failed = facts(Status { errors: vec!["PawnIO refused Cinder's module.".into()], ..Default::default() });
+        assert_eq!((gap(&failed, CpuPower), gap(&failed, CaseFans)), (Some(Gap::Failed("PawnIO refused Cinder's module.".into())), Some(Gap::Failed("PawnIO refused Cinder's module.".into()))));
+        // the same document a minute later is not of now: the service stopped, and nothing of it counts
+        let stale = hw_found(&service(Some("2.2.0"), Some(ours), Some(intel.clone())), 1060, false);
+        assert!(matches!(gap(&stale, CpuTemp), Some(Gap::Restricted(_))) && stale.fans.is_empty() && stale.cpu_limit_c.is_none() && !stale.live && f.live);
+        // which is the rule a sample takes the document by, too
+        let written = Status { hw: crate::hw::status::LAYOUT, at: 1000, ..intel.clone() };
+        assert_eq!((hw_live(Some(written.clone()), 1003), hw_live(Some(written.clone()), 1004), hw_live(Some(Status { hw: 0, ..written }), 1000), hw_live(None::<Status>, 1000)), (Some(Status { hw: crate::hw::status::LAYOUT, at: 1000, ..intel.clone() }), None, None, None));
+        // an older Cinder's service that still writes this layout keeps reading until it is updated
+        assert_eq!(hw_found(&service(Some("2.2.0"), Some("0.20.0"), Some(intel.clone())), 1001, false), f);
+    }
+
+    #[test]
+    fn the_hardware_services_readings_go_into_the_sample() {
+        use crate::hw::status::Status;
+        let cores = || vec![Core { temp: f32::NAN, mv: f32::NAN, ..Default::default() }; 4];
+        let mut s = Sample { cores: cores(), ..Default::default() };
+        // Intel: a core that didn't answer has no temperature; a fan input at 0 RPM is a real 0, a failed read none
+        let st = Status { cpu_w: Some(65.5), cpu_temp_c: Some(71.0), core_temp_c: vec![Some(64.0), None, Some(78.0), Some(70.0)], fans: vec![Some(900.0), Some(0.0), None], ..Default::default() };
+        hw_readings(&mut s, &st);
+        assert_eq!((s.v[m::CPU_W], s.v[m::CPU_TEMP], s.v[m::CPU_HOT]), (65.5, 71.0, 78.0));
+        assert_eq!(s.cores.iter().map(|c| c.temp.to_bits()).collect::<Vec<_>>(), [64.0, f32::NAN, 78.0, 70.0].map(f32::to_bits));
+        assert_eq!((s.v[m::FAN1], s.v[m::FAN1 + 1]), (900.0, 0.0));
+        assert!(s.v[m::FAN1 + 2..].iter().all(|rpm| rpm.is_nan()), "a failed read and the inputs the chip doesn't have: no reading, never 0");
+        // AMD: no core has a sensor of its own; the hottest is the hottest core complex, or the package where that is hotter
+        let amd = |pkg: Option<f32>, ccd: &[f32]| {
+            let mut s = Sample { cores: cores(), ..Default::default() };
+            hw_readings(&mut s, &Status { cpu_temp_c: pkg, ccd_temp_c: ccd.to_vec(), ..Default::default() });
+            assert!(s.cores.iter().all(|c| c.temp.is_nan()));
+            s.v[m::CPU_HOT]
+        };
+        assert_eq!([amd(Some(60.0), &[58.0, 66.5]), amd(Some(70.0), &[58.0, 66.5]), amd(None, &[58.0]), amd(Some(61.0), &[])], [66.5, 70.0, 58.0, 61.0]);
+        // a document without readings (a processor the service doesn't know) leaves everything as no reading
+        let mut none = Sample { cores: cores(), ..Default::default() };
+        hw_readings(&mut none, &Status::default());
+        assert!(none.v.iter().all(|x| x.is_nan()) && none.cores.iter().all(|c| c.temp.is_nan()));
+        // more fan inputs than the metrics have room for: the first eight
+        let mut many = Sample::default();
+        hw_readings(&mut many, &Status { fans: vec![Some(500.0); 12], ..Default::default() });
+        assert!(many.v[m::FAN1..].iter().all(|rpm| *rpm == 500.0) && many.v[..m::FAN1].iter().all(|x| x.is_nan()));
+    }
+
+    #[test]
+    fn the_hardware_is_found_again_only_when_two_looks_agree_on_something_new() {
+        use crate::hw::status::Status;
+        let ours = env!("CARGO_PKG_VERSION");
+        let look = |st: Option<Status>, now: u64| hw_found(&service(Some("2.2.0"), Some(ours), st), now, false);
+        let intel = Status { cpu_source: "Intel thermal and energy registers".into(), cpu_limit_c: Some(100.0), core_temp_c: vec![Some(50.0); 4], core_mv: vec![1200; 4], cpu_why_can: why::THERMAL, pl1_w: Some(125.0), pl2_w: Some(253.0), board_chip: "Nuvoton NCT6798D".into(), fans: vec![Some(900.0), Some(0.0)], ..Default::default() };
+        let built = look(Some(intel.clone()), 1001);
+        let mut before = None;
+        // the same as `Info` has, look after look: nothing
+        assert!(!hw_settled(&built, &mut before, built.clone()) && !hw_settled(&built, &mut before, built.clone()));
+        // one look at a pass the service skipped (another tool held the chip: no fans) or whose limit reads failed
+        // is not a PC without them: the look after it is whole again, and nothing is found again
+        let skipped = look(Some(Status { fans: Vec::new(), ..intel.clone() }), 1001);
+        let missed = look(Some(Status { pl1_w: None, pl2_w: None, cpu_limit_c: None, cpu_why_can: 0, ..intel.clone() }), 1001);
+        assert!(skipped != built && missed != built);
+        for odd in [&skipped, &missed] {
+            assert!(!hw_settled(&built, &mut before, odd.clone()) && !hw_settled(&built, &mut before, built.clone()), "{odd:?}");
+        }
+        // nor are two looks that each give something else
+        assert!(!hw_settled(&built, &mut before, skipped.clone()) && !hw_settled(&built, &mut before, missed));
+        // the service stopped (or was removed, or set up with the board's chip): the second look that says so finds it again
+        let stopped = look(None, 1001);
+        assert!(!hw_settled(&built, &mut before, stopped.clone()) && hw_settled(&built, &mut before, stopped.clone()));
+        // a sampler made at the moment of a skipped pass comes right the same way
+        let mut before = None;
+        assert!(!hw_settled(&skipped, &mut before, built.clone()) && hw_settled(&skipped, &mut before, built.clone()));
+
+        // a look every 10 s; and at once when the service began to write after `Info` was made without it (it is
+        // started as Cinder opens), or stopped writing
+        assert_eq!([(0, true), (9, true), (10, true), (0, false)].map(|(secs, live)| hw_look_due(secs, live, &built)), [false, false, true, true]);
+        assert_eq!([(0, false), (9, false), (10, false), (0, true)].map(|(secs, live)| hw_look_due(secs, live, &stopped)), [false, false, true, true]);
+    }
+
+    #[test]
+    fn the_processors_limit_is_its_own_a_ryzens_is_assumed_and_without_a_temperature_there_is_none() {
+        use crate::hw::status::Status;
+        let ours = env!("CARGO_PKG_VERSION");
+        let facts = |st: Option<Status>| hw_found(&service(Some("2.2.0"), Some(ours), st), 1001, false);
+        let limit = |f: &HwFacts, brand: &str| { let (c, est) = hw_cpu_limit(f, brand); (c.to_bits(), est) };
+        let (intel, ryzen, mobile) = ("13th Gen Intel(R) Core(TM) i7-13700K", "AMD Ryzen 7 7800X3D 8-Core Processor", "AMD Ryzen 7 7840U w/ Radeon  780M Graphics");
+        let none = (f32::NAN.to_bits(), false);
+        // Intel says its own (TjMax), which is no assumption; on a pass that didn't read it there is none, never a guess
+        let read = facts(Some(Status { cpu_source: "Intel thermal and energy registers".into(), cpu_limit_c: Some(100.0), ..Default::default() }));
+        assert_eq!(limit(&read, intel), (100f32.to_bits(), false));
+        assert_eq!(limit(&facts(Some(Status { cpu_source: "Intel thermal and energy registers".into(), ..Default::default() })), intel), none);
+        // a Ryzen gives none: what is typical of its kind, marked as an assumption
+        let amd = facts(Some(Status { cpu_source: "AMD temperature and energy registers".into(), ..Default::default() }));
+        assert_eq!((limit(&amd, ryzen), limit(&amd, mobile)), ((95f32.to_bits(), true), (100f32.to_bits(), true)));
+        // without the processor's temperature (no service, or a processor it doesn't know) a limit says nothing
+        assert_eq!((limit(&facts(None), ryzen), limit(&facts(None), intel)), (none, none));
+        assert_eq!(limit(&facts(Some(Status { cpu_note: "An AMD family Cinder doesn't know.".into(), ..Default::default() })), ryzen), none);
+    }
+
+    #[test]
+    fn a_pc_without_the_processors_reasons_says_what_its_thermal_zones_are() {
+        // the service reads them: nothing about zones
+        assert_eq!(zone_note(None, true), "Read from the processor's own registers by Cinder's hardware service.");
+        assert_eq!(zone_note(None, false), zone_note(None, true));
+        // it doesn't: a zone is the firmware's and is recorded as a zone, and why the processor's own are missing
+        let why = "Needs Cinder's hardware service, which isn't set up: Settings → Hardware sensors → Set up…";
+        let (zones, none) = (zone_note(Some(why), true), zone_note(Some(why), false));
+        assert!(zones.contains("a thermal zone of this PC (heat control by its firmware)") && zones.contains("as the zone's, not as the processor's own throttling") && zones.ends_with(why), "{zones}");
+        assert!(none.contains("this PC has none") && none.ends_with(why) && !none.contains("as the zone's"), "{none}");
+        // the motherboard chip's rows go under the chip's own name
+        assert_eq!(board_heading("Nuvoton NCT6798D"), "Motherboard (Nuvoton NCT6798D)");
+    }
+
+    #[test]
+    fn graphics_the_processors_brand_names_are_the_processors_own() {
+        // the brand names them (CPUID's own spacing included), with or without the driver's "AMD" and "(TM)"
+        for (brand, gpu) in [
+            ("AMD Ryzen 7 5700G with Radeon Graphics", "AMD Radeon(TM) Graphics"),
+            ("AMD Ryzen 7 7840U w/ Radeon  780M Graphics", "AMD Radeon(TM) 780M"),
+            ("AMD Ryzen 7 7840U w/ Radeon  780M Graphics", "AMD Radeon 780M Graphics"),
+        ] {
+            assert!(apu_graphics(brand, gpu), "{brand}: {gpu}");
+        }
+        // a card beside such a processor is a card; so are graphics the brand doesn't name, and anything not a Radeon
+        for (brand, gpu) in [
+            ("AMD Ryzen 7 5700G with Radeon Graphics", "AMD Radeon RX 6600"),
+            ("AMD Ryzen 7 5700G with Radeon Graphics", "Radeon RX 580 Series"),
+            ("AMD Ryzen 7 7800X3D 8-Core Processor", "AMD Radeon(TM) Graphics"),
+            ("AMD Ryzen 7 7800X3D 8-Core Processor", "AMD Radeon RX 7900 XT"),
+            ("AMD Ryzen 7 5700G with Radeon Graphics", "NVIDIA GeForce RTX 4070"),
+            ("AMD Ryzen 7 5700G with Radeon Graphics", ""),
+        ] {
+            assert!(!apu_graphics(brand, gpu), "{brand}: {gpu}");
+        }
+        // so with the processor's power read, theirs isn't counted a second time; without it, it is all there is
+        let total = |cpu: f32, apu: bool| power_parts(cpu, 18.0, apu).iter().map(|p| p.1).sum::<f32>();
+        assert_eq!((total(35.0, true), total(f32::NAN, true), total(35.0, false)), (35.0, 18.0, 53.0));
+    }
+
+    #[test]
+    fn total_power_counts_the_processor_once_it_has_a_reading() {
+        let parts = |cpu, gpu, integrated| power_parts(cpu, gpu, integrated).iter().map(|(name, w)| format!("{name} {w}")).collect::<Vec<_>>();
+        assert_eq!(parts(65.0, 220.0, false), ["CPU 65", "GPU 220"]);
+        // without the hardware service: the graphics card alone, as before; and nothing is nothing, never 0 W
+        assert_eq!(parts(f32::NAN, 220.0, false), ["GPU 220"]);
+        assert_eq!(parts(65.0, f32::NAN, false), ["CPU 65"]);
+        assert!(parts(f32::NAN, f32::NAN, true).is_empty());
+        // integrated graphics draw from the processor's package: not a second time
+        assert_eq!([parts(28.0, 9.0, true), parts(f32::NAN, 9.0, true)], [vec!["CPU 28"], vec!["GPU 9"]]);
+    }
+
+    #[test]
+    fn the_average_clock_is_the_mean_of_the_cores_own_clocks() {
+        let cores = |mhz: &[f32]| mhz.iter().map(|m| Core { mhz: *m, ..Default::default() }).collect::<Vec<_>>();
+        // a hybrid processor: two P-cores boosting, four E-cores idling. (Windows' two totals multiplied gave another figure.)
+        assert_eq!(mean_clock(&cores(&[5200.0, 5000.0, 1200.0, 1200.0, 1200.0, 1200.0])), 2500.0);
+        // a parked core has no clock: left out, not counted as 0
+        assert_eq!(mean_clock(&cores(&[4000.0, f32::NAN, 3000.0])), 3500.0);
+        assert!(mean_clock(&cores(&[f32::NAN, f32::NAN])).is_nan() && mean_clock(&[]).is_nan());
+    }
+
+    #[test]
+    fn board_temperatures_are_rows_under_the_chips_own_names() {
+        use crate::hw::status::Status;
+        let st = |temps: &[(&str, f32)], fans: &[Option<f32>]| Status { board_temps: temps.iter().map(|(n, c)| (n.to_string(), *c)).collect(), fans: fans.to_vec(), ..Default::default() };
+        let mut kept: Vec<BoardRow> = Vec::new();
+        let shown = |kept: &[BoardRow]| kept.iter().map(|(label, unit, x)| format!("{label} {x} {unit}")).collect::<Vec<_>>();
+        keep_rows(&mut kept, board_rows(&st(&[("SYSTIN", 34.0), ("CPUTIN", 41.5)], &[Some(900.0), Some(0.0), None])));
+        // an input at 0 RPM may be an empty header: no row until it turns. One that failed has nothing to show
+        assert_eq!(shown(&kept), ["SYSTIN 34 °C", "CPUTIN 41.5 °C", "Fan 1 900 RPM"]);
+        // the next pass: an input missing from it reads nothing and keeps its place, a new one goes at the end, and
+        // a fan that has turned shows its 0
+        keep_rows(&mut kept, board_rows(&st(&[("CPUTIN", 43.0), ("AUXTIN0", 29.0)], &[Some(0.0), Some(650.0)])));
+        assert_eq!(shown(&kept), ["SYSTIN NaN °C", "CPUTIN 43 °C", "Fan 1 0 RPM", "AUXTIN0 29 °C", "Fan 2 650 RPM"]);
+        // the service stopped: the rows stay, without readings
+        keep_rows(&mut kept, Vec::new());
+        assert!(kept.len() == 5 && kept.iter().all(|r| r.2.is_nan()));
+    }
+
+    #[test]
+    fn a_thermal_zone_is_not_the_processors_own_word() {
+        use crate::hw::status::Status;
+        let zone = zone_throttle(&[1.0], &[]);
+        assert_eq!(zone, (Throttle { can: why::THERMAL | why::CURRENT, now: why::THERMAL }, Some((Level::Info, ZONE_LIMIT))));
+        // nothing reads the processor's own reasons: the zone is what there is, named a zone
+        let mut s = Sample::default();
+        file_zone(&mut s, zone, false);
+        assert_eq!((s.cpu_thr, s.cpu_limit.map(|l| l.1), s.zone_thr, s.cpu_hot), (zone.0, Some(ZONE_LIMIT), zone.0, false));
+        // the hardware service reads them: a zone shedding heat while the processor says it is only held by its
+        // power limit is not the processor limited by heat
+        let st = Status { at: unix_now(), cpu_why_can: why::THERMAL | why::POWER | why::CURRENT, cpu_why: why::POWER, core_mv: vec![1210, 0], ..Default::default() };
+        let mut s = Sample { cores: vec![Core { mv: f32::NAN, ..Default::default() }; 2], ..Default::default() };
+        file_zone(&mut s, zone, st.cpu_why_can != 0);
+        merge_helper(&mut s, serde_json::to_value(&st).ok().as_ref());
+        assert_eq!((s.cpu_thr, s.cpu_limit, s.zone_thr, s.cpu_hot), (Throttle { can: st.cpu_why_can, now: why::POWER }, None, zone.0, false));
+        assert!(s.cores[0].mv == 1210.0 && s.cores[1].mv.is_nan(), "a core that didn't answer (0) has no voltage");
+        // and with no zone limiting, the processor's own heat limit is the processor's
+        let mut s = Sample::default();
+        file_zone(&mut s, zone_throttle(&[0.0], &[]), true);
+        merge_helper(&mut s, serde_json::to_value(Status { cpu_why: why::THERMAL, ..st.clone() }).ok().as_ref());
+        assert_eq!((s.cpu_thr.now, s.cpu_limit, s.zone_thr, s.cpu_hot), (why::THERMAL, None, Throttle::default(), true));
+        // a service that reads this processor but not its reasons (AMD) leaves the zone where it was
+        let mut s = Sample::default();
+        file_zone(&mut s, zone, false);
+        merge_helper(&mut s, serde_json::to_value(Status { cpu_why_can: 0, cpu_why: 0, ..st }).ok().as_ref());
+        assert_eq!((s.cpu_thr, s.cpu_limit.map(|l| l.1)), (zone.0, Some(ZONE_LIMIT)));
+    }
+
+    #[test]
+    fn a_metric_is_seen_once_it_has_read() {
+        let mut g = Shared::default();
+        let push = |g: &mut Shared, t: f64, temp: f32| {
+            let mut s = Sample { t, ..Default::default() };
+            s.v[m::CPU_TEMP] = temp;
+            g.push(s);
+        };
+        push(&mut g, 0.0, f32::NAN);
+        assert!(g.seen.iter().all(|seen| !seen), "never had a reading: `Info::gap` says why");
+        push(&mut g, 1.0, 55.0);
+        push(&mut g, 2.0, f32::NAN);
+        assert!(g.seen[m::CPU_TEMP] && g.now.v[m::CPU_TEMP].is_nan(), "no reading this pass, but there was one");
+        g.reset_stats();
+        assert!(g.seen[m::CPU_TEMP] && g.stats[m::CPU_TEMP].n == 0, "clearing the statistics doesn't forget it");
+        assert_eq!(g.seen.iter().filter(|seen| **seen).count(), 1);
+        // a reading that isn't listed as missing is available; one that is says which kind of missing
+        let info = Info { gaps: vec![(Reading::CpuPower, Gap::Restricted("why".into()))], ..Default::default() };
+        assert_eq!((info.gap(Reading::CpuTemp), info.gap(Reading::CpuPower).words()), (&Gap::None, Some(("Needs more rights", "why"))));
+    }
+
+    #[test]
+    fn a_ryzens_limit_is_an_assumption() {
+        // a limit the driver reports is the processor's own; a Ryzen's is only what's typical of its kind, and marked so
+        assert_eq!(cpu_limit_of(100.0, false, "Intel Core i7-12700K"), (100.0, false));
+        assert_eq!(cpu_limit_of(105.0, true, "AMD Ryzen 7 5800H with Radeon Graphics"), (105.0, false));
+        assert_eq!(cpu_limit_of(f32::NAN, true, "AMD Ryzen 7 5800X 8-Core Processor"), (95.0, true));
+        assert_eq!(cpu_limit_of(0.0, true, "AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics"), (100.0, true));
+        let unknown = cpu_limit_of(f32::NAN, false, "CPU");
+        assert!(unknown.0.is_nan() && !unknown.1, "no limit known is not an assumed one");
+    }
+
+    #[test]
+    fn laptop_ryzens() {
+        for m in ["AMD Ryzen 7 5800H with Radeon Graphics", "AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics", "AMD Ryzen 9 7945HX", "AMD Ryzen AI 9 HX 370 w/ Radeon 890M", "AMD Custom APU 0405", "AMD Ryzen Z1 Extreme"] {
+            assert!(mobile_ryzen(m), "{m}");
+        }
+        for m in ["AMD Ryzen 9 7950X3D 16-Core Processor", "AMD Ryzen 5 5600G with Radeon Graphics", "AMD Ryzen 7 5800X 8-Core Processor", "AMD Ryzen 5 3600 6-Core Processor"] {
+            assert!(!mobile_ryzen(m), "{m}");
+        }
+    }
+
     #[test]
     fn pcie_links() {
         let x16 = ("16.0 GT/s PCIe", "4");
@@ -1628,6 +2295,7 @@ mod tests {
         want.sort_unstable();
         assert_eq!((gone(&g), g.info.gpu_key.as_str()), (want, "b"));
         assert_eq!((g.stats[m::CPU_TEMP].max, g.hist[0].v[m::CPU_TEMP]), (90.0, 90.0));
+        assert!(!g.seen[m::GPU_EDGE] && g.seen[m::CPU_TEMP], "the new card hasn't read anything yet; the processor has");
     }
 
     #[test]

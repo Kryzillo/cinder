@@ -7,7 +7,7 @@ use super::tuning::{setting_row, slider_row};
 use crate::app::App;
 use crate::fps::Frames;
 use crate::overlay::{self, Overlay, PARTS, POSITIONS, ROWS, Row, SensorRef};
-use crate::sampler::{Sensor, Shared, m};
+use crate::sampler::{Reading, Sensor, Shared, m};
 use crate::settings::Settings;
 use crate::theme::*;
 use crate::widgets::*;
@@ -124,17 +124,41 @@ fn no_total(data: &Shared) -> bool {
     !cfg!(windows) && data.info.gpu_dev.is_some() && !data.info.gpu_integrated && power_file(data).is_none()
 }
 
-/// Linux: why a power line has nothing to show in games. `service`: Cinder's background service, which reads the
-/// processor's power, is running.
-fn power_note(id: &str, data: &Shared, service: bool) -> Option<&'static str> {
-    if cfg!(windows) || !matches!(id, "cpu_power" | "total_power") {
+/// Why a power line has nothing to show in games. `service`: Linux's background service, which reads the
+/// processor's power there, is running.
+fn power_note<'a>(id: &str, data: &'a Shared, service: bool) -> Option<&'a str> {
+    if !matches!(id, "cpu_power" | "total_power") {
         None
     } else if id == "total_power" && no_total(data) {
         Some("Left out in games: this graphics card's driver has no power reading that the overlay can use")
     } else if id == "total_power" && data.info.gpu_integrated && power_file(data).is_some() {
         None // an APU's graphics report the whole chip's power, which stands in without the service
+    } else if let Some((_, why)) = data.info.gap(Reading::CpuPower).words() {
+        Some(why) // this PC is without the processor's power: why, as found with the hardware
+    } else if cfg!(windows) {
+        None
     } else {
         (!service).then_some("Needs Cinder's background service, which isn't running now. If it isn't set up yet, the Overview page has the button")
+    }
+}
+
+/// Windows draws the overlay itself, so it leaves out a line whose reading this PC is without (the page says why:
+/// `power_note`, and the same for the processor's temperature). MangoHud, on Linux, draws what its files name.
+fn left_out(reading: Reading, data: &Shared, windows: bool) -> bool {
+    windows && *data.info.gap(reading) != crate::health::Gap::None
+}
+
+/// A power line's figure in watts: the processor's, or the total. Windows draws the lines itself and shows the
+/// sampler's own total, the Overview's: the processor's and the card's, or the one of the two that reads. On Linux
+/// it is what MangoHud is given to show (`Overlay::options`), not `TOTAL_W`: on battery that's the whole laptop's
+/// draw, and with only one of the two readable it's that one's alone.
+fn power_w(id: &str, data: &Shared, windows: bool) -> f32 {
+    let v = &data.now.v;
+    match (id, windows) {
+        ("cpu_power", _) => v[m::CPU_W],
+        (_, true) => v[m::TOTAL_W],
+        _ if data.info.gpu_integrated => if v[m::CPU_W].is_finite() { v[m::CPU_W] } else { v[m::GPU_W] },
+        _ => v[m::CPU_W] + v[m::GPU_W],
     }
 }
 
@@ -348,6 +372,13 @@ fn rows_card(ui: &mut Ui, o: &mut Overlay, data: &Shared, names: &Settings) {
             {
                 indent.show(ui, |ui| ui.label(RichText::new(why).font(regular(SMALL)).color(pal().text3)));
             }
+            if o.rows[i].on
+                && id == "cpu_stats"
+                && o.has("cpu_temp")
+                && let Some((_, why)) = data.info.gap(Reading::CpuTemp).words()
+            {
+                indent.show(ui, |ui| ui.label(RichText::new(format!("Temperature: {why}")).font(regular(SMALL)).color(pal().text3)));
+            }
             if o.rows[i].on && PARTS.iter().any(|p| p.0 == id && overlay::part_ok(p.1)) {
                 indent.show(ui, |ui| ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -536,7 +567,8 @@ fn lines(o: &Overlay, data: &Shared, f: bool, screen: Vec2, frames: &Frames) -> 
     // MangoHud draws % and degrees full size, other units small and raised
     let pct = |x: f32| (format!("{}%", n0(x)), "");
     let deg = |x: f32| format!("{}{}", n0(temp_val(x, f)), if f { "°F" } else { "°C" });
-    let parts = |id: &'static str| PARTS.iter().filter(move |p| p.0 == id && o.has(p.1) && overlay::part_ok(p.1)).map(|p| p.1);
+    let gone = |reading| left_out(reading, data, cfg!(windows));
+    let parts = |id: &'static str| PARTS.iter().filter(move |p| p.0 == id && o.has(p.1) && overlay::part_ok(p.1) && !(p.1 == "cpu_temp" && gone(Reading::CpuTemp))).map(|p| p.1);
     let small = |label: &str, value: String| Line { small: true, ..line(label, c.text, vec![(value, "")]) };
     let mut out = Vec::new();
     for r in o.rows.iter().filter(|r| r.on && overlay::row_ok(&r.id)) {
@@ -561,14 +593,12 @@ fn lines(o: &Overlay, data: &Shared, f: bool, screen: Vec2, frames: &Frames) -> 
                 cells.extend(parts("cpu_stats").map(|k| if k == "cpu_temp" { (deg(v[m::CPU_TEMP]), "") } else { (n0(v[m::CPU_MHZ]), "MHz") }));
                 line("CPU", c.cpu, cells)
             }
-            "cpu_power" => small("CPU power", format!("{} W", n0(v[m::CPU_W]))),
+            "cpu_power" | "total_power" if gone(Reading::CpuPower) => continue,
             "total_power" if no_total(data) => continue,
-            "total_power" => {
-                // what games show (`Overlay::options`), not `TOTAL_W`: on battery that's the whole laptop's draw,
-                // and with only one of the two readable it's that one's alone
-                let whole = if v[m::CPU_W].is_finite() { v[m::CPU_W] } else { v[m::GPU_W] };
-                small("Total power", format!("{} W", n0(if data.info.gpu_integrated { whole } else { v[m::CPU_W] + v[m::GPU_W] })))
-            }
+            // Windows draws these itself: a pass without the figure leaves the line out, as MangoHud's own does, not a dash
+            "cpu_power" | "total_power" if cfg!(windows) && !power_w(&r.id, data, true).is_finite() => continue,
+            "cpu_power" => small("CPU power", format!("{} W", n0(power_w("cpu_power", data, cfg!(windows))))),
+            "total_power" => small("Total power", format!("{} W", n0(power_w("total_power", data, cfg!(windows))))),
             "vram" => {
                 let mut cells = vec![(n1(v[m::VRAM]), "GiB")];
                 cells.extend(parts("vram").map(|_| (n0(v[m::GPU_MCLK]), "MHz")));
@@ -942,6 +972,38 @@ mod tests {
         assert_eq!(sensor_label("Graphics (amdgpu)", "Hotspot · junction", &s), "Hotspot · junction");
     }
 
+    #[test]
+    fn a_processor_line_this_pc_has_no_reading_for_says_why_and_stays_out_of_windows_overlay() {
+        use crate::health::Gap;
+        // both systems offer the lines: whether they show goes by the reading
+        assert!(overlay::row_ok("cpu_power") && overlay::row_ok("total_power") && overlay::part_ok("cpu_temp"));
+        let mut d = Shared::default();
+        assert!(!left_out(Reading::CpuPower, &d, true) && !left_out(Reading::CpuTemp, &d, true));
+        d.info.gaps = vec![(Reading::CpuPower, Gap::Restricted("Needs Cinder's hardware service, which isn't set up: Settings → Hardware sensors → Set up…".into()))];
+        assert!(left_out(Reading::CpuPower, &d, true) && !left_out(Reading::CpuTemp, &d, true));
+        // MangoHud draws what its files name, whatever this PC reads
+        assert!(!left_out(Reading::CpuPower, &d, false));
+        // under the line, why: the words found with the hardware, which name Settings' card
+        for id in ["cpu_power", "total_power"] {
+            assert!(power_note(id, &d, true).is_some_and(|t| t.ends_with("Settings → Hardware sensors → Set up…")), "{id}");
+        }
+        assert_eq!(power_note("fps", &d, true), None);
+        // Windows' total is the sampler's own, the Overview's: beside a card without a power reading it is the
+        // processor's alone, where the sum MangoHud is given would be nothing
+        let mut d = Shared::default();
+        (d.now.v[m::CPU_W], d.now.v[m::TOTAL_W]) = (65.0, 65.0);
+        assert_eq!((power_w("cpu_power", &d, true), power_w("total_power", &d, true), power_w("cpu_power", &d, false)), (65.0, 65.0, 65.0));
+        assert!(power_w("total_power", &d, false).is_nan());
+        // a pass without the figure has none (Windows then leaves the line out, not a dash)
+        assert!(power_w("total_power", &Shared::default(), true).is_nan() && power_w("cpu_power", &Shared::default(), true).is_nan());
+        // Linux: integrated graphics are in the processor's power, and stand in for it where that isn't read
+        d.info.gpu_integrated = true;
+        d.now.v[m::GPU_W] = 9.0;
+        assert_eq!(power_w("total_power", &d, false), 65.0);
+        d.now.v[m::CPU_W] = f32::NAN;
+        assert_eq!(power_w("total_power", &d, false), 9.0);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn power_lines_say_why_games_dont_show_them() {
@@ -971,9 +1033,9 @@ mod tests {
             assert_eq!(previewed(&d), [want], "{card}, integrated: {integrated}, processor: {cpu}");
         }
         // without the service: an APU's own figure is there, a card's total still needs the processor's
-        let total = |card: &str, integrated: bool| power_note("total_power", &data(card, integrated), false);
+        let total = |card: &str, integrated: bool| power_note("total_power", &data(card, integrated), false).map(String::from);
         assert_eq!(total("amd", true), None);
-        assert!([total("amd", false), total("nvidia", true)].iter().all(|t| t.is_some_and(|t| t.contains("background service"))));
+        assert!([total("amd", false), total("nvidia", true)].iter().all(|t| t.as_ref().is_some_and(|t| t.contains("background service"))));
     }
 
     #[cfg(target_os = "linux")]

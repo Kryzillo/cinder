@@ -161,6 +161,8 @@ pub fn self_test(gpu: Option<&str>, safe: bool) -> (bool, String) {
     // read-only: which controls AMD's driver offers, so a tester can check without changing anything
     #[cfg(windows)]
     c.info(format!("AMD tuning: {}", if safe { "skipped in safe mode".into() } else { crate::sys::adlx::describe() }));
+    #[cfg(windows)]
+    c.info(format!("hardware service: {}", hw_line(&crate::hw::setup::found(), crate::tune::unix_now(), safe)));
     let cpu_w = || crate::sampler::helper_cpu_w(crate::sampler::helper_status().as_ref());
     let mut s = sampler.sample(true, cpu_w());
     for _ in 0..2 {
@@ -263,6 +265,27 @@ fn kept() -> [(&'static str, PathBuf); 7] {
     ]
 }
 
+/// Windows' hardware service in one line, for the self-test and the report: its state in the words Settings uses,
+/// with PawnIO's version and the service's where they are known and the service's first error where it has one.
+/// `safe`: Cinder is in safe mode.
+#[cfg(any(windows, test))]
+fn hw_line(found: &crate::hw::setup::Found, now: u64, safe: bool) -> String {
+    let (title, body) = crate::pages::prefs::hw_words(&crate::hw::setup::state(found, now), found, found.status.as_ref().filter(|st| st.live(now)), safe);
+    format!("{title}. {body}")
+}
+
+/// What Windows' hardware service left for the report: its last status document, however old (every error it has is
+/// in there), and its own log with the one before it, from its folder `dir`. They are the service's words, written as
+/// SYSTEM from its own program: they hold no path of any account's, and like every file of the report they lose this
+/// account's and this PC's names on the way into the zip.
+#[cfg(any(windows, test))]
+fn hw_files(found: &crate::hw::setup::Found, dir: Option<&Path>) -> Vec<(String, Vec<u8>)> {
+    let status = found.status.as_ref().and_then(|st| serde_json::to_vec_pretty(st).ok()).map(|b| ("hardware-status.json".to_string(), b));
+    // (the service keeps its log short: a file this big isn't it)
+    let log = |name: &str| Some((format!("hardware-{name}"), fs::read(dir?.join(name)).ok().filter(|b| b.len() <= 1 << 20)?));
+    status.into_iter().chain(["service.log", "service.old.log"].into_iter().filter_map(log)).collect()
+}
+
 /// A kept file as it goes in the report.
 fn cleaned(name: &str, b: Vec<u8>) -> Vec<u8> {
     match name {
@@ -291,7 +314,14 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     if let Some(desktop) = crate::pages::system::desktop() {
         r += &format!("Desktop: {desktop}\n");
     }
-    r += &format!("Drawing with: {renderer}\nSafe mode: {}\n\n", safe.as_deref().unwrap_or("off"));
+    r += &format!("Drawing with: {renderer}\nSafe mode: {}\n", safe.as_deref().unwrap_or("off"));
+    #[cfg(windows)]
+    let hw = crate::hw::setup::found();
+    #[cfg(windows)]
+    {
+        r += &format!("Hardware service: {}\n", hw_line(&hw, crate::tune::unix_now(), safe.is_some()));
+    }
+    r += "\n";
     r += &format!("Kept on this PC, in counts only:\n{counts}{}", storage_counts(&settings::storage_dir()));
     r += "  (not in this report: the drive activity history, the game library and the game sessions; drives are not identified in drive-health.json and benchmark-results.json)\n\n";
     r += "Missing:\n";
@@ -339,6 +369,8 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     if let Some(b) = crate::nvtask::status_path().and_then(|p| fs::read(p).ok()) {
         files.push(("nvidia-status.json".into(), cleaned("nvidia-status.json", b)));
     }
+    #[cfg(windows)]
+    files.extend(hw_files(&hw, crate::nvtask::program_files().map(|p| p.join(r"Cinder\Hardware")).as_deref()));
 
     let dir = dirs::desktop_dir().filter(|d| d.is_dir()).unwrap_or_else(settings::home);
     let kind = if description.is_some() { "bug-report" } else { "test-report" };
@@ -673,6 +705,34 @@ mod tests {
         assert!(!out.contains("3f9c2a7e") && out.contains(r#""drive":"<name>""#) && out.contains("Example SSD 1TB") && out.contains("3400.5"), "{out}");
         // a file that isn't what Cinder writes goes in empty rather than as it is
         assert!(cleaned("drive-health.json", b"3f9c2a7e11d04b6a".to_vec()).is_empty());
+    }
+
+    #[test]
+    fn the_hardware_service_is_in_the_report_with_its_state_and_what_it_left() {
+        use crate::hw::{setup::Found, status::{LAYOUT, Status}};
+        let ours = env!("CARGO_PKG_VERSION");
+        // one line each: the state in words, and the versions that are known
+        assert!(hw_line(&Found::default(), 1000, false).starts_with("PawnIO isn't installed. "));
+        let not_set_up = hw_line(&Found { driver: Some("2.2.0".into()), ..Default::default() }, 1000, false);
+        assert!(not_set_up.starts_with("Not set up. PawnIO 2.2.0 is installed."), "{not_set_up}");
+        let failed = Status { hw: LAYOUT, at: 1000, errors: vec!["PawnIO refused Cinder's module.".into(), "second".into()], ..Default::default() };
+        let found = Found { driver: Some("2.2.0".into()), service: Some(ours.into()), status: Some(failed) };
+        assert_eq!(hw_line(&found, 1001, false), format!("Running, but it can't read. PawnIO refused Cinder's module. (PawnIO 2.2.0, service from Cinder {ours})"));
+        assert!(hw_line(&found, 2000, false).starts_with("Set up, not running. Cinder starts the service when it opens"), "a document from long ago says nothing about now");
+        assert!(hw_line(&found, 2000, true).starts_with("Set up, not running. Cinder doesn't start the service in safe mode"));
+        // exactly these files, each only when it is there: the status however old, with every error, and the two logs
+        let dir = std::env::temp_dir().join(format!("cinder-diag-hw-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let names = |files: Vec<(String, Vec<u8>)>| files.into_iter().map(|f| f.0).collect::<Vec<_>>();
+        assert_eq!(names(hw_files(&Found::default(), Some(&dir))), [""; 0]);
+        fs::write(dir.join("service.log"), "2026-12-28T10:00:00Z started\n").unwrap();
+        fs::write(dir.join("service.old.log"), "older\n").unwrap();
+        fs::write(dir.join("config.json"), "{}").unwrap();
+        let files = hw_files(&found, Some(&dir));
+        assert!(String::from_utf8_lossy(&files[0].1).contains("second") && files[1].1.ends_with(b"started\n"));
+        assert_eq!(names(files), ["hardware-status.json", "hardware-service.log", "hardware-service.old.log"]);
+        assert_eq!(names(hw_files(&found, None)), ["hardware-status.json"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

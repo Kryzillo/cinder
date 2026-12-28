@@ -4,7 +4,7 @@ use super::overview::locked_power;
 use super::tuning::{setting_row, slider_row};
 use super::{cols, kv_rows};
 use crate::app::{App, Confirm};
-use crate::sampler::{Info, Shared, Throttle, m, why};
+use crate::sampler::{Info, Reading, Shared, Throttle, m, why};
 use crate::stress::{self, End, Kind, Live, Plan, Record, Safety, cpu, gpu};
 use crate::theme::*;
 // `Kind` here is the test's (processor or graphics); the button's kind goes by `Button`
@@ -15,9 +15,10 @@ use egui_phosphor::regular as icon;
 /// How long a test can be set to run.
 const DURATIONS: [(u32, &str); 5] = [(60, "1 min"), (300, "5 min"), (600, "10 min"), (1800, "30 min"), (3600, "60 min")];
 
-// Windows gives apps no processor temperature or power and the test isn't tied to a core there: each says only what's true where it runs
+// the test isn't tied to a core on Windows: each says only what's true where it runs. (What this PC reports of the
+// processor is the set-up card's to say: a temperature it can't read is named there, with why.)
 const CPU_ABOUT: &str = if cfg!(windows) {
-    "Runs sums with known answers on every processor thread, or on one thread, and checks each result. While it runs, Cinder shows the clock speed the processor holds and, where Windows reports it, whether anything holds it back. Windows doesn't give apps the processor's temperature or power without a kernel driver, which Cinder doesn't install, so Cinder can't show them or stop the test for heat. A wrong answer means the processor isn't stable at its current settings."
+    "Runs sums with known answers on every processor thread, or on one thread, and checks each result. While it runs, Cinder shows what this PC reports of the processor: how hot it gets, the clock speed it holds, the power it draws and whether anything holds it back. A wrong answer means the processor isn't stable at its current settings."
 } else {
     "Runs sums with known answers on every processor thread, or on one thread on the fastest core, and checks each result. While it runs, Cinder shows what this PC reports of the processor: how hot it gets, the clock speed it holds, the power it draws and whether anything holds it back. A wrong answer means the processor isn't stable at its current settings."
 };
@@ -150,11 +151,10 @@ fn about_card(ui: &mut Ui, kind: Kind) {
     });
 }
 
-/// Why one of the watched temperatures can't be read here.
-fn missing_why(idx: usize, blind: bool) -> &'static str {
+/// Why one of the watched temperatures can't be read here: the processor's, for the reason found with the hardware.
+fn missing_why(idx: usize, blind: bool, info: &Info) -> &str {
     match idx {
-        m::CPU_HOT if cfg!(windows) => "Windows doesn't give apps the processor's temperature without a kernel driver, and Cinder doesn't install one.",
-        m::CPU_HOT => "No processor temperature sensor was found on this PC.",
+        m::CPU_HOT => info.gap(Reading::CpuTemp).words().map_or("No processor temperature sensor was found on this PC.", |w| w.1),
         _ if blind => "Cinder can't read this graphics card's temperature.",
         _ => "This graphics card doesn't report it.",
     }
@@ -209,7 +209,7 @@ fn setup_card(app: &mut App, ui: &mut Ui, data: &Shared, kind: Kind, f: bool) {
             let asleep = data.now.asleep_temps.contains(&idx);
             if !now.is_finite() && !asleep {
                 // a limit that can't be enforced is said to be so, before the test starts
-                setting_row(ui, &label, missing_why(idx, blind), |ui| {
+                setting_row(ui, &label, missing_why(idx, blind, &data.info), |ui| {
                     ui.label(RichText::new("Not available on this PC").font(regular(BODY)).color(pal().text3));
                 });
                 continue;
@@ -533,7 +533,8 @@ fn throttle_text(r: &Record) -> String {
 }
 
 /// The result's figures as label/value lines. Readings the PC didn't have say so; none is shown as zero. `windows`:
-/// what held the processor back there is a thermal zone of the PC, as the running test and the sessions call it.
+/// what held the processor back there is a thermal zone of the PC, as the running test and the sessions call it,
+/// unless the hardware service read the processor's own reasons: those can tell a power limit, which no zone can.
 fn rows(r: &Record, f: bool, windows: bool) -> Vec<(&'static str, String)> {
     let cpu = r.kind == Kind::Cpu;
     let none = if r.unread { UNREAD } else { "Not reported on this PC" };
@@ -563,8 +564,8 @@ fn rows(r: &Record, f: bool, windows: bool) -> Vec<(&'static str, String)> {
     }
     rows.push(("Power", match (r.power_avg, r.power_max) {
         (Some(avg), Some(max)) => format!("Average {} W · peak {} W", num(avg, 0), num(max, 0)),
-        // on Linux the background service may only have been missing
-        _ if cpu && !windows && !r.unread => "No reading was available during that test".into(),
+        // the service that reads it may only have been missing
+        _ if cpu && !r.unread => "No reading was available during that test".into(),
         _ => none.into(),
     }));
     rows.push(("Usage", r.use_avg.map_or(none.into(), |u| format!("Average {}%", num(u, 0)))));
@@ -574,7 +575,7 @@ fn rows(r: &Record, f: bool, windows: bool) -> Vec<(&'static str, String)> {
         (None, None) => if r.unread { UNREAD } else { "Not recorded" }.into(),
     }));
     // read off once per sample, so "about"; the system's own count below is measured
-    rows.push((if cpu && windows { "Limited by a thermal zone of this PC" } else { "Held back" }, throttle_text(r)));
+    rows.push((if cpu && windows && r.throttle_can & why::POWER == 0 { "Limited by a thermal zone of this PC" } else { "Held back" }, throttle_text(r)));
     if let Some(s) = r.thermal_s {
         rows.push(("Thermal throttling", format!("{} s, as the system itself counted", num(s, 1))));
     }
@@ -941,9 +942,9 @@ mod tests {
         let line = |k: &str| bare.iter().find(|r| r.0 == k).map(|r| r.1.as_str());
         assert_eq!(line("Peak temperature"), Some("Not reported on this PC, so no limit could stop the test"));
         assert_eq!((line("Clock"), line("Power"), line("Usage")), (Some("Not reported on this PC"), Some("No reading was available during that test"), Some("Not reported on this PC")));
-        // Windows gives no app the processor's power, and a graphics card's never waits for the background service
+        // on both systems a service reads the processor's power; a graphics card's never waits for one
         let power = |kind, windows| rows(&Record { kind, ran_s: 60.0, secs: 60, ..Default::default() }, false, windows).into_iter().find(|r| r.0 == "Power").unwrap().1;
-        assert_eq!([power(Kind::Cpu, true), power(Kind::Gpu, false)], ["Not reported on this PC"; 2]);
+        assert_eq!([power(Kind::Cpu, true), power(Kind::Gpu, false)], ["No reading was available during that test", "Not reported on this PC"]);
         assert_eq!((line("Fastest fan"), line("Held back"), line("Score"), line("Thermal throttling")), (Some("Not recorded"), Some("Can't be told on this PC"), Some("—"), None));
         assert!(!bare.iter().any(|r| r.1.starts_with('0') || r.1.contains(" 0 ")), "{bare:?}");
         // over before the first reading: that isn't the PC not reporting it, and a limit that stopped it is no "no limit"
@@ -958,7 +959,9 @@ mod tests {
         let zone = Record { throttle_s: Some(120.0), throttle_why: t, throttle_can: t, ran_s: 300.0, secs: 300, ..Default::default() };
         let held = |r: &Record, windows| rows(r, false, windows).into_iter().find(|l| l.1 == "About 2 min (40% of the test): temperature").unwrap().0;
         assert_eq!((held(&zone, true), held(&zone, false)), ("Limited by a thermal zone of this PC", "Held back"));
-        assert_eq!(held(&Record { kind: Kind::Gpu, ..zone }, true), "Held back");
+        assert_eq!(held(&Record { kind: Kind::Gpu, ..zone.clone() }, true), "Held back");
+        // with Windows' hardware service the reasons are the processor's own (a power limit is one no zone reports)
+        assert_eq!(held(&Record { throttle_can: t | why::POWER, ..zone }, true), "Held back");
         // a card that gives its fan only as a percentage: that is shown, not "no fan speeds"
         let pct = rows(&Record { kind: Kind::Gpu, fan_pct_max: Some(61.6), ..Default::default() }, false, false);
         assert_eq!(pct.iter().find(|r| r.0 == "Fastest fan").map(|r| r.1.as_str()), Some("Graphics card's fan at 62% (it reports no speed)"));
@@ -1009,13 +1012,19 @@ mod tests {
 
     #[test]
     fn the_processor_test_says_only_what_is_true_on_this_system() {
-        // Windows gives apps no processor temperature or power, and the single-core test isn't tied to a core there
+        // the single-core test isn't tied to a core on Windows
         let windows = cfg!(windows);
         for said in [CPU_ABOUT, SINGLE_HINT] {
             assert!(said.contains("fastest core") != windows, "{said}");
         }
-        assert!(CPU_ABOUT.contains("how hot it gets") != windows && CPU_ABOUT.contains("the power it draws") != windows);
-        assert!(CPU_ABOUT.contains("can't show them or stop the test for heat") == windows);
+        // what it shows is what this PC reports, on either system: no reading is promised, and none is ruled out
+        assert!(CPU_ABOUT.contains("what this PC reports of the processor") && !CPU_ABOUT.contains("kernel driver"));
+        // a processor temperature that can't be read says why, in the words found with the hardware
+        let mut info = Info::default();
+        assert_eq!(missing_why(m::CPU_HOT, true, &info), "No processor temperature sensor was found on this PC.");
+        info.gaps = vec![(Reading::CpuTemp, crate::health::Gap::Restricted("Needs Cinder's hardware service, which isn't set up: Settings → Hardware sensors → Set up…".into()))];
+        assert!(missing_why(m::CPU_HOT, true, &info).ends_with("Settings → Hardware sensors → Set up…"));
+        assert_eq!(missing_why(m::GPU_EDGE, true, &info), "Cinder can't read this graphics card's temperature.");
     }
 
     #[test]

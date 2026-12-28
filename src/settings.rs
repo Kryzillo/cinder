@@ -249,6 +249,9 @@ pub struct Settings {
     /// NVIDIA graphics tuning, in alpha (off until the user turns it on; also saved in the tune as "nvidia_alpha", so
     /// the root helper and Windows' background task ignore NVIDIA settings without it).
     pub nvidia_tuning: bool,
+    /// Windows: the hardware service also reads the motherboard's sensor chip (experimental; off until the user turns
+    /// it on). What the next set-up of the service is asked for.
+    pub hw_board: bool,
     /// 0 follows the desktop's light/dark setting, 1 light, 2 dark (a number, so an unknown value can't reset the file).
     pub appearance: u8,
     /// How many days of drive activity history are kept: 30, 90 or 365; 0 = none is recorded.
@@ -291,6 +294,7 @@ impl Default for Settings {
             gpu: None,
             amd_tuning: false,
             nvidia_tuning: false,
+            hw_board: false,
             appearance: 0,
             storage_days: 90,
             storage_procs: true,
