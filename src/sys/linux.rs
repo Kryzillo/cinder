@@ -278,8 +278,9 @@ struct Gpu {
     f: Found,
     hw: Option<PathBuf>,
     kind: Kind,
-    /// Energy counter reading (µJ) and when, for cards that report energy rather than power (Intel).
-    energy: Option<(f64, Instant)>,
+    /// Energy counter reading (µJ) and when (on `Sample::t`'s clock, which goes on while the PC sleeps), for cards
+    /// that report energy rather than power (Intel).
+    energy: Option<(f64, f64)>,
     /// The last fan speed read. Intel's drivers count pulses since the previous read of the file, so a second
     /// reader in the same second would get next to nothing: the Sensors page shows this instead.
     fan: f32,
@@ -420,12 +421,9 @@ impl Gpu {
                 // only discrete Arc cards report energy; integrated graphics are part of the CPU package
                 let energy = ["energy1_input", "energy2_input"].iter().find_map(|f| rd(hw.join(f))?.parse::<f64>().ok());
                 if let Some(e) = energy {
-                    let now = Instant::now();
-                    if let Some((pe, pt)) = self.energy {
-                        let w = (e - pe) / 1e6 / now.duration_since(pt).as_secs_f64();
-                        v[m::GPU_W] = if (0.0..1000.0).contains(&w) { w as f32 } else { f32::NAN };
-                    }
-                    self.energy = Some((e, now));
+                    // like the processor's: what the card used while the PC slept isn't a second's power
+                    v[m::GPU_W] = self.energy.and_then(|(pe, pt)| crate::tune::watts(pe, e, 0.0, s.t - pt, crate::sampler::GAP_S)).map_or(f32::NAN, |w| w as f32);
+                    self.energy = Some((e, s.t));
                 }
             }
             Kind::Other => {
@@ -525,7 +523,8 @@ pub struct Sampler {
     dimm_temps: Vec<f32>,
     nics: Vec<String>,
     prev_stat: Vec<Option<(u64, u64)>>,
-    prev_energy: Option<(f64, Instant)>,
+    /// The energy counter as last read, and when on `Sample::t`'s clock, which goes on while the PC sleeps.
+    prev_energy: Option<(f64, f64)>,
     /// Each drive's counters (its stat line) as last read, for its rates; None where they couldn't be read.
     prev_disk: Option<(Vec<Option<[u64; 17]>>, Instant)>,
     prev_net: Option<(f64, f64, Instant)>,
@@ -589,11 +588,9 @@ impl Sampler {
         });
         let ccd_temps: Vec<PathBuf> = cpu_hw.as_ref().map_or_else(Vec::new, |hw| (1..=12).filter_map(|i| by_label(hw, "temp", &format!("Tccd{i}"))).collect());
         let svi2: Vec<PathBuf> = cpu_hw.as_ref().map_or_else(Vec::new, |hw| ["SVI2_P_Core", "SVI2_P_SoC"].iter().filter_map(|l| by_label(hw, "power", l)).collect());
-        let rapl = fs::read_dir(sys("/sys/class/powercap")).ok().and_then(|d| {
-            // shortcut: the first socket's only (they're listed in no order); add the others' if a multi-socket PC ever matters
-            d.flatten().map(|e| e.path()).filter(|z| z.join("energy_uj").exists() && rd(z.join("name")).is_some_and(|n| n.starts_with("package"))).min_by_key(|z| rd(z.join("name")))
-        });
-        let rapl_range = rapl.as_ref().map_or(0.0, |z| num(z.join("max_energy_range_uj")) as f64);
+        let rapl = crate::tune::energy_zone(&sys("/sys/class/powercap"));
+        // (not through `num`: an f32 holds this many microjoules to the nearest 16384)
+        let rapl_range = rapl.as_ref().and_then(|z| rd(z.join("max_energy_range_uj"))?.parse::<f64>().ok()).unwrap_or(0.0);
 
         let found = find_gpus();
         let names: Vec<(String, String, String)> = found.iter().map(|f| gpu_names(&f.dev)).collect(); // reads whole ID lists
@@ -813,21 +810,21 @@ impl Sampler {
             v[m::CPU_MHZ_MAX] = mhz.iter().copied().fold(f32::NAN, f32::max);
         }
         v[m::CPU_TEMP] = self.pkg_temp.as_ref().map_or(f32::NAN, |p| num(p) / 1000.0);
-        let hottest = s.cores.iter().map(|c| c.temp).chain(self.ccd_temps.iter().map(|p| num(p) / 1000.0));
-        v[m::CPU_HOT] = hottest.fold(v[m::CPU_TEMP], |a, b| if b.is_nan() { a } else if a.is_nan() { b } else { a.max(b) });
+        // the hottest core is the hottest of the cores' own sensors. Not the package's reading as well: Intel's is
+        // never below any core's, so "hottest core" would only ever repeat it.
+        let core = s.cores.iter().map(|c| c.temp).fold(f32::NAN, f32::max);
+        // shortcut: where no core has a sensor (AMD: one per chiplet at best) the hottest reading the processor does
+        // give stands in, because a stress test's heat limit watches this metric and would be blind without it; give
+        // those PCs a name of their own for it ("hottest chiplet") when the pages can show one
+        v[m::CPU_HOT] = if core.is_finite() { core } else { self.ccd_temps.iter().map(|p| num(p) / 1000.0).fold(v[m::CPU_TEMP], f32::max) };
         if let Some(z) = &self.rapl {
             match rd(z.join("energy_uj")).and_then(|e| e.parse::<f64>().ok()) {
                 Some(e) => {
-                    if let Some((pe, pt)) = self.prev_energy {
-                        let de = if e >= pe { e - pe } else { e - pe + self.rapl_range }; // counter wrapped
-                        let dt = now.duration_since(pt).as_secs_f64();
-                        let w = de / 1e6 / dt;
-                        // a counter reset (e.g. after resume) reads as an absurd wrap: no desktop CPU draws 1 kW
-                        if dt > 0.05 && (0.0..1000.0).contains(&w) {
-                            v[m::CPU_W] = w as f32;
-                        }
+                    // by the clock that goes on in sleep: what the PC used asleep isn't a second's power
+                    if let Some(w) = self.prev_energy.and_then(|(pe, pt)| crate::tune::watts(pe, e, self.rapl_range, s.t - pt, crate::sampler::GAP_S)) {
+                        v[m::CPU_W] = w as f32;
                     }
-                    self.prev_energy = Some((e, now));
+                    self.prev_energy = Some((e, s.t));
                 }
                 // root-only since Linux 5.10; the helper reports it instead
                 None => match helper_cpu_w {
@@ -2102,6 +2099,7 @@ mod tests {
         energy(262_142_328_850);
         let (mut s, _, now) = two_samples(|| energy(1_000_000));
         assert!(now.v[CPU_W] > 0.0 && now.v[CPU_W] < 34.0 && now.v[TOTAL_W] == now.v[CPU_W], "{}", now.v[CPU_W]);
+        assert_eq!(s.rapl_range, 262_143_328_850.0, "to the microjoule");
         // it started over (after a resume): no reading for that second, then right again
         energy(200_000_000_000);
         again(&mut s, None);
@@ -2109,6 +2107,14 @@ mod tests {
         assert!(again(&mut s, None).v[CPU_W].is_nan());
         energy(1_001_000);
         assert!(again(&mut s, None).v[CPU_W] > 0.0);
+        // the PC slept for ten minutes since the last reading and used 30 J: that isn't 500 W in this pass, so again
+        // no reading, then right again
+        s.prev_energy = s.prev_energy.map(|(uj, at)| (uj, at - 600.0));
+        energy(31_001_000);
+        assert!(again(&mut s, None).v[CPU_W].is_nan());
+        energy(32_001_000);
+        let awake = again(&mut s, None).v[CPU_W];
+        assert!(awake > 0.0 && awake < 17.0, "{awake}");
         // only root may read it: said to be locked, never 0 W, and the background service's figure stands in
         std::fs::remove_file(f.0.join(format!("{zone}/energy_uj"))).unwrap();
         let locked = again(&mut s, None);
@@ -2140,6 +2146,38 @@ mod tests {
         std::fs::write(listed[0].join("name"), "package-1\n").unwrap();
         std::fs::write(listed[1].join("name"), "package-0\n").unwrap();
         assert_eq!(super::Sampler::new(None, true).0.rapl.as_ref(), Some(&listed[1]));
+        // a laptop lists the first socket's counter twice under the same name: always the one the power limits are set on
+        f.put("sys/class/powercap/intel-rapl-mmio:0/energy_uj", "1");
+        f.put("sys/class/powercap/intel-rapl-mmio:0/name", "package-0\n");
+        assert_eq!(super::Sampler::new(None, true).0.rapl.as_ref(), Some(&listed[1]));
+    }
+
+    #[test]
+    fn the_hottest_core_is_a_cores_own_reading() {
+        use super::m::{CPU_HOT, CPU_TEMP};
+        let f = Fake::new("hottest");
+        f.put("sys/devices/system/cpu/present", "0-1\n");
+        f.put("proc/stat", "cpu 1 0 0 1\ncpu0 1 0 0 1\ncpu1 1 0 0 1\n");
+        for c in 0..2 {
+            f.put(&format!("sys/devices/system/cpu/cpu{c}/topology/core_id"), &c.to_string());
+        }
+        // Intel: the package's sensor reads at or above every core's, so it isn't one of the cores
+        for (file, text) in [("name", "coretemp"), ("temp1_label", "Package id 0"), ("temp1_input", "71000"), ("temp2_label", "Core 0"), ("temp2_input", "58000"), ("temp3_label", "Core 1"), ("temp3_input", "64000")] {
+            f.put(&format!("sys/class/hwmon/hwmon0/{file}"), text);
+        }
+        let now = two_samples(|| ()).2;
+        assert_eq!([now.v[CPU_TEMP], now.v[CPU_HOT]], [71.0, 64.0]);
+        // a core whose sensor doesn't answer leaves it to the others
+        f.put("sys/class/hwmon/hwmon0/temp3_input", "");
+        assert_eq!(two_samples(|| ()).2.v[CPU_HOT], 58.0);
+        // AMD has no sensor per core: the hottest reading it does give stands in, so a stress test keeps its heat limit
+        f.gone("sys/class/hwmon/hwmon0");
+        for (file, text) in [("name", "k10temp"), ("temp1_label", "Tctl"), ("temp1_input", "60000"), ("temp3_label", "Tccd1"), ("temp3_input", "66000")] {
+            f.put(&format!("sys/class/hwmon/hwmon0/{file}"), text);
+        }
+        let now = two_samples(|| ()).2;
+        assert_eq!([now.v[CPU_TEMP], now.v[CPU_HOT]], [60.0, 66.0]);
+        assert!(now.cores.iter().all(|c| c.temp.is_nan()) && !crate::stress::blind(crate::stress::Kind::Cpu, &now));
     }
 
     #[test]
@@ -2512,6 +2550,14 @@ mod tests {
             let same = |a: f32, b: f32| a == b || (a.is_nan() && b.is_nan());
             assert!(same(s.v[m::GPU_EDGE], temp) && same(s.v[m::GPU_MEMT], vram) && same(s.v[m::GPU_MV], mv) && same(s.gpu_cap_w, cap), "{driver} {n}: {:?} {}", s.v, s.gpu_cap_w);
             assert_eq!(g.energy.map(|e| e.0), Some(1_000_000.0), "{driver} {n}: power comes from this counter");
+            // 90 J in the next second is 90 W; 30 J over ten minutes of sleep is no reading, not 30 W for a second
+            let energy = files.iter().find(|f| f.0.starts_with("energy")).unwrap().0;
+            for (uj, at, w) in [("91000000", 1.0, 90.0), ("121000000", 601.0, f32::NAN), ("211000000", 602.0, 90.0)] {
+                fs::write(hw.join(energy), uj).unwrap();
+                let mut s = Sample { t: at, ..Sample::default() };
+                g.sample(&mut s);
+                assert!(same(s.v[m::GPU_W], w), "{driver} {n} at {at}: {}", s.v[m::GPU_W]);
+            }
             let _ = fs::remove_dir_all(&dev);
         }
     }
