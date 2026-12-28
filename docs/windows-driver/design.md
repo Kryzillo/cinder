@@ -43,8 +43,15 @@ Nothing is written to hardware on Windows in this pre-release: no fan control, n
 - **Service.** Finds the processor (CPUID, no driver needed), loads the one PawnIO module that fits it, reads once a
   second and writes `status.json` by write-then-rename. It checks every 5 s whether any Cinder window is open in a
   user's session and stops itself after 15 s without one, so nothing runs as SYSTEM while Cinder is closed (call).
-- **Driver.** PawnIO only runs modules its author signed. Cinder ships three of them unmodified, embedded in
-  cinder.exe at release-build time (fetched by version and SHA-256 in CI, not kept in the repository).
+- **Driver.** PawnIO only runs modules its author signed. Cinder ships three of them unmodified (PawnIO.Modules
+  release 0.2.12), embedded in cinder.exe at release-build time: CI fetches the release archive and checks its size
+  and SHA-256 before unpacking; the files are not kept in the repository. A build without them says so and reads
+  nothing.
+- **How the service talks to it.** Directly: it opens the driver's device and sends its three control codes (load a
+  module, run one of the module's functions, ask the version), the way LibreHardwareMonitor does; PawnIO's helper
+  DLL is not used, so nothing is loaded from PawnIO's folder into a SYSTEM process (call). One handle per module.
+  PawnIO older than 2.2.0 is refused with a sentence asking the user to update it. Of each module only the reading
+  functions are ever called; the modules' write functions (`ioctl_write_msr`) appear nowhere in Cinder.
 
 All decoding lives in `src/hw/{intel,amd,superio}.rs` over three small traits (`src/hw/bus.rs`: read a register of
 one processor, read an AMD management-network address, read or write one byte port). The service implements the
@@ -64,8 +71,12 @@ The kernel surface is PawnIO's, not Cinder's. What Cinder controls is who can re
    put in `%ProgramData%`, where a user could create the folder first and redirect a SYSTEM write.
 3. **Fixed operations.** The service asks the modules for a fixed list of registers (in `support.md`) and never for
    a register, address or port that came from outside its own code. The board reader only writes index, bank and
-   configuration-key bytes to ports of a chip it has identified by exact ID; it never writes a chip's control
-   registers.
+   configuration-key bytes to ports of a chip it has identified by exact ID; it never writes a chip's fan, mode,
+   limit or alarm registers. Three reads are not pure reads, and all three are what every monitoring tool does:
+   an AMD management-network read sets the processor's index register first; PawnIO's module walks the chip's
+   logical devices to learn which ports it may hand out; and on Nuvoton chips one configuration bit that locks the
+   monitoring ports is cleared if the firmware left it set (both reference implementations do; without it the
+   chip does not answer).
 4. **Coarse output.** Power is published as an average over one second, which is the rate Intel's guidance treats
    as safe to hand to unprivileged readers of the energy counter. The raw counter is never published.
 5. **Service rights.** Demand-start; a signed-in user may start it and ask its state, only administrators may stop,
@@ -90,7 +101,8 @@ unknown publisher.
 - A voltage from a processor's request field is labelled "requested". AMD's is not shown: its encoding on AM5 is
   not confirmed.
 - A board temperature is shown under the chip's own input name and never stands in for the processor's.
-- A fan input with no signal has no reading; it gets a row once it has been seen turning, as on Linux.
+- A fan input with no signal reads 0, which the chip cannot tell from an empty header; it gets a row once it has
+  been seen turning, as on Linux. A fan read that failed is "no reading", not 0.
 
 ## Availability
 
