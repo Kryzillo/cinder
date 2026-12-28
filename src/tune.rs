@@ -921,11 +921,11 @@ pub const WHY_POWER: u8 = 2;
 pub const WHY_CURRENT: u8 = 4;
 
 /// IA32_PERF_STATUS: bits 47:32 hold the core's voltage.
-const MSR_PERF_STATUS: u64 = 0x198;
+pub const MSR_PERF_STATUS: u64 = 0x198;
 /// IA32_PACKAGE_THERM_STATUS.
-const MSR_PKG_THERM: u64 = 0x1b1;
+pub const MSR_PKG_THERM: u64 = 0x1b1;
 /// The performance-limit-reasons register of Skylake and later.
-const MSR_PERF_LIMIT: u64 = 0x64f;
+pub const MSR_PERF_LIMIT: u64 = 0x64f;
 
 /// Status bits of IA32_PACKAGE_THERM_STATUS that mean the processor is held back right now: thermal status, PROCHOT,
 /// critical temperature; power limit. The odd bits beside them are sticky logs: they say nothing about now, and
@@ -982,10 +982,16 @@ pub fn msr_plan(cpuinfo: &str) -> MsrPlan {
     let field = |name: &str| cpuinfo.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim() == name).map(|(_, v)| v.trim()));
     let intel = field("vendor_id") == Some("GenuineIntel") && field("cpu family") == Some("6");
     let model = field("model").and_then(|m| m.parse::<i64>().ok()).filter(|_| intel);
+    // "pts" is the kernel's name for package thermal status (CPUID leaf 6)
+    msr_plan_for(model, intel && field("flags").is_some_and(|f| f.split_whitespace().any(|x| x == "pts")))
+}
+
+/// The same from what CPUID says, for a system with no /proc/cpuinfo (the Windows hardware service): the model of an
+/// Intel family-6 processor (None for any other) and whether it reports package thermal status (leaf 6 EAX bit 6).
+pub fn msr_plan_for(model: Option<i64>, pkg_therm: bool) -> MsrPlan {
     MsrPlan {
         voltage: model.is_some_and(|m| PERF_LIMIT_MODELS.contains(&m) || VOLTAGE_MODELS.contains(&m)),
-        // "pts" is the kernel's name for package thermal status (CPUID leaf 6)
-        pkg_therm: intel && field("flags").is_some_and(|f| f.split_whitespace().any(|x| x == "pts")),
+        pkg_therm,
         perf_limit: model.is_some_and(|m| PERF_LIMIT_MODELS.contains(&m)),
     }
 }
@@ -1019,12 +1025,18 @@ pub struct CpuRegs {
 }
 
 pub fn read_regs(root: &Path, plan: MsrPlan, cpus: &[usize]) -> CpuRegs {
+    read_regs_with(plan, cpus, |cpu, reg| rdmsr(root, cpu, reg))
+}
+
+/// `read_regs` over any way of reading register `reg` of logical CPU `cpu` (the Windows hardware service reads through
+/// its driver): one decoding for both systems.
+pub fn read_regs_with(plan: MsrPlan, cpus: &[usize], mut rd: impl FnMut(usize, u64) -> Option<u64>) -> CpuRegs {
     let mut out = CpuRegs::default();
     let cpus: Vec<usize> = cpus.iter().copied().filter(|c| *c < 4096).collect();
     if plan.voltage {
         out.core_mv = vec![0; cpus.iter().max().map_or(0, |m| m + 1)];
         for &c in &cpus {
-            out.core_mv[c] = rdmsr(root, c, MSR_PERF_STATUS).and_then(core_mv).unwrap_or(0);
+            out.core_mv[c] = rd(c, MSR_PERF_STATUS).and_then(core_mv).unwrap_or(0);
         }
         if out.core_mv.iter().all(|mv| *mv == 0) {
             out.core_mv.clear();
@@ -1034,13 +1046,13 @@ pub fn read_regs(root: &Path, plan: MsrPlan, cpus: &[usize]) -> CpuRegs {
     // multi-socket boards
     let first = cpus.first().copied().unwrap_or(0);
     if plan.pkg_therm
-        && let Some(reg) = rdmsr(root, first, MSR_PKG_THERM)
+        && let Some(reg) = rd(first, MSR_PKG_THERM)
     {
         out.why_can |= WHY_THERMAL | WHY_POWER;
         out.why |= why_pkg_therm(reg);
     }
     if plan.perf_limit
-        && let Some(reg) = rdmsr(root, first, MSR_PERF_LIMIT)
+        && let Some(reg) = rd(first, MSR_PERF_LIMIT)
     {
         out.why_can |= WHY_THERMAL | WHY_POWER | WHY_CURRENT;
         out.why |= why_perf_limit(reg);
