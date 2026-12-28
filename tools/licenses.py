@@ -43,6 +43,17 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."""
 
 
+# the notice for PawnIO's modules; the license's own text follows it
+PAWNIO = """The Windows version of Cinder contains three modules of PawnIO.Modules, by namazso and contributors:
+IntelMSR, AMDFamily17 and LpcIO, from release 0.2.12, exactly as that release has them (they are signed, and the
+PawnIO driver runs no others). They are under the GNU Lesser General Public License, version 2.1 or (at your option)
+any later version, which follows. Their source code is at https://github.com/namazso/PawnIO.Modules/tree/0.2.12 and
+the release itself at https://github.com/namazso/PawnIO.Modules/releases/tag/0.2.12
+
+Cinder's Windows hardware service hands these modules to the PawnIO driver, which runs them; Cinder's own code is
+not linked with them. The PawnIO driver is not part of Cinder: you install it yourself, from https://pawnio.eu/"""
+
+
 def read(path):
     text = pathlib.Path(path).read_text(encoding="utf-8", errors="replace")
     return "\n".join(line.rstrip() for line in text.splitlines()).strip("\n")
@@ -104,6 +115,9 @@ def main():
         add("Copyright 2013 Google Inc. All Rights Reserved.\n\n" + read(fonts / "OFL.txt"), "Noto Emoji (font)")
     add(mit("2020-2021 Phosphor Icons"), "Phosphor (icons)")
     add(mit("The Rust Project contributors (https://github.com/rust-lang/rust/blob/main/COPYRIGHT)"), "The Rust standard library")
+    # PawnIO's signed modules, built into cinder.exe as they are (packaging/windows/pawnio-modules.ps1 fetches them)
+    add(PAWNIO + "\n\n" + read(ROOT / "assets/pawnio/LGPL-2.1.txt"),
+        "PawnIO modules IntelMSR, AMDFamily17 and LpcIO 0.2.12 (LGPL-2.1-or-later), https://github.com/namazso/PawnIO.Modules/tree/0.2.12")
 
     for name, version, license, folder in every:
         what = f"{name} {version} ({license}), https://crates.io/crates/{name}/{version}"

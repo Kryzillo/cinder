@@ -71,6 +71,10 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: PawnIO modules
+        shell: pwsh
+        # the hardware service's three signed modules, checked by size and SHA-256, built into cinder.exe below
+        run: packaging\windows\pawnio-modules.ps1
       - name: Test
         run: cargo test --release --locked
       - name: Build

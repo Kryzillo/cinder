@@ -61,6 +61,12 @@ pub fn state(found: &Found, now: u64) -> State {
     }
 }
 
+/// A small file of the service's folder; none when it isn't there or is larger than anything the service writes
+/// (64 KiB).
+pub(crate) fn small(path: &std::path::Path) -> Option<Vec<u8>> {
+    std::fs::read(path).ok().filter(|b| b.len() <= 65536)
+}
+
 /// A look at this PC: PawnIO's version from the registry, the service's version note and its status file. Cheap
 /// enough for every few seconds; needs no rights.
 pub fn found() -> Found {
@@ -132,30 +138,281 @@ pub fn run_mode(args: &[String]) -> Option<i32> {
     }
 }
 
+/// Who may do what to the service, as Windows writes such rules. One entry for each of:
+/// - `(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)` SYSTEM: everything.
+/// - `(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)` administrators: everything (stop it, change it, delete it, change these
+///   rules).
+/// - `(A;;LCRP;;;IU)` whoever is signed in at this PC: ask whether it runs (LC) and start it (RP). Not stop it (WP),
+///   not change it (DC) or its rules (WD), not even read how it is set up (CC).
+///
+/// Nobody else is named, so nobody else can do anything, a program on another PC included.
+pub const SERVICE_SDDL: &str = "D:(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;LCRP;;;IU)";
+
+/// All of SYSTEM's privileges the service keeps (Windows starts it without the rest): passing through folders it
+/// isn't listed on, which every program has. Opening PawnIO, moving its own thread between processors and writing
+/// into its own folder take none.
+pub const SERVICE_PRIVILEGES: [&str; 1] = ["SeChangeNotifyPrivilege"];
+
+/// What Windows runs for the service: the copy in Program Files, in quotes (unquoted, a path with a space in it
+/// lets Windows try C:\Program.exe first), with the one fixed argument.
+pub fn command(exe: &str) -> String {
+    format!("\"{exe}\" --hw-service")
+}
+
+/// The starts of cinder.exe that belong to the service.
+#[derive(Debug, PartialEq)]
+pub enum Mode {
+    /// Elevated: set the service up; true to read the board's chip as well.
+    SetUp(bool),
+    /// Elevated: remove it.
+    Remove,
+    /// The service itself, started by Windows.
+    Service,
+}
+
+/// Exact matches only: nothing here takes a path, a number or anything else a caller could shape.
+pub fn mode(args: &[String]) -> Option<Mode> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args[..] {
+        ["--hw-setup"] => Some(Mode::SetUp(false)),
+        ["--hw-setup", "board"] => Some(Mode::SetUp(true)),
+        ["--hw-remove"] => Some(Mode::Remove),
+        ["--hw-service"] => Some(Mode::Service),
+        _ => None,
+    }
+}
+
+/// Windows' code for a permission prompt the user said no to.
+const CANCELLED: u32 = 1223;
+
+/// Why the elevated `--hw-setup` didn't finish, from its exit code.
+pub fn set_up_error(code: u32) -> String {
+    match code {
+        CANCELLED => "Windows didn't get permission, so the hardware service isn't set up.".into(),
+        11 | 12 => "Couldn't copy Cinder into Program Files, so the hardware service isn't set up.".into(),
+        13 => "Windows' service manager refused the hardware service.".into(),
+        14 => "The hardware service is set up but didn't start. Its log is in Program Files\\Cinder\\Hardware.".into(),
+        15 => "The hardware service is set up, but Windows refused the rules that let Cinder start it.".into(),
+        16 => "Windows is still removing an older hardware service. Close the Services window if it's open, or restart the PC, and set it up again.".into(),
+        c => format!("Setting up the hardware service stopped (code {c})."),
+    }
+}
+
+/// Why the elevated `--hw-remove` didn't finish, from its exit code.
+pub fn remove_error(code: u32) -> String {
+    match code {
+        CANCELLED => "Windows didn't get permission, so the hardware service is still installed.".into(),
+        13 => "Windows' service manager wouldn't remove the hardware service.".into(),
+        17 => "The hardware service is removed, but its folder in Program Files couldn't be deleted.".into(),
+        c => format!("Couldn't remove the hardware service (code {c})."),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) use win::dir;
+
 #[cfg(windows)]
 mod win {
-    use super::{Found, Status};
+    use super::{Found, Mode, SERVICE_PRIVILEGES, SERVICE_SDDL, Status, command, mode, remove_error, set_up_error, small};
+    use crate::hw::pawnio::Descriptor;
+    use crate::hw::service::{ABOUT, DISPLAY, NAME};
+    use crate::nvtask::{program_files, retry, run_elevated};
+    use crate::sys::wide;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::ptr::{null, null_mut};
+    use std::time::Duration;
+    use windows_sys::Win32::Foundation::{ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE, GetLastError};
+    use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+    use windows_sys::Win32::Storage::FileSystem::DELETE;
+    use windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    use windows_sys::Win32::System::Services::*;
+
+    /// %ProgramFiles%\Cinder\Hardware: the service's program, its setting, its version note, its status file and
+    /// its log. Only administrators and SYSTEM can write there; everyone can read. Asked of Windows, never taken
+    /// from the environment.
+    pub(crate) fn dir() -> Option<PathBuf> {
+        program_files().map(|p| p.join(r"Cinder\Hardware"))
+    }
 
     pub fn found() -> Found {
-        Found::default()
+        // where PawnIO's installer notes its version. (Cinder is a 64-bit program, so this is the registry's 64-bit
+        // side, where the installer writes.)
+        let driver = crate::sys::reg_str(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO", "DisplayVersion");
+        let note = dir().and_then(|d| small(&d.join("version.txt")));
+        let service = note.map(|b| String::from_utf8_lossy(&b).trim().to_string()).filter(|v| !v.is_empty());
+        Found { driver, service, status: status() }
     }
 
     pub fn status() -> Option<Status> {
-        None
+        serde_json::from_slice(&small(&dir()?.join("status.json"))?).ok()
     }
 
-    pub fn set_up(_board: bool) -> Result<(), String> {
-        Err("not built yet".into())
+    pub fn set_up(board: bool) -> Result<(), String> {
+        run_elevated(if board { "--hw-setup board" } else { "--hw-setup" }).map_err(set_up_error)
     }
 
     pub fn remove() -> Result<(), String> {
-        Ok(())
+        let registered = manager(SC_MANAGER_CONNECT).is_ok_and(|scm| service(&scm, SERVICE_QUERY_STATUS).is_ok());
+        if !registered && !dir().is_some_and(|d| d.exists()) {
+            return Ok(());
+        }
+        run_elevated("--hw-remove").map_err(remove_error)
     }
 
-    pub fn start() {}
+    pub fn start() {
+        let Ok(scm) = manager(SC_MANAGER_CONNECT) else { return };
+        // the two rights `SERVICE_SDDL` gives a signed-in user
+        if let Ok(svc) = service(&scm, SERVICE_START | SERVICE_QUERY_STATUS)
+            && state(&svc) == Some(SERVICE_STOPPED)
+        {
+            // SAFETY: our own handle; no arguments are passed (the service wouldn't read them)
+            unsafe { StartServiceW(svc.0, 0, null()) };
+        }
+    }
 
-    pub fn run_mode(_args: &[String]) -> Option<i32> {
-        None
+    pub fn run_mode(args: &[String]) -> Option<i32> {
+        Some(match mode(args)? {
+            Mode::SetUp(board) => set_up_now(board),
+            Mode::Remove => remove_now(),
+            Mode::Service => crate::hw::service::run(),
+        })
+    }
+
+    /// A handle to Windows' service manager or to the service, closed when dropped.
+    struct Sc(SC_HANDLE);
+
+    impl Drop for Sc {
+        fn drop(&mut self) {
+            // SAFETY: our own handle, closed once
+            unsafe { CloseServiceHandle(self.0) };
+        }
+    }
+
+    /// `made`, or Windows' error code for the call that should have made it.
+    fn handle(made: SC_HANDLE) -> Result<Sc, u32> {
+        // SAFETY: plain call, right after the one that failed
+        if made.is_null() { Err(unsafe { GetLastError() }) } else { Ok(Sc(made)) }
+    }
+
+    fn manager(access: u32) -> Result<Sc, u32> {
+        // SAFETY: plain call: this PC's service manager, its usual database
+        handle(unsafe { OpenSCManagerW(null(), null(), access) })
+    }
+
+    fn service(scm: &Sc, access: u32) -> Result<Sc, u32> {
+        let name = wide(NAME);
+        // SAFETY: the name outlives the call
+        handle(unsafe { OpenServiceW(scm.0, name.as_ptr(), access) })
+    }
+
+    /// SERVICE_STOPPED, SERVICE_RUNNING…; none when Windows won't say.
+    fn state(svc: &Sc) -> Option<u32> {
+        // SAFETY: fills the struct
+        unsafe {
+            let mut status: SERVICE_STATUS = std::mem::zeroed();
+            (QueryServiceStatus(svc.0, &mut status) != 0).then_some(status.dwCurrentState)
+        }
+    }
+
+    /// Asks the service to stop and gives it 3 s (it checks every second at the latest). True once it has stopped,
+    /// or wasn't running.
+    fn stop(svc: &Sc) -> bool {
+        // SAFETY: fills the struct; it fails harmlessly when the service isn't running
+        unsafe {
+            let mut status: SERVICE_STATUS = std::mem::zeroed();
+            ControlService(svc.0, SERVICE_CONTROL_STOP, &mut status);
+        }
+        (0..12).any(|i| {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            state(svc) == Some(SERVICE_STOPPED)
+        })
+    }
+
+    /// Elevated: copy this exe into the admin-only folder, register the service (or bring an older registration up
+    /// to date), limit who may do what to it, and start it.
+    fn set_up_now(board: bool) -> i32 {
+        let (Some(dir), Ok(me)) = (dir(), std::env::current_exe()) else { return 11 };
+        let exe = dir.join("cinder.exe");
+        let Ok(scm) = manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE) else { return 13 };
+        let old = match service(&scm, SERVICE_ALL_ACCESS) {
+            Ok(svc) => Some(svc),
+            Err(ERROR_SERVICE_DOES_NOT_EXIST) => None,
+            Err(_) => return 13,
+        };
+        // the service's only setting, which it reads once, as it starts. In place before the old copy is stopped: an
+        // open Cinder may start the service again at any moment from then on
+        let config: &[u8] = if board { br#"{"board":true}"# } else { br#"{"board":false}"# };
+        if fs::create_dir_all(&dir).is_err() || crate::settings::save_atomic(&dir.join("config.json"), config).is_err() {
+            return 12;
+        }
+        // a running copy must stop before its file can be replaced; again on each try, as an open Cinder may have
+        // started it again
+        let replace = || old.as_ref().is_none_or(stop) && fs::copy(&me, &exe).is_ok();
+        if !retry(replace) {
+            return 12;
+        }
+        // started on request, as SYSTEM (PawnIO admits only SYSTEM and administrators), in a process of its own
+        let (name, display, run, account, password) = (wide(NAME), wide(DISPLAY), wide(&command(&exe.to_string_lossy())), wide("LocalSystem"), wide(""));
+        // SAFETY: every string outlives the calls; no load order group, tag or dependencies
+        let svc = match old {
+            Some(svc) => match unsafe { ChangeServiceConfigW(svc.0, SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, run.as_ptr(), null(), null_mut(), null(), account.as_ptr(), password.as_ptr(), display.as_ptr()) } {
+                0 => Err(unsafe { GetLastError() }),
+                _ => Ok(svc),
+            },
+            None => handle(unsafe { CreateServiceW(scm.0, name.as_ptr(), display.as_ptr(), SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, run.as_ptr(), null(), null_mut(), null(), account.as_ptr(), password.as_ptr()) }),
+        };
+        let svc = match svc {
+            Ok(svc) => svc,
+            Err(ERROR_SERVICE_MARKED_FOR_DELETE) => return 16,
+            Err(_) => return 13,
+        };
+        let (mut about, mut keeps) = (wide(ABOUT), SERVICE_PRIVILEGES.iter().flat_map(|p| wide(p)).chain(Some(0)).collect::<Vec<u16>>());
+        let (description, privileges) = (SERVICE_DESCRIPTIONW { lpDescription: about.as_mut_ptr() }, SERVICE_REQUIRED_PRIVILEGES_INFOW { pmszRequiredPrivileges: keeps.as_mut_ptr() });
+        // SAFETY: the structs and the strings they point to outlive the calls; the privileges are a list of strings
+        // ended by an empty one
+        let limited = unsafe {
+            ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_DESCRIPTION, (&raw const description).cast());
+            ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, (&raw const privileges).cast()) != 0
+                && Descriptor::new(SERVICE_SDDL).is_some_and(|rules| SetServiceObjectSecurity(svc.0, DACL_SECURITY_INFORMATION, rules.0) != 0)
+        };
+        if !limited {
+            return 15;
+        }
+        // last of the files: from here on the app takes the service to be set up
+        if fs::write(dir.join("version.txt"), env!("CARGO_PKG_VERSION")).is_err() {
+            return 12;
+        }
+        // SAFETY: our own handle; no arguments
+        let started = unsafe { StartServiceW(svc.0, 0, null()) != 0 || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING };
+        if started { 0 } else { 14 }
+    }
+
+    /// Elevated: delete and stop the service and delete its folder. 0 also when there was nothing.
+    fn remove_now() -> i32 {
+        let Ok(scm) = manager(SC_MANAGER_CONNECT) else { return 13 };
+        match service(&scm, SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE) {
+            Ok(svc) => {
+                // deleted before it is stopped: Windows starts no service that is on its way out, so an open Cinder
+                // can't bring it back (and lock its file again) before the folder goes
+                // SAFETY: our own handle. Already on its way out counts as deleted
+                if unsafe { DeleteService(svc.0) == 0 && GetLastError() != ERROR_SERVICE_MARKED_FOR_DELETE } {
+                    return 13;
+                }
+                stop(&svc);
+            }
+            Err(ERROR_SERVICE_DOES_NOT_EXIST) => {}
+            Err(_) => return 13,
+        }
+        let Some(dir) = dir() else { return 0 };
+        // the exe can stay locked for a moment after the service stopped
+        let gone = retry(|| !dir.exists() || fs::remove_dir_all(&dir).is_ok());
+        if let Some(parent) = dir.parent() {
+            let _ = fs::remove_dir(parent); // only if it's empty
+        }
+        if gone { 0 } else { 17 }
     }
 }
 
@@ -183,5 +440,102 @@ mod tests {
         assert_eq!(state(&found(true, Some(ours), Some(live.clone())), 1001), State::Running);
         let failed = Status { errors: vec!["PawnIO refused Cinder's module.".into(), "second".into()], ..live };
         assert_eq!(state(&found(true, Some(ours), Some(failed)), 1001), State::Failed("PawnIO refused Cinder's module.".into()));
+    }
+
+    #[test]
+    fn only_the_four_exact_starts_are_the_services() {
+        let m = |args: &[&str]| mode(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        assert_eq!(m(&["--hw-setup"]), Some(Mode::SetUp(false)));
+        assert_eq!(m(&["--hw-setup", "board"]), Some(Mode::SetUp(true)));
+        assert_eq!(m(&["--hw-remove"]), Some(Mode::Remove));
+        assert_eq!(m(&["--hw-service"]), Some(Mode::Service));
+        for other in [
+            &[][..],
+            &["--hw-setup", "Board"],
+            &["--hw-setup", "board", "x"],
+            &["--hw-setup", ""],
+            &["--hw-setup board"],
+            &["--hw-remove", "x"],
+            &["--hw-service", r"C:\somewhere\config.json"],
+            &["board", "--hw-setup"],
+            &["--hw-Service"],
+            &["--hw"],
+            &["--nvidia-remove"],
+            &["--self-test"],
+        ] {
+            assert_eq!(m(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn the_service_lets_a_signed_in_user_start_and_ask_and_nothing_else() {
+        let entries: Vec<&str> = SERVICE_SDDL.strip_prefix("D:(").and_then(|s| s.strip_suffix(')')).unwrap().split(")(").collect();
+        // allow; no flags; the rights; no object types; who
+        let parts: Vec<Vec<&str>> = entries.iter().map(|e| e.split(';').collect()).collect();
+        assert!(parts.iter().all(|p| p.len() == 6 && p[0] == "A" && p[1].is_empty() && p[3].is_empty() && p[4].is_empty()), "{parts:?}");
+        let rights = |who: &str| parts.iter().filter(|p| p[5] == who).map(|p| p[2]).collect::<Vec<_>>();
+        // every service right and every standard one
+        let all = "CCDCLCSWRPWPDTLOCRSDRCWDWO";
+        assert_eq!((rights("SY"), rights("BA")), (vec![all], vec![all]));
+        // ask its state (LC) and start it (RP): no stop (WP), change (DC), delete (SD) or new rules (WD, WO)
+        assert_eq!(rights("IU"), ["LCRP"]);
+        // nobody else: not every user, not signed-in-anywhere users, not services, not the network
+        assert_eq!(parts.len(), 3);
+        // only who may do what: no owner, no group, no audit rules
+        assert!(!SERVICE_SDDL.contains("O:") && !SERVICE_SDDL.contains("G:") && !SERVICE_SDDL.contains("S:"));
+    }
+
+    #[test]
+    fn a_file_larger_than_anything_the_service_writes_isnt_read() {
+        let dir = crate::tune::TestDir::new("hw-small");
+        let file = dir.join("status.json");
+        assert_eq!(small(&file), None, "not there");
+        std::fs::write(&file, vec![b' '; 65536]).unwrap();
+        assert_eq!(small(&file).map(|b| b.len()), Some(65536));
+        std::fs::write(&file, vec![b' '; 65537]).unwrap();
+        assert_eq!(small(&file), None);
+    }
+
+    #[test]
+    fn an_open_cinder_cant_bring_the_old_service_back_half_way_through() {
+        // the app may ask Windows to start the service at any moment. (These steps only run on Windows, elevated:
+        // their order is read from the source.)
+        let code = include_str!("setup.rs");
+        let in_order = |from: &str, steps: &[&str]| {
+            let body = &code[code.find(from).unwrap()..];
+            let at: Vec<usize> = steps.iter().map(|step| body.find(step).expect(step)).collect();
+            assert!(at.is_sorted(), "{from} {at:?}");
+        };
+        // the setting is written before the old copy is stopped, so a service started again from then on reads the
+        // new one; an already running service counts as started at the end
+        in_order("fn set_up_now(", &["save_atomic(&dir.join(\"config.json\")", "is_none_or(stop)", "fs::copy(", "StartServiceW("]);
+        // marked as deleted before it is stopped: Windows won't start it again while its folder is removed
+        in_order("fn remove_now(", &["DeleteService(", "stop(&svc)", "remove_dir_all("]);
+    }
+
+    #[test]
+    fn windows_runs_the_copy_in_quotes_with_the_one_fixed_argument() {
+        assert_eq!(command(r"C:\Program Files\Cinder\Hardware\cinder.exe"), r#""C:\Program Files\Cinder\Hardware\cinder.exe" --hw-service"#);
+        assert_eq!(mode(&["--hw-service".to_string()]), Some(Mode::Service));
+    }
+
+    #[test]
+    fn the_uninstaller_removes_the_service_when_its_copy_is_there() {
+        let setup = include_str!("../../packaging/windows/cinder.iss");
+        let undo = setup.split("procedure CurUninstallStepChanged").nth(1).unwrap();
+        let (there, remove) = (undo.find(r"FileExists(ExpandConstant('{commonpf64}\Cinder\Hardware\cinder.exe'))").unwrap(), undo.find("'--hw-remove'").unwrap());
+        assert!(there < remove);
+        // through Windows' permission prompt, and with the mode this program takes
+        assert!(undo[there..remove].contains("ShellExec('runas'"));
+        assert_eq!(mode(&["--hw-remove".to_string()]), Some(Mode::Remove));
+    }
+
+    #[test]
+    fn each_way_setting_up_or_removing_stops_has_its_own_sentence() {
+        let said: std::collections::HashSet<String> = [1223, 12, 13, 14, 15, 16, 99].map(set_up_error).into_iter().chain([1223, 13, 17, 99].map(remove_error)).collect();
+        assert_eq!(said.len(), 11);
+        assert_eq!(set_up_error(11), set_up_error(12));
+        assert!(set_up_error(99).contains("code 99") && remove_error(5).contains("code 5"));
+        assert!(said.iter().all(|s| s.ends_with('.') && s.contains("hardware service")), "{said:?}");
     }
 }

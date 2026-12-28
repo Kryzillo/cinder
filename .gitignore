@@ -2,3 +2,5 @@ target/
 dist/
 shots/
 .DS_Store
+# PawnIO's signed modules, fetched by packaging/windows/pawnio-modules.ps1
+assets/pawnio/*.bin

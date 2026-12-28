@@ -87,9 +87,10 @@ fn main() -> eframe::Result {
     sys::system_dlls_only();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |f: &str| args.iter().any(|a| a == f);
-    // NVIDIA tuning's elevated setup and its scheduled task, and the updater: no window, nothing else of the app
+    // NVIDIA tuning's elevated setup and its scheduled task, the hardware service and its setup, and the updater: no
+    // window, nothing else of the app
     #[cfg(windows)]
-    if let Some(code) = nvtask::run_mode(&args).or_else(|| fps::run_mode(&args)).or_else(|| update::run_mode(&args)) {
+    if let Some(code) = nvtask::run_mode(&args).or_else(|| hw::setup::run_mode(&args)).or_else(|| fps::run_mode(&args)).or_else(|| update::run_mode(&args)) {
         std::process::exit(code);
     }
     // the uninstaller: the power plan's processor settings go back to what they were before Cinder changed them

@@ -8,7 +8,8 @@ Windows may warn that the app is from an unknown publisher (it isn't code-signed
 click "More info", then "Run anyway".
 
 To remove this copy: if you tuned the graphics card or the processor, open that tab of the Tuning page and click
-"Stock settings", then "Apply". In Settings, turn off NVIDIA tuning and "Open at login" if they're on. Then quit
+"Stock settings", then "Apply". In Settings, turn off NVIDIA tuning and "Open at login" if they're on, and remove
+the hardware service (Hardware sensors) if you set it up. Then quit
 Cinder (Ctrl+Q) and delete this folder. Your settings are in %APPDATA%\Cinder and the logs in %LOCALAPPDATA%\Cinder;
 delete those two folders as well if you want everything gone. If the PC crashed while an NVIDIA tune was on, a
 small note about it may stay in Program Files\Cinder\NVIDIA; delete that folder too.
