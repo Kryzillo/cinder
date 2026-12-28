@@ -212,13 +212,20 @@ pub fn keep_gpus(known: &mut Vec<GpuTemp>, found: Vec<GpuTemp>) {
     known.extend(found);
 }
 
+/// A processor's or graphics chip's temperature as a fan rule may use it: NaN (no reading, so full speed) for 0 °C
+/// or less. No running chip is that cold; it's what a sensor that has stopped answering gives, and a curve would
+/// take it for a cool part.
+pub fn chip_temp(c: f32) -> f32 {
+    if c > 0.0 { c } else { f32::NAN }
+}
+
 /// The hottest graphics card, °C. NaN (fans go to 100%) when there's none or a running one can't be read; a
 /// powered-down card counts as cold. `nvidia` reads the card at a PCI address through NVML.
 pub fn hottest_gpu(cards: &[GpuTemp], nvidia: impl Fn(&str) -> f32) -> f32 {
     let one = |c: &GpuTemp| match &c.input {
         _ if asleep(&c.dev) => 0.0,
-        Some(p) => rd(p).trim().parse::<f32>().map_or(f32::NAN, |t| t / 1000.0),
-        None => nvidia(&c.dev.file_name().unwrap_or_default().to_string_lossy()),
+        Some(p) => chip_temp(rd(p).trim().parse::<f32>().map_or(f32::NAN, |t| t / 1000.0)),
+        None => chip_temp(nvidia(&c.dev.file_name().unwrap_or_default().to_string_lossy())),
     };
     let only_apus = cards.iter().all(|c| c.apu || asleep(&c.dev));
     cards.iter().filter(|c| only_apus || !c.apu).map(one).reduce(|a, b| if a.is_nan() || b.is_nan() { f32::NAN } else { a.max(b) }).unwrap_or(f32::NAN)
@@ -743,6 +750,29 @@ fn rapl_zone(root: &Path) -> Option<PathBuf> {
     rd(z.join("name")).starts_with("package").then_some(z)
 }
 
+/// The zone in `powercap` (/sys/class/powercap) whose energy counter is the processor's package power: the first
+/// socket's, by the name the kernel gives it ("package-0"), never by the order the folder lists them in. Laptops
+/// carry that name twice, once for the processor's registers ("intel-rapl:0", the zone the power limits are set on)
+/// and once for the same counter reached another way ("intel-rapl-mmio:0"): the registers' comes first. The app and
+/// the helper both ask here, so they read the same one.
+/// shortcut: the first socket's only; add the others' if a multi-socket PC ever matters
+pub fn energy_zone(powercap: &Path) -> Option<PathBuf> {
+    let zones = fs::read_dir(powercap).ok()?.flatten().map(|e| e.path()).filter(|z| z.join("energy_uj").exists());
+    let named = zones.map(|z| (rd(z.join("name")).trim().to_string(), z)).filter(|(name, _)| name.starts_with("package"));
+    named.min_by_key(|(name, z)| (name.clone(), z.file_name().is_some_and(|d| d.to_string_lossy().contains("mmio")), z.clone())).map(|(_, z)| z)
+}
+
+/// Average power in watts between two readings of an energy counter (in microjoules, starting over at `range`) that
+/// are `secs` apart by a clock that goes on while the PC sleeps. None, never a guess, when the two don't make a
+/// reading: taken too close together, or more than `gap` seconds apart (the PC slept in between, and what it used
+/// asleep isn't the power now), or a counter that was reset (after a resume), which reads as an absurd wrap: no
+/// desktop CPU draws 1 kW.
+pub fn watts(prev: f64, now: f64, range: f64, secs: f64, gap: f64) -> Option<f64> {
+    let used = if now >= prev { now - prev } else { now - prev + range }; // counter wrapped
+    let w = used / 1e6 / secs;
+    (secs > 0.05 && secs <= gap && (0.0..1000.0).contains(&w)).then_some(w)
+}
+
 /// The turbo switch: intel_pstate's own (1 = off), or the kernel's boost file (1 = on: AMD, and Intel without intel_pstate).
 fn turbo_file(root: &Path) -> Option<(PathBuf, bool)> {
     let cpu = root.join("sys/devices/system/cpu");
@@ -805,6 +835,19 @@ fn want_epp(errs: &mut Vec<String>, cfg: &Cfg, st: &CpuState) -> Option<String> 
     e
 }
 
+/// The saved power limits [PL1, PL2] in microwatts: None for one that isn't saved or isn't allowed. A boost limit
+/// below the sustained one is a pair the page never saves, so it's a damaged or hand-made file: neither is set.
+fn want_limits(errs: &mut Vec<String>, cfg: &Cfg) -> [Option<i64>; 2] {
+    let w = ["cpu_pl1_w", "cpu_pl2_w"].map(|key| cfg.get(key).and_then(|v| check(errs, key, v, Some(CPU_POWER))));
+    if let [Some(pl1), Some(pl2)] = w
+        && pl2 < pl1
+    {
+        errs.push(format!("cpu_pl2_w={pl2} rejected (below cpu_pl1_w={pl1}): neither power limit was changed"));
+        return [None, None];
+    }
+    w.map(|w| w.map(|w| w * 1_000_000))
+}
+
 /// Apply the CPU part of `cfg`; missing keys go back to `stock`. Returns the problems.
 pub fn apply_cpu(root: &Path, cfg: &Cfg, stock: &CpuStock) -> Vec<String> {
     let mut errs = Vec::new();
@@ -825,11 +868,9 @@ pub fn apply_cpu(root: &Path, cfg: &Cfg, stock: &CpuStock) -> Vec<String> {
     // AMD processors have the energy counter without the limits
     match rapl_zone(root).filter(|z| z.join("constraint_0_power_limit_uw").exists()) {
         Some(z) => {
+            let saved = want_limits(&mut errs, cfg);
             for (key, c, stock_uw) in [("cpu_pl1_w", 0, stock.pl1_uw), ("cpu_pl2_w", 1, stock.pl2_uw)] {
-                let want = match cfg.get(key) {
-                    None => stock_uw,
-                    Some(v) => check(&mut errs, key, v, Some(CPU_POWER)).map(|w| w * 1_000_000),
-                };
+                let want = if cfg.contains_key(key) { saved[c] } else { stock_uw };
                 let f = z.join(format!("constraint_{c}_power_limit_uw"));
                 if let Some(w) = want
                     && rd(&f).trim().parse::<i64>().ok() != Some(w)
@@ -885,13 +926,13 @@ pub fn cpu_drift(st: &CpuState, cfg: &Cfg) -> Vec<&'static str> {
     if cfg.get("cpu_turbo").and_then(Value::as_bool).is_some_and(|t| st.turbo.is_some_and(|now| now != t)) {
         out.push("turbo");
     }
-    let w = |k: &str| cfg.get(k).and_then(int_of).filter(|w| (CPU_POWER.0..=CPU_POWER.1).contains(w)).map(|w| w * 1_000_000);
-    for (key, now, name) in [("cpu_pl1_w", st.pl1_uw, "sustained power limit (PL1)"), ("cpu_pl2_w", st.pl2_uw, "boost power limit (PL2)")] {
-        if w(key).is_some_and(|w| now != Some(w)) {
+    let mut errs = Vec::new();
+    let want = want_limits(&mut errs, cfg);
+    for (want, now, name) in [(want[0], st.pl1_uw, "sustained power limit (PL1)"), (want[1], st.pl2_uw, "boost power limit (PL2)")] {
+        if want.is_some_and(|w| now != Some(w)) {
             out.push(name);
         }
     }
-    let mut errs = Vec::new();
     for (i, g) in st.groups.iter().enumerate().take(2) {
         if cfg.contains_key(["cpu_p_max_mhz", "cpu_e_max_mhz"][i]) && want_mhz(&mut errs, cfg, i, g).is_some_and(|m| g.max != Some(m)) {
             out.push(if st.groups.len() < 2 { "CPU clocks" } else { ["P-core max clock", "E-core max clock"][i] });
@@ -1362,6 +1403,7 @@ pub fn nv_fan_curve(cfg: &Cfg, st: &NvState, errs: &mut Vec<String>) -> Option<V
 /// Fan speed for `temp` on `curve` within the card's `range`: flat out at the panic temperature or with no reading;
 /// it rises at once but falls at most EASE_DOWN a step from `prev`, so it doesn't hunt.
 pub fn nv_fan_pct(curve: &[[i64; 2]], (lo, hi): (i64, i64), temp: f32, prev: Option<i64>) -> i64 {
+    let temp = chip_temp(temp);
     let want = if !temp.is_finite() || temp >= FAN_PANIC_C.1 { 100 } else { curve_at(curve, temp).round() as i64 };
     prev.map_or(want, |p| want.max(p - EASE_DOWN)).clamp(lo, hi.max(lo))
 }
@@ -1704,6 +1746,45 @@ mod tests {
         assert_eq!(fan_rule(&c.to_value()), Some(c));
     }
 
+    #[test]
+    fn the_energy_zone_is_picked_by_its_name_not_by_the_folders_order() {
+        // (the tests' folders can't be named "intel-rapl:0" on Windows)
+        for order in [["intel-rapl-mmio-0", "intel-rapl-0", "intel-rapl-1", "intel-rapl-0-0"], ["intel-rapl-0-0", "intel-rapl-1", "intel-rapl-0", "intel-rapl-mmio-0"]] {
+            let d = TestDir::new("energy-zone");
+            for zone in order {
+                fs::create_dir_all(d.join(zone)).unwrap();
+                let name = match zone {
+                    "intel-rapl-1" => "package-1",
+                    "intel-rapl-0-0" => "core",
+                    _ => "package-0", // the laptop's two ways to the same counter
+                };
+                fs::write(d.join(zone).join("name"), format!("{name}\n")).unwrap();
+                fs::write(d.join(zone).join("energy_uj"), "1\n").unwrap();
+            }
+            assert_eq!(energy_zone(&d), Some(d.join("intel-rapl-0")), "the zone the power limits are set on");
+            // a zone that can't be read as one (no counter) isn't picked for its name
+            fs::remove_file(d.join("intel-rapl-0/energy_uj")).unwrap();
+            assert_eq!(energy_zone(&d), Some(d.join("intel-rapl-mmio-0")));
+            fs::remove_file(d.join("intel-rapl-mmio-0/energy_uj")).unwrap();
+            assert_eq!(energy_zone(&d), Some(d.join("intel-rapl-1")), "another socket's before none");
+        }
+        assert_eq!(energy_zone(&TestDir::new("energy-zone-none")), None);
+    }
+
+    #[test]
+    fn processor_power_from_two_readings_of_the_energy_counter() {
+        assert_eq!(watts(1e6, 66e6, 262e9, 1.0, 5.0), Some(65.0));
+        assert_eq!(watts(1e6, 66e6, 262e9, 2.0, 5.0), Some(32.5));
+        assert_eq!(watts(262e9 - 5e6, 60e6, 262e9, 1.0, 5.0), Some(65.0), "the counter started over");
+        assert_eq!(watts(100e9, 5e6, 262e9, 1.0, 5.0), None, "reset by a sleep, not a 162 kW processor");
+        assert_eq!([watts(5e6, 5e6, 262e9, 0.0, 5.0), watts(5e6, 6e6, 262e9, 0.01, 5.0)], [None, None], "too close together to measure");
+        // the PC slept for ten minutes at 2 W: that isn't 1200 W for a second, and it isn't the power now either
+        assert_eq!(watts(1e6, 1201e6, 262e9, 601.0, 5.0), None);
+        assert_eq!(watts(1e6, 1201e6, 262e9, 601.0, 30.0), None);
+        // a short one inside the limit is averaged over all of its time, asleep included
+        assert_eq!(watts(1e6, 41e6, 262e9, 20.0, 30.0), Some(2.0));
+    }
+
     #[cfg(unix)]
     fn fake_cpu(tag: &str) -> TestDir {
         let d = TestDir::new(&format!("cpu-{tag}"));
@@ -1767,6 +1848,16 @@ mod tests {
         let bad = obj(json!({"cpu_pl1_w": 5000, "cpu_pl2_w": "190; reboot", "cpu_p_max_mhz": -1, "cpu_turbo": "yes", "cpu_epp": "../../x"}));
         assert_eq!(apply_cpu(&d, &bad, &stock).len(), 5);
         assert_eq!(read_cpu(&d).pl1_uw, Some(125_000_000));
+        // a boost limit below the sustained one: the page never saves that pair, and the helper sets neither of it
+        let upside_down = obj(json!({"cpu_pl1_w": 150, "cpu_pl2_w": 95, "cpu_turbo": false, "cpu_p_max_mhz": 4700, "cpu_e_max_mhz": 4500, "cpu_epp": "balance_power"}));
+        assert_eq!(apply_cpu(&d, &upside_down, &stock), ["cpu_pl2_w=95 rejected (below cpu_pl1_w=150): neither power limit was changed"]);
+        let st = read_cpu(&d);
+        assert_eq!((st.pl1_uw, st.pl2_uw), (Some(125_000_000), Some(190_000_000)), "what was in force stays");
+        assert!(cpu_drift(&st, &upside_down).is_empty(), "and the guard has nothing to put back");
+        // equal limits are a pair like any other, and one limit alone is checked on its own
+        assert_eq!(apply_cpu(&d, &obj(json!({"cpu_pl1_w": 120, "cpu_pl2_w": 120})), &stock), Vec::<String>::new());
+        assert_eq!(apply_cpu(&d, &obj(json!({"cpu_pl2_w": 60})), &stock), Vec::<String>::new());
+        assert_eq!((read_cpu(&d).pl1_uw, read_cpu(&d).pl2_uw), (Some(4_095_000_000), Some(60_000_000)));
         // empty config = what the BIOS had
         assert_eq!(apply_cpu(&d, &Cfg::new(), &stock), Vec::<String>::new());
         let st = read_cpu(&d);
@@ -2036,6 +2127,13 @@ mod tests {
         let nv = fake_card(&d, 4, "nvidia", &[]);
         assert_eq!(hottest_gpu(&gpu_temps(&d), |pci| if pci == "0000:04:00.0" { 71.0 } else { f32::NAN }), 71.0);
         assert!(hottest_gpu(&gpu_temps(&d), |_| f32::NAN).is_nan()); // running but unreadable: full speed
+        // a running card that reads 0 °C or less isn't answering: that's no reading either, never a cold card
+        assert!(hottest_gpu(&gpu_temps(&d), |_| 0.0).is_nan());
+        fs::write(d.join("sys/bus/pci/devices/0000:02:00.0/hwmon/hwmon2/temp1_input"), "0\n").unwrap();
+        assert!(hottest_gpu(&gpu_temps(&d), |_| 71.0).is_nan());
+        fs::write(d.join("sys/bus/pci/devices/0000:02:00.0/hwmon/hwmon2/temp1_input"), "61000\n").unwrap();
+        assert_eq!([chip_temp(0.5), chip_temp(104.0)], [0.5, 104.0]);
+        assert!(chip_temp(0.0).is_nan() && chip_temp(-40.0).is_nan() && chip_temp(f32::NAN).is_nan());
         fs::create_dir_all(nv.join("power")).unwrap();
         fs::write(nv.join("power/runtime_status"), "suspended\n").unwrap();
         assert_eq!(hottest_gpu(&gpu_temps(&d), |_| f32::NAN), 64.0); // powered down
@@ -2252,6 +2350,7 @@ mod tests {
         assert_eq!(nv_fan_pct(&curve, range, 92.0, None), 100); // panic temperature
         assert_eq!(nv_fan_pct(&curve, range, f32::NAN, None), 100); // no reading
         assert_eq!(nv_fan_pct(&curve, (30, 90), f32::NAN, None), 90);
+        assert_eq!(nv_fan_pct(&curve, range, 0.0, None), 100, "0 °C is a sensor that isn't answering, not a cold card");
         // up at once, down EASE_DOWN at a time
         assert_eq!(nv_fan_pct(&curve, range, 70.0, Some(40)), 75);
         assert_eq!(nv_fan_pct(&curve, range, 45.0, Some(75)), 72);
