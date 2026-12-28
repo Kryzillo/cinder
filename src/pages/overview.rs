@@ -4,7 +4,8 @@
 use super::cols;
 use crate::app::{App, TuneStatus, tune_status};
 use crate::net::{self, Adapter};
-use crate::sampler::{Level, Shared, m, why};
+use crate::health::Gap;
+use crate::sampler::{Level, Reading, Shared, m, why};
 use crate::theme::*;
 use crate::widgets::*;
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
@@ -201,8 +202,17 @@ pub(super) fn locked_power(data: &Shared, setup_needed: bool) -> Option<[&'stati
     match (data.now.cpu_locked, setup_needed, data.helper.is_none()) {
         (true, true, _) => Some(["Needs setup", "CPU power needs setup"]),
         (true, false, true) => Some(["Service stopped", "CPU power: service not running"]),
-        _ => None,
+        _ => in_settings(data, Reading::CpuPower).then_some([SEE_SETTINGS, "CPU power: see Settings"]),
     }
+}
+
+/// Under a figure this PC could have and doesn't: where the way to it is.
+const SEE_SETTINGS: &str = "See Settings";
+
+/// A reading that is missing for want of a part that Settings sets up, or because that part failed (Windows'
+/// hardware service: its card there says which, and what to do). Not one this PC simply doesn't have.
+fn in_settings(data: &Shared, reading: Reading) -> bool {
+    matches!(data.info.gap(reading), Gap::Restricted(_) | Gap::Failed(_))
 }
 
 /// Beside the Power card's title: what's missing from it, and why if that's known (`locked`). An APU's one figure
@@ -285,8 +295,9 @@ fn cpu_card(ui: &mut Ui, data: &Shared, locked: Option<[&'static str; 2]>, f: bo
     let (ck, cu) = clock(v[m::CPU_MHZ]);
     let max = |i: usize| data.stats[i].max;
     let power_sub = locked.map_or_else(|| format!("Max {} W", num(max(m::CPU_W), 0)), |[why, _]| why.into());
+    let temp_sub = if in_settings(data, Reading::CpuTemp) { SEE_SETTINGS.into() } else { format!("Max {}", temp(max(m::CPU_TEMP), f)) };
     grid4(ui, rect, rect.top() + 40.0, [
-        ("Temperature", num(temp_val(v[m::CPU_TEMP], f), 0), temp_unit(f), format!("Max {}", temp(max(m::CPU_TEMP), f)), hot(data, m::CPU_TEMP, f).as_deref()),
+        ("Temperature", num(temp_val(v[m::CPU_TEMP], f), 0), temp_unit(f), temp_sub, hot(data, m::CPU_TEMP, f).as_deref()),
         ("Usage", num(v[m::CPU_USE], 0), "%", format!("Top thread {}%", num(busiest, 0)), None),
         ("Power", num(v[m::CPU_W], 0), "W", power_sub, None),
         ("Clock", ck, cu, format!("Fastest {}", clock_text(v[m::CPU_MHZ_MAX])), None),

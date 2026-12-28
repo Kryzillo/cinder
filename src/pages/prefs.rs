@@ -1,8 +1,10 @@
 //! Settings: start-up, appearance, units, update rate, keybinds, alerts, recordings, setup, bug reports, updates and about.
 
-use crate::app::App;
+use crate::app::{App, HwJob};
+use crate::hw::setup::{Found, State};
+use crate::hw::status::Status;
 use crate::keybinds::{self, Action};
-use crate::sampler::Shared;
+use crate::sampler::{Reading, Shared};
 use crate::sys::{self, notify};
 use crate::settings;
 use crate::theme::*;
@@ -89,6 +91,12 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             }
         });
     });
+    // (only Windows ever looks: there, what the other pages are missing sends the user to this card)
+    if app.hw.lock().unwrap().1 != 0 {
+        ui.add_space(GAP);
+        hw_card(app, ui);
+    }
+    let s = &mut app.settings;
     ui.add_space(GAP);
     card(ui, |ui| {
         card_title(ui, icon::BELL, "Alerts", "Desktop notifications while Cinder is open");
@@ -100,15 +108,20 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             let fahrenheit = s.fahrenheit;
             let gpu_desc = format!("Most graphics cards slow themselves down at {}–{} (hotspot, or core where there's no hotspot sensor)", temp_val(90.0, fahrenheit) as i32, temp(110.0, fahrenheit));
             let cpu_desc = format!("Desktop CPUs slow themselves down at {}–{}", temp_val(95.0, fahrenheit) as i32, temp(100.0, fahrenheit));
-            // shortcut: Windows has no CPU temperature without a kernel driver, so no CPU alert there yet
+            // a PC without the processor's temperature has no limit to set: the row says why instead
+            let no_cpu = data.info.gap(Reading::CpuTemp).words();
             for (label, desc, value, range) in [
                 ("GPU", gpu_desc.as_str(), &mut s.alert_gpu_c, (70, 110)),
                 ("CPU", cpu_desc.as_str(), &mut s.alert_cpu_c, (60, 100)),
             ]
             .into_iter()
-            .filter(|r| if r.0 == "GPU" { !data.info.gpu_key.is_empty() } else { !cfg!(windows) })
+            .filter(|r| r.0 != "GPU" || !data.info.gpu_key.is_empty())
             {
                 divider(ui);
+                if let Some((state, why)) = no_cpu.filter(|_| label == "CPU") {
+                    row(ui, label, why, |ui| _ = ui.label(RichText::new(state).font(regular(BODY)).color(pal().text3)));
+                    continue;
+                }
                 let mut v = *value as i64;
                 row(ui, label, desc, |ui| {
                     ui.add_sized([70.0, 20.0], egui::Label::new(RichText::new(temp(v as f32, fahrenheit)).font(medium(BODY)).color(pal().text)));
@@ -338,6 +351,138 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     bug_dialog(app, &ctx, data);
 }
 
+const HW_ABOUT: &str = "Windows only gives the processor's temperature and power, and the fan speeds, to a kernel driver. \
+    Cinder uses PawnIO for that, a signed driver you install yourself from pawnio.eu, and a small background service of its own that only reads and runs while Cinder is open. \
+    Nothing is installed or set up until you click a button here.";
+const HW_BOARD: &str = "Also read the motherboard's sensor chip (fan speeds, board temperatures)";
+const HW_BOARD_WARNING: &str = "It hasn't been run on real boards yet. Don't use it alongside the board maker's own fan software, which talks to the same chip. It only reads.";
+
+/// The hardware service's state in words: what it is, and what that means or what to do about it. `live`: its
+/// document, when that is of now. Nothing is said to be read that the document doesn't say is.
+pub fn hw_words(state: &State, found: &Found, live: Option<&Status>) -> (String, String) {
+    let driver = found.driver.as_deref().unwrap_or_default();
+    let (title, body) = match state {
+        State::NoDriver => ("PawnIO isn't installed".into(), "Get it from pawnio.eu and install it, then come back here to set up Cinder's service.".into()),
+        State::OldDriver(v) => {
+            let min = crate::hw::setup::MIN_DRIVER.map(|n| n.to_string()).join(".");
+            (format!("PawnIO {v} is too old"), format!("Cinder's service needs PawnIO {min} or newer. Get the current one from pawnio.eu."))
+        }
+        State::Missing => ("Not set up".into(), format!("PawnIO {driver} is installed. Set up Cinder's service to read the sensors: Windows asks for permission once.")),
+        State::Outdated(v) => {
+            let meanwhile = if live.is_some() { "It keeps reading until then." } else { "It reads nothing for this version until then." };
+            ("Set up by another version of Cinder".into(), format!("The service is from Cinder {v}, and this is {}. Update it: Windows asks for permission once. {meanwhile}", env!("CARGO_PKG_VERSION")))
+        }
+        State::Stopped => ("Set up, not running".into(), "Cinder starts the service when it opens, and the service stops when Cinder closes. If it stays stopped, remove it and set it up again.".into()),
+        State::Failed(e) => ("Running, but it can't read".into(), e.clone()),
+        State::Running => {
+            let part = |what: &str, source: &str, note: &str| match (source.is_empty(), note.is_empty()) {
+                (false, _) => format!("{what}: {source}."),
+                (true, false) => format!("{what}: {note}"),
+                (true, true) => format!("{what}: no readings."),
+            };
+            let st = live.cloned().unwrap_or_default();
+            ("Running".into(), format!("{} {}", part("Processor", &st.cpu_source, &st.cpu_note), part("Motherboard", &st.board_chip, &st.board_note)))
+        }
+    };
+    // the versions, where the sentence hasn't named them already
+    let mut versions = Vec::new();
+    if !driver.is_empty() && !matches!(state, State::OldDriver(_) | State::Missing) {
+        versions.push(format!("PawnIO {driver}"));
+    }
+    if let Some(v) = found.service.as_deref().filter(|_| !matches!(state, State::Outdated(_))) {
+        versions.push(format!("service from Cinder {v}"));
+    }
+    (title, if versions.is_empty() { body } else { format!("{body} ({})", versions.join(", ")) })
+}
+
+/// The one thing each state lets the user do, besides removing a service that is set up.
+fn hw_action(state: &State) -> Option<&'static str> {
+    match state {
+        State::NoDriver | State::OldDriver(_) => Some("Get PawnIO…"),
+        State::Missing => Some("Set up…"),
+        State::Outdated(_) => Some("Update…"),
+        State::Stopped | State::Failed(_) | State::Running => None,
+    }
+}
+
+/// Windows: PawnIO and Cinder's hardware service: what they are for, the state they are in, the buttons that state
+/// allows, and whether the service also reads the motherboard's chip. Nothing is installed without one of the buttons.
+pub fn hw_card(app: &mut App, ui: &mut Ui) {
+    let (found, at) = app.hw.lock().unwrap().clone();
+    let state = crate::hw::setup::state(&found, at);
+    let live = found.status.as_ref().filter(|st| st.live(at));
+    let (ctx, idle) = (ui.ctx().clone(), app.busy.is_none());
+    card(ui, |ui| {
+        card_title(ui, icon::THERMOMETER, "Hardware sensors", "");
+        ui.add_space(6.0);
+        ui.add(egui::Label::new(RichText::new(HW_ABOUT).font(regular(SMALL)).color(pal().text3)).wrap());
+        ui.add_space(12.0);
+        let (title, body) = hw_words(&state, &found, live);
+        row(ui, &title, &body, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.add_enabled_ui(idle, |ui| {
+                if found.service.is_some() && button(ui, None, "Remove", Kind::Secondary).on_hover_text("Stops and removes Cinder's hardware service. Windows asks for permission. PawnIO stays: remove it from Windows' list of apps.").clicked() {
+                    app.hw_job(&ctx, HwJob::Remove);
+                }
+                if let Some(action) = hw_action(&state) {
+                    // PawnIO is the user's to install: its button only opens its site
+                    let get = action == "Get PawnIO…";
+                    if button(ui, get.then_some(icon::ARROW_SQUARE_OUT), action, Kind::Secondary).clicked() {
+                        if get {
+                            sys::open(std::path::Path::new(crate::hw::setup::PAWNIO_SITE));
+                        } else {
+                            app.hw_job(&ctx, HwJob::SetUp);
+                        }
+                    }
+                }
+            });
+        });
+        divider(ui);
+        // while the service is set up the switch is the service's: changing it sets the service up again
+        let set_up = found.service.is_some();
+        let warning = format!("{HW_BOARD_WARNING}{}", if set_up { " Changing this sets the service up again, so Windows asks for permission." } else { "" });
+        row(ui, &format!("{HW_BOARD} — experimental"), &warning, |ui| {
+            if ui.add_enabled_ui(idle, |ui| toggle(ui, &mut app.settings.hw_board, HW_BOARD)).inner.changed() {
+                app.sync_settings();
+                if set_up {
+                    app.hw_job(&ctx, HwJob::Board);
+                }
+            }
+        });
+    });
+}
+
+/// Made-up states of Windows' hardware service for tests and pictures, with what the sampler would then say is
+/// missing: 0 no PawnIO, 1 PawnIO without the service, 2 the service reading an Intel processor and a board's chip.
+#[cfg(test)]
+pub fn hw_demo(app: &mut App, data: &mut Shared, state: usize) {
+    use crate::sampler::why;
+    let at = crate::tune::unix_now();
+    let status = Status {
+        hw: crate::hw::status::LAYOUT, version: env!("CARGO_PKG_VERSION").into(), at, driver: "2.2.0".into(),
+        cpu_source: "Intel thermal and energy registers".into(), cpu_w: Some(86.0), cpu_temp_c: Some(66.0), cpu_limit_c: Some(100.0),
+        core_temp_c: vec![Some(64.0); data.now.cores.len()], core_mv: vec![1215; data.now.cores.len()],
+        cpu_why_can: why::THERMAL | why::POWER | why::CURRENT, cpu_why: why::POWER,
+        pl1_w: Some(125.0), pl2_w: Some(253.0), pl_tau_s: Some(56.0), pl_locked: Some(true),
+        board_chip: "Nuvoton NCT6798D".into(), fans: vec![Some(1150.0), Some(0.0)], board_temps: vec![("SYSTIN".into(), 38.0)],
+        ..Default::default()
+    };
+    let driver = (state > 0).then(|| "2.2.0".to_string());
+    let found = if state > 1 { Found { driver, service: Some(env!("CARGO_PKG_VERSION").into()), status: Some(status.clone()) } } else { Found { driver, ..Default::default() } };
+    let facts = crate::sampler::hw_found(&found, at);
+    (data.info.gaps, data.info.fan_headers) = (facts.gaps, facts.fans);
+    // the processor's readings as the sampler files them: none without the service, the document's with it
+    let s = &mut data.now;
+    s.cores.iter_mut().for_each(|c| (c.temp, c.mv) = (f32::NAN, f32::NAN));
+    s.v[crate::sampler::m::CPU_HOT] = f32::NAN;
+    (s.cpu_thr, s.cpu_limit, s.cpu_hot) = Default::default();
+    crate::sampler::hw_readings(s, &if state > 1 { status.clone() } else { Status::default() });
+    if state > 1 {
+        crate::sampler::merge_helper(s, serde_json::to_value(&status).ok().as_ref());
+    }
+    *app.hw.lock().unwrap() = (found, at);
+}
+
 /// Every keybind with its keys: click them, then press new ones.
 fn keybinds_card(app: &mut App, ui: &mut Ui) {
     let keys = keybinds::resolve(&app.settings.keybinds);
@@ -545,6 +690,76 @@ fn the_history_and_recording_card_has_every_switch() {
     (app.settings.storage_days, app.settings.games_record) = (0, false);
     let drawn = crate::pages::tests::texts(&ctx, &mut app, show);
     assert!(!drawn.iter().any(|t| t == "Programs using the drives" || t == "Frame rates in game sessions"), "{drawn:?}");
+}
+
+#[test]
+fn the_hardware_service_has_words_and_one_action_for_every_state() {
+    use crate::hw::{setup::state, status::LAYOUT};
+    let ours = env!("CARGO_PKG_VERSION");
+    let live = Status { hw: LAYOUT, at: 1000, cpu_source: "Intel thermal and energy registers".into(), board_note: "Reading the motherboard's sensor chip is switched off.".into(), ..Default::default() };
+    let found = |driver: Option<&str>, service: Option<&str>, status: Option<&Status>| Found { driver: driver.map(String::from), service: service.map(String::from), status: status.cloned() };
+    let said = |f: Found| {
+        let st = state(&f, 1001);
+        let (title, body) = hw_words(&st, &f, f.status.as_ref().filter(|s| s.live(1001)));
+        (title, body, hw_action(&st))
+    };
+    let versions = format!("(PawnIO 2.2.0, service from Cinder {ours})");
+    assert_eq!(said(found(None, Some(ours), Some(&live))), ("PawnIO isn't installed".into(), format!("Get it from pawnio.eu and install it, then come back here to set up Cinder's service. (service from Cinder {ours})"), Some("Get PawnIO…")));
+    assert_eq!(said(found(Some("2.1.0.0"), None, None)), ("PawnIO 2.1.0.0 is too old".into(), "Cinder's service needs PawnIO 2.2.0 or newer. Get the current one from pawnio.eu.".into(), Some("Get PawnIO…")));
+    assert_eq!(said(found(Some("2.2.0"), None, None)), ("Not set up".into(), "PawnIO 2.2.0 is installed. Set up Cinder's service to read the sensors: Windows asks for permission once.".into(), Some("Set up…")));
+    // set up by another version: it keeps reading only while it writes this layout
+    let (title, body, action) = said(found(Some("2.2.0"), Some("0.20.0"), Some(&live)));
+    assert_eq!((title.as_str(), action), ("Set up by another version of Cinder", Some("Update…")));
+    assert_eq!(body, format!("The service is from Cinder 0.20.0, and this is {ours}. Update it: Windows asks for permission once. It keeps reading until then. (PawnIO 2.2.0)"));
+    assert!(said(found(Some("2.2.0"), Some("0.20.0"), None)).1.contains("It reads nothing for this version until then."));
+    let (title, body, action) = said(found(Some("2.2.0"), Some(ours), None));
+    assert!(title == "Set up, not running" && body.ends_with(&versions) && action.is_none(), "{body}");
+    let failed = Status { errors: vec!["PawnIO refused Cinder's module.".into(), "second".into()], ..live.clone() };
+    assert_eq!(said(found(Some("2.2.0"), Some(ours), Some(&failed))), ("Running, but it can't read".into(), format!("PawnIO refused Cinder's module. {versions}"), None));
+    // running: what it reads is what its document says, no more
+    assert_eq!(said(found(Some("2.2.0"), Some(ours), Some(&live))), ("Running".into(), format!("Processor: Intel thermal and energy registers. Motherboard: Reading the motherboard's sensor chip is switched off. {versions}"), None));
+    let unknown = Status { cpu_source: String::new(), cpu_note: "An AMD family Cinder doesn't know.".into(), board_note: String::new(), ..live.clone() };
+    assert!(said(found(Some("2.2.0"), Some(ours), Some(&unknown))).1.starts_with("Processor: An AMD family Cinder doesn't know. Motherboard: no readings. "));
+}
+
+#[test]
+fn the_hardware_sensors_card_offers_only_what_the_state_allows() {
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, false, None);
+    app.settings = settings::Settings::default();
+    let has = |drawn: &[String], what: &str| drawn.iter().any(|t| t.contains(what));
+    // every system but Windows never looks, and has no card
+    assert!(!has(&crate::pages::tests::texts(&ctx, &mut app, show), "Hardware sensors"));
+    // the card alone, then the whole page, with the service in each made-up state
+    fn card_of<const STATE: usize>(app: &mut App, ui: &mut Ui, data: &mut Shared) {
+        hw_demo(app, data, STATE);
+        // (in a column of no height of its own, as on the page: a row centres its parts in whatever height it is given)
+        ui.allocate_ui_with_layout(vec2(720.0, 0.0), Layout::top_down(Align::Min), |ui| hw_card(app, ui));
+    }
+    fn page<const STATE: usize>(app: &mut App, ui: &mut Ui, data: &mut Shared) {
+        hw_demo(app, data, STATE);
+        show(app, ui, data);
+    }
+    type Page = fn(&mut App, &mut Ui, &mut Shared);
+    let (cards, pages): ([Page; 3], [Page; 3]) = ([card_of::<0>, card_of::<1>, card_of::<2>], [page::<0>, page::<1>, page::<2>]);
+    let cards = cards.map(|page| crate::pages::tests::texts(&ctx, &mut app, page));
+    for (d, (state, action)) in cards.iter().zip([("PawnIO isn't installed", "Get PawnIO…"), ("Not set up", "Set up…"), ("Running", "Remove")]) {
+        assert!(has(d, "Hardware sensors") && has(d, "a signed driver you install yourself from pawnio.eu") && has(d, "that only reads"), "{d:?}");
+        assert!(has(d, HW_BOARD) && has(d, "experimental") && has(d, "It hasn't been run on real boards yet.") && has(d, "It only reads."), "{d:?}");
+        assert!(has(d, state), "{state}: {d:?}");
+        for button in ["Get PawnIO…", "Set up…", "Update…", "Remove"] {
+            assert_eq!(d.iter().any(|t| t == button), button == action, "{button} while {state}: {d:?}");
+        }
+    }
+    let drawn = pages.map(|page| crate::pages::tests::texts(&ctx, &mut app, page));
+    assert!(drawn.iter().all(|d| has(d, "Hardware sensors")));
+    // the processor's temperature alert follows the reading: why it can't be set, then its limit
+    assert!(has(&drawn[0], "Needs more rights") && has(&drawn[1], "Needs Cinder's hardware service, which isn't set up: Settings → Hardware sensors → Set up…"));
+    assert!(!has(&drawn[2], "Needs more rights") && has(&drawn[2], "Desktop CPUs slow themselves down at"), "{:?}", drawn[2]);
+    // only a service that is set up is set up again by the switch, which then says so
+    let again = "Changing this sets the service up again, so Windows asks for permission.";
+    assert_eq!([0, 1, 2].map(|i| has(&cards[i], again)), [false, false, true]);
+    assert!(has(&cards[2], "Nuvoton NCT6798D"), "{:?}", cards[2]);
 }
 
 #[test]

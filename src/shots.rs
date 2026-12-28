@@ -590,6 +590,25 @@ fn feature_shots() {
     h.state_mut().settings.keybinds.clear();
     h.state_mut().sync_settings();
 
+    // Windows' hardware sensors, for each state of the service (no PawnIO, not set up, reading): the card in Settings,
+    // and the Processor tab of a PC where the power plan is all Cinder sets
+    h.state_mut().settings.appearance = 2;
+    for (state, name) in [(0, "no-pawnio"), (1, "not-set-up"), (2, "reading")] {
+        {
+            let mut data = shared.lock().unwrap();
+            crate::pages::cputune::demo_data(&mut data);
+            (data.cpu, data.helper, data.tune_saved) = (Some(crate::powerplan::state_from([Some([2, 2]), Some([0, 0]), Some([4700, 3900])], &[1; 20])), None, Ok(crate::tune::Cfg::new()));
+            crate::pages::prefs::hw_demo(h.state_mut(), &mut data, state);
+        }
+        h.state_mut().page = Page::Settings;
+        h.set_size(vec2(1320.0, 1500.0));
+        shoot(&mut h, &format!("settings-hardware-{name}"));
+        (h.state_mut().page, h.state_mut().tuning.tab, h.state_mut().tuning.draft) = (Page::Tuning, 1, None);
+        h.set_size(vec2(1320.0, 2400.0));
+        shoot(&mut h, &format!("cputune-hardware-{name}"));
+    }
+    *h.state().hw.lock().unwrap() = Default::default();
+
     // the graphics test's own window
     let mut w = egui_kittest::Harness::builder().with_size(vec2(480.0, 330.0)).with_pixels_per_point(1.5).build_ui(|ui| {
         crate::theme::install(ui.ctx());

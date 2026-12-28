@@ -5,7 +5,7 @@ use crate::sampler::{self, Alerts, Control, Recorder, Shared};
 use crate::settings::{self, Settings};
 use crate::theme::*;
 use crate::widgets::{self, Kind, button, nav_item};
-use crate::{diag, pages, setup, sys, tune};
+use crate::{diag, hw, pages, setup, sys, tune};
 use egui::{Align, Align2, Color32, Id, Layout, RichText, Stroke, StrokeKind, pos2, vec2};
 use egui_phosphor::regular as icon;
 use std::path::PathBuf;
@@ -72,7 +72,6 @@ pub const END_BODY: &str = if cfg!(windows) {
 } else {
     "The app is asked to quit right away. Anything unsaved in it may be lost. If it's part of your desktop, every open app may close."
 };
-#[cfg(windows)]
 const WAITING_PERMISSION: &str = "Waiting for permission…";
 
 /// Windows: the experimental AMD tuning switch in Settings (read by the sampler too).
@@ -109,6 +108,27 @@ pub enum Job {
     /// Windows: the overlay's frame counter was allowed (this account joined Performance Log Users).
     #[cfg(windows)]
     Fps(Result<(), String>),
+    /// Windows: the hardware service was set up or removed, or not: what was asked, and how it went.
+    Hw(HwJob, Result<(), String>),
+}
+
+/// What Settings → Hardware sensors asks of Windows' hardware service. Each brings up Windows' permission prompt.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HwJob {
+    /// Set up… or Update…
+    SetUp,
+    /// The motherboard switch changed while the service is set up: set up again, with or without the chip. One that
+    /// fails puts the switch back, so it keeps saying what the service does.
+    Board,
+    Remove,
+}
+
+/// A look at Windows' hardware service (`hw::setup::found`) and when it was taken, in Unix seconds: `hw::setup::state`
+/// of the two is the state then. Time 0: never looked, which is every system but Windows.
+pub type HwLook = (hw::setup::Found, u64);
+
+fn hw_look() -> HwLook {
+    (hw::setup::found(), tune::unix_now())
 }
 
 /// A question that needs a yes before Cinder acts.
@@ -238,6 +258,9 @@ pub struct App {
     pub query: String,
     pub busy: Option<&'static str>,
     pub setup_needed: bool,
+    /// Windows: the hardware service as a thread last found it, every 2 s. The pages are drawn under the lock on
+    /// `Shared`, so they read this and never the service's files.
+    pub hw: Arc<Mutex<HwLook>>,
     pub confirm: Option<Confirm>,
     /// When the confirm dialog opened (egui's clock), for its red button's wait.
     confirm_opened: Option<f64>,
@@ -357,6 +380,21 @@ impl App {
                 ctx.request_repaint();
             });
         }
+        let hw: Arc<Mutex<HwLook>> = Default::default();
+        if live && cfg!(windows) {
+            let (hw, safe) = (hw.clone(), safe.is_some());
+            std::thread::spawn(move || {
+                *hw.lock().unwrap() = hw_look();
+                // asks Windows to start the service, which does nothing unless it is set up. Safe mode leaves it be
+                if !safe {
+                    hw::setup::start();
+                }
+                loop {
+                    *hw.lock().unwrap() = hw_look();
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+            });
+        }
         let update = crate::update::Updater::default();
         if live {
             let (tx, ctx2, update, check) = (jobs.0.clone(), ctx.clone(), update.clone(), settings.update_check);
@@ -408,6 +446,7 @@ impl App {
             query: String::new(),
             busy: None,
             setup_needed: false,
+            hw,
             confirm: None,
             confirm_opened: None,
             renderer: String::new(),
@@ -507,6 +546,26 @@ impl App {
         if self.busy.is_none() {
             self.spawn_job(ctx, WAITING_PERMISSION, move || Job::Nvidia(on, if on { crate::nvtask::set_up() } else { crate::nvtask::remove() }));
         }
+    }
+
+    /// Windows: set up (or update) the hardware service, or remove it. Windows asks for permission; on a thread,
+    /// which also looks at what that left, so the card doesn't wait for the next look.
+    pub fn hw_job(&mut self, ctx: &egui::Context, what: HwJob) {
+        if self.busy.is_none() {
+            let (board, look) = (self.settings.hw_board, self.hw.clone());
+            self.spawn_job(ctx, WAITING_PERMISSION, move || {
+                // (started here too, in case setting it up left it stopped: the next start would be Cinder's next opening)
+                let r = if what == HwJob::Remove { hw::setup::remove() } else { hw::setup::set_up(board).inspect(|_| hw::setup::start()) };
+                *look.lock().unwrap() = hw_look();
+                Job::Hw(what, r)
+            });
+        }
+    }
+
+    /// Windows: the hardware service's state at the last look, and its document when that was of then.
+    pub fn hw_state(&self) -> (hw::setup::State, Option<hw::status::Status>) {
+        let look = self.hw.lock().unwrap();
+        (hw::setup::state(&look.0, look.1), look.0.status.clone().filter(|st| st.live(look.1)))
     }
 
     /// Why Cinder shouldn't close for an update right now.
@@ -672,6 +731,17 @@ impl App {
                     Ok(()) => self.toast(if on { "NVIDIA tuning is set up" } else { "NVIDIA tuning is off" }, true),
                     Err(e) => self.toast(e, false),
                 },
+                Job::Hw(what, Ok(())) => {
+                    self.ctl.rediscover.store(true, Relaxed); // what this PC can read has changed
+                    self.toast(if what == HwJob::Remove { "The hardware service is removed" } else { "The hardware service is set up" }, true);
+                }
+                Job::Hw(what, Err(e)) => {
+                    if what == HwJob::Board {
+                        self.settings.hw_board = !self.settings.hw_board;
+                        self.sync_settings();
+                    }
+                    self.toast(e, false); // the service's own sentence: a "no" at the prompt says nothing was changed
+                }
                 Job::Report(Ok(path), _) => {
                     self.toast(format!("Saved {}. Send that file to whoever asked for it; Cinder never uploads it.", path.display()), true);
                     if let Some(dir) = path.parent() {
@@ -1862,6 +1932,41 @@ mod tests {
         let refused = app.start_stress(&crate::stress::Plan::default(), &ctx).unwrap_err();
         assert_eq!(refused, "A drive is being formatted. Wait for that to finish before starting a stress test.");
         assert!(app.stress.status().is_none());
+    }
+
+    #[test]
+    fn a_hardware_service_job_says_how_it_went_and_a_refused_switch_goes_back() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        app.settings = Settings::default();
+        let said = |app: &mut App, job: Job| {
+            app.toasts.clear();
+            app.busy = Some(WAITING_PERMISSION);
+            app.jobs.0.send(job).unwrap();
+            app.poll_jobs(&ctx);
+            assert!(app.busy.is_none());
+            app.toasts.iter().map(|t| (t.text.clone(), t.ok)).collect::<Vec<_>>()
+        };
+        // set up, updated or removed: said, and the hardware is found again at once
+        for (what, text) in [(HwJob::SetUp, "The hardware service is set up"), (HwJob::Board, "The hardware service is set up"), (HwJob::Remove, "The hardware service is removed")] {
+            app.ctl.rediscover.store(false, Relaxed);
+            assert_eq!(said(&mut app, Job::Hw(what, Ok(()))), [(text.to_string(), true)]);
+            assert!(app.ctl.rediscover.load(Relaxed), "{what:?}");
+        }
+        // a "no" at Windows' prompt: the service's own sentence, and nothing is found again
+        let no = "Windows didn't get permission, so the hardware service isn't set up.";
+        app.ctl.rediscover.store(false, Relaxed);
+        app.settings.hw_board = true;
+        assert_eq!(said(&mut app, Job::Hw(HwJob::SetUp, Err(no.into()))), [(no.to_string(), false)]);
+        assert!(app.settings.hw_board && !app.ctl.rediscover.load(Relaxed));
+        // the switch that asked for it goes back to what the service still does
+        assert_eq!(said(&mut app, Job::Hw(HwJob::Board, Err(no.into()))), [(no.to_string(), false)]);
+        assert!(!app.settings.hw_board);
+        // never looked: no state is made up, and no document is passed off as of now
+        assert_eq!(app.hw_state(), (hw::setup::State::NoDriver, None));
+        // the tests share a home: leave no settings behind in it
+        app.settings = Default::default();
+        app.sync_settings();
     }
 
     #[test]

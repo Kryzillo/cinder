@@ -168,7 +168,6 @@ pub struct Sample {
     pub cpu_limit: Option<(Level, &'static str)>,
     /// Windows: what the PC's firmware thermal zones say, whoever `cpu_thr` speaks for (`ZONE_LIMIT` is the line for
     /// it). `can == 0` while no zone limits: zones never say "not throttling". Never the processor's own word.
-    #[allow(dead_code)] // for the pages, which don't show a zone beside the processor's own reasons yet
     pub zone_thr: Throttle,
     /// The same for the graphics card shown.
     pub gpu_thr: Throttle,
@@ -323,7 +322,6 @@ impl Sensor {
 
 /// A reading a PC can be without altogether (not just for a pass): what `Info::gaps` says why of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))] // Linux finds some of them missing, Windows' hardware service any
 pub enum Reading {
     /// The processor's package temperature (`m::CPU_TEMP`, and `m::CPU_HOT` with it).
     CpuTemp,
@@ -418,7 +416,6 @@ pub struct Info {
 impl Info {
     /// Why this PC is without `reading`: this PC or system can't give it (`Unsupported`), it takes more rights or a
     /// part that isn't set up (`Restricted`), or asking went wrong (`Failed`). `Gap::None` when it isn't missing.
-    #[allow(dead_code)] // for the pages, which still test the system they were built for
     pub fn gap(&self, reading: Reading) -> &Gap {
         static AVAILABLE: Gap = Gap::None;
         self.gaps.iter().find(|g| g.0 == reading).map_or(&AVAILABLE, |g| &g.1)
@@ -635,7 +632,6 @@ pub struct Shared {
     /// that card's), whatever `reset_stats` clears. A metric that reads nothing now: `Info::gap` first, as its
     /// source may have gone since; where that names no reason, one seen before has no reading this pass (asleep,
     /// skipped or failed) and one never seen is something this PC doesn't have.
-    #[allow(dead_code)] // for the pages
     pub seen: [bool; m::N],
     pub procs: Vec<procs::Proc>,
     pub sensors: Vec<Sensor>,

@@ -53,13 +53,14 @@ pub const PARTS: [(&str, &str, &str); 13] = [
 ];
 
 /// Windows draws the overlay itself (src/hud.rs) from outside the game, so it has no game details (FPS comes from
-/// Windows' own records, src/fps.rs), and Windows shares no processor power (or temperature, see `part_ok`).
+/// Windows' own records, src/fps.rs). The processor's power and temperature are offered there too: they show once
+/// this PC has the reading (the hardware service), and the Game overlay page says why until then.
 pub fn row_ok(id: &str) -> bool {
-    !cfg!(windows) || !["cpu_power", "total_power", "engine_version", "wine"].contains(&id)
+    !cfg!(windows) || !["engine_version", "wine"].contains(&id)
 }
 
 pub fn part_ok(part: &str) -> bool {
-    !cfg!(windows) || !["cpu_temp", "procmem"].contains(&part)
+    !cfg!(windows) || part != "procmem"
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
