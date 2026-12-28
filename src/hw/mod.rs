@@ -10,6 +10,7 @@
 
 pub mod amd;
 pub mod bus;
+pub mod cpuid;
 pub mod intel;
 #[cfg(windows)]
 pub mod pawnio;

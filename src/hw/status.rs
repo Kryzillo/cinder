@@ -58,8 +58,8 @@ pub struct Status {
     pub board_chip: String,
     /// Why it isn't read: switched off (the default), none found, or one Cinder doesn't know.
     pub board_note: String,
-    /// RPM of fan input n at index n-1. None: the chip has no reading there (nothing plugged in, or a stopped fan:
-    /// the chip can't tell the two apart).
+    /// RPM of fan input n at index n-1. 0: no signal (nothing plugged in, or a stopped fan: the chip can't tell the
+    /// two apart, so the app shows an input once it has been seen turning). None: the read failed.
     pub fans: Vec<Option<f32>>,
     /// The chip's temperature inputs under the chip's own names ("SYSTIN"), in °C. They are board sensors: none of
     /// them is the processor's own temperature.
