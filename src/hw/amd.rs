@@ -38,6 +38,12 @@ const TCTL_OFFSETS: [(&str, f32); 6] = [
     ("AMD Ryzen Threadripper 29", 27.0),
 ];
 
+/// A Tctl or a die at or above this many °C is dropped rather than shown. The network is read through a pair of
+/// registers shared with other tools, and one that doesn't take the lock can leave another register's bits in the
+/// answer, which decode to any temperature up to 255 °C. 125 is the line LibreHardwareMonitor draws for a die, the
+/// only one in the sources; the kernel, which nothing can race, draws none.
+const TOO_HOT_C: f32 = 125.0;
+
 /// Where each model keeps its core complex dies' temperatures: family, first and last model, the first die's
 /// register counted from Tctl's, and how many dies to look for. The kernel's table (k10temp), by family and model
 /// both: the same model number in another family is another processor. A model not listed has Tctl only.
@@ -142,13 +148,23 @@ impl Amd {
         // shortcut: one node only (PawnIO's module reads through the first host bridge), so a Threadripper or EPYC
         // with more shows the first node's temperatures; nothing to upgrade to until the module takes a node
         // 0 is what a read that didn't happen leaves, and all ones what a missing device answers: neither is a reading
-        let mut read = |ask: &mut Asker, addr: u32| ask.smn(smn, addr).filter(|reg| *reg != 0 && *reg != u32::MAX);
-        out.cpu_temp_c = read(&mut self.ask, SMN_TCTL).map(|reg| (tctl(reg) - self.offset).max(self.floor));
-        let dies: Vec<(u32, f32)> = self.ccds.iter().filter_map(|addr| Some((*addr, ccd(read(&mut self.ask, *addr)?)?))).collect();
+        let reg = self.ask.smn(smn, SMN_TCTL).filter(|reg| *reg != 0 && *reg != u32::MAX);
+        // (the bound is on what the register says, before the model's offset)
+        out.cpu_temp_c = reg.map(tctl).filter(|t| *t < TOO_HOT_C).map(|t| (t - self.offset).max(self.floor));
+        // a die that answered with a temperature no die has (all ones is one: 206.875 °C): a read gone wrong
+        let mut wrong = false;
+        let (ask, ccds) = (&mut self.ask, &self.ccds);
+        let dies: Vec<(u32, f32)> = ccds.iter().filter_map(|addr| {
+            let t = ccd(ask.smn(smn, *addr)?)?;
+            wrong |= t >= TOO_HOT_C;
+            (t < TOO_HOT_C).then_some((*addr, t))
+        }).collect();
         out.ccd_temp_c = dies.iter().map(|die| die.1).collect();
         // like the kernel at start-up: the dies that answered as valid are the ones this processor has, and the rest
-        // are never asked again. Only a pass in which the network worked from start to end can tell
-        if !self.ccds_settled && out.cpu_temp_c.is_some() && !self.ask.busy() {
+        // are never asked again. Only a pass in which every read came back and made sense can tell: the kernel owns
+        // these registers, here a read can fail or be raced, and a die written off for that would be missing (and
+        // the hottest temperature too low) until the service starts again
+        if !self.ccds_settled && out.cpu_temp_c.is_some() && !self.ask.missed() && !wrong {
             self.ccds = dies.iter().map(|die| die.0).collect();
             self.ccds_settled = true;
         }
@@ -175,6 +191,14 @@ mod tests {
         fn smn(&mut self, _: u32) -> Res<u32> {
             self.0 += 1;
             Err(Fail::Busy)
+        }
+    }
+
+    /// A network on which one address answers this instead; the rest answer from `Regs`.
+    struct Hiccup<'a>(&'a mut Regs, u32, Res<u32>);
+    impl Smn for Hiccup<'_> {
+        fn smn(&mut self, addr: u32) -> Res<u32> {
+            if addr == self.1 { self.2 } else { self.0.smn(addr) }
         }
     }
 
@@ -225,6 +249,10 @@ mod tests {
         assert_eq!(read(0x17, "AMD Ryzen 7 2700X Eight-Core Processor", T90), Some(80.0));
         assert_eq!(read(0x17, "AMD Ryzen 7 1800X Eight-Core Processor", T90), Some(70.0));
         assert_eq!(read(0x17, "AMD Ryzen Threadripper 2950X 16-Core Processor", T90), Some(63.0));
+        // the other three names: a 1600X and a 1700X, 90 - 20 = 70; a Threadripper 1950X, 90 - 27 = 63
+        assert_eq!(read(0x17, "AMD Ryzen 5 1600X Six-Core Processor", T90), Some(70.0));
+        assert_eq!(read(0x17, "AMD Ryzen 7 1700X Eight-Core Processor", T90), Some(70.0));
+        assert_eq!(read(0x17, "AMD Ryzen Threadripper 1950X 16-Core Processor", T90), Some(63.0));
         // with the range bit as well: 90 - 49 - 10 = 31 °C
         assert_eq!(read(0x17, "AMD Ryzen 7 2700X Eight-Core Processor", T90 | 1 << 19), Some(31.0));
         // the kernel's names in full, and only in family 17h: a "PRO 2700X" and a later family get no offset
@@ -264,6 +292,46 @@ mod tests {
         assert_eq!((ccd(0xaf0), ccd(0x800), ccd(0xfff)), (Some(45.0), Some(-49.0), Some(206.875)));
         // the same field without the valid bit, and with every other bit set
         assert_eq!((ccd(0x2f0), ccd(0), ccd(!0x800)), (None, None, None));
+    }
+
+    #[test]
+    fn a_temperature_of_125_or_more_is_a_read_gone_wrong_and_dropped() {
+        let read = |brand: &str, tctl, die| {
+            let out = pass(&mut ryzen(0x17, 0x71, brand), &mut Regs::default(), &mut smn(&[(SMN_TCTL, tctl), (0x59954, die)]), 0.0);
+            (out.cpu_temp_c, out.ccd_temp_c)
+        };
+        // Tctl field 999 → 124.875 °C, shown; 1000 → 125 °C, dropped. Die field 1391 (0x56f) → 1391 / 8 - 49 =
+        // 124.875 °C, shown; 1392 (0x570) → 125 °C, dropped. Each is judged alone
+        assert_eq!(read("", 999 << 21, 0x800 | 0x56f), (Some(124.875), vec![124.875]));
+        assert_eq!(read("", 1000 << 21, 0x800 | 0x56f), (None, vec![124.875]));
+        assert_eq!(read("", 999 << 21, 0x800 | 0x570), (Some(124.875), vec![]));
+        // by what the register says, not what is shown: a Threadripper's 130 °C isn't shown as 103 °C, and its
+        // 124.875 °C is shown as 97.875 °C; in the lower range field 1391 is 173.875 - 49 = 124.875 °C
+        assert_eq!(read("AMD Ryzen Threadripper 2950X 16-Core Processor", 1040 << 21, 0xaf0), (None, vec![45.0]));
+        assert_eq!(read("AMD Ryzen Threadripper 2950X 16-Core Processor", 999 << 21, 0xaf0), (Some(97.875), vec![45.0]));
+        assert_eq!(read("", 1391 << 21 | 1 << 19, 0xaf0), (Some(124.875), vec![45.0]));
+    }
+
+    #[test]
+    fn a_die_whose_read_went_wrong_is_not_written_off() {
+        // a 5950X's two dies (45 and 49 °C). On the first pass the second one's read fails (a PCI error), finds the
+        // lock busy, answers all ones, or comes back as a die at 150 °C (field (150 + 49) × 8 = 1592 = 0x638)
+        for hiccup in [Err(Fail::Other(31)), Err(Fail::Busy), Ok(u32::MAX), Ok(0x800 | 0x638)] {
+            let mut net = smn(&[(SMN_TCTL, T90), (0x59954, 0xaf0), (0x59958, 0xb10)]);
+            let mut cpu = ryzen(0x19, 0x21, "AMD Ryzen 9 5950X 16-Core Processor");
+            let out = pass(&mut cpu, &mut Regs::default(), &mut Hiccup(&mut net, 0x59958, hiccup), 1.0);
+            assert_eq!((out.cpu_temp_c, out.ccd_temp_c), (Some(90.0), vec![45.0]), "{hiccup:?}");
+            // it is still read on the second pass and on the third
+            for _ in 0..2 {
+                assert_eq!(pass(&mut cpu, &mut Regs::default(), &mut net, 1.0).ccd_temp_c, [45.0, 49.0], "{hiccup:?}");
+            }
+        }
+        // a Tctl that went wrong settles nothing either: the dies read that pass are all still asked on the next
+        let mut net = smn(&[(SMN_TCTL, 1000 << 21), (0x59954, 0xaf0), (0x59958, 0x2f0)]);
+        let mut cpu = ryzen(0x19, 0x21, "");
+        assert_eq!(pass(&mut cpu, &mut Regs::default(), &mut net, 1.0).ccd_temp_c, [45.0]);
+        net.smn.extend([(SMN_TCTL, T90), (0x59958, 0xb10)]);
+        assert_eq!(pass(&mut cpu, &mut Regs::default(), &mut net, 1.0).ccd_temp_c, [45.0, 49.0]);
     }
 
     #[test]

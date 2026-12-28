@@ -48,6 +48,8 @@ const NO_RAPL: [u32; 6] = [0x37, 0x4a, 0x4c, 0x4d, 0x5a, 0x75];
 
 /// °C from a thermal status register: `tjmax` less the readout at bit 16 (`mask` wide). None unless the processor
 /// marks the reading valid (bit 31): out of the sensor's range it leaves a number there that isn't a temperature.
+/// No other bound, as in the kernel: the register is read in one step and vouches for itself with that bit, so there
+/// is no torn read to guard against (AMD's, read through a shared pair of registers, has one).
 fn temp(tjmax: u64, reg: u64, mask: u64) -> Option<f32> {
     (reg >> 31 & 1 == 1).then_some(tjmax as f32 - (reg >> 16 & mask) as f32)
 }
@@ -79,17 +81,20 @@ pub(super) struct Asker {
     /// The bus was busy earlier in this pass (a lock shared with other tools timed out): nothing more is asked
     /// until the next.
     busy: bool,
+    /// A read this pass failed in a way that says nothing about the hardware: the bus was busy, or an error that may
+    /// not come again.
+    missed: bool,
 }
 
 impl Asker {
     /// Call at the start of every pass.
     pub(super) fn new_pass(&mut self) {
-        self.busy = false;
+        (self.busy, self.missed) = (false, false);
     }
 
-    /// The pass was cut short, so what it didn't read says nothing about the hardware.
-    pub(super) fn busy(&self) -> bool {
-        self.busy
+    /// The pass didn't read everything it asked for, so what it left empty says nothing about the hardware.
+    pub(super) fn missed(&self) -> bool {
+        self.missed
     }
 
     pub(super) fn never_again(&mut self, cpu: usize, reg: u32) {
@@ -104,8 +109,8 @@ impl Asker {
             Ok(v) => return Some(v),
             Err(Fail::Absent) => self.never_again(cpu, reg),
             Err(Fail::Denied) => self.never_again(usize::MAX, reg),
-            Err(Fail::Busy) => self.busy = true,
-            Err(Fail::Other(_)) => {}
+            Err(Fail::Busy) => (self.busy, self.missed) = (true, true),
+            Err(Fail::Other(_)) => self.missed = true,
         }
         None
     }
@@ -185,6 +190,13 @@ impl Intel {
         })
     }
 
+    /// The last pass didn't read everything it asked for (the bus was busy, or a read failed for another reason than
+    /// the register not being there). Its lists say so themselves (None, 0); `cpu_why_can` and the power limits
+    /// can't, so on such a pass their being empty doesn't mean this processor has none.
+    pub fn cut_short(&self) -> bool {
+        self.ask.missed()
+    }
+
     /// One pass. `cores`: each physical core's logical processors, in the system's order; `elapsed`: seconds since
     /// the last pass (0 on the first). Fills the processor fields of `out` and leaves the rest alone.
     pub fn read(&mut self, bus: &mut impl Msr, cores: &[Vec<usize>], elapsed: f64, out: &mut Status) {
@@ -206,14 +218,19 @@ impl Intel {
         }
         // without it there are no temperatures at all: one worked out from an assumed TjMax would be an invented reading
         let tjmax = self.tjmax.filter(|t| *t > 0);
+        // TjMax is there and didn't answer yet (nothing else was asked so far this pass): the cores' sensors have no
+        // reading, which is a list of Nones. An empty list says the processor has none
+        let tjmax_late = self.tjmax.is_none() && self.ask.missed();
         out.cpu_limit_c = tjmax.map(|t| t as f32);
         let (core_mask, pkg_mask) = readout_masks(self.model);
         // read whether or not there is a TjMax: its status bits are limit reasons too
         let pkg_therm = if self.plan.pkg_therm { self.ask.msr(bus, first, tune::MSR_PKG_THERM as u32) } else { None };
         out.cpu_temp_c = tjmax.zip(pkg_therm).and_then(|(t, reg)| temp(t, reg, pkg_mask));
         out.core_temp_c.clear();
-        if let Some(t) = tjmax.filter(|_| self.core_sensors) {
+        if self.core_sensors && (tjmax.is_some() || tjmax_late) {
             out.core_temp_c.resize(processors, None);
+        }
+        if let Some(t) = tjmax.filter(|_| self.core_sensors) {
             for core in &cores {
                 let c = self.ask.msr(bus, core[0], MSR_THERM).and_then(|reg| temp(t, reg, core_mask));
                 core.iter().for_each(|i| out.core_temp_c[*i] = c);
@@ -238,10 +255,13 @@ impl Intel {
         let regs = tune::read_regs_with(self.plan, &firsts, |cpu, reg| if reg == tune::MSR_PKG_THERM { pkg_therm } else { ask.msr(bus, cpu, reg as u32) });
         (out.cpu_why_can, out.cpu_why) = (regs.why_can, regs.why);
         out.core_mv.clear();
-        if !regs.core_mv.is_empty() {
+        // tune.rs empties a list in which no core answered: right for a processor with no voltage to report, but on a
+        // pass that missed reads it only means they didn't answer, which the document writes as 0
+        if !regs.core_mv.is_empty() || (self.plan.voltage && self.ask.missed()) {
             out.core_mv.resize(processors, 0);
             for core in &cores {
-                core.iter().for_each(|i| out.core_mv[*i] = regs.core_mv[core[0]]);
+                let mv = regs.core_mv.get(core[0]).copied().unwrap_or(0);
+                core.iter().for_each(|i| out.core_mv[*i] = mv);
             }
         }
     }
@@ -265,6 +285,14 @@ mod tests {
         fn msr(&mut self, _: usize, _: u32) -> Res<u64> {
             self.1 += 1;
             Err(self.0)
+        }
+    }
+
+    /// A bus on which one logical processor's register finds the bus busy or fails; the rest answer from `Regs`.
+    struct FailAt<'a>(&'a mut Regs, (usize, u32), Fail);
+    impl Msr for FailAt<'_> {
+        fn msr(&mut self, cpu: usize, reg: u32) -> Res<u64> {
+            if (cpu, reg) == self.1 { Err(self.2) } else { self.0.msr(cpu, reg) }
         }
     }
 
@@ -310,11 +338,20 @@ mod tests {
         for eight in [0x8c, 0x8d, 0x97, 0x9a, 0xb7, 0xba, 0xbf, 0xbe] {
             assert_eq!(readout_masks(eight), (0xff, 0xff), "{eight:#x}");
         }
-        // Skylake, Comet Lake, Rocket Lake, Sandy Bridge, Goldmont: 7 bits; Sapphire Rapids: 7 and 8
-        for seven in [0x5e, 0xa5, 0xa7, 0x2a, 0x5c] {
-            assert_eq!(readout_masks(seven), (0x7f, 0x7f), "{seven:#x}");
+        // the 57, written out a second time from the kernel's table in its own order (rows 1-38, 43, 49-64, 66, 67),
+        // and every family-6 model number checked against them; Sapphire and Emerald Rapids: 7 and 8
+        let seven = [
+            0x0e, 0x0f, 0x16, 0x17, 0x1d, 0x1e, 0x1f, 0x1a, 0x2e, 0x25, 0x2c, 0x2f, 0x2a, 0x2d, 0x3a, 0x3e, 0x3c, 0x3f, 0x45, 0x46,
+            0x3d, 0x47, 0x4f, 0x56, 0x4e, 0x5e, 0x55, 0x8e, 0x9e, 0xa5, 0xa6, 0x66, 0x6a, 0x6c, 0x7d, 0x7e, 0x9d, 0xa7,
+            0x8a,
+            0x1c, 0x26, 0x36, 0x27, 0x37, 0x4d, 0x4a, 0x4c, 0x5a, 0x75, 0x5c, 0x5f, 0x7a, 0x86, 0x96, 0x9c,
+            0x57, 0x85,
+        ];
+        assert_eq!(seven.len(), 57);
+        for model in 0..=0xffu32 {
+            let want = if seven.contains(&model) { (0x7f, 0x7f) } else if model == 0x8f || model == 0xcf { (0x7f, 0xff) } else { (0xff, 0xff) };
+            assert_eq!(readout_masks(model), want, "{model:#x}");
         }
-        assert_eq!((readout_masks(0x8f), readout_masks(0xcf)), ((0x7f, 0xff), (0x7f, 0xff)));
         // not in the table (Meteor Lake, Arrow Lake, Lunar Lake, something newer): the kernel's default, 8 bits
         for unlisted in [0xac, 0xc6, 0xbd, 0xff] {
             assert_eq!(readout_masks(unlisted), (0xff, 0xff), "{unlisted:#x}");
@@ -421,6 +458,18 @@ mod tests {
         assert_eq!(e.watts(Some(0x3000 + 533 * 16384 + 1000), j, 1.0), Some(0.1));
         // a counter that went backwards (reset) reads as an absurd wrap: 262143 J in 1 s is no reading
         assert_eq!(e.watts(Some(0x3000 + 533 * 16384 + 1000 - 16384), j, 1.0), None);
+    }
+
+    #[test]
+    fn power_is_averaged_over_a_fifth_of_a_second_to_five_seconds_and_no_other_stretch() {
+        let j = 1.0 / 16384.0;
+        let mut e = Energy { last: Some(16384), since: 0.0 };
+        // at the edges: 1 J in 0.2 s = 5 W and 10 J in 5 s = 2 W are readings
+        assert_eq!(e.watts(Some(2 * 16384), j, 0.2), Some(5.0));
+        assert_eq!(e.watts(Some(12 * 16384), j, 5.0), Some(2.0));
+        // just past them: 1 J in 0.19 s and 10 J in 5.01 s aren't
+        assert_eq!(e.watts(Some(13 * 16384), j, 0.19), None);
+        assert_eq!(e.watts(Some(23 * 16384), j, 5.01), None);
     }
 
     #[test]
@@ -544,8 +593,14 @@ mod tests {
             cpu.read(&mut Failing(fail, 0), &[vec![0, 1], vec![2]], 1.0, &mut out);
             cpu.read(&mut Failing(fail, 0), &[vec![0, 1], vec![2]], 1.0, &mut out);
             // no reading anywhere: not 0 W, not 0 °C, not TjMax, not "not held back"
-            let nothing = Status { cpu_source: "Intel thermal and energy registers".into(), board_chip: "kept".into(), ..Status::default() };
-            assert_eq!(out, nothing, "{fail:?}");
+            let mut nothing = Status { cpu_source: "Intel thermal and energy registers".into(), board_chip: "kept".into(), ..Status::default() };
+            // registers that aren't there leave empty lists (this processor has none); ones that didn't answer leave
+            // the lists at their size with no reading in them, and the pass says it was cut short
+            let unanswered = matches!(fail, Fail::Busy | Fail::Other(_));
+            if unanswered {
+                (nothing.core_temp_c, nothing.core_mv) = (vec![None; 3], vec![0; 3]);
+            }
+            assert_eq!((out, cpu.cut_short()), (nothing, unanswered), "{fail:?}");
         }
     }
 
@@ -584,6 +639,36 @@ mod tests {
         let mut bus = regs(&[TJ100, (tune::MSR_PKG_THERM as u32, VALID | 30 << 16), (MSR_THERM, VALID | 25 << 16)]);
         let out = pass(&mut cpu, &mut bus, &[vec![0], vec![1]], 1.0);
         assert_eq!((out.cpu_temp_c, out.core_temp_c), (Some(70.0), vec![Some(75.0), Some(75.0)]));
+    }
+
+    #[test]
+    fn a_pass_cut_short_keeps_its_lists_at_their_size_and_says_so() {
+        // TjMax 100; every core's readout 30 → 70 °C and voltage field 10240 → 1250 mV; PL1 field 1000 → 125 W
+        let all = [TJ100, UNITS, (MSR_PKG_LIMIT, 1000), (tune::MSR_PKG_THERM as u32, VALID | 30 << 16), (MSR_THERM, VALID | 30 << 16), (0x198, 10240 << 32), (0x64f, 0)];
+        let cores = [vec![0, 1], vec![2, 3]];
+        // the second core's temperature finds the bus busy (nothing after it is asked), or fails some other way
+        for (fail, later) in [(Fail::Busy, false), (Fail::Other(31), true)] {
+            let (mut cpu, mut bus) = (core(0x97), regs(&all));
+            let out = pass(&mut cpu, &mut FailAt(&mut bus, (2, MSR_THERM), fail), &cores, 1.0);
+            assert_eq!(out.core_temp_c, [Some(70.0), Some(70.0), None, None], "{fail:?}");
+            assert!(cpu.cut_short(), "{fail:?}");
+            // what came after it: read when the bus wasn't busy; when it was, the cores "didn't answer" (0), which
+            // isn't "this processor reports no voltage" (an empty list)
+            assert_eq!(out.core_mv, if later { [1250; 4] } else { [0; 4] }, "{fail:?}");
+            assert_eq!(out.pl1_w, later.then_some(125.0), "{fail:?}");
+            // the next pass reads everything and isn't cut short
+            let out = pass(&mut cpu, &mut bus, &cores, 1.0);
+            assert_eq!((out.core_temp_c, out.core_mv, out.pl1_w), (vec![Some(70.0); 4], vec![1250; 4], Some(125.0)), "{fail:?}");
+            assert!(!cpu.cut_short(), "{fail:?}");
+        }
+        // the only core's voltage read fails: two processors that didn't answer, not an empty list
+        let (mut cpu, mut bus) = (core(0x97), regs(&all));
+        assert_eq!(pass(&mut cpu, &mut FailAt(&mut bus, (0, 0x198), Fail::Other(31)), &cores[..1], 1.0).core_mv, [0, 0]);
+        // TjMax itself doesn't answer on the first pass: the cores have sensors with no reading yet, and get them next
+        let (mut cpu, mut bus) = (core(0x97), regs(&all));
+        let out = pass(&mut cpu, &mut FailAt(&mut bus, (0, MSR_TJMAX), Fail::Busy), &cores, 0.0);
+        assert_eq!((out.core_temp_c, out.cpu_limit_c), (vec![None; 4], None));
+        assert_eq!(pass(&mut cpu, &mut bus, &cores, 1.0).core_temp_c, [Some(70.0); 4]);
     }
 
     #[test]
