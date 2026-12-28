@@ -199,7 +199,7 @@ pub fn set_up_error(code: u32, before: bool) -> String {
         11 | 12 => "Couldn't copy Cinder into Program Files, so the hardware service isn't set up.".into(),
         13 => "Windows' service manager refused the hardware service.".into(),
         14 => "The hardware service is set up but didn't start. Its log is in Program Files\\Cinder\\Hardware.".into(),
-        15 => "The hardware service is set up, but Windows refused the rules that let Cinder start it.".into(),
+        15 => "Windows refused the rules that let Cinder start the hardware service. Set it up again.".into(),
         16 => "Windows is still removing an older hardware service. Close the Services window if it's open, or restart the PC, and set it up again.".into(),
         18 => "Setting up the hardware service didn't finish in 2 minutes and was stopped. Another program may be keeping one of its files in Program Files busy. Try again.".into(),
         c => format!("Setting up the hardware service stopped (code {c})."),
@@ -412,6 +412,7 @@ mod win {
         // started on request, as SYSTEM (PawnIO admits only SYSTEM and administrators), in a process of its own
         let (name, display, run, account, password) = (wide(NAME), wide(DISPLAY), wide(&command(&exe.to_string_lossy())), wide("LocalSystem"), wide(""));
         // SAFETY: every string outlives the calls; no load order group, tag or dependencies
+        let fresh = old.is_none();
         let svc = match old {
             Some(svc) => match unsafe { ChangeServiceConfigW(svc.0, SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, run.as_ptr(), null(), null_mut(), null(), account.as_ptr(), password.as_ptr(), display.as_ptr()) } {
                 0 => Err(unsafe { GetLastError() }),
@@ -442,6 +443,12 @@ mod win {
             }
         };
         if let Err((what, e)) = limited {
+            if fresh {
+                // a service just made, without its rules, isn't left behind: the app would call it "not set up" and
+                // offer no way to remove it
+                // SAFETY: our own handle
+                unsafe { DeleteService(svc.0) };
+            }
             return fail(15, what, e);
         }
         // last of the files: from here on the app takes the service to be set up

@@ -108,7 +108,7 @@ or Memory Integrity on, that is the result.
 | 3. Tuning → Processor | Each thread's temperature | The two threads of one core show the same value. The values move with load. |
 | 4. Same tab | The temperature limit | The processor's own (100 °C on most desktop models; the other program's "TjMax"). |
 | 5. Idle, then a 1-minute all-core stress test | Processor power | Idle: a few watts to a few tens. Under load: close to the other program's "package power", and not above the boost limit for long. No reading in the first second is fine. |
-| 6. Tuning → Processor, "Set by the firmware" | Sustained power (PL1), boost power (PL2), time window, locked | The values the BIOS shows for the long and short power limits. A limit the BIOS shows as off has ", switched off" after its number. |
+| 6. Tuning → Processor, "The processor's own power limits" | Sustained power (PL1), boost power (PL2), time window, locked | The values the BIOS shows for the long and short power limits. A limit the BIOS shows as off has ", switched off" after its number. |
 | 7. During the stress test | What is holding the processor back | Nothing, or "power limit" when the power sits at a limit, or heat when the temperature sits at the limit. Never a reason while idle and cool. |
 | 8. Same tab | The "Requested voltage" column | Between about 0.6 and 1.5 V, moving with load, close to the other program's "VID". It is the requested voltage, not a measured one. |
 | 9. Stress test with "Stop by itself at" a little above the idle temperature | The test | Ends as "Stopped for safety" within a few seconds of reaching it. |
@@ -153,7 +153,7 @@ result. If a fan ever behaves oddly: switch the option off, restart, and report 
 | Step | Look at | Correct result |
 |---|---|---|
 | 1. Case A or B, steps 1 to 8 | Processor readings | The same. On a laptop the limits shown can differ from the ones in force; note what another program shows. |
-| 2. Optional: switch the motherboard option on | The card | Usually "Motherboard: no sensor chip found" or "a chip Cinder doesn't know (id …)". Fans, keyboard and battery behave as before. |
+| 2. Optional: switch the motherboard option on | The card | Usually "Motherboard: No sensor chip found." or "A chip Cinder doesn't know (id …)." Fans, keyboard and battery behave as before. |
 | 3. On battery, idle, Cinder open for 15 minutes, once with the service running and once after **Remove** | Battery drain | Report both. The service reads every core every second. |
 | 4. Close the lid, open it again | Readings | Back within a few seconds. No absurd power figure after waking. |
 

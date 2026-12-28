@@ -123,7 +123,7 @@ pub fn too_old(v: [u32; 3]) -> Option<String> {
 
 /// The sentence for a module the driver didn't take, or that didn't take this PC.
 pub fn refused(module: &str, status: u32) -> String {
-    format!("PawnIO refused Cinder's {module} module (status {status:#010X}).")
+    format!("PawnIO didn't take its {module} module on this PC (status {status:#010X}).")
 }
 
 /// Where logical processor `n`, counted across processor groups in the system's order, sits: its group and its
@@ -464,7 +464,7 @@ mod tests {
         assert!(version_answer(Err(0xC000_0001)).unwrap_err().contains("0xC0000001"));
         assert!(open_error(2).contains("isn't installed") && open_error(2).contains(PAWNIO_SITE));
         assert_eq!(open_error(5), "Windows wouldn't open PawnIO (error 5).");
-        assert_eq!(refused("IntelMSR", 0xC000_00BB), "PawnIO refused Cinder's IntelMSR module (status 0xC00000BB).");
+        assert_eq!(refused("IntelMSR", 0xC000_00BB), "PawnIO didn't take its IntelMSR module on this PC (status 0xC00000BB).");
     }
 
     #[test]

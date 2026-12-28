@@ -74,8 +74,9 @@ fan cards' "No fan speeds: see Settings").
 
 - **Family 6 only.** Newer families (18 and 19) get nothing until someone has looked at their registers
   (`Intel::new`).
-- **No temperature limit, no temperatures.** If the processor doesn't give TjMax, no temperature is shown, and the
-  app says the processor gives none. Other tools assume 100 °C there; Cinder does not.
+- **No temperature limit, no temperatures.** If the processor doesn't give TjMax, or gives one outside 50 to 130 °C
+  (a range chosen wide on purpose; it comes from no reference), no temperature is shown, and the app says the
+  processor gives none. Other tools assume 100 °C there; Cinder does not.
 - **Temperatures are not range-checked.** A reading the processor marks valid is shown as it is, as the Linux
   kernel does (`intel::temp`): the limit less whatever the readout holds, which is up to 255. Nothing after the
   reader filters it either. The readout width per model is the kernel's table; the references did not agree on one
@@ -88,9 +89,6 @@ fan cards' "No fan speeds: see Settings").
 - **Not every limit is read.** PL1, PL2, PL1's time window, the lock, and whether each of the two is switched on
   come from one register (0x610). PL2's time window, PL4 and the memory-mapped copy of the limits that some laptops
   use are not read, so the limit in force on such a laptop can differ from the one shown.
-- **"Set by the firmware" says more than was established.** The Processor tab heads these limits "Set by the
-  firmware" and calls them "What the processor is set to now". The register holds whatever was last written to it,
-  by the firmware or by another program since, and on a laptop the copy that isn't read may be the one in force.
 - **Fixed model lists** for the detailed limit reasons and for the requested voltage (`tune::PERF_LIMIT_MODELS`,
   `tune::VOLTAGE_MODELS`, both `shortcut:`). A model that is not on them shows less; `support.md` has the lists.
 - **The voltage is a request, in an encoding the references could not confirm from a primary source.** It is the
@@ -184,21 +182,19 @@ fan cards' "No fan speeds: see Settings").
   another check that only reads, so that chip's values go unchecked (`superio.rs`, `shortcut:`).
 - **ITE: two things the Linux driver does are neither done nor looked at.** The driver switches the chip's SMBus
   access off around each read on some chips (register 0xF3); Cinder doesn't read that register, and relies on the
-  check above. The driver also starts the chip's monitoring (register 0, bit 0); Cinder never writes that, and does
-  not check the bit, so on a board whose firmware left monitoring stopped the registers' standing contents would be
-  shown as readings.
+  check above. The driver also starts the chip's monitoring (register 0, bit 0); Cinder never writes that, so on a
+  board whose firmware left monitoring stopped it shows no board readings.
 - **ITE, other.** Which values mean "no sensor" on a temperature input is a rule of thumb (only 1 to 125 °C
   counts). A fan above 10,500 RPM is taken for noise. The two halves of a fan's count are read one after the other,
   not as one step, and whether the chip holds them still meanwhile was not confirmed. Inputs are called
   "Temperature 1" to "Temperature 6" because which board sensor is on which input differs per board.
 - **Nuvoton.** The references end configuration mode in two ways; Cinder uses the one LibreHardwareMonitor uses.
-- **The board's notes on the Settings card are not whole sentences** ("Motherboard: no sensor chip found").
 - **No voltages, no fan control, no alarms** (`support.md`).
 
 ## 4. Particular PCs and situations
 
 - **Laptops.** Most have no chip from the list: their fans hang on an embedded controller, which is not read.
-  Expect "no sensor chip found" or "a chip Cinder doesn't know". Switching the motherboard chip on still sends the
+  Expect "No sensor chip found." or "A chip Cinder doesn't know (id …)." Switching the motherboard chip on still sends the
   two keys to ports 0x2E and 0x2F to ask; what else may sit at those ports on a given laptop is not known. The
   processor readings do not depend on any of this.
 - **Virtual machines.** A virtual machine has no real processor registers, sensor chip or fans. What PawnIO's
@@ -212,8 +208,7 @@ fan cards' "No fan speeds: see Settings").
   reading.
 - **PCs where PawnIO does not load.** The Settings card says "Running, with a problem" with the service's
   sentence, for example "PawnIO isn't installed, or Windows hasn't loaded it." Everything else in Cinder works as
-  before. One of those sentences is not exact: "PawnIO refused Cinder's … module" is said of modules that are
-  PawnIO's own, shipped unchanged. And where PawnIO's installer has written a version Cinder can't read as a number,
+  before. Where PawnIO's installer has written a version Cinder can't read as a number,
   the card says that version "is too old".
 - **Other monitoring tools at the same time.** Tools that take the shared locks (`Global\Access_PCI`,
   `Global\Access_ISABUS.HTP.Method`) and Cinder take turns: Cinder waits at most 10 ms and otherwise leaves out
@@ -234,17 +229,14 @@ fan cards' "No fan speeds: see Settings").
 - **A service that stops while Cinder is open stays stopped.** Cinder asks Windows to start the service when Cinder
   opens and after a set-up, and at no other time. If an administrator stops it, it breaks off, or its watchdog ends
   it, the readings stay away and the card says "Set up, not running" until Cinder is closed and opened again.
-- **A service that can't report its start.** If Windows refuses the service's registration of its control handler,
-  the service has no way to say that it stopped, and its process waits as "starting" until the PC restarts. No way
-  to make that happen was found; it is noted because nothing recovers from it.
 - **Set-up and removal give up after 2 minutes.** If another program keeps one of the service's files in Program
   Files busy, the elevated set-up or removal ends itself and Cinder says so ("… didn't finish in 2 minutes and was
   stopped. … Try again."). The service may then be half set up, or deleted with its folder still there. Trying
   again finishes it.
-- **A first set-up that stops near the end.** If it gets as far as registering the service and then stops (Windows
-  refuses the service's rules, or the version note can't be written), the service is registered but the card says
-  "Not set up" and has no **Remove** button. In the first of the two cases the message said "The hardware service
-  is set up, but…". **Set up…** again goes over it, and uninstalling Cinder removes it.
+- **A first set-up that stops at its last step.** If the version note can't be written after the service is
+  registered, the service is registered but the card says "Not set up" and has no **Remove** button. **Set up…**
+  again goes over it, and uninstalling Cinder removes it. (A service Windows refuses the rules for is deleted again
+  at once when it was only just made.)
 - **A set-up that fails may still have changed the motherboard setting.** The setting is written before the
   program is copied, and nothing writes the old one back. The service follows it from its next start, and the
   switch shows it. A no at Windows' prompt changes nothing.

@@ -10,6 +10,10 @@ use crate::tune;
 const MSR_THERM: u32 = 0x19c;
 /// IA32_TEMPERATURE_TARGET: TjMax in bits 23:16.
 const MSR_TJMAX: u32 = 0x1a2;
+/// The temperature limits a processor can truthfully give, in °C. One outside (0 in a virtual machine, a byte of
+/// noise) is no limit, and without a limit there are no temperatures: every one is counted down from it.
+// shortcut: the range is wide on purpose (known parts say 85 to 115) and comes from no reference, narrow it with one
+const TJMAX_C: std::ops::RangeInclusive<u64> = 50..=130;
 /// The units the limit register and the energy counter count in.
 const MSR_RAPL_UNIT: u32 = 0x606;
 /// The package's power limits as configured.
@@ -214,7 +218,7 @@ impl Intel {
             self.tjmax = self.ask.msr(bus, first, MSR_TJMAX).map(|v| v >> 16 & 0xff);
         }
         // without it there are no temperatures at all: one worked out from an assumed TjMax would be an invented reading
-        let tjmax = self.tjmax.filter(|t| *t > 0);
+        let tjmax = self.tjmax.filter(|t| TJMAX_C.contains(t));
         // TjMax is there and didn't answer yet (nothing else was asked so far this pass): the cores' sensors have no
         // reading, which is a list of Nones. An empty list says the processor has none
         let tjmax_late = self.tjmax.is_none() && self.ask.missed();
@@ -270,7 +274,7 @@ impl Intel {
         // and what is settled is said as that: no TjMax (or no sensor to take from it) is no temperature, and no
         // units or no counter is no power, on this pass and every later one (a virtual machine has neither)
         let no_sensor = !self.core_sensors && (!self.plan.pkg_therm || self.ask.is_gone(first, tune::MSR_PKG_THERM as u32));
-        out.cpu_no_temp = self.tjmax == Some(0) || self.ask.is_gone(first, MSR_TJMAX) || no_sensor;
+        out.cpu_no_temp = self.tjmax.is_some_and(|t| !TJMAX_C.contains(&t)) || self.ask.is_gone(first, MSR_TJMAX) || no_sensor;
         out.cpu_no_power = NO_RAPL.contains(&self.model) || self.ask.is_gone(first, MSR_RAPL_UNIT) || self.ask.is_gone(first, MSR_PKG_ENERGY);
     }
 }
@@ -417,8 +421,8 @@ mod tests {
     #[test]
     fn without_a_tjmax_there_are_no_temperatures_and_no_limit() {
         let therm = [(tune::MSR_PKG_THERM as u32, VALID | 30 << 16 | 1 << 10), (MSR_THERM, VALID | 30 << 16)];
-        // the register isn't there, or is there with the field empty
-        for tjmax in [None, Some((MSR_TJMAX, 0xff00_ffff))] {
+        // the register isn't there, or is there with the field empty, or with a limit no processor has (20 and 200 °C)
+        for tjmax in [None, Some((MSR_TJMAX, 0xff00_ffff)), Some((MSR_TJMAX, 20 << 16)), Some((MSR_TJMAX, 200 << 16))] {
             let mut bus = regs(&therm);
             bus.msr.extend(tjmax.map(|(reg, v)| ((usize::MAX, reg), v)));
             let mut cpu = core(0x97);

@@ -182,7 +182,9 @@ mod win {
             (stop, RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control), stop))
         };
         if handle.is_null() {
-            return;
+            // nothing can be reported without the handle, and returning would leave Windows waiting on a service that
+            // never says it started: ending the process is the one way to tell it
+            std::process::exit(1);
         }
         if !stop.is_null() {
             report(handle, SERVICE_RUNNING, 0);

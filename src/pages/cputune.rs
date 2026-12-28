@@ -472,7 +472,7 @@ fn cores_card(ui: &mut Ui, data: &Shared, setup_needed: bool, f: bool) {
 
 /// The limits the processor itself holds, as Windows' hardware service read them: shown, never set from here.
 fn limits_read(ui: &mut Ui, st: &Status) {
-    ui.label(RichText::new(format!("{} Set by the firmware", icon::LOCK)).font(medium(BODY)).color(pal().text2));
+    ui.label(RichText::new(format!("{} The processor's own power limits", icon::LOCK)).font(medium(BODY)).color(pal().text2));
     // limits past a kilowatt are a board's way of saying "none"
     let watts = |w: f32| if w < 1000.0 { format!("{} W", num(w, 0)) } else { format!("No limit ({} W)", num(w, 0)) };
     let mut rows = Vec::new();
@@ -484,7 +484,7 @@ fn limits_read(ui: &mut Ui, st: &Status) {
     rows.extend(st.pl_locked.map(|locked| ("Locked by the firmware", if locked { "Yes, until the PC restarts" } else { "No" }.to_string())));
     ui.scope(|ui| super::kv_rows(ui, &rows));
     ui.add_space(6.0);
-    note(ui, "What the processor is set to now, as Cinder's hardware service reads it. Cinder doesn't change it on Windows: set the limits in the BIOS.");
+    note(ui, "What the processor's power-limit register holds now, as Cinder's hardware service reads it. Other software can change it, and on some laptops a second limit is the one in force. Cinder doesn't change it on Windows: set the limits in the BIOS.");
 }
 
 fn power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: &Shared, hw: Option<&Status>) {

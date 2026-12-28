@@ -100,7 +100,7 @@ pub fn detect(ports: &mut impl Unlock) -> Result<Chip, String> {
             return got;
         }
     }
-    Err("no sensor chip found".into())
+    Err("No sensor chip found.".into())
 }
 
 /// The service's pass: reads `chip`, and when a Nuvoton chip doesn't answer as itself and `find` allows, looks for it
@@ -123,7 +123,7 @@ pub fn read_or_find(chip: &mut Chip, ports: &mut impl Unlock, find: bool, out: &
     Some(detect(ports).and_then(|found| {
         found.read(ports, out);
         if out.fans.is_empty() {
-            return Err("it was found again and still gives no readings".into());
+            return Err("It was found again and still gives no readings.".into());
         }
         *chip = found;
         Ok(())
@@ -154,16 +154,16 @@ fn answers(id: u16) -> bool {
 }
 
 fn unread(f: Fail) -> String {
-    format!("the sensor chip's ports couldn't be read ({f:?})")
+    format!("The sensor chip's ports couldn't be read ({f:?}).")
 }
 
 /// A chip in configuration mode answered with `id`: which one it is, and where its monitoring ports are.
 fn found(ports: &mut impl Unlock, id: u16) -> Result<Chip, String> {
     if LEAVE_ALONE.contains(&id) {
-        return Err(format!("an ITE chip that must be left alone (id {id:#06x})"));
+        return Err(format!("An ITE chip that must be left alone (id {id:#06x})."));
     }
     let Some(&(name, _, fans)) = SUPPORTED.iter().find(|c| c.1 == id) else {
-        return Err(format!("a chip Cinder doesn't know (id {id:#06x})"));
+        return Err(format!("A chip Cinder doesn't know (id {id:#06x})."));
     };
     let ite = id >> 8 == 0x86;
     let base = monitor(ports, id, name, ite).map_err(unread)??;
@@ -186,11 +186,11 @@ fn monitor(ports: &mut impl Unlock, id: u16, name: &str, ite: bool) -> Res<Resul
         return Err(Fail::Absent);
     }
     if cfg(ports, 0x30)? & 0x01 == 0 {
-        return Ok(Err(format!("{name}: its monitoring is switched off by the firmware")));
+        return Ok(Err(format!("{name}: its monitoring is switched off by the firmware.")));
     }
     let (first, again) = (cfg_word(ports, 0x60)?, cfg_word(ports, 0x60)?);
     let Some(base) = base(first, again, ite) else {
-        return Ok(Err(format!("{name}: it gives an address Cinder can't use ({first:#06x})")));
+        return Ok(Err(format!("{name}: it gives an address Cinder can't use ({first:#06x}).")));
     };
     if !ite {
         let lock = cfg(ports, 0x28)?;
@@ -326,8 +326,10 @@ impl Chip {
     }
 
     fn ite_batch(&self, ports: &mut impl Ports) -> Res<Option<Readings>> {
-        // ITE's id is 0x90 in register 0x58, and in register 0 bit 7 is clear and bit 4 set on these chips.
-        if !self.ite_bank_0(ports)? || self.reg(ports, 0x58)? != 0x90 || self.reg(ports, 0x00)? & 0x90 != 0x10 {
+        // ITE's id is 0x90 in register 0x58, and in register 0 bit 7 is clear and bit 4 set on these chips. Bit 0 says
+        // the chip is measuring: the Linux driver sets it, Cinder only reads, so with it clear there are no readings
+        // (the registers would hold whatever was last measured).
+        if !self.ite_bank_0(ports)? || self.reg(ports, 0x58)? != 0x90 || self.reg(ports, 0x00)? & 0x91 != 0x11 {
             return Ok(None);
         }
         // An input that isn't in use holds a count that means nothing, so it gets no reading.
@@ -355,7 +357,7 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    /// A made-up chip that behaves like a real one: it only answers at the configuration ports after its own
+    /// A made-up chip that behaves as the references describe a real one (no real chip was compared with it): it only answers at the configuration ports after its own
     /// family's key, the driver refuses its monitoring ports until `allow_chip_ports` was called in configuration
     /// mode, and it keeps every write that was tried.
     #[derive(Default)]
@@ -737,7 +739,7 @@ mod tests {
         // Unknown revisions, the ids Linux and LibreHardwareMonitor read as different chips, and other makers' chips.
         for (name, id) in [("Nuvoton NCT6798D", 0xD428), ("Nuvoton NCT6798D", 0xD42A), ("Nuvoton NCT6799D", 0xD806), ("Nuvoton NCT6799D", 0xD801), ("Nuvoton NCT6792D", 0xC913), ("Nuvoton NCT6791D", 0xC800), ("Nuvoton NCT6791D", 0x1234), ("ITE IT8628E", 0x8625), ("ITE IT8689E", 0x8696)] {
             let mut s = sim(name).with_id(id).locked(0x10);
-            assert_eq!(detect(&mut s).unwrap_err(), format!("a chip Cinder doesn't know (id {id:#06x})"));
+            assert_eq!(detect(&mut s).unwrap_err(), format!("A chip Cinder doesn't know (id {id:#06x})."));
             assert!(!s.open && !s.allowed && !wrote_to_monitoring(&s), "{id:#x}");
             assert_eq!(s.cfg[&(0xFF, 0x28)], 0x10);
             only_allowed_writes(&s);
@@ -747,7 +749,7 @@ mod tests {
     #[test]
     fn ports_nobody_answers_at_get_both_keys_both_exits_and_nothing_else() {
         let mut s = sim("Nuvoton NCT6798D").with_id(0xFFFF);
-        assert_eq!(detect(&mut s).unwrap_err(), "no sensor chip found");
+        assert_eq!(detect(&mut s).unwrap_err(), "No sensor chip found.");
         let sent: Vec<_> = s.writes.iter().map(|w| (w.0, w.1)).collect();
         let id = [(INDEX, 0x20), (INDEX, 0x21)];
         let nuvoton = [(INDEX, 0x87), (INDEX, 0x87), id[0], id[1], (INDEX, 0xAA)];
@@ -761,7 +763,7 @@ mod tests {
         for name in ["Nuvoton NCT6799D", "ITE IT8689E"] {
             let mut s = sim(name).locked(0x10);
             s.cfg.insert((s.monitoring(), 0x30), 0x00);
-            assert_eq!(detect(&mut s).unwrap_err(), format!("{name}: its monitoring is switched off by the firmware"));
+            assert_eq!(detect(&mut s).unwrap_err(), format!("{name}: its monitoring is switched off by the firmware."));
             assert_eq!((s.cfg[&(s.monitoring(), 0x30)], s.cfg[&(0xFF, 0x28)]), (0x00, 0x10));
             assert!(!s.open && !wrote_to_monitoring(&s));
             only_allowed_writes(&s);
@@ -788,7 +790,7 @@ mod tests {
         for id in LEAVE_ALONE {
             // As the firmware leaves them: in configuration mode, answering without a key.
             let mut s = Sim { open: true, ..sim("ITE IT8689E").with_id(id) };
-            assert_eq!(detect(&mut s).unwrap_err(), format!("an ITE chip that must be left alone (id {id:#06x})"));
+            assert_eq!(detect(&mut s).unwrap_err(), format!("An ITE chip that must be left alone (id {id:#06x})."));
             assert_eq!(s.writes, [(INDEX, 0x20, true), (INDEX, 0x21, true)]);
             assert!(s.open && !s.allowed);
             // Even one that only answered to the key: no exit, which is what would hang the PC.
@@ -808,7 +810,7 @@ mod tests {
         only_allowed_writes(&s);
         // And one Cinder doesn't know, found that way, is left that way too.
         let mut s = Sim { open: true, ..sim("ITE IT8689E").with_id(0x8613) };
-        assert_eq!(detect(&mut s).unwrap_err(), "a chip Cinder doesn't know (id 0x8613)");
+        assert_eq!(detect(&mut s).unwrap_err(), "A chip Cinder doesn't know (id 0x8613).");
         assert_eq!(s.writes, [(INDEX, 0x20, true), (INDEX, 0x21, true)]);
     }
 
@@ -873,7 +875,7 @@ mod tests {
         let mut gone = nuvoton_board();
         let mut chip = detect(&mut gone).unwrap();
         gone = gone.locked(0x10).with_id(0xD42A);
-        assert_eq!(read_or_find(&mut chip, &mut gone, true, &mut out), Some(Err("a chip Cinder doesn't know (id 0xd42a)".into())));
+        assert_eq!(read_or_find(&mut chip, &mut gone, true, &mut out), Some(Err("A chip Cinder doesn't know (id 0xd42a).".into())));
         assert_eq!((out.fans.len(), chip.name().as_str(), gone.cfg[&(0xFF, 0x28)]), (0, "Nuvoton NCT6798D", 0x10));
     }
 
@@ -887,7 +889,7 @@ mod tests {
         // it stops identifying and no search brings it back (its lock is open: something else is wrong with it)
         s.maker = (0x5C, 0x00);
         let searched: Vec<_> = (0..6).map(|_| read_or_find(&mut chip, &mut s, true, &mut out)).collect();
-        let still_quiet = || Some(Err("it was found again and still gives no readings".to_string()));
+        let still_quiet = || Some(Err("It was found again and still gives no readings.".to_string()));
         assert_eq!(searched, [still_quiet(), still_quiet(), still_quiet(), None, None, None]);
         // three searches, each one Nuvoton key of two bytes, and none after them
         assert_eq!((keys(&s), out.fans.len(), chip.name().as_str()), (before + 6, 0, "Nuvoton NCT6798D"));
@@ -981,7 +983,7 @@ mod tests {
     #[test]
     fn an_ite_chip_that_does_not_identify_gives_nothing() {
         // Another maker's id; LibreHardwareMonitor's second id, which Linux doesn't take; register 0 bit 7 set; bit 4 clear.
-        for (reg, v) in [(0x58, 0x5C), (0x58, 0x7F), (0x00, 0x93), (0x00, 0x03)] {
+        for (reg, v) in [(0x58, 0x5C), (0x58, 0x7F), (0x00, 0x93), (0x00, 0x03), (0x00, 0x12)] {
             let mut s = ite_board();
             s.hw.insert(reg, v);
             let (_, out) = pass(&mut s).unwrap();
