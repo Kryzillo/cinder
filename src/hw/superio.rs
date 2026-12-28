@@ -205,6 +205,11 @@ impl Chip {
 
     /// One pass: fills `out.fans` and `out.board_temps`. Both are left empty when the chip doesn't answer as
     /// itself, so that nothing from an earlier pass stands in for this one.
+    ///
+    /// The caller can count on it: a pass that was read has one entry in `fans` for each of the chip's inputs, so
+    /// an empty `fans` always means the chip did not answer as itself this time. On a Nuvoton chip that is what the
+    /// lock on its monitoring ports looks like when the firmware closes it again after sleep, and only `detect`
+    /// opens it (it takes configuration mode, which a pass never enters): run `detect` again when that happens.
     pub fn read(&self, ports: &mut impl Ports, out: &mut Status) {
         out.fans.clear();
         out.board_temps.clear();
@@ -227,6 +232,14 @@ impl Chip {
         ports.outb(self.base + 6, bank)
     }
 
+    /// Nuvoton: a register of a bank, with the bank selected again right before it as LibreHardwareMonitor does on
+    /// every access. The firmware of many boards uses these ports and this bank register too, and a byte read
+    /// after it moved the bank is a believable wrong number.
+    fn banked(&self, ports: &mut impl Ports, bank: u8, reg: u8) -> Res<u8> {
+        self.bank(ports, bank)?;
+        self.reg(ports, reg)
+    }
+
     fn nuvoton(&self, ports: &mut impl Ports) -> Option<Readings> {
         let got = self.nuvoton_batch(ports);
         // Bank 0 goes back whatever happened: the firmware's own code shares these ports and may count on it.
@@ -237,22 +250,19 @@ impl Chip {
     fn nuvoton_batch(&self, ports: &mut impl Ports) -> Res<Option<Readings>> {
         // The maker's id, 0x5CA3, is in register 0x4F: its high byte with bit 7 of the bank register set, its low
         // byte without. Anything else there is not this chip, or its ports are locked.
-        // shortcut: a lock the firmware closes again after sleep stays closed (no readings) until the service next
-        // starts and `detect` opens it; open it from here if testers see fans vanish after sleep.
-        self.bank(ports, 0x80)?;
-        let high = self.reg(ports, 0x4F)?;
-        self.bank(ports, 0x00)?;
-        if (high, self.reg(ports, 0x4F)?) != (0x5C, 0xA3) {
+        // shortcut: a lock the firmware closes again after sleep gives empty passes until `detect` runs again (see
+        // `read`); open it from here if the service can't do that.
+        let high = self.banked(ports, 0x80, 0x4F)?;
+        if (high, self.banked(ports, 0x00, 0x4F)?) != (0x5C, 0xA3) {
             return Ok(None);
         }
-        self.bank(ports, 4)?;
         // The chip counts in RPM itself. All ones is no number of turns: it is what a port nobody answers gives.
         let fans = NCT_FAN[..self.fans].iter().map(|&r| {
-            let rpm = u16::from(self.reg(ports, r).ok()?) << 8 | u16::from(self.reg(ports, r + 1).ok()?);
+            let rpm = u16::from(self.banked(ports, 4, r).ok()?) << 8 | u16::from(self.banked(ports, 4, r + 1).ok()?);
             (rpm != 0xFFFF).then_some(f32::from(rpm))
         });
         let fans = fans.collect();
-        let temps = (0x90..).zip(NCT_TEMP).filter_map(|(r, name)| Some((name.to_string(), celsius(self.reg(ports, r).ok()?)?)));
+        let temps = (0x90..).zip(NCT_TEMP).filter_map(|(r, name)| Some((name.to_string(), celsius(self.banked(ports, 4, r).ok()?)?)));
         Ok(Some((fans, temps.collect())))
     }
 
@@ -315,6 +325,10 @@ mod tests {
         cfg: HashMap<(u8, u8), u8>,
         /// Register 0x28 as the firmware left it.
         lock: u8,
+        /// What the id turns into once register 0x28 has been read: another chip answers at these ports now.
+        id_later: Option<u16>,
+        /// The device-select register doesn't take what is written to it.
+        deaf_select: bool,
         /// The base address register gives another value on every read.
         shaky_base: bool,
         /// The driver lets the monitoring ports through.
@@ -323,6 +337,10 @@ mod tests {
         hw_index: u8,
         /// Nuvoton: the bank register.
         bank: u8,
+        /// Nuvoton: the bank something else selects after every register read (firmware sharing the ports).
+        bank_moved_to: Option<u8>,
+        /// Nuvoton: the maker's id in register 0x4F, the byte with bit 7 of the bank register set and the one without.
+        maker: (u8, u8),
         /// Monitoring registers by bank << 8 | register.
         hw: HashMap<u16, u8>,
         /// ITE: what register 6 turns into once it has been read (another tool selects a bank during the pass).
@@ -338,7 +356,7 @@ mod tests {
     fn sim(name: &str) -> Sim {
         let id = SUPPORTED.iter().find(|c| c.0 == name).unwrap().1;
         let ite = name.starts_with("ITE");
-        let mut s = Sim { ite, id, base: if ite { 0x0A40 } else { 0x0290 }, ..Sim::default() };
+        let mut s = Sim { ite, id, base: if ite { 0x0A40 } else { 0x0290 }, maker: (0x5C, 0xA3), ..Sim::default() };
         s.cfg.insert((s.monitoring(), 0x30), 0x01);
         s.reports_base(s.base);
         if ite {
@@ -389,13 +407,15 @@ mod tests {
                 }
                 return stored;
             }
-            match self.hw_index {
+            let v = match self.hw_index {
                 _ if self.cfg.get(&(0xFF, 0x28)).is_some_and(|v| v & 0x10 != 0) => 0xFF,
                 0x4E => self.bank,
-                0x4F if self.bank & 0x80 != 0 => 0x5C,
-                0x4F => 0xA3,
+                0x4F if self.bank & 0x80 != 0 => self.maker.0,
+                0x4F => self.maker.1,
                 _ => stored,
-            }
+            };
+            self.bank = self.bank_moved_to.unwrap_or(self.bank);
+            v
         }
     }
 
@@ -413,6 +433,9 @@ mod tests {
                         let v = self.cfg.get(&key).copied().unwrap_or(0);
                         if reg == 0x61 && self.shaky_base {
                             self.cfg.insert(key, v ^ 0x08);
+                        }
+                        if reg == 0x28 && let Some(id) = self.id_later.take() {
+                            self.id = id;
                         }
                         v
                     }
@@ -440,6 +463,7 @@ mod tests {
                 }
                 DATA if !self.open => {}
                 DATA => match self.index {
+                    0x07 if self.deaf_select => {}
                     0x07 => self.device = v,
                     0x02 if self.ite && v & 0x02 != 0 => self.open = false,
                     reg => {
@@ -564,6 +588,17 @@ mod tests {
     }
 
     #[test]
+    fn the_supported_chips_are_the_thirteen_the_references_agree_on() {
+        // Written out again from the notes, so that a slip in the table is not also the tests' expectation.
+        let agreed: [(&str, u16, usize); 13] = [
+            ("Nuvoton NCT6791D", 0xC803, 6), ("Nuvoton NCT6792D", 0xC911, 6), ("Nuvoton NCT6793D", 0xD121, 6), ("Nuvoton NCT6795D", 0xD352, 6),
+            ("Nuvoton NCT6796D", 0xD423, 6), ("Nuvoton NCT6797D", 0xD451, 7), ("Nuvoton NCT6798D", 0xD42B, 7), ("Nuvoton NCT6799D", 0xD802, 7),
+            ("ITE IT8620E", 0x8620, 5), ("ITE IT8628E", 0x8628, 6), ("ITE IT8686E", 0x8686, 6), ("ITE IT8688E", 0x8688, 6), ("ITE IT8689E", 0x8689, 6),
+        ];
+        assert_eq!(SUPPORTED, agreed);
+    }
+
+    #[test]
     fn nuvoton_fans_and_temperatures_are_what_the_registers_say() {
         let mut s = nuvoton_board();
         let (_, out) = pass(&mut s).unwrap();
@@ -589,6 +624,52 @@ mod tests {
         // Input 3 reads 0; input 5's pin is a voltage.
         assert_eq!(out.board_temps, temps(&[("Temperature 1", 30.0), ("Temperature 2", 45.0), ("Temperature 4", 50.0), ("Temperature 6", 38.0)]));
         only_allowed_writes(&s);
+    }
+
+    #[test]
+    fn a_nuvoton_bank_that_something_else_moves_between_reads_does_not_change_the_readings() {
+        // After every read the bank is back on 0, where the board has other numbers in the same registers.
+        let mut s = Sim { bank_moved_to: Some(0), ..nuvoton_board() };
+        let (_, out) = pass(&mut s).unwrap();
+        assert_eq!(out.fans, [Some(1200.0), Some(0.0), None, Some(0.0), Some(0.0), Some(0.0), Some(600.0)]);
+        assert_eq!(out.board_temps, temps(&[("SYSTIN", 34.0), ("CPUTIN", 41.0), ("AUXTIN3", 125.0)]));
+        only_allowed_writes(&s);
+    }
+
+    #[test]
+    fn each_ite_fan_input_is_read_when_its_own_bit_says_it_is_in_use_and_only_then() {
+        // Per input: count low byte, count high byte, and the register and bit that switch it on.
+        let inputs: [(u16, u16, u16, u8); 6] = [(0x0D, 0x18, 0x13, 4), (0x0E, 0x19, 0x13, 5), (0x0F, 0x1A, 0x13, 6), (0x80, 0x81, 0x0C, 4), (0x82, 0x83, 0x0C, 5), (0x4C, 0x4D, 0x0C, 2)];
+        for (n, &(.., on, bit)) in inputs.iter().enumerate() {
+            let mut s = ite_board();
+            // Input 1 counts 600, input 2 700 and so on, so that no two give the same speed.
+            for (i, &(low, high, ..)) in (0u16..).zip(&inputs) {
+                let count = 600 + 100 * i;
+                s.hw.extend([(low, count as u8), (high, (count >> 8) as u8)]);
+            }
+            s.hw.extend([(0x13, 0x00), (0x0C, 0x00)]);
+            s.hw.insert(on, 1 << bit);
+            let mut right = [None; 6];
+            right[n] = Some(1_350_000.0 / ((600.0 + 100.0 * n as f32) * 2.0));
+            assert_eq!(pass(&mut s).unwrap().1.fans, right, "input {}", n + 1);
+        }
+    }
+
+    #[test]
+    fn each_of_ite_temperatures_4_to_6_is_shown_when_its_own_pin_is_a_temperature_and_only_then() {
+        // Register 0x77: bits 1:0 are input 4's, 3:2 input 5's, 5:4 input 6's. The board reads 50, 60 and 38 there.
+        for (shift, shown) in [(0, ("Temperature 4", 50.0)), (2, ("Temperature 5", 60.0)), (4, ("Temperature 6", 38.0))] {
+            for (kind, others) in [(2, 0b00_00_00), (3, 0b01_01_01)] {
+                let mut s = ite_board();
+                s.hw.insert(0x77, others & !(0x03 << shift) | kind << shift);
+                assert_eq!(pass(&mut s).unwrap().1.board_temps, temps(&[("Temperature 1", 30.0), ("Temperature 2", 45.0), shown]), "{kind} << {shift}");
+            }
+        }
+        for none in [0b00_00_00, 0b01_01_01] {
+            let mut s = ite_board();
+            s.hw.insert(0x77, none);
+            assert_eq!(pass(&mut s).unwrap().1.board_temps, temps(&[("Temperature 1", 30.0), ("Temperature 2", 45.0)]));
+        }
     }
 
     #[test]
@@ -706,10 +787,42 @@ mod tests {
         chip.read(&mut s, &mut out);
         assert_eq!(out.fans.len(), 7);
         // The firmware locks the ports again (as after sleep): every register reads all ones.
-        s.cfg.insert((0xFF, 0x28), 0x10);
+        s = s.locked(0x10);
         chip.read(&mut s, &mut out);
         assert_eq!((out.fans.len(), out.board_temps.len(), s.bank), (0, 0, 0));
+        // Empty fans is the cue `read` documents: finding the chip again opens the lock and the readings are back.
+        let (_, out) = pass(&mut s).unwrap();
+        assert_eq!((s.cfg[&(0xFF, 0x28)], out.fans[0], out.fans.len()), (0x00, Some(1200.0), 7));
         only_allowed_writes(&s);
+    }
+
+    #[test]
+    fn a_nuvoton_chip_with_either_byte_of_the_makers_id_wrong_gives_nothing() {
+        for maker in [(0x5C, 0x00), (0x00, 0xA3), (0xA3, 0x5C), (0xFF, 0xFF)] {
+            let mut s = Sim { maker, ..nuvoton_board() };
+            let (_, out) = pass(&mut s).unwrap();
+            assert!(out.fans.is_empty() && out.board_temps.is_empty() && s.bank == 0, "{maker:x?}");
+            only_allowed_writes(&s);
+        }
+    }
+
+    #[test]
+    fn the_lock_is_not_touched_when_the_device_select_did_not_take_or_the_id_changed() {
+        let deaf = Sim { deaf_select: true, ..nuvoton_board().locked(0x10) };
+        // The id of another chip of the family, and nothing at all.
+        let other = Sim { id_later: Some(0xD42A), ..nuvoton_board().locked(0x10) };
+        let gone = Sim { id_later: Some(0xFFFF), ..nuvoton_board().locked(0x10) };
+        for mut s in [deaf, other, gone] {
+            assert!(detect(&mut s).unwrap_err().contains("couldn't be read"));
+            // Register 0x28 is as the firmware left it, and the device select is the only value that was sent.
+            assert_eq!(s.cfg[&(0xFF, 0x28)], 0x10);
+            assert_eq!(s.writes.iter().filter(|w| w.0 == DATA).map(|w| w.1).collect::<Vec<_>>(), [0x0B]);
+            assert!(!s.open && !wrote_to_monitoring(&s));
+            only_allowed_writes(&s);
+        }
+        // An ITE chip's select is checked the same way.
+        let mut s = Sim { deaf_select: true, ..ite_board() };
+        assert!(detect(&mut s).is_err() && !s.open && !wrote_to_monitoring(&s));
     }
 
     #[test]
