@@ -17,6 +17,8 @@ mod fps;
 mod games;
 mod health;
 mod history;
+#[cfg_attr(not(windows), allow(dead_code))] // the Windows hardware service; its readers are tested everywhere
+mod hw;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows' game overlay; its drawing is tested everywhere
 mod hud;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows only; compiled and tested everywhere
