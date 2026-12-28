@@ -32,9 +32,9 @@ TESTING.md.
    ([Stress tests](TESTING.md#stress-tests))
 7. **Formatting a USB stick** on Linux and on a real Windows PC, with the second password prompt cancelled and with an
    attempt to close Cinder in the middle. ([Formatting a drive](TESTING.md#formatting-a-drive))
-8. **An update between two versions that both have the updater**, on Linux and on a real Windows PC. Pre-releases are
-   never offered, so the first real one is from a pre-release to Beta 0.20.0. Try it again on both systems as soon as
-   1.0.0 is up, before telling anyone about it. ([Updates](TESTING.md#updates))
+8. **An update between two versions that both have the updater**, on Linux and on a real Windows PC. From a pre-release
+   to Beta 0.20.0 it worked on the Windows and Ubuntu test VMs; a real Windows PC is still to do. Try it again on both
+   systems as soon as 1.0.0 is up, before telling anyone about it. ([Updates](TESTING.md#updates))
 9. **Uninstalling on Windows with a tuned Radeon**: the card is back at AMD's defaults and the uninstaller finishes.
    ([Tuning a graphics card](TESTING.md#tuning-a-graphics-card))
 10. **Health and the drive benchmark on a real Windows PC with an NVMe drive**, beside CrystalDiskInfo and
