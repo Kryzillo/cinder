@@ -748,7 +748,8 @@ mod tests {
         for reg in INTEL_MSRS {
             assert!(PAWNIO_READS.contains(&reg), "{reg:#x} isn't on the IntelMSR module's read list");
         }
-        let everything: Vec<(u32, u64)> = INTEL_MSRS.iter().map(|reg| (*reg, u64::MAX)).collect();
+        // (every bit set, but for TjMax, which has to be a limit a processor can have before the cores are asked)
+        let everything: Vec<(u32, u64)> = INTEL_MSRS.iter().map(|reg| (*reg, if *reg == MSR_TJMAX { 100 << 16 } else { u64::MAX })).collect();
         let cores = [vec![0, 1], vec![2, 3], vec![4], vec![5]];
         // Alder Lake, Kaby Lake, Sandy Bridge, a Silvermont Atom, Arrow Lake, Lunar Lake, a model nobody has listed;
         // with every register answering, and with none

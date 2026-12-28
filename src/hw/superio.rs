@@ -776,7 +776,7 @@ mod tests {
             for at in [0x0000, 0x00F8, 0x0293, 0x1290, 0xFFFF] {
                 let mut s = sim(name);
                 s.reports_base(at);
-                assert_eq!(detect(&mut s).unwrap_err(), format!("{name}: it gives an address Cinder can't use ({at:#06x})"));
+                assert_eq!(detect(&mut s).unwrap_err(), format!("{name}: it gives an address Cinder can't use ({at:#06x})."));
                 assert!(!s.open && !wrote_to_monitoring(&s));
             }
             let mut s = Sim { shaky_base: true, ..sim(name) };
