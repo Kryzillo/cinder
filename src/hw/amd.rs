@@ -170,6 +170,10 @@ impl Amd {
         }
         // (as the Intel reader says it: the temperatures this pass left empty have no reading, the processor has them)
         out.cpu_missed = self.ask.missed();
+        // and what is settled is said as that: a management network that isn't there (a virtual machine) is no
+        // temperature, and no counters, or a unit or a counter that isn't there, is no power
+        out.cpu_no_temp = self.ask.is_gone(usize::MAX, SMN_TCTL);
+        out.cpu_no_power = !self.has_energy || self.ask.is_gone(0, MSR_PWR_UNIT) || self.ask.is_gone(0, MSR_PKG_ENERGY);
     }
 }
 
@@ -275,14 +279,17 @@ mod tests {
             let all: Vec<(u32, u32)> = AMD_SMN.iter().map(|addr| (*addr, failed)).collect();
             let mut stale = Status { cpu_temp_c: Some(50.0), ccd_temp_c: vec![50.0], cpu_w: Some(40.0), board_chip: "kept".into(), ..Status::default() };
             ryzen(0x19, 0x21, "").read(&mut Regs::default(), &mut smn(&all), 1.0, &mut stale);
-            let nothing = Status { cpu_source: "AMD temperature (SMN) and energy registers".into(), board_chip: "kept".into(), ..Status::default() };
+            // (no unit register answered here, which is a processor without power: settled. A temperature register that
+            // answers nothing or all ones may answer yet: not settled)
+            let nothing = Status { cpu_source: "AMD temperature (SMN) and energy registers".into(), board_chip: "kept".into(), cpu_no_power: true, ..Status::default() };
             assert_eq!(stale, nothing, "{failed:#x}");
         }
-        // nothing answers at all: the same, and none of it is asked for twice
+        // nothing answers at all: no reading either, none of it is asked for twice, and the document says for good
+        // that this processor gives no temperature and no power
         let (mut cpu, mut msr, mut net) = (ryzen(0x19, 0x21, ""), Regs::default(), Regs::default());
         for _ in 0..3 {
             let out = pass(&mut cpu, &mut msr, &mut net, 1.0);
-            assert_eq!(out, Status { cpu_source: "AMD temperature (SMN) and energy registers".into(), ..Status::default() });
+            assert_eq!(out, Status { cpu_source: "AMD temperature (SMN) and energy registers".into(), cpu_no_temp: true, cpu_no_power: true, ..Status::default() });
         }
         // the unit register once (no units: the counter isn't asked); Tctl and the 8 dies a 5600X may have once each
         assert_eq!((msr.asked.as_slice(), net.asked.len()), ([(0usize, MSR_PWR_UNIT)].as_slice(), 9));
@@ -383,7 +390,7 @@ mod tests {
         let mut busy = Busy(0);
         let out = pass(&mut cpu, &mut Regs::default(), &mut busy, 0.0);
         // one ask, then no more this pass; no reading, and the document says the pass missed reads
-        assert_eq!((busy.0, out.cpu_temp_c, out.ccd_temp_c.len(), out.cpu_missed), (1, None, 0, true));
+        assert_eq!((busy.0, out.cpu_temp_c, out.ccd_temp_c.len(), out.cpu_missed, out.cpu_no_temp), (1, None, 0, true, false));
         // the dies weren't written off: the next pass still looks for all eight
         let mut net = smn(&[(SMN_TCTL, T90), (0x59954, 0xaf0)]);
         let out = pass(&mut cpu, &mut Regs::default(), &mut net, 1.0);
@@ -424,7 +431,9 @@ mod tests {
         msr.msr.extend([((0, MSR_PWR_UNIT), 0xa1003), ((0, MSR_PKG_ENERGY), 5000)]);
         let mut cpu = Amd::new(&CpuId { family: 0x19, model: 0x21, ..CpuId::default() }).unwrap();
         for _ in 0..2 {
-            assert_eq!(pass(&mut cpu, &mut msr, &mut Regs::default(), 1.0).cpu_w, None);
+            let out = pass(&mut cpu, &mut msr, &mut smn(&[(SMN_TCTL, T90)]), 1.0);
+            // and the document says so of the processor, beside a temperature that is there
+            assert_eq!((out.cpu_w, out.cpu_no_power, out.cpu_temp_c, out.cpu_no_temp), (None, true, Some(90.0), false));
         }
         assert!(msr.asked.is_empty());
         // one whose counter reads 0 has none either (a virtual machine): asked once

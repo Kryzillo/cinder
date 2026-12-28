@@ -151,12 +151,14 @@ fn about_card(ui: &mut Ui, kind: Kind) {
     });
 }
 
-/// Why one of the watched temperatures can't be read here: the processor's, for the reason found with the hardware.
-fn missing_why(idx: usize, blind: bool, info: &Info) -> &str {
+/// One of the watched temperatures has no reading here: what state that is, and why. The processor's are the state
+/// and the reason found with the hardware ("Needs more rights" beside "needs the hardware service", never "not
+/// available" beside it). With no such reason this PC has the sensor and only this second is without a reading.
+fn missing(idx: usize, blind: bool, info: &Info) -> (&'static str, &str) {
     match idx {
-        m::CPU_HOT => info.gap(Reading::CpuTemp).words().map_or("No processor temperature sensor was found on this PC.", |w| w.1),
-        _ if blind => "Cinder can't read this graphics card's temperature.",
-        _ => "This graphics card doesn't report it.",
+        m::CPU_HOT => info.gap(Reading::CpuTemp).words().unwrap_or(("No reading right now", "The processor's temperature has no reading this second.")),
+        _ if blind => ("Not available on this PC", "Cinder can't read this graphics card's temperature."),
+        _ => ("Not available on this PC", "This graphics card doesn't report it."),
     }
 }
 
@@ -209,8 +211,9 @@ fn setup_card(app: &mut App, ui: &mut Ui, data: &Shared, kind: Kind, f: bool) {
             let asleep = data.now.asleep_temps.contains(&idx);
             if !now.is_finite() && !asleep {
                 // a limit that can't be enforced is said to be so, before the test starts
-                setting_row(ui, &label, missing_why(idx, blind, &data.info), |ui| {
-                    ui.label(RichText::new("Not available on this PC").font(regular(BODY)).color(pal().text3));
+                let (state, why) = missing(idx, blind, &data.info);
+                setting_row(ui, &label, why, |ui| {
+                    ui.label(RichText::new(state).font(regular(BODY)).color(pal().text3));
                 });
                 continue;
             }
@@ -460,9 +463,10 @@ fn live_view(app: &mut App, ui: &mut Ui, data: &Shared, live: &Live, f: bool) {
             metric(ui.painter(), pos2(fr.left() + i as f32 * w, fr.top() + 6.0), label, value, unit, sub, FIGURE, pal().text);
         }
         // the throttling indicator: an icon and words, with how long it has added up to so far
-        let (c, ic, mut text) = throttle_now(if cpu { data.now.cpu_thr } else { data.now.gpu_thr }, part);
+        let (cpu_thr, cpu_zone) = data.now.cpu_held();
+        let (c, ic, mut text) = throttle_now(if cpu { cpu_thr } else { data.now.gpu_thr }, part);
         // Windows only knows a thermal zone is limiting, which may not be the processor's own doing
-        if let Some((_, zone)) = data.now.cpu_limit.filter(|_| cpu) {
+        if let Some((_, zone)) = cpu_zone.filter(|_| cpu) {
             text = format!("{zone}.");
         }
         if let Some(s) = r.throttle_s.filter(|s| *s > 0.0) {
@@ -873,12 +877,21 @@ mod tests {
         let mut app = App::build(&ctx, false, None);
         let mut data = Shared::default();
         demo(&mut app, &mut data, Demo::Idle);
-        // a PC with no processor temperature at all (Windows without a kernel driver)
+        // a PC with no processor temperature at all (no sensor driver): the state and the reason found with the hardware
         (data.now.v[m::CPU_TEMP], data.now.v[m::CPU_HOT]) = (f32::NAN, f32::NAN);
+        data.info.gaps = vec![(Reading::CpuTemp, crate::health::Gap::Unsupported("No CPU temperature driver is loaded.".into()))];
         let text = draw(&ctx, &mut app, &data, 1024.0);
-        for want in ["Not available on this PC", "Cinder can't stop this test for heat on this PC.", "Start…"] {
+        for want in ["Not available", "No CPU temperature driver is loaded.", "Cinder can't stop this test for heat on this PC.", "Start…"] {
             assert!(text.contains(want), "no {want:?} in\n{text}");
         }
+        // one that only needs setting up (Windows without the hardware service) isn't called unavailable
+        data.info.gaps = vec![(Reading::CpuTemp, crate::health::Gap::Restricted("Needs Cinder's hardware service, which isn't set up.".into()))];
+        let text = draw(&ctx, &mut app, &data, 1024.0);
+        assert!(text.contains("Needs more rights") && text.contains("which isn't set up.") && !text.contains("Not available"), "{text}");
+        // and a second without a reading on a PC that has the sensor is said to be that
+        data.info.gaps.clear();
+        let text = draw(&ctx, &mut app, &data, 1024.0);
+        assert!(text.contains("No reading right now") && !text.contains("Not available"), "{text}");
         // a card with one temperature (NVIDIA, Intel): the other two are marked, without the warning
         (data.now.v[m::GPU_HOT], data.now.v[m::GPU_MEMT]) = (f32::NAN, f32::NAN);
         app.stress_ui.tab = 1;
@@ -1022,10 +1035,13 @@ mod tests {
         assert!(CPU_ABOUT.contains("what this PC reports of the processor") && !CPU_ABOUT.contains("kernel driver"));
         // a processor temperature that can't be read says why, in the words found with the hardware
         let mut info = Info::default();
-        assert_eq!(missing_why(m::CPU_HOT, true, &info), "No processor temperature sensor was found on this PC.");
+        assert_eq!(missing(m::CPU_HOT, true, &info), ("No reading right now", "The processor's temperature has no reading this second."));
         info.gaps = vec![(Reading::CpuTemp, crate::health::Gap::Restricted("Needs Cinder's hardware service, which isn't set up: Settings → Hardware sensors → Set up…".into()))];
-        assert!(missing_why(m::CPU_HOT, true, &info).ends_with("Settings → Hardware sensors → Set up…"));
-        assert_eq!(missing_why(m::GPU_EDGE, true, &info), "Cinder can't read this graphics card's temperature.");
+        let (state, why) = missing(m::CPU_HOT, true, &info);
+        assert!(state == "Needs more rights" && why.ends_with("Settings → Hardware sensors → Set up…"));
+        info.gaps = vec![(Reading::CpuTemp, crate::health::Gap::Failed("PawnIO refused Cinder's IntelMSR module.".into()))];
+        assert_eq!(missing(m::CPU_HOT, true, &info).0, "Couldn't be read");
+        assert_eq!(missing(m::GPU_EDGE, true, &info), ("Not available on this PC", "Cinder can't read this graphics card's temperature."));
     }
 
     #[test]

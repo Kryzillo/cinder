@@ -178,7 +178,8 @@ impl Reading {
     fn of(s: &Sample, device: u8) -> Reading {
         let v = &s.v;
         if device == CPU {
-            Reading { thr: s.cpu_thr, chip: s.cpu_limit, temp: v[m::CPU_TEMP], hot: s.cpu_hottest(), mem: f32::NAN, clock: v[m::CPU_MHZ], power: v[m::CPU_W], load: v[m::CPU_USE] }
+            let (thr, chip) = s.cpu_held();
+            Reading { thr, chip, temp: v[m::CPU_TEMP], hot: s.cpu_hottest(), mem: f32::NAN, clock: v[m::CPU_MHZ], power: v[m::CPU_W], load: v[m::CPU_USE] }
         } else {
             Reading { thr: s.gpu_thr, chip: s.gpu_limit, temp: v[m::GPU_EDGE], hot: v[m::GPU_HOT], mem: v[m::GPU_MEMT], clock: v[m::GPU_SCLK], power: v[m::GPU_W], load: v[m::GPU_USE] }
         }
@@ -804,6 +805,23 @@ mod tests {
         (40..120).for_each(|t| feed(&mut h, t, Throttle::default()));
         assert!(live(&h).is_empty());
         assert_eq!(h.events.iter().map(|e| (e.why, e.secs, e.cut_short)).collect::<Vec<_>>(), [(why::THERMAL | why::CURRENT, 29.0, false), (why::CURRENT, 14.0, false)]);
+    }
+
+    #[test]
+    fn a_zone_that_limits_while_the_processor_itself_reports_nothing_is_recorded_as_the_zones() {
+        // Windows with the hardware service: the processor's place holds its own word ("nothing right now"), and a
+        // zone that limits is filed apart. It still makes an event, named the zone's
+        let mut h = History::default();
+        for t in 0..30 {
+            let mut s = at(t as f64, 0, 0);
+            s.gpu_thr = Throttle::default();
+            if t >= 10 {
+                s.zone_thr = Throttle { can: why::THERMAL | why::CURRENT, now: why::THERMAL };
+            }
+            h.feed(&s, &Info::default());
+        }
+        assert_eq!(live(&h), [(CPU, why::THERMAL)]);
+        assert!(h.live().all(|e| e.detail == crate::sampler::ZONE_LIMIT && !e.emergency));
     }
 
     #[test]

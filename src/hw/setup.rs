@@ -27,6 +27,9 @@ pub struct Found {
     pub service: Option<String>,
     /// The service's last status document, however old.
     pub status: Option<Status>,
+    /// Whether the service is set to read the motherboard's chip (its config.json, the same for every account);
+    /// None when that file isn't there, which the service takes as off.
+    pub board: Option<bool>,
 }
 
 /// The hardware service, as the pages see it.
@@ -198,6 +201,7 @@ pub fn set_up_error(code: u32, before: bool) -> String {
         14 => "The hardware service is set up but didn't start. Its log is in Program Files\\Cinder\\Hardware.".into(),
         15 => "The hardware service is set up, but Windows refused the rules that let Cinder start it.".into(),
         16 => "Windows is still removing an older hardware service. Close the Services window if it's open, or restart the PC, and set it up again.".into(),
+        18 => "Setting up the hardware service didn't finish in 2 minutes and was stopped. Another program may be keeping one of its files in Program Files busy. Try again.".into(),
         c => format!("Setting up the hardware service stopped (code {c})."),
     }
 }
@@ -208,6 +212,7 @@ pub fn remove_error(code: u32) -> String {
         CANCELLED => "Windows didn't get permission, so the hardware service is still installed.".into(),
         13 => "Windows' service manager wouldn't remove the hardware service.".into(),
         17 => "The hardware service is removed, but its folder in Program Files couldn't be deleted.".into(),
+        18 => "Removing the hardware service didn't finish in 2 minutes and was stopped. Another program may be keeping one of its files in Program Files busy. Try again.".into(),
         c => format!("Couldn't remove the hardware service (code {c})."),
     }
 }
@@ -220,7 +225,7 @@ mod win {
     use super::{Found, Mode, SERVICE_PRIVILEGES, SERVICE_SDDL, Status, command, mode, remove_error, set_up_error, small};
     use std::sync::OnceLock;
     use crate::hw::pawnio::Descriptor;
-    use crate::hw::service::{ABOUT, DISPLAY, NAME};
+    use crate::hw::service::{ABOUT, DISPLAY, Log, NAME};
     use crate::nvtask::{program_files, retry, run_elevated};
     use crate::sys::wide;
     use std::fs;
@@ -248,7 +253,8 @@ mod win {
         let driver = crate::sys::reg_str(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO", "DisplayVersion");
         let note = dir().and_then(|d| small(&d.join("version.txt")));
         let service = note.map(|b| String::from_utf8_lossy(&b).trim().to_string()).filter(|v| !v.is_empty());
-        Found { driver, service, status: status() }
+        let board = dir().and_then(|d| small(&d.join("config.json"))).map(|b| crate::hw::service::board_on(&b));
+        Found { driver, service, status: status(), board }
     }
 
     pub fn status() -> Option<Status> {
@@ -274,18 +280,42 @@ mod win {
     }
 
     pub fn start() {
-        let Ok(scm) = manager(SC_MANAGER_CONNECT) else { return };
+        // a start that fails leaves the service stopped until Cinder is opened again, and a service that never ran
+        // has no log: Windows' error code goes in Cinder's own, for the test report
+        let failed = |what: &str, e: u32| crate::diag::log(&format!("hardware service didn't start: {what}, Windows error {e}"));
+        let scm = match manager(SC_MANAGER_CONNECT) {
+            Ok(scm) => scm,
+            Err(e) => return failed("OpenSCManager", e),
+        };
         // the two rights `SERVICE_SDDL` gives a signed-in user
-        if let Ok(svc) = service(&scm, SERVICE_START | SERVICE_QUERY_STATUS)
-            && state(&svc) == Some(SERVICE_STOPPED)
-        {
-            // SAFETY: our own handle; no arguments are passed (the service wouldn't read them)
-            unsafe { StartServiceW(svc.0, 0, null()) };
+        match service(&scm, SERVICE_START | SERVICE_QUERY_STATUS) {
+            Ok(svc) if state(&svc) == Some(SERVICE_STOPPED) => {
+                // SAFETY: our own handle; no arguments are passed (the service wouldn't read them). The error is
+                // read right after the call that failed
+                let e = unsafe { if StartServiceW(svc.0, 0, null()) == 0 { GetLastError() } else { 0 } };
+                if e != 0 && e != ERROR_SERVICE_ALREADY_RUNNING {
+                    failed("StartService", e);
+                }
+            }
+            // running already, or not set up: nothing to do, and nothing to say
+            Ok(_) | Err(ERROR_SERVICE_DOES_NOT_EXIST) => {}
+            Err(e) => failed("OpenService", e),
         }
     }
 
     pub fn run_mode(args: &[String]) -> Option<i32> {
-        Some(match mode(args)? {
+        let mode = mode(args)?;
+        if mode != Mode::Service {
+            // Every user can read the service's folder, and Windows lets a program that has a file open hold up the
+            // next open of it for as long as it likes: a copy or a delete below would then wait for ever, and with
+            // it the app or the uninstaller that waits for this process. Ending the process is what frees it.
+            // 2 minutes is twice what the longest run takes (a copy tried 20 times over a service that won't stop)
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_secs(120));
+                std::process::exit(18);
+            });
+        }
+        Some(match mode {
             Mode::SetUp(board) => set_up_now(board),
             Mode::Remove => remove_now(),
             Mode::Service => crate::hw::service::run(),
@@ -328,8 +358,8 @@ mod win {
         }
     }
 
-    /// Asks the service to stop and gives it 3 s (it checks every second at the latest). True once it has stopped,
-    /// or wasn't running.
+    /// Asks the service to stop and gives it 2.75 s: its loop hears at once, and its watchdog ends a loop that
+    /// can't after 2 s (`service::STOP_MS`). True once it has stopped, or wasn't running.
     fn stop(svc: &Sc) -> bool {
         // SAFETY: fills the struct; it fails harmlessly when the service isn't running
         unsafe {
@@ -349,11 +379,21 @@ mod win {
     fn set_up_now(board: bool) -> i32 {
         let (Some(dir), Ok(me)) = (dir(), std::env::current_exe()) else { return 11 };
         let exe = dir.join("cinder.exe");
-        let Ok(scm) = manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE) else { return 13 };
+        // What went wrong goes in the service's log, for the test report: the exit code alone names neither the call
+        // nor Windows' error. Only those two are written, never a path (this program may sit in a user's profile).
+        // Before the folder is there (a first set-up that fails at once) the line is lost
+        let fail = |code: i32, what: &str, e: u32| {
+            Log::new(&dir).say(&format!("set-up: {what} failed, Windows error {e}"));
+            code
+        };
+        let scm = match manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE) {
+            Ok(scm) => scm,
+            Err(e) => return fail(13, "OpenSCManager", e),
+        };
         let old = match service(&scm, SERVICE_ALL_ACCESS) {
             Ok(svc) => Some(svc),
             Err(ERROR_SERVICE_DOES_NOT_EXIST) => None,
-            Err(_) => return 13,
+            Err(e) => return fail(13, "OpenService", e),
         };
         // the service's only setting, which it reads once, as it starts. In place before the old copy is stopped: an
         // open Cinder may start the service again at any moment from then on
@@ -363,9 +403,11 @@ mod win {
         }
         // a running copy must stop before its file can be replaced; again on each try, as an open Cinder may have
         // started it again
-        let replace = || old.as_ref().is_none_or(stop) && fs::copy(&me, &exe).is_ok();
+        let mut copy_error = 0;
+        let replace = || old.as_ref().is_none_or(stop) && fs::copy(&me, &exe).inspect_err(|e| copy_error = e.raw_os_error().unwrap_or(0) as u32).is_ok();
         if !retry(replace) {
-            return 12;
+            // (0: the old service didn't stop, so no copy was tried)
+            return fail(12, "stopping the old service and copying the program", copy_error);
         }
         // started on request, as SYSTEM (PawnIO admits only SYSTEM and administrators), in a process of its own
         let (name, display, run, account, password) = (wide(NAME), wide(DISPLAY), wide(&command(&exe.to_string_lossy())), wide("LocalSystem"), wide(""));
@@ -380,27 +422,35 @@ mod win {
         let svc = match svc {
             Ok(svc) => svc,
             Err(ERROR_SERVICE_MARKED_FOR_DELETE) => return 16,
-            Err(_) => return 13,
+            Err(e) => return fail(13, "CreateService or ChangeServiceConfig", e),
         };
         let (mut about, mut keeps) = (wide(ABOUT), SERVICE_PRIVILEGES.iter().flat_map(|p| wide(p)).chain(Some(0)).collect::<Vec<u16>>());
         let (description, privileges) = (SERVICE_DESCRIPTIONW { lpDescription: about.as_mut_ptr() }, SERVICE_REQUIRED_PRIVILEGES_INFOW { pmszRequiredPrivileges: keeps.as_mut_ptr() });
         // SAFETY: the structs and the strings they point to outlive the calls; the privileges are a list of strings
-        // ended by an empty one
+        // ended by an empty one. Each error is read right after the call that failed, before the rules are freed
+        // (which may leave another)
         let limited = unsafe {
             ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_DESCRIPTION, (&raw const description).cast());
-            ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, (&raw const privileges).cast()) != 0
-                && Descriptor::new(SERVICE_SDDL).is_some_and(|rules| SetServiceObjectSecurity(svc.0, DACL_SECURITY_INFORMATION, rules.0) != 0)
+            if ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, (&raw const privileges).cast()) == 0 {
+                Err(("ChangeServiceConfig2 (privileges)", GetLastError()))
+            } else {
+                match Descriptor::new(SERVICE_SDDL) {
+                    None => Err(("reading the service's rules", GetLastError())),
+                    Some(rules) if SetServiceObjectSecurity(svc.0, DACL_SECURITY_INFORMATION, rules.0) == 0 => Err(("SetServiceObjectSecurity", GetLastError())),
+                    Some(_) => Ok(()),
+                }
+            }
         };
-        if !limited {
-            return 15;
+        if let Err((what, e)) = limited {
+            return fail(15, what, e);
         }
         // last of the files: from here on the app takes the service to be set up
-        if fs::write(dir.join("version.txt"), env!("CARGO_PKG_VERSION")).is_err() {
-            return 12;
+        if let Err(e) = fs::write(dir.join("version.txt"), env!("CARGO_PKG_VERSION")) {
+            return fail(12, "writing the version note", e.raw_os_error().unwrap_or(0) as u32);
         }
-        // SAFETY: our own handle; no arguments
-        let started = unsafe { StartServiceW(svc.0, 0, null()) != 0 || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING };
-        if started { 0 } else { 14 }
+        // SAFETY: our own handle; no arguments. The error is read right after the call that failed
+        let e = unsafe { if StartServiceW(svc.0, 0, null()) == 0 { GetLastError() } else { 0 } };
+        if e == 0 || e == ERROR_SERVICE_ALREADY_RUNNING { 0 } else { fail(14, "StartService", e) }
     }
 
     /// Elevated: delete and stop the service and delete its folder. 0 also when there was nothing.
@@ -435,7 +485,7 @@ mod tests {
     use crate::hw::status::LAYOUT;
 
     fn found(driver: bool, service: Option<&str>, status: Option<Status>) -> Found {
-        Found { driver: driver.then(|| "2.2.0".to_string()), service: service.map(str::to_string), status }
+        Found { driver: driver.then(|| "2.2.0".to_string()), service: service.map(str::to_string), status, board: None }
     }
 
     #[test]
@@ -545,8 +595,8 @@ mod tests {
 
     #[test]
     fn each_way_setting_up_or_removing_stops_has_its_own_sentence() {
-        let said: std::collections::HashSet<String> = [1223, 12, 13, 14, 15, 16, 99].map(|code| set_up_error(code, false)).into_iter().chain([1223, 13, 17, 99].map(remove_error)).collect();
-        assert_eq!(said.len(), 11);
+        let said: std::collections::HashSet<String> = [1223, 12, 13, 14, 15, 16, 18, 99].map(|code| set_up_error(code, false)).into_iter().chain([1223, 13, 17, 18, 99].map(remove_error)).collect();
+        assert_eq!(said.len(), 13);
         assert_eq!(set_up_error(11, false), set_up_error(12, false));
         assert!(set_up_error(99, false).contains("code 99") && remove_error(5).contains("code 5"));
         assert!(said.iter().all(|s| s.ends_with('.') && s.contains("hardware service")), "{said:?}");
@@ -564,8 +614,22 @@ mod tests {
         assert_eq!(set_up_error(12, true), "Couldn't copy Cinder into Program Files, so the hardware service wasn't updated.");
         assert!(!set_up_error(11, true).contains("isn't set up") && set_up_error(12, false).ends_with("isn't set up."));
         // what the elevated set-up itself reports is the same with or without one before
-        for code in [13, 14, 15, 16, 99] {
+        for code in [13, 14, 15, 16, 18, 99] {
             assert_eq!(set_up_error(code, true), set_up_error(code, false), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_set_up_or_removal_that_a_busy_file_holds_up_ends_itself_and_says_so() {
+        // (elevated and Windows only: read from the source.) The limit is running before either can touch a file,
+        // and never for the service itself, which has its own watchdog
+        let code = include_str!("setup.rs");
+        let body = &code[code.find("    pub fn run_mode(").unwrap()..];
+        let at = |step: &str| body.find(step).expect(step);
+        assert!(at("mode != Mode::Service") < at("std::process::exit(18)") && at("std::process::exit(18)") < at("set_up_now(board)") && at("set_up_now(board)") < at("remove_now()"));
+        // code 18 says what was stopped and what to do, and claims nothing about what is left
+        for said in [set_up_error(18, false), remove_error(18)] {
+            assert!(said.contains("didn't finish in 2 minutes and was stopped") && said.ends_with("Try again.") && !said.contains("is set up") && !said.contains("is removed"), "{said}");
         }
     }
 }

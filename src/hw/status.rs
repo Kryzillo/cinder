@@ -34,6 +34,11 @@ pub struct Status {
     /// or a read failed in a way that may not come again. What the pass left empty has no reading this second, and
     /// says nothing about what the processor has.
     pub cpu_missed: bool,
+    /// Settled, not of one pass: this processor's registers give no temperature (the register Intel's are worked out
+    /// from isn't there or is empty, AMD's isn't there: a virtual machine, for one) or no power (no energy counter).
+    /// The app then says so of the reading instead of leaving it blank beside a source that reads.
+    pub cpu_no_temp: bool,
+    pub cpu_no_power: bool,
     /// Package power in W, averaged over the last pass. Measured by the processor's energy counter, never estimated.
     pub cpu_w: Option<f32>,
     /// Package temperature in °C (Intel: the package sensor; AMD: Tctl less the model's offset).

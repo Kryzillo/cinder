@@ -494,7 +494,7 @@ impl Run {
             Kind::Cpu => {
                 let (clock, usage) = self.cpu_load(s);
                 // (the hottest is what the limit goes by: `reading`)
-                (v[m::CPU_TEMP], s.cpu_hottest(), f32::NAN, clock, f32::NAN, v[m::CPU_W], usage, s.cpu_thr)
+                (v[m::CPU_TEMP], s.cpu_hottest(), f32::NAN, clock, f32::NAN, v[m::CPU_W], usage, s.cpu_held().0)
             }
             Kind::Gpu => (v[m::GPU_EDGE], v[m::GPU_HOT], v[m::GPU_MEMT], v[m::GPU_SCLK], v[m::GPU_MCLK], v[m::GPU_W], v[m::GPU_USE], s.gpu_thr),
         };

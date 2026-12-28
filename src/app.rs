@@ -115,11 +115,10 @@ pub enum Job {
 /// What Settings → Hardware sensors asks of Windows' hardware service. Each brings up Windows' permission prompt.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HwJob {
-    /// Set up… or Update…
+    /// Set up… or Update…, and the motherboard switch changed while the service is set up: set up again, with or
+    /// without the chip. The switch isn't put back when that fails: it shows what the service is set to
+    /// (`pages::prefs::hw_board_shown`), which a set-up that failed half way may have changed already.
     SetUp,
-    /// The motherboard switch changed while the service is set up: set up again, with or without the chip. One that
-    /// fails puts the switch back, so it keeps saying what the service does.
-    Board,
     Remove,
 }
 
@@ -555,10 +554,11 @@ impl App {
     }
 
     /// Windows: set up (or update) the hardware service, or remove it. Windows asks for permission; on a thread,
-    /// which also looks at what that left, so the card doesn't wait for the next look.
-    pub fn hw_job(&mut self, ctx: &egui::Context, what: HwJob) {
+    /// which also looks at what that left, so the card doesn't wait for the next look. `board`: a set-up also reads
+    /// the motherboard's sensor chip.
+    pub fn hw_job(&mut self, ctx: &egui::Context, what: HwJob, board: bool) {
         if self.busy.is_none() {
-            let (board, look) = (self.settings.hw_board, self.hw.clone());
+            let look = self.hw.clone();
             self.spawn_job(ctx, WAITING_PERMISSION, move || {
                 // (started here too, in case setting it up left it stopped: the next start would be Cinder's next opening)
                 let r = if what == HwJob::Remove { hw::setup::remove() } else { hw::setup::set_up(board).inspect(|_| hw::setup::start()) };
@@ -741,13 +741,9 @@ impl App {
                     self.ctl.rediscover.store(true, Relaxed); // what this PC can read has changed
                     self.toast(if what == HwJob::Remove { "The hardware service is removed" } else { "The hardware service is set up" }, true);
                 }
-                Job::Hw(what, Err(e)) => {
-                    if what == HwJob::Board {
-                        self.settings.hw_board = !self.settings.hw_board;
-                        self.sync_settings();
-                    }
-                    self.toast(e, false); // `hw::setup`'s own sentence, which says what became of the service
-                }
+                // `hw::setup`'s own sentence, which says what became of the service. (The card is drawn from the look
+                // the job took afterwards, so its motherboard switch shows what the service is set to now)
+                Job::Hw(_, Err(e)) => self.toast(e, false),
                 Job::Report(Ok(path), _) => {
                     self.toast(format!("Saved {}. Send that file to whoever asked for it; Cinder never uploads it.", path.display()), true);
                     if let Some(dir) = path.parent() {
@@ -1941,7 +1937,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hardware_service_job_says_how_it_went_and_a_refused_switch_goes_back() {
+    fn a_hardware_service_job_says_how_it_went_and_leaves_this_accounts_choice_alone() {
         let ctx = egui::Context::default();
         let mut app = App::build(&ctx, false, None);
         app.settings = Settings::default();
@@ -1954,7 +1950,7 @@ mod tests {
             app.toasts.iter().map(|t| (t.text.clone(), t.ok)).collect::<Vec<_>>()
         };
         // set up, updated or removed: said, and the hardware is found again at once
-        for (what, text) in [(HwJob::SetUp, "The hardware service is set up"), (HwJob::Board, "The hardware service is set up"), (HwJob::Remove, "The hardware service is removed")] {
+        for (what, text) in [(HwJob::SetUp, "The hardware service is set up"), (HwJob::Remove, "The hardware service is removed")] {
             app.ctl.rediscover.store(false, Relaxed);
             assert_eq!(said(&mut app, Job::Hw(what, Ok(()))), [(text.to_string(), true)]);
             assert!(app.ctl.rediscover.load(Relaxed), "{what:?}");
@@ -1965,10 +1961,13 @@ mod tests {
         app.settings.hw_board = true;
         assert_eq!(said(&mut app, Job::Hw(HwJob::SetUp, Err(no.into()))), [(no.to_string(), false)]);
         assert!(app.settings.hw_board && !app.ctl.rediscover.load(Relaxed));
-        // the switch that asked for it goes back to what the service still does
-        let kept = hw::setup::set_up_error(1223, true);
-        assert_eq!(said(&mut app, Job::Hw(HwJob::Board, Err(kept.clone()))), [(kept, false)]);
-        assert!(!app.settings.hw_board);
+        // nor is this account's choice flipped by a set-up that failed, whichever way: the switch is drawn from what
+        // the service is set to, and a failure after the setting was written (the service didn't start) has changed it
+        for code in [1223, 14] {
+            let e = hw::setup::set_up_error(code, true);
+            assert_eq!(said(&mut app, Job::Hw(HwJob::SetUp, Err(e.clone()))), [(e, false)]);
+            assert!(app.settings.hw_board, "{code}");
+        }
         // opening Cinder starts the service, but not in safe mode
         assert!(starts_hw(false) && !starts_hw(true));
         // never looked: no state is made up, and no document is passed off as of now

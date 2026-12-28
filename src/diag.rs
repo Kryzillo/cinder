@@ -276,7 +276,8 @@ fn hw_line(found: &crate::hw::setup::Found, now: u64, safe: bool) -> String {
 
 /// What Windows' hardware service left for the report: its last status document, however old (every error it has is
 /// in there), and its own log with the one before it, from its folder `dir`. They are the service's words, written as
-/// SYSTEM from its own program: they hold no path of any account's, and like every file of the report they lose this
+/// SYSTEM from its own program, and in the log the elevated set-up's when it failed (the call and Windows' error
+/// code, nothing else): they hold no path of any account's, and like every file of the report they lose this
 /// account's and this PC's names on the way into the zip.
 #[cfg(any(windows, test))]
 fn hw_files(found: &crate::hw::setup::Found, dir: Option<&Path>) -> Vec<(String, Vec<u8>)> {
@@ -716,7 +717,7 @@ mod tests {
         let not_set_up = hw_line(&Found { driver: Some("2.2.0".into()), ..Default::default() }, 1000, false);
         assert!(not_set_up.starts_with("Not set up. PawnIO 2.2.0 is installed."), "{not_set_up}");
         let failed = Status { hw: LAYOUT, at: 1000, errors: vec!["PawnIO refused Cinder's module.".into(), "second".into()], ..Default::default() };
-        let found = Found { driver: Some("2.2.0".into()), service: Some(ours.into()), status: Some(failed) };
+        let found = Found { driver: Some("2.2.0".into()), service: Some(ours.into()), status: Some(failed), board: None };
         assert_eq!(hw_line(&found, 1001, false), format!("Running, with a problem. PawnIO refused Cinder's module. (PawnIO 2.2.0, service from Cinder {ours})"));
         assert!(hw_line(&found, 2000, false).starts_with("Set up, not running. Cinder starts the service when it opens"), "a document from long ago says nothing about now");
         assert!(hw_line(&found, 2000, true).starts_with("Set up, not running. Cinder doesn't start the service in safe mode"));

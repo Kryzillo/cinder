@@ -99,8 +99,14 @@ impl Asker {
         self.gone.push((cpu, reg));
     }
 
+    /// Whether `reg` was written off for `cpu`: it isn't there, or the driver refuses it. Settled, unlike a read
+    /// that missed.
+    pub(super) fn is_gone(&self, cpu: usize, reg: u32) -> bool {
+        self.gone.contains(&(cpu, reg)) || self.gone.contains(&(usize::MAX, reg))
+    }
+
     fn ask<T>(&mut self, cpu: usize, reg: u32, read: impl FnOnce() -> Res<T>) -> Option<T> {
-        if self.busy || self.gone.contains(&(cpu, reg)) || self.gone.contains(&(usize::MAX, reg)) {
+        if self.busy || self.is_gone(cpu, reg) {
             return None;
         }
         match read() {
@@ -261,6 +267,11 @@ impl Intel {
         // the lists above say for themselves that a read didn't answer (None, 0); `cpu_why_can` and the power limits
         // can't, so the document says it of the pass: their being empty then doesn't mean this processor has none
         out.cpu_missed = self.ask.missed();
+        // and what is settled is said as that: no TjMax (or no sensor to take from it) is no temperature, and no
+        // units or no counter is no power, on this pass and every later one (a virtual machine has neither)
+        let no_sensor = !self.core_sensors && (!self.plan.pkg_therm || self.ask.is_gone(first, tune::MSR_PKG_THERM as u32));
+        out.cpu_no_temp = self.tjmax == Some(0) || self.ask.is_gone(first, MSR_TJMAX) || no_sensor;
+        out.cpu_no_power = NO_RAPL.contains(&self.model) || self.ask.is_gone(first, MSR_RAPL_UNIT) || self.ask.is_gone(first, MSR_PKG_ENERGY);
     }
 }
 
@@ -414,6 +425,8 @@ mod tests {
             for _ in 0..2 {
                 let out = pass(&mut cpu, &mut bus, &[vec![0], vec![1]], 1.0);
                 assert_eq!((out.cpu_temp_c, out.cpu_limit_c, out.core_temp_c.len()), (None, None, 0), "{tjmax:?}");
+                // which the document says is how this processor is, not how this pass went
+                assert!(out.cpu_no_temp && !out.cpu_missed, "{tjmax:?}");
                 // the package register's status bits are still read: held back by a power limit
                 assert_eq!(out.cpu_why, WHY_POWER);
             }
@@ -492,9 +505,41 @@ mod tests {
         let mut bus = regs(&[UNITS, (MSR_PKG_ENERGY, 0)]);
         let mut cpu = core(0x97);
         for _ in 0..3 {
-            assert_eq!(pass(&mut cpu, &mut bus, &[vec![0]], 1.0).cpu_w, None);
+            let out = pass(&mut cpu, &mut bus, &[vec![0]], 1.0);
+            assert_eq!((out.cpu_w, out.cpu_no_power), (None, true));
         }
         assert_eq!(bus.asked.iter().filter(|a| a.1 == MSR_PKG_ENERGY).count(), 1);
+    }
+
+    #[test]
+    fn only_a_processor_that_is_settled_to_give_none_is_said_to_have_no_temperature_or_power() {
+        let all = [TJ100, UNITS, (MSR_PKG_ENERGY, 5_000_000), (tune::MSR_PKG_THERM as u32, VALID | 30 << 16), (MSR_THERM, VALID | 30 << 16)];
+        let said = |out: &Status| (out.cpu_no_temp, out.cpu_no_power);
+        // everything answers: neither, also on the first pass, which has no power yet
+        let (mut cpu, mut bus) = (core(0x97), regs(&all));
+        let first = pass(&mut cpu, &mut bus, &[vec![0]], 0.0);
+        assert_eq!((first.cpu_w, said(&first)), (None, (false, false)));
+        assert_eq!(said(&pass(&mut cpu, &mut bus, &[vec![0]], 1.0)), (false, false));
+        // a pass that found the bus busy, or failed some other way, settles nothing
+        for fail in [Fail::Busy, Fail::Other(31)] {
+            let out = pass(&mut core(0x97), &mut Failing(fail, 0), &[vec![0]], 1.0);
+            assert_eq!((said(&out), out.cpu_missed), ((false, false), true), "{fail:?}");
+        }
+        // no unit register (so no counter is asked): no power, with the temperatures there; an Atom whose units
+        // aren't trusted: the same without asking
+        let (mut cpu, mut bus) = (core(0x97), regs(&[TJ100, all[3], all[4]]));
+        let out = pass(&mut cpu, &mut bus, &[vec![0]], 0.0);
+        assert_eq!((out.cpu_temp_c, said(&out)), (Some(70.0), (false, true)));
+        assert_eq!(said(&pass(&mut core(0x37), &mut regs(&all), &[vec![0]], 0.0)), (false, true));
+        // no TjMax: no temperature, with the power there
+        let (mut cpu, mut bus) = (core(0x97), regs(&all[1..]));
+        pass(&mut cpu, &mut bus, &[vec![0]], 0.0);
+        bus.msr.insert((usize::MAX, MSR_PKG_ENERGY), 5_000_000 + 16384);
+        let out = pass(&mut cpu, &mut bus, &[vec![0]], 1.0);
+        assert_eq!((out.cpu_w, said(&out)), (Some(1.0), (true, false)));
+        // a TjMax and no sensor to take from it (CPUID reports neither kind): no temperature
+        let mut cpu = Intel::new(&CpuId { family: 6, model: 0x97, thermal: 0, ..CpuId::default() }).unwrap();
+        assert_eq!(said(&pass(&mut cpu, &mut regs(&all), &[vec![0]], 0.0)), (true, false));
     }
 
     #[test]
@@ -608,10 +653,13 @@ mod tests {
             cpu.read(&mut Failing(fail, 0), &[vec![0, 1], vec![2]], 1.0, &mut out);
             // no reading anywhere: not 0 W, not 0 °C, not TjMax, not "not held back"
             let mut nothing = Status { cpu_source: "Intel thermal and energy registers".into(), board_chip: "kept".into(), ..Status::default() };
-            // registers that aren't there leave empty lists (this processor has none); ones that didn't answer leave
-            // the lists at their size with no reading in them, and the document says the pass missed reads
+            // registers that aren't there leave empty lists (this processor has none), and the document says, for
+            // good, that it gives no temperature and no power; ones that didn't answer leave the lists at their size
+            // with no reading in them, and the document says the pass missed reads, which settles nothing
             if matches!(fail, Fail::Busy | Fail::Other(_)) {
                 (nothing.core_temp_c, nothing.core_mv, nothing.cpu_missed) = (vec![None; 3], vec![0; 3], true);
+            } else {
+                (nothing.cpu_no_temp, nothing.cpu_no_power) = (true, true);
             }
             assert_eq!(out, nothing, "{fail:?}");
         }

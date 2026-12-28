@@ -4,7 +4,7 @@
 //! the app applies it itself.
 
 use crate::app::App;
-use crate::sampler::{Shared, m};
+use crate::sampler::{Reading, Shared, m};
 use crate::settings::{self, Preset};
 use crate::theme::*;
 use crate::tune::{self, Cfg, FanRule, NvState, Src, State};
@@ -1036,7 +1036,8 @@ fn fans_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
         return empty(ui, "No case fan reports a speed right now", "A fan is listed here once its header on the motherboard reads a speed.");
     }
     if headers.is_empty() {
-        return empty(ui, "No case fans found", "Case-fan control needs the motherboard's fan controller (nct6775 driver).");
+        // why, in the words found with the hardware where there are some
+        return empty(ui, "No case fans found", data.info.gap(Reading::FanControl).words().map_or("Case-fan control needs the motherboard's fan controller (nct6775 driver).", |w| w.1));
     }
     let (lo_c, lo_g) = tune::FAN_PANIC_C;
     let f = app.settings.fahrenheit;

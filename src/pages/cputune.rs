@@ -456,7 +456,8 @@ fn cores_card(ui: &mut Ui, data: &Shared, setup_needed: bool, f: bool) {
                 vec![format!("{i}{kind}"), format!("{}%", num(c.usage, 0)), clock_text(c.mhz), temp(c.temp, f), volts(c.mv)]
             })
             .collect();
-        table(ui, &["Thread", "In use", "Clock", "Temperature", "Voltage"], &rows, 0.26);
+        // (a request, not a measurement: the heading says so, and the note below says whose)
+        table(ui, &["Thread", "In use", "Clock", "Temperature", "Requested voltage"], &rows, 0.26);
         ui.add_space(6.0);
         if cores.iter().any(|c| c.mv.is_finite() && c.mv > 0.0) {
             note(ui, "Voltage: the voltage each core requests from its regulator, not a measured one.");
