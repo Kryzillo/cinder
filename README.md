@@ -318,7 +318,7 @@ for you.
 
 **On Windows** Cinder draws the overlay in its own window on top of the game and puts nothing inside the game.
 
-- **Alt+Shift+F9** hides and shows it. Cinder has to stay open (it can be minimized), and the overlay updates once a
+- **Alt+Shift+F9** hides and shows it (**Settings → Keybinds** changes the keys). Cinder has to stay open (it can be minimized), and the overlay updates once a
   second.
 - It works over borderless and windowed games. A game in exclusive fullscreen covers it.
 - FPS is counted for the game in front: Direct3D 9 to 12, Vulkan and OpenGL games, including Microsoft Store games.
@@ -420,10 +420,10 @@ All changes are a draft until you click **Apply**.
 
 - **Alerts**: a desktop notification when the graphics card (and on Linux the processor) passes a temperature you
   set, and on Linux when your tune had changed and Cinder applied it again.
-- **Recordings**: click **Record** (Ctrl+R) to save the main readings (processor, graphics card, memory, drives,
+- **Recordings**: click **Record** (Ctrl+R, unless you changed it) to save the main readings (processor, graphics card, memory, drives,
   network, power and fans) to a CSV file in `Documents/Cinder`. The other sensors on the Sensors page aren't in it.
 
-### Settings, updates and shortcuts
+### Settings, updates and keybinds
 
 - Light, dark or the system's appearance; Celsius or Fahrenheit; readings every 0.5, 1 or 2 seconds; open at login.
 - **History and recording**: how long drive activity is kept (off, 30 days, 90 days or a year), and switches for
@@ -440,9 +440,12 @@ All changes are a draft until you click **Apply**.
   then missing; on Linux, only the readings and tuning controls of NVIDIA cards are. Names in scripts such as Chinese
   or Arabic show as boxes. Cinder switches to it by itself if it crashed while starting, and stays in it until you
   click **Try normal mode**.
-- Keyboard shortcuts: Ctrl+1 to Ctrl+9 for Overview, Performance, Processes, Sensors, Network, Thermal history,
-  System, Display and Drives (Games, Health, Tuning, Stress test and Game overlay have none), Ctrl+Comma for
-  Settings, Ctrl+R to record, Ctrl+Q to quit.
+- **Keybinds**: every one can be changed, removed or reset on its own. Click it, then press the new keys; keys that
+  another keybind has move over to this one, and Cinder says which one lost them. It comes with Ctrl+1 to Ctrl+9 for
+  Overview, Performance, Processes, Sensors, Network, Thermal history, System, Display and Drives, Ctrl+Comma for
+  Settings, Ctrl+R to record, Ctrl+Plus, Ctrl+Minus and Ctrl+0 to zoom, Ctrl+Q to quit and, on Windows, Alt+Shift+F9
+  to hide and show the game overlay. Games, Health, Tuning, Stress test and Game overlay have none until you give them
+  one. (On Linux MangoHud draws the overlay and has keys of its own.)
 - Starting Cinder twice brings the open window to the front.
 
 ## Download
@@ -506,7 +509,7 @@ service that is running keeps your tune and fans going.
 
 ```
 cinder                 open the app
-cinder --safe-mode     start in safe mode (see Settings, updates and shortcuts)
+cinder --safe-mode     start in safe mode (see Settings, updates and keybinds)
 cinder --self-test     find the hardware, take a few readings and check them; prints PASS or FAIL (exit code 0 or 1)
 cinder --install       (Linux) add to the app menu and start at login
 cinder --uninstall     (Linux) undo --install and remove the background service

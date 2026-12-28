@@ -1,6 +1,7 @@
-//! Settings: start-up, appearance, units, update rate, alerts, recordings, setup, bug reports, updates and about.
+//! Settings: start-up, appearance, units, update rate, keybinds, alerts, recordings, setup, bug reports, updates and about.
 
 use crate::app::App;
+use crate::keybinds::{self, Action};
 use crate::sampler::Shared;
 use crate::sys::{self, notify};
 use crate::settings;
@@ -150,8 +151,11 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             }
         });
         ui.add_space(4.0);
-        ui.label(RichText::new("Record (Ctrl+R) writes every sample to a CSV file you can open in a spreadsheet.").font(regular(SMALL)).color(pal().text3));
+        ui.label(RichText::new(format!("Record{} writes every sample to a CSV file you can open in a spreadsheet.", keybinds::hint(&app.settings.keybinds, Action::Record))).font(regular(SMALL)).color(pal().text3));
     });
+    ui.add_space(GAP);
+    keybinds_card(app, ui);
+    let s = &mut app.settings;
     ui.add_space(GAP);
     card(ui, |ui| {
         card_title(ui, icon::CLOCK_COUNTER_CLOCKWISE, "History and recording", "What Cinder keeps on this PC while it's open");
@@ -321,7 +325,6 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         });
         ui.add_space(6.0);
         ui.label(RichText::new("Built with Rust and egui. Geist typeface (SIL Open Font License) and Phosphor icons (MIT). THIRD-PARTY-LICENSES.txt in the download has the licenses of everything built in.").font(regular(SMALL)).color(pal().text3));
-        ui.label(RichText::new(format!("Shortcuts: {} · Ctrl+R record · Ctrl+Q quit", crate::app::page_keys_text())).font(regular(SMALL)).color(pal().text3));
         if !app.renderer.is_empty() {
             ui.label(RichText::new(format!("Drawing with {}", app.renderer)).font(regular(SMALL)).color(pal().text3));
         }
@@ -333,6 +336,104 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         app.sync_settings();
     }
     bug_dialog(app, &ctx, data);
+}
+
+/// Every keybind with its keys: click them, then press new ones.
+fn keybinds_card(app: &mut App, ui: &mut Ui) {
+    let keys = keybinds::resolve(&app.settings.keybinds);
+    let (mut edit, mut set) = (None, None);
+    let mut kept = false; // the click was on the keybind that waits
+    let mut reset = false;
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            let r = "Reset all";
+            card_title_beside(ui, icon::KEYBOARD, "Keybinds", "", button_w(ui, None, r) + 12.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                reset = ui.add_enabled_ui(!app.settings.keybinds.is_empty(), |ui| button(ui, None, r, Kind::Secondary)).inner.clicked();
+            });
+        });
+        ui.add_space(4.0);
+        let (note, color) = match (&app.key_note, app.key_edit) {
+            (Some(note), _) => (note.clone(), pal().warn),
+            (None, Some(a)) => (format!("Press the new keys for “{}”. Esc cancels.", a.name()), pal().text2),
+            _ => ("Click a keybind, then press the new keys.".into(), pal().text3),
+        };
+        ui.label(RichText::new(note).font(regular(SMALL)).color(color));
+        ui.add_space(8.0);
+        let mut line = |ui: &mut Ui, action: Action, now: Option<keybinds::Chord>| {
+            let name = action.name();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.set_min_height(36.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                // each in a place of its own, so the keys line up
+                let small = |ui: &mut Ui, on: bool, ic: &str, what: &str| {
+                    let what = format!("{what}: {name}");
+                    if !on {
+                        ui.add_space(button_w(ui, Some(ic), "") + 4.0);
+                        return false;
+                    }
+                    let r = button(ui, Some(ic), "", Kind::Ghost);
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &what));
+                    r.on_hover_text(what).clicked()
+                };
+                if small(ui, now.is_some(), icon::X, "Remove keybind") {
+                    set = Some((action, None));
+                }
+                if small(ui, now != action.default(), icon::ARROW_COUNTER_CLOCKWISE, "Reset keybind") {
+                    set = Some((action, action.default()));
+                }
+                let waits = app.key_edit == Some(action);
+                let label = if waits { "Press keys…".to_string() } else { now.map_or("Not set".to_string(), |c| c.to_string()) };
+                let r = button(ui, None, &label, if waits { Kind::Primary } else if now.is_some() { Kind::Secondary } else { Kind::Ghost });
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name}: {label}")));
+                kept |= waits && r.contains_pointer();
+                if r.clicked() {
+                    edit = Some(Some(action).filter(|_| !waits));
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(name).font(medium(BODY)).color(pal().text)).truncate());
+                });
+            });
+        };
+        // the pages, and beside them (below in a narrow window) the rest
+        let (pages, rest): (Vec<_>, Vec<_>) = keys.iter().partition(|k| matches!(k.0, Action::Open(_)));
+        let mut group = |ui: &mut Ui, title: &str, list: &[&(Action, Option<keybinds::Chord>)]| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new(title).font(medium(SMALL)).color(pal().text3));
+            list.iter().for_each(|k| line(ui, k.0, k.1));
+        };
+        if ui.available_width() >= 600.0 {
+            ui.spacing_mut().item_spacing.x = 32.0;
+            ui.columns(2, |c| {
+                group(&mut c[0], "Open a page", &pages);
+                group(&mut c[1], "Actions", &rest);
+            });
+        } else {
+            group(ui, "Open a page", &pages);
+            ui.add_space(10.0);
+            group(ui, "Actions", &rest);
+        }
+        if cfg!(windows) {
+            ui.add_space(6.0);
+            let note = if crate::hud::KEY_TAKEN.load(std::sync::atomic::Ordering::Relaxed) {
+                RichText::new("Another program already uses the overlay's keybind, so it does nothing in Cinder. Pick other keys.").color(pal().warn)
+            } else {
+                RichText::new("The overlay's keybind works in games too, while the overlay is on. No other program gets those keys then.").color(pal().text3)
+            };
+            ui.label(note.font(regular(SMALL)));
+        }
+    });
+    if let Some((action, keys)) = set {
+        app.set_key(action, keys);
+    } else if reset {
+        app.settings.keybinds.clear();
+        app.edit_key(None);
+        app.sync_settings();
+    } else if let Some(action) = edit {
+        app.edit_key(action);
+    } else if app.key_edit.is_some() && !kept && ui.input(|i| i.pointer.any_pressed()) {
+        app.edit_key(None); // clicked somewhere else
+    }
 }
 
 pub const REPO: &str = "https://github.com/Kryzillo/cinder";

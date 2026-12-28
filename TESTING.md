@@ -51,10 +51,13 @@ Please check these and note anything strange:
 - [ ] Linux only: Cinder draws its own window bar. Can you move the window by dragging the top, resize it from
       the edges, and use the minimize, maximize and close buttons at the top right?
 - [ ] **Settings**: turn on **Open at login**, restart your computer, and check that Cinder opens.
+- [ ] **Settings → Keybinds**: change a few, on your own keyboard's layout too. Do the new keys work at once and after
+      restarting Cinder, and does the sidebar show them when you point at a page?
 - [ ] Does Cinder slow anything down or make a game stutter?
 - [ ] **Game overlay** lets you show stats on top of games. Does it appear? On Windows: turn on **Show the overlay**
       at the top of the page and set the game to borderless or windowed mode. Does it show over the game, in the
-      place and colours you picked? Does Alt+Shift+F9 hide and show it? Does the game still get all your clicks and
+      place and colours you picked? Does Alt+Shift+F9 hide and show it, and after you give it other keys in
+      **Settings → Keybinds**, do those do it in the game and the old ones no longer? Does the game still get all your clicks and
       keys? For FPS, click **Allow FPS…** on the page, say yes to Windows, then sign out and back in. Does the FPS
       line match the game's own counter or another tool's?
 - [ ] **Display → Variable refresh rate**: for each screen, do "Supported by", "Switched on" and "In use now" match

@@ -18,7 +18,12 @@ pub struct Cfg {
     pub on: bool,
     pub overlay: Overlay,
     pub fahrenheit: bool,
+    /// What hides and shows it: Windows' modifiers and virtual key.
+    pub hotkey: Option<(u32, u32)>,
 }
+
+/// Another program has the overlay's keys, so Windows doesn't give them to Cinder.
+pub static KEY_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A picture with premultiplied alpha, RGBA.
 pub struct Canvas {
@@ -149,7 +154,7 @@ mod win {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey, VK_F9};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     /// The main screen's size in pixels, for the page's preview.
@@ -194,7 +199,7 @@ mod win {
         }
     }
 
-    /// Starts the overlay's thread. It owns the window; `cfg` tells it what to show, and Alt+Shift+F9 hides and
+    /// Starts the overlay's thread. It owns the window; `cfg` tells it what to show, and its keybind hides and
     /// shows it while it's switched on.
     pub fn spawn(shared: Arc<Mutex<Shared>>, cfg: Arc<Mutex<Cfg>>, safe: bool) {
         let run = move || {
@@ -214,7 +219,7 @@ mod win {
                 return;
             }
             let mut soft = Soft::new(!safe);
-            let (mut hotkey, mut hidden) = (false, false);
+            let (mut on, mut held, mut hidden) = (false, None, false);
             // the frame counter, while the overlay shows FPS or a game session wants it; after a refusal it's tried
             // again every ten seconds
             let (mut trace, mut wait) = (None::<crate::fps::Trace>, 0u32);
@@ -222,14 +227,25 @@ mod win {
                 let c = cfg.lock().map(|c| c.clone()).unwrap_or_default();
                 // SAFETY: plain calls; the message struct is filled by Windows
                 unsafe {
-                    if c.on != hotkey {
-                        // the key belongs to Cinder only while the overlay is on
-                        if c.on {
-                            RegisterHotKey(null_mut(), 1, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_F9 as u32);
-                        } else {
+                    if c.on != on {
+                        (on, hidden) = (c.on, false);
+                    }
+                    // the keys belong to Cinder only while the overlay is on
+                    let want = c.hotkey.filter(|_| c.on);
+                    if held != want {
+                        if held.take().is_some() {
                             UnregisterHotKey(null_mut(), 1);
                         }
-                        (hotkey, hidden) = (c.on, false);
+                        // refused while another program has them: asked again every time round
+                        if let Some((mods, key)) = want
+                            && RegisterHotKey(null_mut(), 1, mods | MOD_NOREPEAT, key) != 0
+                        {
+                            held = want;
+                        }
+                        let taken = want.is_some() && held.is_none();
+                        if taken != KEY_TAKEN.swap(taken, Relaxed) && taken {
+                            crate::diag::log("game overlay: another program has its keybind");
+                        }
                     }
                     let mut msg: MSG = std::mem::zeroed();
                     while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -338,11 +354,11 @@ mod tests {
 
     #[test]
     fn frames_are_counted_only_while_something_shows_or_keeps_them() {
-        let c = |on: bool, overlay: Overlay| Cfg { on, overlay, fahrenheit: false };
+        let c = |on: bool, overlay: Overlay| Cfg { on, overlay, fahrenheit: false, hotkey: None };
         let (with, mut without) = (Overlay::default(), Overlay::default());
         without.rows.clear();
         assert!(counts(&c(true, with.clone()), false, false));
-        assert!(!counts(&c(true, with.clone()), true, false), "hidden with Alt+Shift+F9");
+        assert!(!counts(&c(true, with.clone()), true, false), "hidden with its keybind");
         assert!(!counts(&c(false, with.clone()), false, false) && !counts(&c(true, without), false, false));
         assert!(counts(&c(true, with.clone()), true, true) && counts(&c(false, with), false, true), "a game session keeps them");
     }

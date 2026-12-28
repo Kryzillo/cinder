@@ -194,7 +194,13 @@ fn windows_card(app: &mut App, ui: &mut Ui) {
     card(ui, |ui| {
         card_title(ui, icon::GAME_CONTROLLER, "Show it", "");
         ui.add_space(12.0);
-        setting_row(ui, "Show the overlay", "On top of games and everything else, on the screen the game is on. Alt+Shift+F9 hides and shows it while you play.", |ui| {
+        let keys = crate::keybinds::text(&app.settings.keybinds, crate::keybinds::Action::Overlay);
+        let how = match (keys.as_str(), crate::hud::KEY_TAKEN.load(std::sync::atomic::Ordering::Relaxed)) {
+            ("", _) => "Settings → Keybinds can give it keys that hide and show it while you play.".to_string(),
+            (_, true) => format!("Another program already uses {keys}, so it can't hide and show the overlay: pick other keys in Settings → Keybinds."),
+            _ => format!("{keys} hides and shows it while you play (Settings → Keybinds changes that)."),
+        };
+        setting_row(ui, "Show the overlay", &format!("On top of games and everything else, on the screen the game is on. {how}"), |ui| {
             switched = toggle(ui, &mut app.settings.overlay_on, "Show the overlay").changed();
         });
         divider(ui);

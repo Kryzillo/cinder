@@ -32,6 +32,17 @@ its place.
   removes). The service only reads three processor registers through it, for core voltage and limit reasons; it never
   writes one.
 
+**Keybinds** (Settings → Keybinds, new since pre-release 4)
+
+- Every keybind can be changed, removed or reset on its own: opening each page, recording, zooming, quitting and, on
+  Windows, hiding and showing the game overlay. Click it, then press the new keys.
+- Games, Health, Tuning, Stress test and Game overlay, which had no keys, can be given some.
+- No two keybinds share keys: ones already in use move to the keybind you're changing, and Cinder says which one lost
+  them. Keys that text fields need (copy, paste, undo), Alt+F4 and plain letters are refused.
+- A keybind now takes exactly its keys: Ctrl+Shift+R no longer records. Holding Ctrl+R down no longer starts and stops a
+  recording over and over.
+- Windows: when another program already uses the overlay's keys, Cinder says so. Until now they just did nothing.
+
 **Updates from inside Cinder**
 
 - Cinder now asks GitHub once each time it starts whether a newer stable version is out. If so, a notice shows both

@@ -573,11 +573,22 @@ fn feature_shots() {
 
     // Settings, down to "History and recording"
     h.state_mut().page = Page::Settings;
-    h.set_size(vec2(1320.0, 1900.0));
+    h.set_size(vec2(1320.0, 2400.0));
     shoot(&mut h, "settings-recording");
+    // Keybinds: one changed, one taken from another, one waiting for its keys
+    let keys = |s: &str| crate::keybinds::Chord::parse(s);
+    h.state_mut().set_key(crate::keybinds::Action::Open(Page::Games), keys("Ctrl+Shift+G"));
+    h.state_mut().set_key(crate::keybinds::Action::Open(Page::Health), keys("Ctrl+R"));
+    shoot(&mut h, "settings-keybinds");
+    h.state_mut().edit_key(Some(crate::keybinds::Action::Quit));
+    shoot(&mut h, "settings-keybinds-waiting");
+    h.state_mut().edit_key(None);
     h.state_mut().settings.appearance = 1;
-    h.set_size(vec2(760.0, 2100.0));
+    h.set_size(vec2(760.0, 3000.0));
     shoot(&mut h, "settings-recording-light-narrow");
+    // the pictures share the tests' home: leave no keybinds behind in it
+    h.state_mut().settings.keybinds.clear();
+    h.state_mut().sync_settings();
 
     // the graphics test's own window
     let mut w = egui_kittest::Harness::builder().with_size(vec2(480.0, 330.0)).with_pixels_per_point(1.5).build_ui(|ui| {

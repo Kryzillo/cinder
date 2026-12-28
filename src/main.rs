@@ -21,6 +21,7 @@ mod history;
 mod hud;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows only; compiled and tested everywhere
 mod igcl;
+mod keybinds;
 mod net;
 mod nvml;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows' NVIDIA display state; compiled and tested everywhere

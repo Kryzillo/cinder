@@ -1,5 +1,6 @@
 //! The window: sidebar, page header, banners, toasts, background jobs and keyboard shortcuts.
 
+use crate::keybinds::{self, Action, Caught};
 use crate::sampler::{self, Alerts, Control, Recorder, Shared};
 use crate::settings::{self, Settings};
 use crate::theme::*;
@@ -57,35 +58,6 @@ pub fn section(page: Page) -> &'static str {
         Page::Tuning | Page::Stress | Page::Overlay => "Tools",
         Page::Settings => "",
     }
-}
-
-/// The pages' shortcuts but Settings'. Not Ctrl+0, which resets egui's zoom (Ctrl+Plus and Minus zoom). Each key
-/// names its page, so a page added to the sidebar or moved in it never moves the keys people know.
-/// shortcut: there are fourteen pages besides Settings and nine number keys, so Games, Health and the Tools pages
-/// have none; give them other keys if people ask
-pub const PAGE_KEYS: [(Page, egui::Key, &str); 9] = [
-    (Page::Overview, egui::Key::Num1, "Ctrl+1"),
-    (Page::Performance, egui::Key::Num2, "Ctrl+2"),
-    (Page::Processes, egui::Key::Num3, "Ctrl+3"),
-    (Page::Sensors, egui::Key::Num4, "Ctrl+4"),
-    (Page::Network, egui::Key::Num5, "Ctrl+5"),
-    (Page::History, egui::Key::Num6, "Ctrl+6"),
-    (Page::System, egui::Key::Num7, "Ctrl+7"),
-    (Page::Display, egui::Key::Num8, "Ctrl+8"),
-    (Page::Drives, egui::Key::Num9, "Ctrl+9"),
-];
-
-/// A page's shortcut as its sidebar entry shows it; empty when it has none.
-fn page_key(page: Page) -> &'static str {
-    PAGE_KEYS.iter().find(|k| k.0 == page).map_or("", |k| k.2)
-}
-
-/// Settings' shortcut, Ctrl+, as in many apps (spelled out: "Ctrl+, Settings" reads like punctuation).
-pub const SETTINGS_KEY: (egui::Key, &str) = (egui::Key::Comma, "Ctrl+Comma");
-
-/// How Settings → About sums up the page shortcuts.
-pub fn page_keys_text() -> String {
-    format!("Ctrl+1–{} switch pages · {} Settings", PAGE_KEYS.len(), SETTINGS_KEY.1)
 }
 
 const WAITING_PASSWORD: &str = "Waiting for your password…";
@@ -260,6 +232,9 @@ pub struct App {
     pub sessions_ui: pages::sessions::SessionsUi,
     /// Report a bug: the description while its dialog is open.
     pub bug: Option<String>,
+    /// Settings → Keybinds: the one that waits for new keys, and what to say about the last ones.
+    pub key_edit: Option<Action>,
+    pub key_note: Option<String>,
     pub query: String,
     pub busy: Option<&'static str>,
     pub setup_needed: bool,
@@ -428,6 +403,8 @@ impl App {
             library_ui: Default::default(),
             sessions_ui: Default::default(),
             bug: None,
+            key_edit: None,
+            key_note: None,
             query: String::new(),
             busy: None,
             setup_needed: false,
@@ -464,8 +441,9 @@ impl App {
         let s = &self.settings;
         let on = cfg!(windows) && s.overlay_on;
         self.ctl.hud.store(on, Relaxed);
+        let hotkey = keybinds::of(&s.keybinds, Action::Overlay).filter(|_| self.key_edit.is_none()).and_then(|c| c.windows());
         if let Ok(mut c) = self.hud.lock() {
-            *c = crate::hud::Cfg { on, overlay: s.overlay.clone(), fahrenheit: s.fahrenheit };
+            *c = crate::hud::Cfg { on, overlay: s.overlay.clone(), fahrenheit: s.fahrenheit, hotkey };
         }
     }
 
@@ -815,23 +793,62 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context, data: &mut Shared) {
-        use egui::{Key, Modifiers};
-        for (k, page) in PAGE_KEYS.iter().filter(|k| page_shown(k.0)).map(|k| (k.1, k.0)).chain([(SETTINGS_KEY.0, Page::Settings)]) {
-            if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, k)) {
-                self.page = page;
-                self.query.clear();
+        ctx.options_mut(|o| o.zoom_with_keyboard = false); // egui's own keys for it; Cinder's can be changed
+        if self.key_edit.is_some() {
+            if self.page == Page::Settings {
+                return self.catch_keys(ctx);
+            }
+            self.edit_key(None);
+        }
+        let keys = keybinds::resolve(&self.settings.keybinds);
+        for action in ctx.input_mut(|i| keybinds::take(&mut i.events, &keys)) {
+            match action {
+                Action::Open(page) => {
+                    self.page = page;
+                    self.query.clear();
+                }
+                Action::Record => self.toggle_recording(data),
+                Action::ZoomIn => egui::gui_zoom::zoom_in(ctx),
+                Action::ZoomOut => egui::gui_zoom::zoom_out(ctx),
+                Action::ZoomReset => ctx.set_zoom_factor(1.0),
+                Action::Overlay => {} // hud.rs hears it from Windows
+                Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::R)) {
-            self.toggle_recording(data);
+    }
+
+    /// Settings waits for new keys for this keybind; None = no longer.
+    pub fn edit_key(&mut self, action: Option<Action>) {
+        self.key_edit = action;
+        self.key_note = None;
+        self.sync_hud(); // Windows gives the overlay's keys to nobody else, so they're let go of meanwhile
+    }
+
+    fn catch_keys(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.key_edit else { return };
+        match ctx.input_mut(|i| keybinds::catch(&mut i.events)) {
+            None => {}
+            Some(Caught::Cancel) => self.edit_key(None),
+            Some(Caught::Clipboard) => self.key_note = Some("Text fields need those keys to copy and paste. Try other keys.".into()),
+            Some(Caught::Keys(keys)) => match keys.refused(action) {
+                Some(why) => self.key_note = Some(why.into()),
+                None => self.set_key(action, Some(keys)),
+            },
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
+    }
+
+    /// Gives a keybind these keys (or none), and says so when another one had them.
+    pub fn set_key(&mut self, action: Action, keys: Option<keybinds::Chord>) {
+        let before = keybinds::assign(&mut self.settings.keybinds, action, keys);
+        self.edit_key(None);
+        self.key_note = before.zip(keys).map(|(b, k)| format!("{k} was “{}”, which has no keybind now.", b.name()));
+        self.sync_settings();
     }
 
     /// `compact`: icons only, for narrow windows (labels move into tooltips).
     fn sidebar(&mut self, ui: &mut egui::Ui, data: &Shared, compact: bool) {
+        let keys = keybinds::resolve(&self.settings.keybinds);
+        let page_key = |page| keys.iter().find(|k| k.0 == Action::Open(page)).and_then(|k| k.1).map(|c| c.to_string()).unwrap_or_default();
         // identity
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::hover());
         let logo = if compact {
@@ -891,7 +908,7 @@ impl App {
                 }
                 last = section(*page);
             }
-            let mut item = nav_item(ui, ic, name, self.page == *page, page_key(*page), compact);
+            let mut item = nav_item(ui, ic, name, self.page == *page, &page_key(*page), compact);
             if let Some((mark, color, what)) = alarm.filter(|_| *page == Page::Health) {
                 // at the row's right end, where a page with a shortcut shows its key; beside the icon when there are no labels
                 let (at, size) = if compact { (item.rect.center() + vec2(13.0, -9.0), 13.0) } else { (pos2(item.rect.right() - 20.0, item.rect.center().y), 16.0) };
@@ -907,7 +924,7 @@ impl App {
         // Settings pinned to the bottom, with the status block above it
         let avail = ui.available_rect_before_wrap();
         let settings_r = egui::Rect::from_min_max(pos2(avail.left(), (avail.bottom() - 36.0).max(avail.top())), avail.max);
-        if ui.scope_builder(egui::UiBuilder::new().max_rect(settings_r), |ui| nav_item(ui, icon::GEAR_SIX, "Settings", self.page == Page::Settings, SETTINGS_KEY.1, compact)).inner.clicked() {
+        if ui.scope_builder(egui::UiBuilder::new().max_rect(settings_r), |ui| nav_item(ui, icon::GEAR_SIX, "Settings", self.page == Page::Settings, &page_key(Page::Settings), compact)).inner.clicked() {
             go = Some(Page::Settings);
         }
         if let Some(page) = go {
@@ -1055,7 +1072,7 @@ impl App {
             None => ("Record".to_string(), Kind::Secondary),
         };
         let r = button(ui, Some(if data.rec.is_some() { icon::STOP } else { icon::RECORD }), &label, kind)
-            .on_hover_text(format!("Log every sample to a CSV file in {} (Ctrl+R)", settings::recordings_dir().display()));
+            .on_hover_text(format!("Log every sample to a CSV file in {}{}", settings::recordings_dir().display(), keybinds::hint(&self.settings.keybinds, Action::Record)));
         if r.clicked() {
             self.toggle_recording(data);
         }
@@ -1521,18 +1538,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_page_has_a_shortcut() {
-        // Settings has its own key and sits last. Ctrl+1 to 9 open the pages they always have: Games and Health, added
-        // since, have no key rather than moving everyone else's, and Network kept Ctrl+5 when it moved to Hardware
-        let keyed: Vec<Page> = PAGE_KEYS.iter().map(|k| k.0).collect();
-        assert_eq!(keyed, [Page::Overview, Page::Performance, Page::Processes, Page::Sensors, Page::Network, Page::History, Page::System, Page::Display, Page::Drives]);
-        assert_eq!(PAGE_KEYS.map(|k| k.1), [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9]);
-        let down = |pages: &mut dyn Iterator<Item = Page>| pages.filter(|p| *p != Page::Network && keyed.contains(p)).collect::<Vec<_>>();
-        assert_eq!(down(&mut PAGES.iter().map(|p| p.0)), down(&mut keyed.iter().copied()), "the other keys run down the sidebar");
-        assert_eq!((section(Page::Network), page_key(Page::Network)), ("Hardware", "Ctrl+5"));
-        let unkeyed: Vec<Page> = PAGES.iter().map(|p| p.0).filter(|p| *p != Page::Settings && page_key(*p).is_empty()).collect();
-        assert_eq!(unkeyed, [Page::Games, Page::Health, Page::Tuning, Page::Stress, Page::Overlay]);
-        assert_eq!((page_key(Page::Drives), page_key(Page::Games), page_key(Page::Settings)), ("Ctrl+9", "", ""));
+    fn the_pages_are_in_order() {
         assert_eq!(PAGES.last().map(|p| p.0), Some(Page::Settings));
         // every page is listed once, under its own name
         for (i, p) in PAGES.iter().enumerate() {
@@ -1542,9 +1548,74 @@ mod tests {
         let mut runs: Vec<&str> = PAGES.iter().map(|p| section(p.0)).collect();
         runs.dedup();
         assert_eq!(runs, ["Monitor", "Hardware", "Tools", ""]);
-        // Ctrl+0 stays egui's zoom reset
-        assert!(PAGE_KEYS.iter().map(|k| k.1).chain([SETTINGS_KEY.0]).all(|k| k != egui::Key::Num0));
-        assert_eq!(page_keys_text(), "Ctrl+1–9 switch pages · Ctrl+Comma Settings");
+    }
+
+    #[test]
+    fn a_keybind_is_changed_by_pressing_it() {
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::Queryable;
+        let mut app = App::build(&egui::Context::default(), false, None);
+        app.settings = Settings::default();
+        app.page = Page::Settings;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1024.0, 3000.0)).with_accessibility_check(false).build_ui_state(
+            |ui, (app, data): &mut (App, Shared)| {
+                crate::theme::install(ui.ctx());
+                app.shortcuts(&ui.ctx().clone(), data);
+                pages::prefs::show(app, ui, data);
+            },
+            (app, Shared::default()),
+        );
+        let click = |h: &mut egui_kittest::Harness<(App, Shared)>, label: &str| {
+            h.run_steps(2);
+            h.get_by_label(label).click();
+            h.run_steps(2);
+        };
+        let press = |h: &mut egui_kittest::Harness<(App, Shared)>, m: Modifiers, key: Key| {
+            h.key_press_modifiers(m, key);
+            h.run_steps(2);
+        };
+        // Performance gets Settings' own page's keys: pressing them while it waits opens nothing
+        click(&mut h, "Performance: Ctrl+2");
+        assert_eq!(h.state().0.key_edit, Some(Action::Open(Page::Performance)));
+        press(&mut h, Modifiers::NONE, Key::G);
+        assert!(h.state().0.key_edit.is_some() && h.state().0.key_note.as_ref().is_some_and(|n| n.contains("Hold Ctrl or Alt")));
+        press(&mut h, Modifiers::COMMAND, Key::Num1);
+        let app = &h.state().0;
+        assert_eq!((app.page, app.key_edit), (Page::Settings, None));
+        assert!(app.key_note.as_ref().is_some_and(|n| n.contains("Overview")), "{:?}", app.key_note);
+        // the old keys do nothing, the new ones open it
+        press(&mut h, Modifiers::COMMAND, Key::Num2);
+        assert_eq!(h.state().0.page, Page::Settings);
+        press(&mut h, Modifiers::COMMAND, Key::Num1);
+        assert_eq!(h.state().0.page, Page::Performance);
+        h.state_mut().0.page = Page::Settings;
+        // Esc, and a click somewhere else, leave a keybind as it was
+        click(&mut h, "Quit Cinder: Ctrl+Q");
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        assert_eq!(h.state().0.key_edit, None);
+        click(&mut h, "Quit Cinder: Ctrl+Q");
+        click(&mut h, "Quit Cinder: Press keys…");
+        assert_eq!(h.state().0.key_edit, None);
+        click(&mut h, "Quit Cinder: Ctrl+Q");
+        h.drag_at(pos2(1000.0, 10.0));
+        h.drop_at(pos2(1000.0, 10.0));
+        h.run_steps(2);
+        assert_eq!(h.state().0.key_edit, None);
+        // none, back again, and all of them
+        click(&mut h, "Remove keybind: Quit Cinder");
+        assert_eq!(keybinds::of(&h.state().0.settings.keybinds, Action::Quit), None);
+        click(&mut h, "Reset keybind: Quit Cinder");
+        assert_eq!(keybinds::of(&h.state().0.settings.keybinds, Action::Quit), Action::Quit.default());
+        click(&mut h, "Reset all");
+        assert!(h.state().0.settings.keybinds.is_empty());
+        // zoom
+        press(&mut h, Modifiers::COMMAND, Key::Plus);
+        assert_eq!(h.ctx.zoom_factor(), 1.1);
+        press(&mut h, Modifiers::COMMAND, Key::Num0);
+        assert_eq!(h.ctx.zoom_factor(), 1.0);
+        // the tests share a home: leave no settings behind in it
+        h.state_mut().0.settings = Default::default();
+        h.state_mut().0.sync_settings();
     }
 
     #[test]

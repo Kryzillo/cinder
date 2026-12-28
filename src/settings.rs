@@ -261,6 +261,8 @@ pub struct Settings {
     pub games_fps: bool,
     /// Notify when a drive or the memory reports a problem.
     pub health_alerts: bool,
+    /// The keybinds the user changed (keybinds.rs): the action's id -> its keys, "" for none.
+    pub keybinds: crate::keybinds::Saved,
     /// Ask GitHub for a newer Cinder once when it starts.
     pub update_check: bool,
     /// Linux: `overlay` started over with damaged settings, so games may still have the layout that was lost. Their files
@@ -295,6 +297,7 @@ impl Default for Settings {
             games_record: true,
             games_fps: true,
             health_alerts: true,
+            keybinds: Default::default(),
             update_check: true,
             overlay_lost: false,
             unsaved: false,
