@@ -4,6 +4,10 @@ Where Cinder stands for a public release, and what's left. The newest version is
 once the hardware checks below are done, all but number 8, which needs 1.0.0 itself. Cinder's updater never offers a
 pre-release, so those have to be downloaded by hand.
 
+Beta 0.21.0 pre-release 1 adds hardware readings on Windows (processor temperature and power, case fan speeds) through
+the PawnIO driver and a hardware service of Cinder's own. None of it has run on real hardware; see check 13 and
+[docs/windows-driver](docs/windows-driver/README.md).
+
 ## Before 1.0.0
 
 ### Hardware checks
@@ -45,6 +49,14 @@ TESTING.md.
     Windows; a real game's session; signing in and out; the window on GNOME.
     ([Try it](TESTING.md#2-try-it), [Game sessions](TESTING.md#game-sessions),
     [Starting and closing](TESTING.md#starting-and-closing))
+13. **Hardware readings on Windows** (Beta 0.21.0 pre-release 1): on a real Intel desktop, a real AMD desktop, a board
+    with a Nuvoton chip and one with an ITE chip, and a laptop, beside the firmware's hardware monitor page or another
+    monitoring program; with Memory Integrity on; across a sleep; set-up, update, removal and uninstalling. Written and
+    checked against simulated hardware only, so every one of these is still to do. A fault in the processor readings
+    shows a wrong figure; the motherboard chip is read by writing a few bytes to it, which is why it stays
+    experimental and off by default until boards have been tried.
+    ([Hardware sensors](TESTING.md#hardware-sensors-windows),
+    [docs/windows-driver/testing.md](docs/windows-driver/testing.md))
 
 NVIDIA tuning stays marked alpha and off by default until an NVIDIA card has passed its checks, and AMD tuning on
 Windows stays marked experimental and off by default. If nobody with such a card turns up, 1.0.0 can ship with them that
@@ -67,11 +79,16 @@ way.
 SUPPORT_MATRIX.md has the full list under "Known limits". The ones people are most likely to notice:
 
 - On a laptop, reading the second graphics card can keep it awake, which costs battery.
-- Windows: no processor temperature or power without a kernel driver, which is planned for later. So a processor stress
-  test can't stop for heat there.
+- Windows: processor temperature and power, and case fan speeds, only with the PawnIO driver (which the user installs)
+  and Cinder's hardware service; without them there are none, and a processor stress test can't stop for heat. Until
+  check 13 is done they stay marked as not yet run on real hardware, and the motherboard's sensor chip stays
+  experimental and off by default. Cinder's part of it is not code-signed, so Windows' permission prompt shows an
+  unknown publisher. [docs/windows-driver/limits.md](docs/windows-driver/limits.md) has the limits and the open
+  security concerns.
 - Downloads aren't signed: Windows shows a warning, and see "Signing" below.
 - NVIDIA tuning is alpha. Intel graphics cards, and graphics built into an AMD processor on Linux, can't be tuned.
-- Case fans can only be controlled on Linux, on motherboards with a Nuvoton fan chip.
+- Case fans can only be controlled on Linux, on motherboards with a Nuvoton fan chip. On Windows their speeds can be
+  read (see above), not set.
 - Two graphics cards of the same model can't always be told apart. The graphics stress test then doesn't start (on
   Linux only with two NVIDIA cards).
 - Linux: no frame rates in game sessions. Nothing keeps the PC awake during a long test.
@@ -93,7 +110,10 @@ publish a bad file with matching checksums, and Cinder would accept it.
    check signatures, so the earlier it is in, the better. Without it, 1.0.0 ships with the limit above.
 2. **Windows code signing.** Unsigned installers get a SmartScreen warning ("Windows protected your PC") until enough
    people download them. Options: Azure Trusted Signing (about $10 a month, needs an identity check), or SignPath's free
-   plan for open-source projects. Sign `cinder.exe` and the setup program in the `windows` CI job.
+   plan for open-source projects. Sign `cinder.exe` and the setup program in the `windows` CI job. Since Beta 0.21.0
+   pre-release 1 this matters more: the hardware service is set up through Windows' permission prompt, which shows an
+   unknown publisher for an unsigned `cinder.exe`
+   ([docs/windows-driver/signing.md](docs/windows-driver/signing.md)).
 
 ## Settled
 
@@ -126,17 +146,21 @@ publish a bad file with matching checksums, and Cinder would accept it.
 
 ## Features that would make Windows match Linux
 
-- **CPU temperature and power.** Windows only shares these through a kernel driver. PawnIO (signed, used by
-  LibreHardwareMonitor) is the current safe option. It needs an administrator install, so it would be an
-  optional extra like the Linux background service.
-- **Fan control.** Motherboard fans need the same kernel driver as CPU temperatures.
+- **CPU temperature and power.** In since Beta 0.21.0 pre-release 1, through PawnIO (a signed driver the user installs)
+  and a hardware service of Cinder's own, as an optional extra like the Linux background service. Not yet run on real
+  hardware. Left to do: a second processor socket, AMD core voltage, and what
+  [docs/windows-driver/limits.md](docs/windows-driver/limits.md) lists under "Recommended next steps".
+- **Fan speeds.** In since the same pre-release for 13 Nuvoton and ITE sensor chips, experimental and off by default.
+- **Fan control.** Not started. It comes only after the sensor chips have been read on real boards, and needs a safe
+  fallback for when the service stops.
 - **Graphics tuning.** AMD (through ADLX) and NVIDIA (through NVML and a background task) are in, see SUPPORT_MATRIX.md
   for what has run. Intel would go through its IGCL library.
 - **In-game overlay over exclusive fullscreen.** Cinder draws its overlay in a window of its own (src/hud.rs). This would
   need a Direct3D/Vulkan hook (like RTSS). Large job.
-- **Processor tuning.** Boost and a maximum clock are set through the power plan. Power limits, core voltage and what is
-  holding the processor back need the same kernel driver as CPU temperatures; with it, processor stress tests could also
-  stop for heat on Windows.
+- **Processor tuning.** Boost and a maximum clock are set through the power plan. With the hardware service an Intel
+  processor's power limits, core voltage and what is holding it back are shown, and a processor stress test can stop
+  for heat. Setting the power limits on Windows is not started: it needs a way to send requests into the service,
+  which has none on purpose.
 
 ## Linux extras
 
