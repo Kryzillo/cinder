@@ -42,7 +42,7 @@ pub enum State {
     Outdated(String),
     /// Set up and not running (it stops when no Cinder window is open; the app starts it).
     Stopped,
-    /// Running, but something keeps it from reading: its first error.
+    /// Running, but something keeps it from reading the processor, the motherboard or both: its first error.
     Failed(String),
     Running,
 }
@@ -185,10 +185,14 @@ pub fn mode(args: &[String]) -> Option<Mode> {
 /// Windows' code for a permission prompt the user said no to.
 const CANCELLED: u32 = 1223;
 
-/// Why the elevated `--hw-setup` didn't finish, from its exit code.
-pub fn set_up_error(code: u32) -> String {
+/// Why the elevated `--hw-setup` didn't finish, from its exit code. `before`: a service was set up already
+/// (Update…, or the motherboard switch, sets up over it). A "no" at Windows' prompt leaves that one as it was, and a
+/// copy that failed leaves its program: neither is a PC without the service.
+pub fn set_up_error(code: u32, before: bool) -> String {
     match code {
+        CANCELLED if before => "Windows didn't get permission, so the hardware service stays as it was.".into(),
         CANCELLED => "Windows didn't get permission, so the hardware service isn't set up.".into(),
+        11 | 12 if before => "Couldn't copy Cinder into Program Files, so the hardware service wasn't updated.".into(),
         11 | 12 => "Couldn't copy Cinder into Program Files, so the hardware service isn't set up.".into(),
         13 => "Windows' service manager refused the hardware service.".into(),
         14 => "The hardware service is set up but didn't start. Its log is in Program Files\\Cinder\\Hardware.".into(),
@@ -214,6 +218,7 @@ pub(crate) use win::dir;
 #[cfg(windows)]
 mod win {
     use super::{Found, Mode, SERVICE_PRIVILEGES, SERVICE_SDDL, Status, command, mode, remove_error, set_up_error, small};
+    use std::sync::OnceLock;
     use crate::hw::pawnio::Descriptor;
     use crate::hw::service::{ABOUT, DISPLAY, NAME};
     use crate::nvtask::{program_files, retry, run_elevated};
@@ -232,7 +237,9 @@ mod win {
     /// its log. Only administrators and SYSTEM can write there; everyone can read. Asked of Windows, never taken
     /// from the environment.
     pub(crate) fn dir() -> Option<PathBuf> {
-        program_files().map(|p| p.join(r"Cinder\Hardware"))
+        // asked once: the app looks for the status file there every pass, service or none
+        static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+        DIR.get_or_init(|| program_files().map(|p| p.join(r"Cinder\Hardware"))).clone()
     }
 
     pub fn found() -> Found {
@@ -248,13 +255,19 @@ mod win {
         serde_json::from_slice(&small(&dir()?.join("status.json"))?).ok()
     }
 
+    /// Whether Windows knows the service: it is set up, whatever state it is in.
+    fn registered() -> bool {
+        manager(SC_MANAGER_CONNECT).is_ok_and(|scm| service(&scm, SERVICE_QUERY_STATUS).is_ok())
+    }
+
     pub fn set_up(board: bool) -> Result<(), String> {
-        run_elevated(if board { "--hw-setup board" } else { "--hw-setup" }).map_err(set_up_error)
+        // (asked before the prompt: what a refusal leaves is what was there)
+        let before = registered();
+        run_elevated(if board { "--hw-setup board" } else { "--hw-setup" }).map_err(|code| set_up_error(code, before))
     }
 
     pub fn remove() -> Result<(), String> {
-        let registered = manager(SC_MANAGER_CONNECT).is_ok_and(|scm| service(&scm, SERVICE_QUERY_STATUS).is_ok());
-        if !registered && !dir().is_some_and(|d| d.exists()) {
+        if !registered() && !dir().is_some_and(|d| d.exists()) {
             return Ok(());
         }
         run_elevated("--hw-remove").map_err(remove_error)
@@ -532,10 +545,27 @@ mod tests {
 
     #[test]
     fn each_way_setting_up_or_removing_stops_has_its_own_sentence() {
-        let said: std::collections::HashSet<String> = [1223, 12, 13, 14, 15, 16, 99].map(set_up_error).into_iter().chain([1223, 13, 17, 99].map(remove_error)).collect();
+        let said: std::collections::HashSet<String> = [1223, 12, 13, 14, 15, 16, 99].map(|code| set_up_error(code, false)).into_iter().chain([1223, 13, 17, 99].map(remove_error)).collect();
         assert_eq!(said.len(), 11);
-        assert_eq!(set_up_error(11), set_up_error(12));
-        assert!(set_up_error(99).contains("code 99") && remove_error(5).contains("code 5"));
+        assert_eq!(set_up_error(11, false), set_up_error(12, false));
+        assert!(set_up_error(99, false).contains("code 99") && remove_error(5).contains("code 5"));
         assert!(said.iter().all(|s| s.ends_with('.') && s.contains("hardware service")), "{said:?}");
+    }
+
+    #[test]
+    fn a_no_at_windows_prompt_says_what_is_true_of_the_service_afterwards() {
+        // the first set-up refused: there is no service
+        assert_eq!(set_up_error(1223, false), "Windows didn't get permission, so the hardware service isn't set up.");
+        // Update…, or the motherboard switch, refused: the service that was set up is still set up, and still reads
+        assert_eq!(set_up_error(1223, true), "Windows didn't get permission, so the hardware service stays as it was.");
+        // removal refused: nothing was removed
+        assert_eq!(remove_error(1223), "Windows didn't get permission, so the hardware service is still installed.");
+        // a copy that failed over a service that was there didn't take that one away either
+        assert_eq!(set_up_error(12, true), "Couldn't copy Cinder into Program Files, so the hardware service wasn't updated.");
+        assert!(!set_up_error(11, true).contains("isn't set up") && set_up_error(12, false).ends_with("isn't set up."));
+        // what the elevated set-up itself reports is the same with or without one before
+        for code in [13, 14, 15, 16, 99] {
+            assert_eq!(set_up_error(code, true), set_up_error(code, false), "{code}");
+        }
     }
 }

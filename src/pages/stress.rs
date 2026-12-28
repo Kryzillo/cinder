@@ -205,7 +205,7 @@ fn setup_card(app: &mut App, ui: &mut Ui, data: &Shared, kind: Kind, f: bool) {
         ui.label(RichText::new("Stop by itself at").font(semibold(BODY)).color(pal().text));
         let blind = stress::blind(kind, &data.now);
         for (name, idx, limit) in stress::watched(kind, &plan.stop) {
-            let (label, now) = (format!("{name} temperature"), data.now.v[idx]);
+            let (label, now) = (format!("{name} temperature"), stress::reading(&data.now, idx));
             let asleep = data.now.asleep_temps.contains(&idx);
             if !now.is_finite() && !asleep {
                 // a limit that can't be enforced is said to be so, before the test starts
@@ -400,11 +400,12 @@ fn figures(data: &Shared, r: &Record, f: bool, setup_needed: bool) -> [(&'static
     let watch = stress::watched(r.kind, &r.stop);
     // the first watched temperature this PC has; NVIDIA and Intel cards report one, AMD's hotspot is the hotter
     let (name, idx, limit) = *watch.iter().rev().filter(|w| w.1 != m::GPU_MEMT).find(|w| v[w.1].is_finite()).unwrap_or(&watch[0]);
+    let now = stress::reading(&data.now, idx);
     let temp_label = match idx {
         m::GPU_HOT => "Hotspot",
         _ => "Temperature",
     };
-    let stops = if v[idx].is_finite() { format!("Stops at {}", temp(limit, f)) } else { format!("{name}: not reported") };
+    let stops = if now.is_finite() { format!("Stops at {}", temp(limit, f)) } else { format!("{name}: not reported") };
     let mhz = if !cpu {
         v[m::GPU_SCLK]
     } else if !r.single {
@@ -423,7 +424,7 @@ fn figures(data: &Shared, r: &Record, f: bool, setup_needed: bool) -> [(&'static
     let usage = v[if cpu { m::CPU_USE } else { m::GPU_USE }];
     let score = r.score.map_or("—".to_string(), |s| num(s as f32, if s < 100.0 { 1 } else { 0 }));
     [
-        (temp_label, num(temp_val(v[idx], f), 0), temp_unit(f), stops),
+        (temp_label, num(temp_val(now, f), 0), temp_unit(f), stops),
         (if cpu { "Clock" } else { "Core clock" }, ck, cu, clock_sub),
         ("Power", num(w, 0), "W", power_sub),
         ("Score", score, if cpu { "blocks/s" } else { "passes/s" }, if usage.is_finite() { format!("Usage {}%", num(usage, 0)) } else { String::new() }),
@@ -483,7 +484,7 @@ fn live_view(app: &mut App, ui: &mut Ui, data: &Shared, live: &Live, f: bool) {
     });
     ui.add_space(GAP);
     let (temps, clocks, power): (Vec<Line>, [Line; 2], [Line; 1]) = if cpu {
-        (vec![("Processor", pal().cpu, m::CPU_TEMP), ("Hottest core", pal().aqua, m::CPU_HOT)], [("Average", pal().cpu, m::CPU_MHZ), ("Fastest core", pal().aqua, m::CPU_MHZ_MAX)], [("Processor", pal().cpu, m::CPU_W)])
+        (vec![("Processor", pal().cpu, m::CPU_TEMP), (if data.info.cpu_dies { "Hottest die" } else { "Hottest core" }, pal().aqua, m::CPU_HOT)], [("Average", pal().cpu, m::CPU_MHZ), ("Fastest core", pal().aqua, m::CPU_MHZ_MAX)], [("Processor", pal().cpu, m::CPU_W)])
     } else {
         // a third colour for the memory's line, whichever two the card's maker already has
         let third = if gpu_partner() == pal().yellow { pal().magenta } else { pal().yellow };
@@ -543,7 +544,7 @@ fn rows(r: &Record, f: bool, windows: bool) -> Vec<(&'static str, String)> {
     rows.push(("Score", r.score.map_or("—".into(), |s| format!("{} {}/s", num(s as f32, if s < 100.0 { 1 } else { 0 }), if r.unit.is_empty() { "units" } else { &r.unit }))));
     let limit = |c: f32| format!(" · limit {}", temp(c, f));
     let temps: Vec<(&'static str, Option<f32>, String)> = if cpu {
-        // the hottest core is what the limit watches; the package reading goes beside it when the PC has both
+        // the hotter of the processor's readings, which is what the limit goes by (`stress::reading`)
         vec![("Peak temperature", r.hot_max.or(r.temp_max), limit(r.stop.cpu_c))]
     } else {
         vec![("Peak temperature", r.temp_max, limit(r.stop.gpu_c)), ("Peak hotspot", r.hot_max, limit(r.stop.gpu_hot_c)), ("Peak memory temperature", r.mem_temp_max, limit(r.stop.gpu_mem_c))]

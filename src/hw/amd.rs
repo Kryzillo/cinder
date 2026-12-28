@@ -168,6 +168,8 @@ impl Amd {
             self.ccds = dies.iter().map(|die| die.0).collect();
             self.ccds_settled = true;
         }
+        // (as the Intel reader says it: the temperatures this pass left empty have no reading, the processor has them)
+        out.cpu_missed = self.ask.missed();
     }
 }
 
@@ -380,12 +382,12 @@ mod tests {
         let mut cpu = ryzen(0x19, 0x21, "");
         let mut busy = Busy(0);
         let out = pass(&mut cpu, &mut Regs::default(), &mut busy, 0.0);
-        // one ask, then no more this pass; no reading
-        assert_eq!((busy.0, out.cpu_temp_c, out.ccd_temp_c.len()), (1, None, 0));
+        // one ask, then no more this pass; no reading, and the document says the pass missed reads
+        assert_eq!((busy.0, out.cpu_temp_c, out.ccd_temp_c.len(), out.cpu_missed), (1, None, 0, true));
         // the dies weren't written off: the next pass still looks for all eight
         let mut net = smn(&[(SMN_TCTL, T90), (0x59954, 0xaf0)]);
         let out = pass(&mut cpu, &mut Regs::default(), &mut net, 1.0);
-        assert_eq!((out.cpu_temp_c, out.ccd_temp_c, net.asked.len()), (Some(90.0), vec![45.0], 9));
+        assert_eq!((out.cpu_temp_c, out.ccd_temp_c, net.asked.len(), out.cpu_missed), (Some(90.0), vec![45.0], 9, false));
     }
 
     #[test]

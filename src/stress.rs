@@ -67,10 +67,17 @@ pub fn watched(kind: Kind, stop: &Safety) -> Vec<(&'static str, usize, f32)> {
     // a limit that isn't a number would never be reached: the default stands in
     let (ok, d) = (|x: f32, d: f32| if x.is_finite() { x } else { d }, Safety::default());
     match kind {
-        // the hottest of the package and core readings, whichever this PC has
+        // the hotter of the package's reading and the hottest core's, whichever this PC has: ask `reading` for it
         Kind::Cpu => vec![("Processor", m::CPU_HOT, ok(stop.cpu_c, d.cpu_c))],
         Kind::Gpu => vec![("Graphics chip", m::GPU_EDGE, ok(stop.gpu_c, d.gpu_c)), ("Graphics hotspot", m::GPU_HOT, ok(stop.gpu_hot_c, d.gpu_hot_c)), ("Graphics memory", m::GPU_MEMT, ok(stop.gpu_mem_c, d.gpu_mem_c))],
     }
+}
+
+/// What one of `watched`'s readings is now. The processor's one limit goes by the hotter of its two readings: the
+/// hottest core alone would let the test run on past the limit where the package's is the hotter (AMD), or the
+/// only one this PC has.
+pub fn reading(s: &Sample, idx: usize) -> f32 {
+    if idx == m::CPU_HOT { s.cpu_hottest() } else { s.v[idx] }
 }
 
 /// The lowest and highest one of `watched`'s limits may be set to (°C). The processor's goes a little past its own
@@ -86,7 +93,7 @@ pub fn limit_range(idx: usize, info: &Info) -> (f32, f32) {
 /// None of the temperatures a test of `kind` stops on can be read on this PC, so no limit can be enforced. (Those of
 /// a graphics card that's asleep can: the test wakes it.)
 pub fn blind(kind: Kind, s: &Sample) -> bool {
-    watched(kind, &Safety::default()).iter().all(|g| !s.v[g.1].is_finite() && !s.asleep_temps.contains(&g.1))
+    watched(kind, &Safety::default()).iter().all(|g| !reading(s, g.1).is_finite() && !s.asleep_temps.contains(&g.1))
 }
 
 /// What to run, as the user set it up.
@@ -449,7 +456,7 @@ impl Run {
             unread: true,
             ..Default::default()
         };
-        let watches = watched(plan.kind, &plan.stop).into_iter().map(|(name, idx, limit)| Watch { name, idx, limit, seen: first.v[idx].is_finite(), waking: first.asleep_temps.contains(&idx), gone: None }).collect();
+        let watches = watched(plan.kind, &plan.stop).into_iter().map(|(name, idx, limit)| Watch { name, idx, limit, seen: reading(first, idx).is_finite(), waking: first.asleep_temps.contains(&idx), gone: None }).collect();
         Run {
             rec,
             watches,
@@ -486,7 +493,8 @@ impl Run {
         let (temp, hot, mem, clock, mem_clock, power, usage, thr) = match self.rec.kind {
             Kind::Cpu => {
                 let (clock, usage) = self.cpu_load(s);
-                (v[m::CPU_TEMP], v[m::CPU_HOT], f32::NAN, clock, f32::NAN, v[m::CPU_W], usage, s.cpu_thr)
+                // (the hottest is what the limit goes by: `reading`)
+                (v[m::CPU_TEMP], s.cpu_hottest(), f32::NAN, clock, f32::NAN, v[m::CPU_W], usage, s.cpu_thr)
             }
             Kind::Gpu => (v[m::GPU_EDGE], v[m::GPU_HOT], v[m::GPU_MEMT], v[m::GPU_SCLK], v[m::GPU_MCLK], v[m::GPU_W], v[m::GPU_USE], s.gpu_thr),
         };
@@ -528,7 +536,7 @@ impl Run {
         }
         for w in &mut self.watches {
             w.seen |= w.waking && !s.gpu_asleep;
-            if v[w.idx].is_finite() {
+            if reading(s, w.idx).is_finite() {
                 (w.seen, w.gone) = (true, None);
             } else if w.seen {
                 w.gone.get_or_insert(elapsed);
@@ -563,14 +571,14 @@ impl Run {
         }
         for w in &self.watches {
             let name = w.name.to_lowercase();
-            if s.v[w.idx] >= w.limit {
+            if reading(s, w.idx) >= w.limit {
                 // also when that sample is the one the test began with, which isn't counted: the result shows what ended it
                 let max = match w.idx {
                     m::GPU_EDGE => &mut self.rec.temp_max,
                     m::GPU_MEMT => &mut self.rec.mem_temp_max,
                     _ => &mut self.rec.hot_max,
                 };
-                peak(max, s.v[w.idx]);
+                peak(max, reading(s, w.idx));
                 return Some((End::Safety, format!("The {name} reached the temperature limit you set, so Cinder stopped the test.")));
             }
             if w.gone.is_some_and(|since| elapsed - since >= LOST_S) {
@@ -984,6 +992,29 @@ mod tests {
         let broken = Safety { cpu_c: f32::NAN, ..stop };
         let mut r = run(&Plan { stop: broken, ..plan(Kind::Cpu, 600) }, &sample(0.0, &cool));
         assert_eq!(r.step(1.0, work(1.0), &sample(1.0, &[(m::CPU_HOT, 95.0)]), 0).unwrap().0, End::Safety);
+    }
+
+    #[test]
+    fn a_processor_test_stops_on_the_hotter_of_the_whole_processors_reading_and_its_hottest_cores() {
+        let stop = Safety { cpu_c: 90.0, ..Default::default() };
+        // whichever of the two this PC has, and whichever is the hotter where it has both
+        for (name, cool, hot) in [
+            ("the whole processor's is the hotter", vec![(m::CPU_TEMP, 60.0), (m::CPU_HOT, 55.0)], vec![(m::CPU_TEMP, 90.0), (m::CPU_HOT, 82.0)]),
+            ("a core is the hotter", vec![(m::CPU_TEMP, 60.0), (m::CPU_HOT, 62.0)], vec![(m::CPU_TEMP, 84.0), (m::CPU_HOT, 90.0)]),
+            ("only the whole processor's", vec![(m::CPU_TEMP, 60.0)], vec![(m::CPU_TEMP, 90.0)]),
+            ("only the cores'", vec![(m::CPU_HOT, 60.0)], vec![(m::CPU_HOT, 90.0)]),
+        ] {
+            assert!(!blind(Kind::Cpu, &sample(0.0, &cool)), "{name}");
+            let mut r = run(&Plan { stop, ..plan(Kind::Cpu, 600) }, &sample(0.0, &cool));
+            assert_eq!(r.step(1.0, work(1.0), &sample(1.0, &cool), 0), None, "{name}");
+            assert_eq!(r.step(2.0, work(2.0), &sample(2.0, &hot), 0).map(|stop| stop.0), Some(End::Safety), "{name}");
+            // the peak the result shows is the reading that ended it
+            assert_eq!(r.rec.hot_max, Some(90.0), "{name}");
+        }
+        // one of the two going away is no lost reading while the other still watches
+        let mut r = run(&Plan { stop, ..plan(Kind::Cpu, 600) }, &sample(0.0, &[(m::CPU_TEMP, 60.0), (m::CPU_HOT, 62.0)]));
+        assert_eq!(r.step(1.0, work(1.0), &sample(1.0, &[(m::CPU_TEMP, 60.0)]), 0), None);
+        assert_eq!(r.step(LOST_S + 2.0, work(2.0), &sample(2.0, &[(m::CPU_TEMP, 61.0)]), 0), None);
     }
 
     #[test]

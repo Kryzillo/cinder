@@ -61,8 +61,6 @@ fn unit(units: u64, shift: u32, mask: u64) -> f64 {
 
 /// The package limit register decoded with the unit register: PL1 and PL2 in W, PL1's time window in seconds, and
 /// whether the firmware locked the register. A limit field of 0 is no limit, not 0 W, and has no window.
-/// shortcut: the enable bits (15, 47) aren't published, so a limit that is configured but switched off still shows;
-/// publish them once a page tells the two apart
 fn limits(units: u64, reg: u64) -> (Option<f32>, Option<f32>, Option<f32>, bool) {
     let watt = unit(units, 0, 0xf);
     let pl = |field: u64| (field > 0).then_some((field as f64 * watt) as f32);
@@ -190,13 +188,6 @@ impl Intel {
         })
     }
 
-    /// The last pass didn't read everything it asked for (the bus was busy, or a read failed for another reason than
-    /// the register not being there). Its lists say so themselves (None, 0); `cpu_why_can` and the power limits
-    /// can't, so on such a pass their being empty doesn't mean this processor has none.
-    pub fn cut_short(&self) -> bool {
-        self.ask.missed()
-    }
-
     /// One pass. `cores`: each physical core's logical processors, in the system's order; `elapsed`: seconds since
     /// the last pass (0 on the first). Fills the processor fields of `out` and leaves the rest alone.
     pub fn read(&mut self, bus: &mut impl Msr, cores: &[Vec<usize>], elapsed: f64, out: &mut Status) {
@@ -246,9 +237,12 @@ impl Intel {
             self.ask.never_again(first, MSR_PKG_ENERGY);
         }
         out.cpu_w = self.energy.watts(counter, self.units.map_or(0.0, |u| unit(u, 8, 0x1f)), elapsed);
-        let limit = self.units.and_then(|u| self.ask.msr(bus, first, MSR_PKG_LIMIT).map(|reg| limits(u, reg)));
+        let limit_reg = self.units.and_then(|_| self.ask.msr(bus, first, MSR_PKG_LIMIT));
+        let limit = self.units.zip(limit_reg).map(|(u, reg)| limits(u, reg));
         (out.pl1_w, out.pl2_w, out.pl_tau_s) = limit.map_or((None, None, None), |l| (l.0, l.1, l.2));
         out.pl_locked = limit.map(|l| l.3);
+        // bits 15 and 47 switch PL1 and PL2 on: a limit that is configured and switched off doesn't apply
+        (out.pl1_on, out.pl2_on) = (limit_reg.map(|reg| reg >> 15 & 1 == 1), limit_reg.map(|reg| reg >> 47 & 1 == 1));
 
         // what holds the processor back and the voltage each core requests: the Linux helper's decoding
         let ask = &mut self.ask;
@@ -264,6 +258,9 @@ impl Intel {
                 core.iter().for_each(|i| out.core_mv[*i] = mv);
             }
         }
+        // the lists above say for themselves that a read didn't answer (None, 0); `cpu_why_can` and the power limits
+        // can't, so the document says it of the pass: their being empty then doesn't mean this processor has none
+        out.cpu_missed = self.ask.missed();
     }
 }
 
@@ -537,14 +534,29 @@ mod tests {
         let limit = (MSR_PKG_LIMIT, 1u64 << 63 | 2024 << 32 | 0x6e << 17 | 1000);
         let out = pass(&mut core(0x97), &mut regs(&[UNITS, limit]), &[vec![0]], 0.0);
         assert_eq!((out.pl1_w, out.pl2_w, out.pl_tau_s, out.pl_locked), (Some(125.0), Some(253.0), Some(28.0), Some(true)));
+        // neither is switched on (bits 15 and 47 clear): configured, and not in force
+        assert_eq!((out.pl1_on, out.pl2_on), (Some(false), Some(false)));
         // no units: watts can't be told, and nothing is guessed (the limit register isn't even asked)
         let mut bus = regs(&[limit]);
         let out = pass(&mut core(0x97), &mut bus, &[vec![0]], 0.0);
         assert_eq!((out.pl1_w, out.pl2_w, out.pl_tau_s, out.pl_locked), (None, None, None, None));
         assert!(bus.asked.iter().all(|a| a.1 != MSR_PKG_LIMIT));
-        // no limit register: not "unlocked"
+        // no limit register: not "unlocked", and not "switched off"
         let out = pass(&mut core(0x97), &mut regs(&[UNITS]), &[vec![0]], 0.0);
-        assert_eq!((out.pl1_w, out.pl_locked), (None, None));
+        assert_eq!((out.pl1_w, out.pl_locked, out.pl1_on, out.pl2_on), (None, None, None, None));
+    }
+
+    #[test]
+    fn each_limit_says_whether_it_is_switched_on() {
+        // PL1 field 1000 → 125 W, PL2 field 2024 → 253 W; bit 15 switches PL1 on, bit 47 PL2
+        let limit = 2024u64 << 32 | 1000;
+        for (bits, on) in [(0, (false, false)), (1u64 << 15, (true, false)), (1 << 47, (false, true)), (1 << 15 | 1 << 47, (true, true))] {
+            let out = pass(&mut core(0x97), &mut regs(&[UNITS, (MSR_PKG_LIMIT, limit | bits)]), &[vec![0]], 0.0);
+            assert_eq!((out.pl1_w, out.pl2_w, out.pl1_on, out.pl2_on), (Some(125.0), Some(253.0), Some(on.0), Some(on.1)), "{bits:#x}");
+        }
+        // the bits beside them (PL1's clamp at 16, PL2's at 48, the lock at 63) switch nothing on
+        let out = pass(&mut core(0x97), &mut regs(&[UNITS, (MSR_PKG_LIMIT, limit | 1 << 16 | 1 << 48 | 1 << 63)]), &[vec![0]], 0.0);
+        assert_eq!((out.pl1_on, out.pl2_on, out.pl_locked), (Some(false), Some(false), Some(true)));
     }
 
     #[test]
@@ -583,6 +595,8 @@ mod tests {
             pl2_w: Some(253.0),
             pl_tau_s: Some(28.0),
             pl_locked: Some(true),
+            pl1_on: Some(true),
+            pl2_on: Some(true),
             board_chip: "kept".into(),
             ..Status::default()
         };
@@ -595,12 +609,11 @@ mod tests {
             // no reading anywhere: not 0 W, not 0 °C, not TjMax, not "not held back"
             let mut nothing = Status { cpu_source: "Intel thermal and energy registers".into(), board_chip: "kept".into(), ..Status::default() };
             // registers that aren't there leave empty lists (this processor has none); ones that didn't answer leave
-            // the lists at their size with no reading in them, and the pass says it was cut short
-            let unanswered = matches!(fail, Fail::Busy | Fail::Other(_));
-            if unanswered {
-                (nothing.core_temp_c, nothing.core_mv) = (vec![None; 3], vec![0; 3]);
+            // the lists at their size with no reading in them, and the document says the pass missed reads
+            if matches!(fail, Fail::Busy | Fail::Other(_)) {
+                (nothing.core_temp_c, nothing.core_mv, nothing.cpu_missed) = (vec![None; 3], vec![0; 3], true);
             }
-            assert_eq!((out, cpu.cut_short()), (nothing, unanswered), "{fail:?}");
+            assert_eq!(out, nothing, "{fail:?}");
         }
     }
 
@@ -642,7 +655,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_cut_short_keeps_its_lists_at_their_size_and_says_so() {
+    fn a_pass_that_missed_reads_keeps_its_lists_at_their_size_and_says_so() {
         // TjMax 100; every core's readout 30 → 70 °C and voltage field 10240 → 1250 mV; PL1 field 1000 → 125 W
         let all = [TJ100, UNITS, (MSR_PKG_LIMIT, 1000), (tune::MSR_PKG_THERM as u32, VALID | 30 << 16), (MSR_THERM, VALID | 30 << 16), (0x198, 10240 << 32), (0x64f, 0)];
         let cores = [vec![0, 1], vec![2, 3]];
@@ -651,7 +664,7 @@ mod tests {
             let (mut cpu, mut bus) = (core(0x97), regs(&all));
             let out = pass(&mut cpu, &mut FailAt(&mut bus, (2, MSR_THERM), fail), &cores, 1.0);
             assert_eq!(out.core_temp_c, [Some(70.0), Some(70.0), None, None], "{fail:?}");
-            assert!(cpu.cut_short(), "{fail:?}");
+            assert!(out.cpu_missed, "{fail:?}");
             // what came after it: read when the bus wasn't busy; when it was, the cores "didn't answer" (0), which
             // isn't "this processor reports no voltage" (an empty list)
             assert_eq!(out.core_mv, if later { [1250; 4] } else { [0; 4] }, "{fail:?}");
@@ -659,7 +672,7 @@ mod tests {
             // the next pass reads everything and isn't cut short
             let out = pass(&mut cpu, &mut bus, &cores, 1.0);
             assert_eq!((out.core_temp_c, out.core_mv, out.pl1_w), (vec![Some(70.0); 4], vec![1250; 4], Some(125.0)), "{fail:?}");
-            assert!(!cpu.cut_short(), "{fail:?}");
+            assert!(!out.cpu_missed, "{fail:?}");
         }
         // the only core's voltage read fails: two processors that didn't answer, not an empty list
         let (mut cpu, mut bus) = (core(0x97), regs(&all));
@@ -667,7 +680,7 @@ mod tests {
         // TjMax itself doesn't answer on the first pass: the cores have sensors with no reading yet, and get them next
         let (mut cpu, mut bus) = (core(0x97), regs(&all));
         let out = pass(&mut cpu, &mut FailAt(&mut bus, (0, MSR_TJMAX), Fail::Busy), &cores, 0.0);
-        assert_eq!((out.core_temp_c, out.cpu_limit_c), (vec![None; 4], None));
+        assert_eq!((out.core_temp_c, out.cpu_limit_c, out.cpu_missed), (vec![None; 4], None, true));
         assert_eq!(pass(&mut cpu, &mut bus, &cores, 1.0).core_temp_c, [Some(70.0); 4]);
     }
 

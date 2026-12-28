@@ -46,7 +46,7 @@ pub fn stop_now(open: Option<bool>, without: u64) -> bool {
 
 /// Whether to try opening the driver and its modules now: something is still closed, and the last try was 10 s ago
 /// or more (`since`; None before the first). The user may be installing PawnIO, so it is tried again, but never in
-/// a loop.
+/// a loop. The same brake is on finding the sensor chip again when it stops answering (`superio::read_or_find`).
 pub fn try_again(closed: bool, since: Option<u64>) -> bool {
     closed && since.is_none_or(|s| s >= 10)
 }
@@ -255,6 +255,8 @@ mod win {
         errors: Vec<String>,
         /// The last try to open, for `try_again`.
         tried: Option<Instant>,
+        /// The last search for a chip that had stopped answering, for `try_again`.
+        sought: Option<Instant>,
         /// The last processor pass, for the readers' "seconds since".
         last: Option<Instant>,
     }
@@ -262,7 +264,7 @@ mod win {
     impl Hw {
         fn new(board: bool, log: &mut Log) -> Hw {
             let board_note = if board { String::new() } else { "Motherboard sensors are switched off.".to_string() };
-            Hw { id: cpuid::this_pc(), cores: topology(log), driver: String::new(), cpu: Cpu::Closed, board_wanted: board, board: None, chip: None, board_note, errors: Vec::new(), tried: None, last: None }
+            Hw { id: cpuid::this_pc(), cores: topology(log), driver: String::new(), cpu: Cpu::Closed, board_wanted: board, board: None, chip: None, board_note, errors: Vec::new(), tried: None, sought: None, last: None }
         }
 
         /// Opens what isn't open yet: the driver, the module this processor needs and, when asked for, the board's.
@@ -327,10 +329,21 @@ mod win {
             if let Some((module, isa)) = &self.board {
                 // other monitoring programs use the chip's ports too: a whole search or a whole pass under the lock
                 // they share, and no board readings this second when one of them keeps it
-                match (isa.hold(), &self.chip) {
+                match (isa.hold(), self.chip.as_mut()) {
                     (Err(Fail::Busy), _) => {}
                     (Err(e), _) => log.say(&format!("the lock for the sensor chip's ports: {e:?}")),
-                    (Ok(_held), Some(chip)) => chip.read(&mut Lpc(module), &mut s),
+                    (Ok(_held), Some(chip)) => {
+                        // a chip that stopped answering (its lock closed again after sleep) is looked for again
+                        // under this same lock, every 10 s at most
+                        let find = try_again(true, self.sought.map(|at| now.duration_since(at).as_secs()));
+                        if let Some(found) = superio::read_or_find(chip, &mut Lpc(module), find, &mut s) {
+                            self.sought = Some(now);
+                            log.say(&match found {
+                                Ok(()) => format!("sensor chip: {} stopped answering and was found again", chip.name()),
+                                Err(note) => format!("sensor chip: {} stopped answering: {note}", chip.name()),
+                            });
+                        }
+                    }
                     (Ok(_held), None) => match superio::detect(&mut Lpc(module)) {
                         Ok(chip) => {
                             log.say(&format!("sensor chip: {}", chip.name()));
@@ -347,6 +360,10 @@ mod win {
             }
             if close {
                 self.board = None;
+            }
+            // a second without a board pass (the lock was busy) or without an answer is no reading, not no fan inputs
+            if let Some(chip) = self.chip.as_ref().filter(|_| s.fans.is_empty()) {
+                chip.no_reading(&mut s);
             }
             s.board_chip = self.chip.as_ref().map_or(String::new(), Chip::name);
             s.board_note = self.board_note.clone();
@@ -518,7 +535,7 @@ mod tests {
     #[test]
     fn the_status_file_is_whole_and_leaves_nothing_behind() {
         let dir = crate::tune::TestDir::new("hw-status");
-        let first = Status { hw: 1, at: 5, fans: vec![Some(800.0), None], ..Status::default() };
+        let first = Status { hw: 1, at: 5, fans: vec![Some(800.0), None], cpu_missed: true, pl1_on: Some(false), ..Status::default() };
         write(&dir, &first).unwrap();
         // the next pass replaces it
         let second = Status { at: 6, errors: vec!["PawnIO isn't installed.".into()], ..first.clone() };

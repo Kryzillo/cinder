@@ -178,7 +178,7 @@ impl Reading {
     fn of(s: &Sample, device: u8) -> Reading {
         let v = &s.v;
         if device == CPU {
-            Reading { thr: s.cpu_thr, chip: s.cpu_limit, temp: v[m::CPU_TEMP], hot: v[m::CPU_HOT], mem: f32::NAN, clock: v[m::CPU_MHZ], power: v[m::CPU_W], load: v[m::CPU_USE] }
+            Reading { thr: s.cpu_thr, chip: s.cpu_limit, temp: v[m::CPU_TEMP], hot: s.cpu_hottest(), mem: f32::NAN, clock: v[m::CPU_MHZ], power: v[m::CPU_W], load: v[m::CPU_USE] }
         } else {
             Reading { thr: s.gpu_thr, chip: s.gpu_limit, temp: v[m::GPU_EDGE], hot: v[m::GPU_HOT], mem: v[m::GPU_MEMT], clock: v[m::GPU_SCLK], power: v[m::GPU_W], load: v[m::GPU_USE] }
         }

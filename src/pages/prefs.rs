@@ -376,7 +376,8 @@ pub fn hw_words(state: &State, found: &Found, live: Option<&Status>, safe: bool)
         // (nothing is wrong with it, and setting it up again would be two permission prompts for nothing)
         State::Stopped if safe => ("Set up, not running".into(), "Cinder doesn't start the service in safe mode, so its readings are off until Cinder runs in normal mode again.".into()),
         State::Stopped => ("Set up, not running".into(), "Cinder starts the service when it opens, and the service stops when Cinder closes. If it stays stopped, remove it and set it up again.".into()),
-        State::Failed(e) => ("Running, but it can't read".into(), e.clone()),
+        // (one part failing leaves the other reading: the title doesn't say that nothing is read)
+        State::Failed(e) => ("Running, with a problem".into(), e.clone()),
         State::Running => {
             let part = |what: &str, source: &str, note: &str| match (source.is_empty(), note.is_empty()) {
                 (false, _) => format!("{what}: {source}."),
@@ -466,7 +467,7 @@ pub fn hw_demo(app: &mut App, data: &mut Shared, state: usize) {
         cpu_source: "Intel thermal and energy registers".into(), cpu_w: Some(86.0), cpu_temp_c: Some(66.0), cpu_limit_c: Some(100.0),
         core_temp_c: vec![Some(64.0); data.now.cores.len()], core_mv: vec![1215; data.now.cores.len()],
         cpu_why_can: why::THERMAL | why::POWER | why::CURRENT, cpu_why: why::POWER,
-        pl1_w: Some(125.0), pl2_w: Some(253.0), pl_tau_s: Some(56.0), pl_locked: Some(true),
+        pl1_w: Some(125.0), pl2_w: Some(253.0), pl_tau_s: Some(56.0), pl_locked: Some(true), pl1_on: Some(true), pl2_on: Some(true),
         board_chip: "Nuvoton NCT6798D".into(), fans: vec![Some(1150.0), Some(0.0)], board_temps: vec![("SYSTIN".into(), 38.0)],
         ..Default::default()
     };
@@ -725,7 +726,7 @@ fn the_hardware_service_has_words_and_one_action_for_every_state() {
     let missing = found(Some("2.2.0"), None, None);
     assert_eq!(hw_words(&state(&missing, 1001), &missing, None, true), hw_words(&state(&missing, 1001), &missing, None, false));
     let failed = Status { errors: vec!["PawnIO refused Cinder's module.".into(), "second".into()], ..live.clone() };
-    assert_eq!(said(found(Some("2.2.0"), Some(ours), Some(&failed))), ("Running, but it can't read".into(), format!("PawnIO refused Cinder's module. {versions}"), None));
+    assert_eq!(said(found(Some("2.2.0"), Some(ours), Some(&failed))), ("Running, with a problem".into(), format!("PawnIO refused Cinder's module. {versions}"), None));
     // running: what it reads is what its document says, no more
     assert_eq!(said(found(Some("2.2.0"), Some(ours), Some(&live))), ("Running".into(), format!("Processor: Intel thermal and energy registers. Motherboard: Reading the motherboard's sensor chip is switched off. {versions}"), None));
     let unknown = Status { cpu_source: String::new(), cpu_note: "An AMD family Cinder doesn't know.".into(), board_note: String::new(), ..live.clone() };

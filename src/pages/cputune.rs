@@ -24,6 +24,10 @@ const WINDOW: f64 = 60.0;
 const BUSY: f32 = 50.0;
 const NEEDS_SETUP: &str = "Cinder's background service reads it. Click Set up… above to see it.";
 const NOT_RUNNING: &str = "Cinder's background service reads it, and it isn't running now. If that lasts, click Reinstall… in Settings.";
+/// What a reading this PC has says in a pass without it: nothing is wrong with the PC, so nothing more is explained.
+const NO_READING: &str = "No reading right now.";
+/// Why an Intel processor that reports some of its limit reasons doesn't report the rest.
+const NOT_ASKED: &str = "The processor didn't answer for it: Cinder asks only the models Intel documents it for.";
 
 /// The Processor tab's own state: the before/after comparison of the last applied change.
 #[derive(Default)]
@@ -171,14 +175,16 @@ fn stock_of(data: &Shared, cs: &CpuState) -> CpuStock {
 
 /// Why one of the processor's own registers (`CoreVoltage`, `LimitReasons`) isn't read on this PC: the reason found
 /// with the hardware where there is one (Windows' hardware service), else what Linux's background service says.
-fn no_registers(data: &Shared, setup_needed: bool, reading: Reading) -> &str {
+/// `windows`: this is Windows, where a processor without the reading is always listed with its reason, so one that
+/// isn't listed has it, and only this pass is without (the service missed a read, or has just stopped).
+fn no_registers(data: &Shared, setup_needed: bool, reading: Reading, windows: bool) -> &str {
     if let Some((_, why)) = data.info.gap(reading).words() {
         why
     } else if !data.info.cpu_name.contains("Intel") {
         "Cinder reads it from Intel Core processors only: AMD documents no register for it that Cinder could rely on."
-    } else if cfg!(windows) {
+    } else if windows {
         // (the two below are Linux's root helper; Windows' service not being there is a reason above)
-        "The processor didn't answer for it: Cinder asks only the models Intel documents it for."
+        NO_READING
     } else if setup_needed {
         NEEDS_SETUP
     } else if data.helper.is_none() {
@@ -193,7 +199,7 @@ fn no_registers(data: &Shared, setup_needed: bool, reading: Reading) -> &str {
 fn missing(ui: &mut Ui, data: &Shared, setup_needed: bool, no_temp: bool, no_watts: bool) {
     let why = |reading: Reading, idx: usize| match data.info.gap(reading).words() {
         Some((_, why)) => why,
-        None if data.seen[idx] => "No reading right now.",
+        None if data.seen[idx] => NO_READING,
         None => "This PC has no reading Cinder can use.",
     };
     let (temp, none) = (why(Reading::CpuTemp, m::CPU_TEMP), why(Reading::CpuPower, m::CPU_W));
@@ -394,7 +400,10 @@ fn live_card(ui: &mut Ui, data: &Shared, cs: Option<&CpuState>, setup_needed: bo
         // them: where one stands in the processor's place (`cpu_limit` says so) it's taken out, and gets its own line
         let zoned = data.now.cpu_limit.is_some();
         let (thr, zone) = if zoned { (Throttle::default(), data.now.cpu_thr) } else { (data.now.cpu_thr, data.now.zone_thr) };
+        let why_not = no_registers(data, setup_needed, Reading::LimitReasons, cfg!(windows));
         let (held, held_color) = match (thr.can, thr.now) {
+            // this PC has the reading and this pass is without it: said as that, never as a PC that can't tell
+            (0, _) if why_not == NO_READING => ("No reading right now".to_string(), pal().text2),
             (0, _) => ("Can't tell on this PC".to_string(), pal().text2),
             (_, 0) => (format!("{} Nothing right now", icon::CHECK_CIRCLE), pal().text),
             (_, now) => (format!("{} {}", icon::WARNING, why::text(now)), pal().warn),
@@ -420,8 +429,10 @@ fn live_card(ui: &mut Ui, data: &Shared, cs: Option<&CpuState>, setup_needed: bo
         // what "nothing" covers: a reason Cinder can't see is not a reason ruled out
         let all = why::THERMAL | why::POWER | why::CURRENT;
         match thr.can & all {
-            0 => note(ui, &format!("What's holding the processor back: {}", no_registers(data, setup_needed, Reading::LimitReasons))),
-            can if can != all => note(ui, &format!("Cinder can tell here: {}. Other limits: {}", why::text(can), no_registers(data, setup_needed, Reading::LimitReasons))),
+            0 if why_not == NO_READING => {}
+            0 => note(ui, &format!("What's holding the processor back: {why_not}")),
+            // (some reasons are read, so the rest aren't a pass without a reading: this model isn't asked for them)
+            can if can != all => note(ui, &format!("Cinder can tell here: {}. Other limits: {}", why::text(can), if why_not == NO_READING { NOT_ASKED } else { why_not })),
             _ => {}
         }
         missing(ui, data, setup_needed, !tc.is_finite(), !v[m::CPU_W].is_finite());
@@ -450,7 +461,7 @@ fn cores_card(ui: &mut Ui, data: &Shared, setup_needed: bool, f: bool) {
         if cores.iter().any(|c| c.mv.is_finite() && c.mv > 0.0) {
             note(ui, "Voltage: the voltage each core requests from its regulator, not a measured one.");
         } else {
-            note(ui, &format!("Voltage: {}", no_registers(data, setup_needed, Reading::CoreVoltage)));
+            note(ui, &format!("Voltage: {}", no_registers(data, setup_needed, Reading::CoreVoltage, cfg!(windows))));
         }
         if !cores.iter().any(|c| c.temp.is_finite()) {
             note(ui, &format!("Temperature for each core: {}", data.info.gap(Reading::CoreTemp).words().map_or("No core has a reading right now.", |w| w.1)));
@@ -464,8 +475,10 @@ fn limits_read(ui: &mut Ui, st: &Status) {
     // limits past a kilowatt are a board's way of saying "none"
     let watts = |w: f32| if w < 1000.0 { format!("{} W", num(w, 0)) } else { format!("No limit ({} W)", num(w, 0)) };
     let mut rows = Vec::new();
-    rows.extend(st.pl1_w.map(|w| ("Sustained power (PL1)", watts(w))));
-    rows.extend(st.pl2_w.map(|w| ("Boost power (PL2)", watts(w))));
+    // a limit that is configured and switched off holds the processor to nothing: said beside its figure
+    let limit = |w: f32, on: Option<bool>| if on == Some(false) { format!("{}, switched off", watts(w)) } else { watts(w) };
+    rows.extend(st.pl1_w.map(|w| ("Sustained power (PL1)", limit(w, st.pl1_on))));
+    rows.extend(st.pl2_w.map(|w| ("Boost power (PL2)", limit(w, st.pl2_on))));
     rows.extend(st.pl_tau_s.map(|s| ("Time window of the sustained limit", format!("{} s", num(s, if s < 10.0 { 1 } else { 0 })))));
     rows.extend(st.pl_locked.map(|locked| ("Locked by the firmware", if locked { "Yes, until the PC restarts" } else { "No" }.to_string())));
     ui.scope(|ui| super::kv_rows(ui, &rows));
@@ -1267,8 +1280,15 @@ mod tests {
         let mut data = Shared::default();
         data.info.cpu_name = "Intel Core i7".into();
         if !cfg!(windows) {
-            assert_eq!([true, false].map(|setup_needed| no_registers(&data, setup_needed, Reading::CoreVoltage)), [NEEDS_SETUP, NOT_RUNNING]);
+            assert_eq!([true, false].map(|setup_needed| no_registers(&data, setup_needed, Reading::CoreVoltage, false)), [NEEDS_SETUP, NOT_RUNNING]);
         }
+        // Windows lists a processor without the reading with its reason: one that isn't listed has it, so a pass
+        // without it (the hardware service missed a read) is no reading, and isn't explained as a PC that can't
+        for reading in [Reading::LimitReasons, Reading::CoreVoltage] {
+            assert_eq!(no_registers(&data, false, reading, true), NO_READING);
+        }
+        data.info.gaps = vec![(Reading::CoreVoltage, crate::health::Gap::Unsupported("The hardware service reads no core voltage from this processor.".into()))];
+        assert_eq!(no_registers(&data, false, Reading::CoreVoltage, true), "The hardware service reads no core voltage from this processor.");
     }
 
     #[test]
@@ -1342,7 +1362,10 @@ mod tests {
         for want in ["Sustained power (PL1)", "125 W", "Boost power (PL2)", "253 W", "Time window of the sustained limit", "56 s", "Locked by the firmware", "Yes, until the PC restarts", "Cinder doesn't change it on Windows", "Power limit", "Voltage: the voltage each core requests from its regulator, not a measured one.", "1.215 V"] {
             assert!(has(&drawn, want), "{want}: {drawn:?}");
         }
-        assert!(!has(&drawn, "Hardware sensors") && !has(&drawn, "Firmware thermal zone") && !has(&drawn, "What they are set to"), "{drawn:?}");
+        assert!(!has(&drawn, "Hardware sensors") && !has(&drawn, "Firmware thermal zone") && !has(&drawn, "What they are set to") && !has(&drawn, "switched off"), "{drawn:?}");
+        // a limit the firmware configured and left switched off isn't shown as if it applied
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |_, ui, _| limits_read(ui, &Status { pl1_w: Some(125.0), pl2_w: Some(253.0), pl1_on: Some(true), pl2_on: Some(false), ..Default::default() }));
+        assert!(has(&drawn, "253 W, switched off") && has(&drawn, "125 W") && !has(&drawn, "125 W, switched off"), "{drawn:?}");
         // a firmware thermal zone that limits is the PC's word, on a line of its own beside the processor's reasons
         let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
             data_of::<2>(app, data);

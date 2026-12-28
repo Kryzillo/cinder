@@ -181,7 +181,8 @@ const READINGS: [(&str, &str, bool, Unit); 18] = [
     ("Processor usage, average", "cpu_use", false, Unit::Pct),
     ("Busiest core's usage, average", CORE, false, Unit::Pct),
     ("Processor temperature, peak", "cpu_temp", true, Unit::Temp),
-    ("Processor's hottest core, peak", "cpu_hot", true, Unit::Temp),
+    // (AMD has a sensor for each core complex die, not each core; a session doesn't say which processor it was)
+    ("Processor's hottest core or die, peak", "cpu_hot", true, Unit::Temp),
     ("Processor clock, average", "cpu_clock", false, Unit::Mhz),
     ("Processor power, average", "cpu_w", false, Unit::Watt),
     ("Processor power, peak", "cpu_w", true, Unit::Watt),
@@ -1626,7 +1627,7 @@ mod tests {
             // the session whole: figures, frame rates, every graph, throttling, what it ran on
             *state.details.lock().unwrap() = details.iter().cloned().map(|d| (d.id, Some(Ok(Arc::new(d))))).collect();
             let t = view(&mut state, &mut data, &on, "example-racing-4", Some("Example Racing 4"));
-            for what in ["Frame rate", "from 6,000 frames", "0.1% low", "Frame time, 99.9th percentile", "Averages and peaks", "Graphics card hotspot, peak", "Busiest core's usage, average", "Processor's hottest core, peak", "Each thread's usage", "20 threads, in the system's order. The busiest: thread 0, ", "Usage", "Temperature", "Power", "Clock", "Memory", "Hotspot", "Start", "End", "Throttling", "None of: temperature, power limit (the reasons this PC reports)", "None recorded.", "What it ran on", "Example Radeon RX 7900 XTX", "amdgpu 6.18", "Quiet undervolt", "3840×2160 @ 144 Hz", "Example SSD 2TB", "GB", "aren't counted as frames. Counted from about 20 seconds into the session.", "by any program, from about 20 seconds into the session.", "Compare with", "Delete this session"] {
+            for what in ["Frame rate", "from 6,000 frames", "0.1% low", "Frame time, 99.9th percentile", "Averages and peaks", "Graphics card hotspot, peak", "Busiest core's usage, average", "Processor's hottest core or die, peak", "Each thread's usage", "20 threads, in the system's order. The busiest: thread 0, ", "Usage", "Temperature", "Power", "Clock", "Memory", "Hotspot", "Start", "End", "Throttling", "None of: temperature, power limit (the reasons this PC reports)", "None recorded.", "What it ran on", "Example Radeon RX 7900 XTX", "amdgpu 6.18", "Quiet undervolt", "3840×2160 @ 144 Hz", "Example SSD 2TB", "GB", "aren't counted as frames. Counted from about 20 seconds into the session.", "by any program, from about 20 seconds into the session.", "Compare with", "Delete this session"] {
                 assert!(has(&t, what), "{width}: no {what:?} in {t:?}");
             }
             assert!(!has(&t, "Not reported") && !has(&t, "Not recorded") && !has(&t, "Cut short") && !has(&t, "hollow"), "{width}: {t:?}");

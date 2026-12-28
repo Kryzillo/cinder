@@ -99,6 +99,20 @@ pub fn detect(ports: &mut impl Unlock) -> Result<Chip, String> {
     Err("no sensor chip found".into())
 }
 
+/// The service's pass: reads `chip`, and when it doesn't answer as itself and `find` allows, looks for it again and
+/// reads the one found. After sleep the firmware can close a Nuvoton chip's lock again, and only `detect` opens it
+/// (see `Chip::read`); the Linux driver opens it again at every wake-up too. `find` is the caller's brake: a search
+/// writes the configuration keys, so it isn't made every second. Some when a search was made, with what it said.
+pub fn read_or_find(chip: &mut Chip, ports: &mut impl Unlock, find: bool, out: &mut Status) -> Option<Result<(), String>> {
+    chip.read(ports, out);
+    (out.fans.is_empty() && find).then(|| {
+        detect(ports).map(|found| {
+            found.read(ports, out);
+            *chip = found;
+        })
+    })
+}
+
 /// A configuration register. Outside configuration mode the chip doesn't answer and the read is all ones.
 fn cfg(ports: &mut impl Ports, reg: u8) -> Res<u8> {
     ports.outb(INDEX, reg)?;
@@ -209,7 +223,7 @@ impl Chip {
     /// The caller can count on it: a pass that was read has one entry in `fans` for each of the chip's inputs, so
     /// an empty `fans` always means the chip did not answer as itself this time. On a Nuvoton chip that is what the
     /// lock on its monitoring ports looks like when the firmware closes it again after sleep, and only `detect`
-    /// opens it (it takes configuration mode, which a pass never enters): run `detect` again when that happens.
+    /// opens it (it takes configuration mode, which a pass never enters): `read_or_find` runs `detect` again then.
     pub fn read(&self, ports: &mut impl Ports, out: &mut Status) {
         out.fans.clear();
         out.board_temps.clear();
@@ -218,6 +232,13 @@ impl Chip {
             out.fans = fans;
             out.board_temps = temps;
         }
+    }
+
+    /// A second without a pass (another program held the ports' lock) or without an answer: the chip is still
+    /// there, so each of its fan inputs has no reading. An empty list would say the PC has no fan inputs.
+    pub fn no_reading(&self, out: &mut Status) {
+        out.fans = vec![None; self.fans];
+        out.board_temps.clear();
     }
 
     /// A monitoring register of the bank that is selected.
@@ -249,9 +270,7 @@ impl Chip {
 
     fn nuvoton_batch(&self, ports: &mut impl Ports) -> Res<Option<Readings>> {
         // The maker's id, 0x5CA3, is in register 0x4F: its high byte with bit 7 of the bank register set, its low
-        // byte without. Anything else there is not this chip, or its ports are locked.
-        // shortcut: a lock the firmware closes again after sleep gives empty passes until `detect` runs again (see
-        // `read`); open it from here if the service can't do that.
+        // byte without. Anything else there is not this chip, or its ports are locked (see `read`).
         let high = self.banked(ports, 0x80, 0x4F)?;
         if (high, self.banked(ports, 0x00, 0x4F)?) != (0x5C, 0xA3) {
             return Ok(None);
@@ -794,6 +813,37 @@ mod tests {
         let (_, out) = pass(&mut s).unwrap();
         assert_eq!((s.cfg[&(0xFF, 0x28)], out.fans[0], out.fans.len()), (0x00, Some(1200.0), 7));
         only_allowed_writes(&s);
+    }
+
+    #[test]
+    fn a_chip_that_stops_answering_is_found_again_when_the_caller_allows_and_only_then() {
+        let mut s = nuvoton_board();
+        let mut chip = detect(&mut s).unwrap();
+        let mut out = Status::default();
+        // it answers: nothing is searched for, allowed or not (no key goes to the configuration ports)
+        let keys = |s: &Sim| s.writes.iter().filter(|w| *w == &(INDEX, 0x87, true)).count();
+        let before = keys(&s);
+        assert_eq!(read_or_find(&mut chip, &mut s, true, &mut out), None);
+        assert_eq!((out.fans.len(), out.fans[0], keys(&s)), (7, Some(1200.0), before));
+        // the firmware closes the lock (as after sleep): no answer, and no search while the caller holds it back
+        s = s.locked(0x10);
+        assert_eq!(read_or_find(&mut chip, &mut s, false, &mut out), None);
+        assert_eq!((out.fans.len(), out.board_temps.len(), keys(&s), s.cfg[&(0xFF, 0x28)]), (0, 0, before, 0x10));
+        // which is a second without readings, not a chip without fan inputs
+        chip.no_reading(&mut out);
+        assert_eq!((out.fans.as_slice(), out.board_temps.len()), (&[None; 7][..], 0));
+        // allowed: found again, the lock opened, and this same pass has the readings
+        assert_eq!(read_or_find(&mut chip, &mut s, true, &mut out), Some(Ok(())));
+        assert_eq!((out.fans.len(), out.fans[0], out.fans[6], s.cfg[&(0xFF, 0x28)]), (7, Some(1200.0), Some(600.0), 0x00));
+        assert_eq!(out.board_temps, temps(&[("SYSTIN", 34.0), ("CPUTIN", 41.0), ("AUXTIN3", 125.0)]));
+        assert!(!s.open && s.bank == 0);
+        only_allowed_writes(&s);
+        // a search that finds no chip Cinder knows says so, leaves the pass empty and keeps the chip for the next try
+        let mut gone = nuvoton_board();
+        let mut chip = detect(&mut gone).unwrap();
+        gone = gone.locked(0x10).with_id(0xD42A);
+        assert_eq!(read_or_find(&mut chip, &mut gone, true, &mut out), Some(Err("a chip Cinder doesn't know (id 0xd42a)".into())));
+        assert_eq!((out.fans.len(), chip.name().as_str(), gone.cfg[&(0xFF, 0x28)]), (0, "Nuvoton NCT6798D", 0x10));
     }
 
     #[test]
