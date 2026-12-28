@@ -702,6 +702,7 @@ impl Sampler {
             cpu_cores,
             cpu_limit_c: cpu_limit,
             cpu_limit_est,
+            cpu_dies: core_temps.iter().all(Option::is_none) && !ccd_temps.is_empty(),
             cpu_max_mhz: (0..rows).map(|c| num(sys(&format!("/sys/devices/system/cpu/cpu{c}/cpufreq/cpuinfo_max_freq"))) / 1000.0).fold(f32::NAN, f32::max),
             gpu_name,
             gpu_vendor,
@@ -839,11 +840,11 @@ impl Sampler {
             v[m::CPU_MHZ_MAX] = mhz.iter().copied().fold(f32::NAN, f32::max);
         }
         v[m::CPU_TEMP] = self.pkg_temp.as_ref().map_or(f32::NAN, |p| num(p) / 1000.0);
-        // shortcut: called "hottest core" but the hottest of the package, core and chiplet readings, because a stress
-        // test's heat limit watches this metric alone (stress::watched) and must stop on the hottest the processor
-        // reports; make it the cores' own once that limit watches the package reading beside it
+        // the hottest core's own, or where the processor has a sensor for each core complex die instead (AMD), the
+        // hottest die's (`Info::cpu_dies`). A heat limit goes by this and the package's (`Sample::cpu_hottest`).
+        // (`f32::max` passes over the ones that read nothing)
         let hottest = s.cores.iter().map(|c| c.temp).chain(self.ccd_temps.iter().map(|p| num(p) / 1000.0));
-        v[m::CPU_HOT] = hottest.fold(v[m::CPU_TEMP], |a, b| if b.is_nan() { a } else if a.is_nan() { b } else { a.max(b) });
+        v[m::CPU_HOT] = hottest.fold(f32::NAN, f32::max);
         if let Some(z) = &self.rapl {
             match rd(z.join("energy_uj")).and_then(|e| e.parse::<f64>().ok()) {
                 Some(e) => {
@@ -2173,9 +2174,9 @@ mod tests {
     #[test]
     fn a_stress_tests_heat_limit_watches_the_hottest_reading_the_processor_gives() {
         use super::m::{CPU_HOT, CPU_TEMP};
-        use crate::stress::{Kind, Safety, blind, watched};
+        use crate::stress::{Kind, Safety, blind, reading, watched};
         // the hottest of what a processor test stops on, however many readings that comes to be
-        let stops_on = |s: &super::Sample| watched(Kind::Cpu, &Safety::default()).iter().map(|g| s.v[g.1]).fold(f32::NAN, f32::max);
+        let stops_on = |s: &super::Sample| watched(Kind::Cpu, &Safety::default()).iter().map(|g| reading(s, g.1)).fold(f32::NAN, f32::max);
         let f = Fake::new("hottest");
         f.put("sys/devices/system/cpu/present", "0-1\n");
         f.put("proc/stat", "cpu 1 0 0 1\ncpu0 1 0 0 1\ncpu1 1 0 0 1\n");
@@ -2186,20 +2187,30 @@ mod tests {
         for (file, text) in [("name", "coretemp"), ("temp1_label", "Package id 0"), ("temp1_input", "71000"), ("temp2_label", "Core 0"), ("temp2_input", "58000"), ("temp3_label", "Core 1"), ("temp3_input", "64000")] {
             f.put(&format!("sys/class/hwmon/hwmon0/{file}"), text);
         }
-        let now = two_samples(|| ()).2;
-        assert_eq!([now.v[CPU_TEMP], now.v[CPU_HOT], stops_on(&now)], [71.0, 71.0, 71.0]);
+        let (_, info, now) = two_samples(|| ());
+        // (and the hottest core is a core's own reading, not the package's under its name)
+        assert_eq!([now.v[CPU_TEMP], now.v[CPU_HOT], stops_on(&now)], [71.0, 64.0, 71.0]);
+        assert!(!info.cpu_dies);
         // a core above the package's reading counts, and one whose sensor doesn't answer leaves it to the rest
         f.put("sys/class/hwmon/hwmon0/temp2_input", "76000");
         f.put("sys/class/hwmon/hwmon0/temp3_input", "");
         assert_eq!(stops_on(&two_samples(|| ()).2), 76.0);
-        // AMD has no sensor per core: the chiplets' readings count beside the package's
+        // AMD has no sensor per core: the core complex dies' readings count beside the package's, and are called dies
         f.gone("sys/class/hwmon/hwmon0");
         for (file, text) in [("name", "k10temp"), ("temp1_label", "Tctl"), ("temp1_input", "60000"), ("temp3_label", "Tccd1"), ("temp3_input", "66000")] {
             f.put(&format!("sys/class/hwmon/hwmon0/{file}"), text);
         }
-        let now = two_samples(|| ()).2;
+        let (_, info, now) = two_samples(|| ());
         assert_eq!([now.v[CPU_TEMP], now.v[CPU_HOT], stops_on(&now)], [60.0, 66.0, 66.0]);
-        assert!(now.cores.iter().all(|c| c.temp.is_nan()) && !blind(Kind::Cpu, &now));
+        assert!(now.cores.iter().all(|c| c.temp.is_nan()) && !blind(Kind::Cpu, &now) && info.cpu_dies);
+        // where the package's is the hotter the test stops on that one, and no die is said to be that hot
+        f.put("sys/class/hwmon/hwmon0/temp1_input", "70000");
+        let now = two_samples(|| ()).2;
+        assert_eq!([now.v[CPU_HOT], stops_on(&now)], [66.0, 70.0]);
+        // a package reading alone: no hottest core or die, and the test still has its heat limit
+        std::fs::remove_file(f.0.join("sys/class/hwmon/hwmon0/temp3_label")).unwrap();
+        let (_, info, now) = two_samples(|| ());
+        assert!(now.v[CPU_HOT].is_nan() && stops_on(&now) == 70.0 && !blind(Kind::Cpu, &now) && !info.cpu_dies);
     }
 
     #[test]

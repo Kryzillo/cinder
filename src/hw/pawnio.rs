@@ -25,6 +25,7 @@ const ACCESS_VIOLATION: u32 = 0xC000_0005;
 const INVALID_PARAMETER: u32 = 0xC000_000D;
 const ACCESS_DENIED: u32 = 0xC000_0022;
 const PRIVILEGED_INSTRUCTION: u32 = 0xC000_0096;
+const NOT_SUPPORTED: u32 = 0xC000_00BB;
 
 /// The lock monitoring programs hold while they use AMD's management network (an address register, then a data one).
 pub const PCI: &str = r"Global\Access_PCI";
@@ -84,6 +85,9 @@ pub fn fail(status: u32) -> Fail {
         // the processor refused the read and the driver caught that; which of the two Windows calls it isn't written
         // down anywhere
         ACCESS_VIOLATION | PRIVILEGED_INSTRUCTION => Fail::Absent,
+        // the one function that answers this is AMD's management-network read, when the PC's first host bridge isn't
+        // AMD's (a virtual machine): the network isn't there, and asking again won't bring it
+        NOT_SUPPORTED => Fail::Absent,
         other => Fail::Other(other),
     }
 }
@@ -467,6 +471,8 @@ mod tests {
     fn a_refused_register_a_missing_one_and_anything_else_stay_apart() {
         assert_eq!(fail(0xC000_0022), Fail::Denied);
         assert_eq!((fail(0xC000_0005), fail(0xC000_0096)), (Fail::Absent, Fail::Absent));
+        // AMD's management network behind a host bridge that isn't AMD's: not there, rather than a read to try again
+        assert_eq!(fail(0xC000_00BB), Fail::Absent);
         // the module isn't ready, the chip's id reads as nothing, a fault inside the module: kept with their codes
         for other in [0xC000_00A3, 0xC000_0225, 0xC000_0001, 0xC000_000D] {
             assert_eq!(fail(other), Fail::Other(other));

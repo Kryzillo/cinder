@@ -783,6 +783,8 @@ impl Sampler {
             cpu_cores: format!("{cores} cores · {threads} threads"),
             cpu_limit_c,
             cpu_limit_est,
+            // (the hardware service reads a temperature for each core from Intel's, for each core complex die from AMD's)
+            cpu_dies: brand.contains("AMD"),
             cpu_max_mhz: f32::NAN,
             gpu_name,
             gpu_vendor: g.map_or("", |g| board_vendor(g.a.ids.2)).to_string(),
@@ -994,7 +996,7 @@ impl Sampler {
         let values = |c: Option<Counter>| -> Vec<f64> { pdh.map_or_else(Vec::new, |q| q.array(c)).into_iter().map(|z| z.1).collect() };
         // a zone is the firmware's heat control, not the processor's word: it only stands in the processor's place
         // while the service doesn't read the processor's own reasons (which `merge_helper` then adds)
-        file_zone(&mut s, zone_throttle(&values(self.zone_reasons), &values(self.zone_limit)), self.hw_status.as_ref().is_some_and(|st| st.cpu_why_can != 0));
+        file_zone(&mut s, zone_throttle(&values(self.zone_reasons), &values(self.zone_limit)), self.hw_status.as_ref().is_some_and(|st| st.cpu_why_can != 0 || st.cpu_missed));
         if let Some(g) = &self.gpu {
             let amd = g.sample(&mut s);
             let luid = g.a.luid.as_str();

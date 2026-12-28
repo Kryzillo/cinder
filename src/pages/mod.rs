@@ -22,7 +22,8 @@ pub mod tuning;
 pub mod update;
 
 use crate::app::App;
-use crate::sampler::{Shared, m};
+use crate::health::Gap;
+use crate::sampler::{Reading, Shared, m};
 use crate::theme::GAP;
 use crate::widgets::{Kind, button, kv, row, segmented};
 use egui::{Rect, Ui};
@@ -83,13 +84,21 @@ pub fn has_fan(data: &Shared, n: u8) -> bool {
 }
 
 /// What a fan card says when it has no fan to list: Cinder charts the graphics card's and a Nuvoton board's, and any
-/// other chip's are only among the sensors.
+/// other chip's are only among the sensors. Where the case fans are missing for want of a part that Settings sets up
+/// (Windows' hardware service), or because that part failed, it points there, as the temperature and power beside
+/// it do.
 pub fn no_fans(data: &Shared) -> &'static str {
     let reads = |n: &u8| data.now.v[m::FAN1 + *n as usize - 1].is_finite();
     if data.info.fan_headers.iter().any(reads) && !data.sensors.iter().any(|s| s.unit == "RPM" && s.value > 0.0) {
         return "No fan reports a speed right now"; // 0 RPM on each header: none turns, or none has a speed wire
     }
-    if data.sensors.iter().any(|s| s.unit == "RPM" && s.value.is_finite()) { "Fans are on the Sensors page" } else { "No fan speeds reported" }
+    if data.sensors.iter().any(|s| s.unit == "RPM" && s.value.is_finite()) {
+        "Fans are on the Sensors page"
+    } else if matches!(data.info.gap(Reading::CaseFans), Gap::Restricted(_) | Gap::Failed(_)) {
+        "No fan speeds: see Settings"
+    } else {
+        "No fan speeds reported"
+    }
 }
 
 /// Label/value lines with hairlines between them (the System, Display and Network pages).
@@ -122,6 +131,14 @@ mod tests {
         let mut data = Shared::default();
         data.sensors = vec![Sensor::new("thinkpad", "Fan 1", "RPM"), Sensor { value: 55.0, ..Sensor::new("thinkpad", "Temperature 1", "°C") }];
         assert_eq!(no_fans(&data), "No fan speeds reported", "the fan's file has no reading");
+        // case fans that only need Windows' hardware service set up, or whose service failed: where to look
+        for gap in [Gap::Restricted("Needs Cinder's hardware service.".into()), Gap::Failed("PawnIO refused Cinder's module.".into())] {
+            data.info.gaps = vec![(Reading::CaseFans, gap)];
+            assert_eq!(no_fans(&data), "No fan speeds: see Settings");
+        }
+        // a PC that simply has none to read (another fan chip, no chip) is told nothing Settings can't give
+        data.info.gaps = vec![(Reading::CaseFans, Gap::Unsupported("This PC shows no fan chip.".into()))];
+        assert_eq!(no_fans(&data), "No fan speeds reported");
         data.sensors[0].value = 2400.0;
         assert_eq!(no_fans(&data), "Fans are on the Sensors page");
         // the board's headers all read 0 RPM: another chip may still have a fan that turns

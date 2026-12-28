@@ -382,7 +382,7 @@ impl Live {
             *avg += (core.usage - *avg) / *n as f32;
         }
         // `can == 0`: this PC doesn't say what holds the part back, so the session says exactly that, not "none"
-        for (held, thr) in self.s.held.iter_mut().zip([s.cpu_thr, if other { Default::default() } else { s.gpu_thr }]) {
+        for (held, thr) in self.s.held.iter_mut().zip([s.cpu_held().0, if other { Default::default() } else { s.gpu_thr }]) {
             if thr.can != 0 {
                 held.can |= thr.can;
                 held.of += dt;

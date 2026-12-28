@@ -290,7 +290,8 @@ fn page(state: &mut HistoryUi, ui: &mut Ui, data: &mut Shared, f: bool) -> bool 
 fn now_card(ui: &mut Ui, data: &Shared) {
     card(ui, |ui| {
         card_title(ui, icon::PULSE, "Now", "What each part itself reports, this second");
-        let parts = [(CPU, icon::CPU, data.now.cpu_thr, false, &data.info.cpu_name, data.now.cpu_limit.map(|l| l.1)), (GPU, icon::GRAPHICS_CARD, data.now.gpu_thr, data.now.gpu_asleep, &data.info.gpu_name, None)];
+        let (cpu_thr, cpu_zone) = data.now.cpu_held();
+        let parts = [(CPU, icon::CPU, cpu_thr, false, &data.info.cpu_name, cpu_zone.map(|l| l.1)), (GPU, icon::GRAPHICS_CARD, data.now.gpu_thr, data.now.gpu_asleep, &data.info.gpu_name, None)];
         for (device, part_icon, thr, asleep, name, said) in parts {
             if device == GPU {
                 let line = ui.available_rect_before_wrap();

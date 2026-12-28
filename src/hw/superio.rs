@@ -60,6 +60,10 @@ pub struct Chip {
     fans: usize,
     /// Its monitoring ports: a register's number goes to base + 5, its value is at base + 6.
     base: u16,
+    /// ITE: every value read is checked against the register-number port (see `reg`).
+    echo: bool,
+    /// Searches in a row for this chip that brought no readings back (see `read_or_find`).
+    sought: u8,
 }
 
 /// What finding the chip needs from the driver beyond byte ports: PawnIO only lets a client use the chip's own
@@ -99,6 +103,33 @@ pub fn detect(ports: &mut impl Unlock) -> Result<Chip, String> {
     Err("no sensor chip found".into())
 }
 
+/// The service's pass: reads `chip`, and when a Nuvoton chip doesn't answer as itself and `find` allows, looks for it
+/// again and reads the one found. After sleep the firmware can close a Nuvoton chip's lock again, and only `detect`
+/// opens it (see `Chip::read`); the Linux driver opens it again at every wake-up too. `find` is the caller's brake:
+/// a search writes both configuration keys and has the driver walk every device of the chip, so it isn't made every
+/// second, and after three in a row that brought no readings back no more are made until the chip reads by itself:
+/// whatever keeps it quiet then isn't the lock. An ITE chip is never searched for again: it has no such lock, and
+/// nothing a search does changes why one stopped answering. Some when a search was made: Ok when the readings are
+/// back, else what it said.
+pub fn read_or_find(chip: &mut Chip, ports: &mut impl Unlock, find: bool, out: &mut Status) -> Option<Result<(), String>> {
+    chip.read(ports, out);
+    if !out.fans.is_empty() {
+        chip.sought = 0;
+    }
+    if !out.fans.is_empty() || !find || chip.ite || chip.sought >= 3 {
+        return None;
+    }
+    chip.sought += 1;
+    Some(detect(ports).and_then(|found| {
+        found.read(ports, out);
+        if out.fans.is_empty() {
+            return Err("it was found again and still gives no readings".into());
+        }
+        *chip = found;
+        Ok(())
+    }))
+}
+
 /// A configuration register. Outside configuration mode the chip doesn't answer and the read is all ones.
 fn cfg(ports: &mut impl Ports, reg: u8) -> Res<u8> {
     ports.outb(INDEX, reg)?;
@@ -136,7 +167,10 @@ fn found(ports: &mut impl Unlock, id: u16) -> Result<Chip, String> {
     };
     let ite = id >> 8 == 0x86;
     let base = monitor(ports, id, name, ite).map_err(unread)??;
-    Ok(Chip { name, ite, fans, base })
+    // shortcut: an IT8688E's reads go unchecked (LibreHardwareMonitor switches its check off for that chip, and
+    // neither reference has another that only reads); check them once someone has seen what its register-number
+    // port reads back
+    Ok(Chip { name, ite, fans, base, echo: ite && id != 0x8688, sought: 0 })
 }
 
 /// The address of a known chip's monitoring device, or the sentence that says why it can't be read. The chip is in
@@ -209,7 +243,8 @@ impl Chip {
     /// The caller can count on it: a pass that was read has one entry in `fans` for each of the chip's inputs, so
     /// an empty `fans` always means the chip did not answer as itself this time. On a Nuvoton chip that is what the
     /// lock on its monitoring ports looks like when the firmware closes it again after sleep, and only `detect`
-    /// opens it (it takes configuration mode, which a pass never enters): run `detect` again when that happens.
+    /// opens it (it takes configuration mode, which a pass never enters): `read_or_find` runs `detect` again then,
+    /// for a Nuvoton chip and a few times at most.
     pub fn read(&self, ports: &mut impl Ports, out: &mut Status) {
         out.fans.clear();
         out.board_temps.clear();
@@ -220,10 +255,24 @@ impl Chip {
         }
     }
 
-    /// A monitoring register of the bank that is selected.
+    /// A second without a pass (another program held the ports' lock) or without an answer: the chip is still
+    /// there, so each of its fan inputs has no reading. An empty list would say the PC has no fan inputs.
+    pub fn no_reading(&self, out: &mut Status) {
+        out.fans = vec![None; self.fans];
+        out.board_temps.clear();
+    }
+
+    /// A monitoring register of the bank that is selected. On an ITE chip (`echo`) the register-number port is read
+    /// back after the value and has to still hold `reg`, as LibreHardwareMonitor checks it: the firmware, or a
+    /// program that ignores the shared lock, may have put its own number there in between, and the value is then
+    /// another register's, which can pass for a fan speed or a temperature. Such a read is no reading.
     fn reg(&self, ports: &mut impl Ports, reg: u8) -> Res<u8> {
         ports.outb(self.base + 5, reg)?;
-        ports.inb(self.base + 6)
+        let value = ports.inb(self.base + 6)?;
+        if self.echo && ports.inb(self.base + 5)? != reg {
+            return Err(Fail::Busy);
+        }
+        Ok(value)
     }
 
     /// Nuvoton: selects a bank of monitoring registers (register 0x4E). As in `cfg_set`, no value without its number.
@@ -249,9 +298,7 @@ impl Chip {
 
     fn nuvoton_batch(&self, ports: &mut impl Ports) -> Res<Option<Readings>> {
         // The maker's id, 0x5CA3, is in register 0x4F: its high byte with bit 7 of the bank register set, its low
-        // byte without. Anything else there is not this chip, or its ports are locked.
-        // shortcut: a lock the firmware closes again after sleep gives empty passes until `detect` runs again (see
-        // `read`); open it from here if the service can't do that.
+        // byte without. Anything else there is not this chip, or its ports are locked (see `read`).
         let high = self.banked(ports, 0x80, 0x4F)?;
         if (high, self.banked(ports, 0x00, 0x4F)?) != (0x5C, 0xA3) {
             return Ok(None);
@@ -335,6 +382,8 @@ mod tests {
         allowed: bool,
         base: u16,
         hw_index: u8,
+        /// Something else puts its own register number in right after the reader's: (the reader's, the other's).
+        index_taken: Option<(u8, u8)>,
         /// Nuvoton: the bank register.
         bank: u8,
         /// Nuvoton: the bank something else selects after every register read (firmware sharing the ports).
@@ -441,6 +490,7 @@ mod tests {
                     }
                 }),
                 p if self.allowed && p == self.base + 6 => Ok(self.hw_read()),
+                p if self.allowed && p == self.base + 5 => Ok(self.hw_index),
                 _ => Err(Fail::Denied),
             }
         }
@@ -471,7 +521,7 @@ mod tests {
                     }
                 },
                 _ if !let_through => return Err(Fail::Denied),
-                p if p == self.base + 5 => self.hw_index = v,
+                p if p == self.base + 5 => self.hw_index = self.index_taken.filter(|taken| taken.0 == v).map_or(v, |taken| taken.1),
                 _ if !self.ite && self.hw_index == 0x4E => self.bank = v,
                 _ => {
                     self.hw.insert(self.hw_key(), v);
@@ -794,6 +844,109 @@ mod tests {
         let (_, out) = pass(&mut s).unwrap();
         assert_eq!((s.cfg[&(0xFF, 0x28)], out.fans[0], out.fans.len()), (0x00, Some(1200.0), 7));
         only_allowed_writes(&s);
+    }
+
+    #[test]
+    fn a_chip_that_stops_answering_is_found_again_when_the_caller_allows_and_only_then() {
+        let mut s = nuvoton_board();
+        let mut chip = detect(&mut s).unwrap();
+        let mut out = Status::default();
+        // it answers: nothing is searched for, allowed or not (no key goes to the configuration ports)
+        let keys = |s: &Sim| s.writes.iter().filter(|w| *w == &(INDEX, 0x87, true)).count();
+        let before = keys(&s);
+        assert_eq!(read_or_find(&mut chip, &mut s, true, &mut out), None);
+        assert_eq!((out.fans.len(), out.fans[0], keys(&s)), (7, Some(1200.0), before));
+        // the firmware closes the lock (as after sleep): no answer, and no search while the caller holds it back
+        s = s.locked(0x10);
+        assert_eq!(read_or_find(&mut chip, &mut s, false, &mut out), None);
+        assert_eq!((out.fans.len(), out.board_temps.len(), keys(&s), s.cfg[&(0xFF, 0x28)]), (0, 0, before, 0x10));
+        // which is a second without readings, not a chip without fan inputs
+        chip.no_reading(&mut out);
+        assert_eq!((out.fans.as_slice(), out.board_temps.len()), (&[None; 7][..], 0));
+        // allowed: found again, the lock opened, and this same pass has the readings
+        assert_eq!(read_or_find(&mut chip, &mut s, true, &mut out), Some(Ok(())));
+        assert_eq!((out.fans.len(), out.fans[0], out.fans[6], s.cfg[&(0xFF, 0x28)]), (7, Some(1200.0), Some(600.0), 0x00));
+        assert_eq!(out.board_temps, temps(&[("SYSTIN", 34.0), ("CPUTIN", 41.0), ("AUXTIN3", 125.0)]));
+        assert!(!s.open && s.bank == 0);
+        only_allowed_writes(&s);
+        // a search that finds no chip Cinder knows says so, leaves the pass empty and keeps the chip for the next try
+        let mut gone = nuvoton_board();
+        let mut chip = detect(&mut gone).unwrap();
+        gone = gone.locked(0x10).with_id(0xD42A);
+        assert_eq!(read_or_find(&mut chip, &mut gone, true, &mut out), Some(Err("a chip Cinder doesn't know (id 0xd42a)".into())));
+        assert_eq!((out.fans.len(), chip.name().as_str(), gone.cfg[&(0xFF, 0x28)]), (0, "Nuvoton NCT6798D", 0x10));
+    }
+
+    #[test]
+    fn a_nuvoton_chip_is_searched_for_three_times_in_a_row_and_then_left_alone_until_it_reads_again() {
+        let mut s = nuvoton_board();
+        let mut chip = detect(&mut s).unwrap();
+        let mut out = Status::default();
+        let keys = |s: &Sim| s.writes.iter().filter(|w| *w == &(INDEX, 0x87, true)).count();
+        let before = keys(&s);
+        // it stops identifying and no search brings it back (its lock is open: something else is wrong with it)
+        s.maker = (0x5C, 0x00);
+        let searched: Vec<_> = (0..6).map(|_| read_or_find(&mut chip, &mut s, true, &mut out)).collect();
+        let still_quiet = || Some(Err("it was found again and still gives no readings".to_string()));
+        assert_eq!(searched, [still_quiet(), still_quiet(), still_quiet(), None, None, None]);
+        // three searches, each one Nuvoton key of two bytes, and none after them
+        assert_eq!((keys(&s), out.fans.len(), chip.name().as_str()), (before + 6, 0, "Nuvoton NCT6798D"));
+        assert!(!s.open && s.bank == 0);
+        only_allowed_writes(&s);
+        // it reads by itself again: the count starts over, and the next time it goes quiet it is searched for again
+        s.maker = (0x5C, 0xA3);
+        assert_eq!(read_or_find(&mut chip, &mut s, true, &mut out), None);
+        assert_eq!((out.fans.len(), keys(&s)), (7, before + 6));
+        s.maker = (0x5C, 0x00);
+        assert_eq!(read_or_find(&mut chip, &mut s, true, &mut out), still_quiet());
+        assert_eq!(keys(&s), before + 8);
+    }
+
+    #[test]
+    fn an_ite_chip_that_stops_answering_is_never_searched_for_again() {
+        // an IT8689E after resume: another bank is left selected, which nothing Cinder may write puts right
+        let mut s = ite_board().with_id(0x8689);
+        let mut chip = detect(&mut s).unwrap();
+        let mut out = Status::default();
+        assert_eq!(read_or_find(&mut chip, &mut s, true, &mut out), None);
+        assert_eq!(out.fans[0], Some(1000.0));
+        s.hw.insert(0x06, 0x40);
+        let at_configuration_ports = |s: &Sim| s.writes.iter().filter(|w| w.0 == INDEX || w.0 == DATA).count();
+        let before = at_configuration_ports(&s);
+        for _ in 0..5 {
+            assert_eq!(read_or_find(&mut chip, &mut s, true, &mut out), None);
+            assert!(out.fans.is_empty() && out.board_temps.is_empty());
+        }
+        // not a byte went to 0x2E or 0x2F, and the bank register was not written
+        assert_eq!(at_configuration_ports(&s), before);
+        assert!(!s.writes.iter().any(|w| w.0 == s.base + 6));
+        // the bank goes back by itself (the other tool put it back): the readings are back without a search
+        s.hw.insert(0x06, 0x00);
+        assert_eq!(read_or_find(&mut chip, &mut s, true, &mut out), None);
+        assert_eq!((out.fans[0], at_configuration_ports(&s)), (Some(1000.0), before));
+    }
+
+    #[test]
+    fn an_ite_value_read_after_something_else_moved_the_register_number_is_no_reading() {
+        // fan 1's count is 0x02A3 (1000 RPM). Something puts fan 2's low byte's number (0x0E, which holds 0xFF) in
+        // right after Cinder asked for fan 1's (0x0D): the value that comes back would make 0x02FF, 880 RPM
+        let mut s = Sim { index_taken: Some((0x0D, 0x0E)), ..ite_board().with_id(0x8689) };
+        let (name, out) = pass(&mut s).unwrap();
+        assert_eq!(name, "ITE IT8689E");
+        assert_eq!(out.fans, [None, Some(0.0), None, None, Some(1_350_000.0 / 1024.0), None]);
+        only_allowed_writes(&s);
+        // the same with a register the whole pass depends on (the maker's id): no pass at all, rather than a wrong one
+        let mut s = Sim { index_taken: Some((0x58, 0x0E)), ..ite_board().with_id(0x8689) };
+        let (_, out) = pass(&mut s).unwrap();
+        assert!(out.fans.is_empty() && out.board_temps.is_empty());
+        // every ITE chip but the IT8688E is checked this way
+        for &(name, id, _) in SUPPORTED.iter().filter(|c| c.0.starts_with("ITE") && c.1 != 0x8688) {
+            let mut s = Sim { index_taken: Some((0x0D, 0x0E)), ..ite_board().with_id(id) };
+            assert_eq!(pass(&mut s).unwrap().1.fans[0], None, "{name}");
+        }
+        // the known limit: an IT8688E's reads aren't, and the wrong byte goes through (1 350 000 / (767 × 2))
+        let mut s = Sim { index_taken: Some((0x0D, 0x0E)), ..ite_board() };
+        assert_eq!(pass(&mut s).unwrap().1.fans[0], Some(1_350_000.0 / 1534.0));
     }
 
     #[test]

@@ -1,9 +1,12 @@
 //! The Windows service: reads once a second while a Cinder window is open and writes the status file.
 //!
-//! It runs as SYSTEM, so it takes nothing from anyone: no arguments beyond the fixed `--hw-service`, no environment,
-//! no file outside its own folder (%ProgramFiles%\Cinder\Hardware, which takes an administrator to write). Its one
-//! setting is config.json there, written by the elevated setup. A signed-in user can ask Windows to start it and
-//! read status.json, and that is all.
+//! It runs as SYSTEM, so it takes no request from anyone: no arguments beyond the fixed `--hw-service`, no
+//! environment, no file outside its own folder (%ProgramFiles%\Cinder\Hardware, which takes an administrator to
+//! write). Its one setting is config.json there, written by the elevated setup. What a normal user's program can
+//! still do to it, none of which gains rights: start it, read its files, keep it running (any program named
+//! cinder.exe in a user's session counts as a Cinder window), make it miss readings by holding the locks or the
+//! status file it shares, and hold up Update… and Remove by keeping its files open. It can't hold the service
+//! itself up by keeping one of those files busy: `watchdog` ends a loop that stands still.
 //!
 //! The decisions are plain functions at the top, tested on every system; the Windows calls are below.
 
@@ -46,9 +49,25 @@ pub fn stop_now(open: Option<bool>, without: u64) -> bool {
 
 /// Whether to try opening the driver and its modules now: something is still closed, and the last try was 10 s ago
 /// or more (`since`; None before the first). The user may be installing PawnIO, so it is tried again, but never in
-/// a loop.
+/// a loop. The same brake is on finding the sensor chip again when it stops answering (`superio::read_or_find`).
 pub fn try_again(closed: bool, since: Option<u64>) -> bool {
     closed && since.is_none_or(|s| s >= 10)
+}
+
+/// How long the loop gets to finish once the service was told to stop, in ms, before `watchdog` ends the process.
+/// Less than the 2.75 s the set-up waits for a stop (`setup`'s `stop`), so its first try finds the service stopped.
+pub const STOP_MS: u32 = 2000;
+// (the set-up looks 12 times, 250 ms apart; checked when Cinder is built)
+const _: () = assert!(STOP_MS < 11 * 250);
+
+/// The wake-ups in a row at which `watchdog` takes the loop to be stuck.
+pub const STUCK: u32 = 2;
+
+/// The watchdog's count after one of its wake-ups (10 s apart): the wake-ups in a row at which the loop hadn't
+/// `turned` since the one before. The loop turns once a second, so one such wake-up can be a PC that has just woken
+/// from sleep; two in a row (`STUCK`) is a loop that stands still.
+pub fn quiet(before: u32, turned: bool) -> u32 {
+    if turned { 0 } else { before + 1 }
 }
 
 /// Each physical core's logical processors, numbered across processor groups in the system's order (the order of
@@ -136,8 +155,9 @@ mod win {
     use crate::sys::wide;
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
     use std::time::{Duration, Instant};
-    use windows_sys::Win32::Foundation::{ERROR_CALL_NOT_IMPLEMENTED, GetLastError, HANDLE, WAIT_TIMEOUT};
+    use windows_sys::Win32::Foundation::{ERROR_CALL_NOT_IMPLEMENTED, ERROR_TIMEOUT, GetLastError, HANDLE, WAIT_TIMEOUT};
     use windows_sys::Win32::System::RemoteDesktop::{WTS_CURRENT_SERVER_HANDLE, WTS_PROCESS_INFOW, WTSEnumerateProcessesW, WTSFreeMemory};
     use windows_sys::Win32::System::Services::*;
     use windows_sys::Win32::System::SystemInformation::{GetLogicalProcessorInformationEx, RelationProcessorCore};
@@ -165,11 +185,46 @@ mod win {
             return;
         }
         if !stop.is_null() {
-            report(handle, SERVICE_RUNNING);
+            report(handle, SERVICE_RUNNING, 0);
+            // (handles as numbers: a pointer doesn't go to another thread. Without a thread to spare the service
+            // runs unwatched)
+            let (event, status) = (stop as usize, handle as usize);
+            let _ = std::thread::Builder::new().spawn(move || watchdog(event, status));
             serve(stop);
+            DONE.store(true, Relaxed);
         }
         // everything `serve` opened is closed by now: PawnIO can't be updated while a handle to it is open
-        report(handle, SERVICE_STOPPED);
+        report(handle, SERVICE_STOPPED, 0);
+    }
+
+    /// The loop's turns so far, for `watchdog`.
+    static TURNS: AtomicU64 = AtomicU64::new(0);
+    /// `serve` has returned: everything is closed, and the service's own thread reports the stop.
+    static DONE: AtomicBool = AtomicBool::new(false);
+
+    /// Ends the process when the loop can't end itself. Every user can read the service's files, and Windows lets a
+    /// program that has one of them open hold up the next open of it for as long as it likes: the loop then waits
+    /// inside a write to its log or its status file, deaf to a stop, with PawnIO open. Ending the process is what
+    /// frees it (Windows gives the wait up and closes every handle). The loop is taken to be stuck when it hasn't
+    /// turned for `STUCK` wake-ups in a row, or hasn't finished `STOP_MS` after the service was told to stop.
+    /// Nothing is written to a file here, as the log may be the file that is stuck: the stop goes to Windows with
+    /// an error code, which its event log shows.
+    fn watchdog(stop: usize, status: usize) {
+        let (mut seen, mut still) = (0, 0);
+        while still < STUCK {
+            // SAFETY: the event `service_main` made, which lives as long as the process
+            if unsafe { WaitForSingleObject(stop as HANDLE, 10_000) } != WAIT_TIMEOUT {
+                std::thread::sleep(Duration::from_millis(STOP_MS.into()));
+                if DONE.load(Relaxed) {
+                    return;
+                }
+                break;
+            }
+            let turns = TURNS.load(Relaxed);
+            (still, seen) = (quiet(still, turns != seen), turns);
+        }
+        report(status as SERVICE_STATUS_HANDLE, SERVICE_STOPPED, ERROR_TIMEOUT);
+        std::process::exit(ERROR_TIMEOUT as i32);
     }
 
     /// What Windows asks of the running service: to stop, also when the PC shuts down.
@@ -185,9 +240,10 @@ mod win {
         }
     }
 
-    fn report(handle: SERVICE_STATUS_HANDLE, state: u32) {
+    /// Tells Windows the service's state; `exit`: with SERVICE_STOPPED, 0 or the error it stopped for.
+    fn report(handle: SERVICE_STATUS_HANDLE, state: u32, exit: u32) {
         let accepts = if state == SERVICE_RUNNING { SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN } else { 0 };
-        let status = SERVICE_STATUS { dwServiceType: SERVICE_WIN32_OWN_PROCESS, dwCurrentState: state, dwControlsAccepted: accepts, dwWin32ExitCode: 0, dwServiceSpecificExitCode: 0, dwCheckPoint: 0, dwWaitHint: 0 };
+        let status = SERVICE_STATUS { dwServiceType: SERVICE_WIN32_OWN_PROCESS, dwCurrentState: state, dwControlsAccepted: accepts, dwWin32ExitCode: exit, dwServiceSpecificExitCode: 0, dwCheckPoint: 0, dwWaitHint: 0 };
         // SAFETY: the handle Windows gave `service_main` and a struct that outlives the call
         unsafe { SetServiceStatus(handle, &status) };
     }
@@ -255,6 +311,8 @@ mod win {
         errors: Vec<String>,
         /// The last try to open, for `try_again`.
         tried: Option<Instant>,
+        /// The last search for a chip that had stopped answering, for `try_again`.
+        sought: Option<Instant>,
         /// The last processor pass, for the readers' "seconds since".
         last: Option<Instant>,
     }
@@ -262,7 +320,7 @@ mod win {
     impl Hw {
         fn new(board: bool, log: &mut Log) -> Hw {
             let board_note = if board { String::new() } else { "Motherboard sensors are switched off.".to_string() };
-            Hw { id: cpuid::this_pc(), cores: topology(log), driver: String::new(), cpu: Cpu::Closed, board_wanted: board, board: None, chip: None, board_note, errors: Vec::new(), tried: None, last: None }
+            Hw { id: cpuid::this_pc(), cores: topology(log), driver: String::new(), cpu: Cpu::Closed, board_wanted: board, board: None, chip: None, board_note, errors: Vec::new(), tried: None, sought: None, last: None }
         }
 
         /// Opens what isn't open yet: the driver, the module this processor needs and, when asked for, the board's.
@@ -327,10 +385,22 @@ mod win {
             if let Some((module, isa)) = &self.board {
                 // other monitoring programs use the chip's ports too: a whole search or a whole pass under the lock
                 // they share, and no board readings this second when one of them keeps it
-                match (isa.hold(), &self.chip) {
+                match (isa.hold(), self.chip.as_mut()) {
                     (Err(Fail::Busy), _) => {}
                     (Err(e), _) => log.say(&format!("the lock for the sensor chip's ports: {e:?}")),
-                    (Ok(_held), Some(chip)) => chip.read(&mut Lpc(module), &mut s),
+                    (Ok(_held), Some(chip)) => {
+                        // a Nuvoton chip that stopped answering (its lock closed again after sleep) is looked for
+                        // again under this same lock: every 10 s at most, and `read_or_find` gives up after three
+                        // searches in a row that brought no readings back
+                        let find = try_again(true, self.sought.map(|at| now.duration_since(at).as_secs()));
+                        if let Some(found) = superio::read_or_find(chip, &mut Lpc(module), find, &mut s) {
+                            self.sought = Some(now);
+                            log.say(&match found {
+                                Ok(()) => format!("sensor chip: {} stopped answering and was found again", chip.name()),
+                                Err(note) => format!("sensor chip: {} stopped answering: {note}", chip.name()),
+                            });
+                        }
+                    }
                     (Ok(_held), None) => match superio::detect(&mut Lpc(module)) {
                         Ok(chip) => {
                             log.say(&format!("sensor chip: {}", chip.name()));
@@ -347,6 +417,10 @@ mod win {
             }
             if close {
                 self.board = None;
+            }
+            // a second without a board pass (the lock was busy) or without an answer is no reading, not no fan inputs
+            if let Some(chip) = self.chip.as_ref().filter(|_| s.fans.is_empty()) {
+                chip.no_reading(&mut s);
             }
             s.board_chip = self.chip.as_ref().map_or(String::new(), Chip::name);
             s.board_note = self.board_note.clone();
@@ -381,7 +455,7 @@ mod win {
     }
 
     /// Reads and writes once a second until Windows says stop or no Cinder window has been open for 15 s (looked for
-    /// every 5 s), so nothing runs as SYSTEM while Cinder is closed.
+    /// every 5 s), so nothing runs as SYSTEM while no program named cinder.exe runs in a user's session.
     fn serve(stop: HANDLE) {
         let Some(dir) = crate::hw::setup::dir() else { return };
         let mut log = Log::new(&dir);
@@ -393,6 +467,7 @@ mod win {
         let mut hw = Hw::new(board, &mut log);
         let (mut seen, mut next, mut tick) = (Instant::now(), Instant::now(), 0u64);
         loop {
+            TURNS.fetch_add(1, Relaxed);
             let status = hw.pass(&mut log);
             if let Err(e) = write(&dir, &status) {
                 log.say(&format!("couldn't write status.json: {e}"));
@@ -403,6 +478,9 @@ mod win {
                     log.say("Windows won't list the running programs, so the service can't tell when Cinder closes");
                 }
                 if stop_now(open, seen.elapsed().as_secs()) {
+                    // told to stop, by itself: from here `watchdog` gives the loop `STOP_MS` to finish, log line included
+                    // SAFETY: the event `service_main` made
+                    unsafe { SetEvent(stop) };
                     log.say("no Cinder window is open: stopping");
                     break;
                 }
@@ -474,6 +552,37 @@ mod tests {
         assert!(ABOUT.contains("It only reads: it sets no fan speed, power limit or voltage.") && !ABOUT.contains("nothing"), "{ABOUT}");
     }
 
+    #[test]
+    fn a_loop_that_stands_still_for_two_wake_ups_in_a_row_is_stuck_and_one_that_woke_late_isnt() {
+        // it turns between the wake-ups: never stuck
+        assert_eq!([true, true, true].iter().fold(0, |n, turned| quiet(n, *turned)), 0);
+        // one wake-up without a turn (the PC had slept through the wait), then it turns again
+        assert_eq!((quiet(0, false), quiet(quiet(0, false), true)), (1, 0));
+        assert!(quiet(0, false) < STUCK && quiet(quiet(0, false), false) >= STUCK);
+    }
+
+    #[test]
+    fn the_watchdog_writes_no_file_and_a_stop_of_its_own_is_on_the_clock_before_the_log_line() {
+        // (these run on Windows only, as SYSTEM: what they do is read from the source)
+        let code = include_str!("service.rs");
+        let body = |from: &str| {
+            let rest = &code[code.find(from).unwrap()..];
+            &rest[..rest.find("\n    }\n").unwrap()]
+        };
+        // the log may be the file the loop is stuck on, and the status file the other
+        let watchdog = body("    fn watchdog(");
+        assert!(watchdog.contains("std::process::exit(") && watchdog.contains("SERVICE_STOPPED, ERROR_TIMEOUT"));
+        for write in ["log", "Log", "fs::", "write("] {
+            assert!(!watchdog.contains(write), "{write}");
+        }
+        // it is started before the loop's first line can get stuck
+        let main = body("    extern \"system\" fn service_main(");
+        assert!(main.find("watchdog(event, status)").unwrap() < main.find("serve(stop)").unwrap());
+        let serve = body("    fn serve(");
+        assert!(serve.find("TURNS.fetch_add(1, Relaxed)").unwrap() < serve.find("hw.pass(").unwrap());
+        assert!(serve.find("SetEvent(stop)").unwrap() < serve.find("no Cinder window is open: stopping").unwrap());
+    }
+
     /// One core's record as 64-bit Windows lays it out, for each (group, mask) it spans.
     fn record(kind: u32, spans: &[(u16, u64)]) -> Vec<u8> {
         let mut r = Vec::new();
@@ -518,7 +627,7 @@ mod tests {
     #[test]
     fn the_status_file_is_whole_and_leaves_nothing_behind() {
         let dir = crate::tune::TestDir::new("hw-status");
-        let first = Status { hw: 1, at: 5, fans: vec![Some(800.0), None], ..Status::default() };
+        let first = Status { hw: 1, at: 5, fans: vec![Some(800.0), None], cpu_missed: true, pl1_on: Some(false), ..Status::default() };
         write(&dir, &first).unwrap();
         // the next pass replaces it
         let second = Status { at: 6, errors: vec!["PawnIO isn't installed.".into()], ..first.clone() };

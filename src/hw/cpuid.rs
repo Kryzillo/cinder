@@ -36,7 +36,9 @@ pub fn this_pc() -> CpuId {
     #[cfg(target_arch = "x86_64")]
     {
         use std::arch::x86_64::__cpuid;
-        // SAFETY: CPUID exists on every x86-64 processor; leaves above the highest one are checked before they're asked
+        // SAFETY: CPUID exists on every x86-64 processor; leaves above the highest one are checked before they're asked.
+        // (Newer Rust has `__cpuid` safe to call and warns that the block isn't needed; older Rust needs it. Both build this.)
+        #[allow(unused_unsafe)]
         let leaf = |n: u32| unsafe { __cpuid(n) };
         let l0 = leaf(0);
         let name: Vec<u8> = [l0.ebx, l0.edx, l0.ecx].iter().flat_map(|r| r.to_le_bytes()).collect();

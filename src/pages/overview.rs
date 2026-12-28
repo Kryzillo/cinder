@@ -601,7 +601,7 @@ fn temps_card(ui: &mut Ui, data: &Shared, f: bool) {
     let (v, st) = (&data.now.v, &data.stats);
     let mut rows: Vec<(String, f32, f32, Option<String>)> = [
         ("CPU", m::CPU_TEMP),
-        ("CPU hottest core", m::CPU_HOT),
+        (if data.info.cpu_dies { "CPU hottest die" } else { "CPU hottest core" }, m::CPU_HOT),
         ("GPU hotspot", m::GPU_HOT),
         // NVIDIA and Intel report one GPU temperature; "edge" only means something next to a hotspot
         (if v[m::GPU_HOT].is_finite() || st[m::GPU_HOT].max.is_finite() { "GPU edge" } else { "GPU" }, m::GPU_EDGE),
