@@ -17,7 +17,7 @@ On Windows, with PawnIO installed and Cinder's hardware service set up (both opt
   energy counter, the temperature limit (Intel), the power limits PL1 and PL2 with PL1's time window and the
   firmware's lock (Intel, shown, not changed), what is holding the processor back (Intel), and the voltage each
   core requests (Intel, labelled as requested). On AMD the service also reads each core complex die's temperature;
-  the app counts them into its hottest-temperature figure and does not list them one by one.
+  the app shows the hottest of them as "hottest die" and does not list them one by one.
 - Motherboard (opt-in, experimental): fan speeds and the sensor chip's board temperatures, on the Nuvoton and ITE
   chips listed in `support.md`.
 
@@ -25,15 +25,15 @@ Without the driver or the service Cinder runs as before, and each page says whic
 leaving a reading blank.
 
 Nothing is set on Windows through the driver in this pre-release: no fan speed, no power limit, no voltage. See
-"Left out, and why". Reading the sensor chip and AMD's temperature does write a few index and key bytes;
-`support.md` lists every one.
+"Left out, and why". Reading the sensor chip and AMD's temperature does write a few index and key bytes, and on
+Nuvoton chips one bit that opens the lock on the sensor registers; `support.md` lists every one.
 
 ## Parts
 
 ```
  cinder.exe (the app, a normal user)                      no rights, no driver access
       │  reads  %ProgramFiles%\Cinder\Hardware\status.json   (every reading pass)
-      │  asks Windows to start the service (allowed to signed-in users; nothing else is)
+      │  asks Windows to start the service (signed-in users may start it and ask its state; no more)
       ▼
  Cinder hardware service  =  a copy of cinder.exe in %ProgramFiles%\Cinder\Hardware, run by Windows'
       │                      service manager as SYSTEM with `--hw-service`
@@ -45,14 +45,19 @@ Nothing is set on Windows through the driver in this pre-release: no fan speed, 
 
 - **App.** Pages, charts, history, alerts. It never opens the driver. It takes the service's readings from the status
   file, and uses a document only when it has this version's layout number and is at most 3 s old
-  (`src/hw/status.rs`: `LAYOUT`, `FRESH_S`). It learns what is installed from a registry value and two small files
-  (`hw::setup::found`), every 2 s on a thread of its own (`src/app.rs`).
+  (`src/hw/status.rs`: `LAYOUT`, `FRESH_S`). It learns what is installed from a registry value and three small
+  files (the version note, the setting and the status file: `hw::setup::found`), every 2 s on a thread of its own
+  (`src/app.rs`).
 - **Service** (`src/hw/service.rs`). Finds the processor with CPUID, which needs no driver. Opens PawnIO and loads
   the one module that fits the processor, and LpcIO when the motherboard chip is switched on. Reads once a second
-  and writes `status.json` whole: `status.tmp` first, then renamed over it. Every fifth pass it looks for a
-  `cinder.exe` in a user's session (`window_open`, `looks`) and stops itself after 15 s without one (`stop_now`), so
-  nothing runs as SYSTEM while Cinder is closed (call). When PawnIO can't be opened it says why in the status file
-  and tries again every 10 s (`try_again`). It keeps a small log beside the status file.
+  and writes `status.json` whole: `status.tmp` first, then renamed over it. Each pass starts from an empty
+  document, so nothing from the second before is written again. Every fifth pass it looks for a `cinder.exe` in a
+  user's session (`window_open`, `looks`) and stops itself after 15 s without one (`stop_now`), so nothing runs as
+  SYSTEM while no program of that name runs in a user's session (call). When PawnIO can't be opened it says why in
+  the status file and tries again every 10 s (`try_again`). It keeps a small log beside the status file. A second
+  thread, the watchdog, ends the process when the loop has stood still for two of its 10 s wake-ups in a row, or is
+  still running 2 s after a stop: another program can keep one of the service's files busy, and a loop that waits
+  inside such a write could not end itself (`watchdog`, `STUCK`, `STOP_MS`).
 - **Driver.** PawnIO only runs modules its author signed. Cinder ships three of them unchanged (PawnIO.Modules
   release 0.2.12), built into cinder.exe at release-build time; `signing.md` says how. A build without them says
   "This build of Cinder has no PawnIO modules." (`service::NO_MODULES`) and reads nothing.
@@ -76,8 +81,12 @@ The kernel surface is PawnIO's, not Cinder's. What Cinder controls is who can re
 1. **No input channel.** The service reads no file, pipe, socket or argument that a normal user can write. Windows
    passes it one fixed argument; start arguments from anyone else are ignored. Its behaviour is fixed by its own
    program and by `config.json` in its folder, written by the elevated setup and read once as the service starts
-   (one true-or-false: read the board's chip or not; anything unreadable counts as "not"). An unprivileged program
-   can do three things to it: ask Windows to start it, ask whether it runs, and read its status file and log.
+   (one true-or-false: read the board's chip or not; anything unreadable counts as "not"). What a normal user's
+   program can still do to it, none of which gains rights: start it and ask whether it runs; read its files; keep
+   it running (any program called `cinder.exe` in a user's session counts as a Cinder window); make it miss
+   readings by holding the locks or the status file it shares; and hold up **Update…** and **Remove** by keeping
+   its files open. It can't hold the service itself up for good by keeping one of those files busy: the watchdog
+   ends a loop that stands still. `limits.md` has the list in full.
 2. **Admin-only files.** Program, config, version note, status file and log sit in `%ProgramFiles%\Cinder\Hardware`,
    which only administrators and SYSTEM can write (the rule NVIDIA tuning's task follows). Everyone can read there.
    The status file is not put in `%ProgramData%`, where a user could create the folder first and redirect a SYSTEM
@@ -86,11 +95,13 @@ The kernel surface is PawnIO's, not Cinder's. What Cinder controls is who can re
 3. **Fixed operations.** The service asks the modules for a fixed list of registers (`support.md`:
    `INTEL_MSRS`, `AMD_MSRS`, `AMD_SMN`) and never for a register, address or port that came from outside its own
    code. Tests hold a full pass to those lists. The board reader only writes key, index, device-select and bank
-   bytes, to ports of a chip it has identified by exact id; it never writes a chip's fan, mode, limit or alarm
-   registers. Three reads are not pure reads, and all three are what monitoring tools do: an AMD management-network
-   read sets the processor's index register first; PawnIO's module walks the chip's logical devices to learn which
-   ports it may hand out; and on Nuvoton chips one configuration bit that locks the monitoring ports is cleared if
-   the firmware left it set.
+   bytes, and it never writes a chip's fan, mode, limit or alarm registers. Before any chip is identified, the keys
+   of both chip families, the id's two register numbers and the exits go to ports 0x2E and 0x2F: that is how a chip
+   is identified. Everything after that, the device select and the monitoring ports, is written only for a chip
+   whose id is on the list. Three reads are not pure reads, and all three are what monitoring tools do: an AMD
+   management-network read sets the processor's index register first; PawnIO's module walks the chip's logical
+   devices to learn which ports it may hand out; and on Nuvoton chips one configuration bit that locks the
+   monitoring ports is cleared if the firmware left it set.
 4. **Coarse output.** Power is published as an average over the time between two passes, normally one second and
    never less than 0.2 s, rounded to 0.1 W (`intel::Energy::watts`). The raw counter is never published.
 5. **Service rights** (`src/hw/setup.rs`). Started on request, as SYSTEM, in a process of its own, with a quoted
@@ -100,7 +111,8 @@ The kernel surface is PawnIO's, not Cinder's. What Cinder controls is who can re
 6. **Never silent.** Cinder does not download, bundle or install PawnIO. Setting the service up, updating it and
    removing it are buttons that bring up Windows' permission prompt; saying no leaves everything as it was. The
    modes behind them (`--hw-setup`, `--hw-setup board`, `--hw-remove`, `--hw-service`) are taken only when they are
-   the whole command line.
+   the whole command line. An elevated set-up or removal ends itself after 2 minutes, so that a file another
+   program keeps busy can't leave a process with administrator rights waiting for ever.
 7. **Windows' protections stay on.** Nothing here needs test signing, Secure Boot off or Memory Integrity off, and
    Cinder changes none of them. If PawnIO does not load on a PC with those on, Cinder says so and reads nothing.
 8. **Shared buses.** The AMD management network and the sensor chip's ports are shared with other monitoring
@@ -122,6 +134,13 @@ What this does not give is in `limits.md`, "Outstanding security concerns".
 - A per-core register is read with the thread tied to that core, one logical processor per physical core.
 - A register that isn't there, or that the driver refuses, is asked once and not again. A busy bus ends the pass;
   the next one asks again.
+- A pass that didn't get an answer to everything says so (`Status::cpu_missed`), and what it left empty is "no
+  reading right now", not "this processor has none". What is settled is said as that: a processor whose registers
+  give no temperature or no power at all (`cpu_no_temp`, `cpu_no_power`).
+- A power limit that is configured and switched off says so (`pl1_on`, `pl2_on`).
+- A board pass that was skipped, or that the chip didn't answer, gives each fan input "no reading", not an empty
+  list (`Chip::no_reading`). On ITE chips other than the IT8688E a value is dropped when the register number it
+  was asked under no longer reads back.
 - A voltage from a processor's request field is labelled "requested". AMD's is not shown: its encoding on AM5 is
   not confirmed.
 - A board temperature is shown under the chip's own input name and never stands in for the processor's.
@@ -142,12 +161,12 @@ driver doesn't give one" on Linux come from the same place.
 | Install the driver | The user, from pawnio.eu (the **Get PawnIO…** button opens the page). |
 | Set up the service | Settings → Hardware sensors → **Set up…**: one permission prompt; writes the setting, copies cinder.exe, registers and starts the service. |
 | Detect versions | PawnIO's from its uninstall registry key; the service's from `version.txt`; the status file carries a layout number. The service also asks the driver its version when it opens it. |
-| Start | The app asks Windows to start the service when it opens (no prompt). Not in safe mode. |
-| Stop | The service stops itself 15 s after the last Cinder window closes; Windows stops it at shutdown. |
+| Start | The app asks Windows to start the service when it opens and after a set-up (no prompt), and at no other time. Not in safe mode. |
+| Stop | The service stops itself 15 s after the last Cinder window closes; Windows stops it at shutdown; its watchdog ends it when its loop stands still. |
 | Update | After a Cinder update the versions differ: the card offers **Update…** (one prompt). Until then the old service keeps reading if its layout number matches. |
-| Motherboard chip | A switch on the card, off at first. Changing it once the service is set up sets the service up again (one prompt). |
+| Motherboard chip | A switch on the card, off at first. Once the service is set up the switch shows the service's own setting (`config.json`, the same for every account), and changing it sets the service up again (one prompt). |
 | Remove | **Remove** on the card (one prompt), and the uninstaller asks the same. Removing PawnIO is the user's, from Windows' list of apps. |
-| Failure | Any failure is a sentence in the status file's `errors`, shown on the card and in test reports; the app keeps working without those readings. |
+| Failure | Any failure to read is a sentence in the status file's `errors`, shown on the card and in test reports; the app keeps working without those readings. A set-up or a start that fails goes into a log with the call and Windows' error code. |
 
 `install.md` has the same for users, with every sentence the app shows.
 
@@ -173,7 +192,12 @@ follows the code.
   Passes are a second apart by the clock, so a shorter stretch only follows a pass that ran late.
 - The status file and the log can be read by every user of the PC, not only by the one running Cinder
   (`limits.md`).
-- The board's chip is found once. A chip that stops answering after the PC slept is not looked for again until the
-  service starts again (`limits.md`).
+- A chip whose first search fails is not looked for again until the service starts again. A Nuvoton chip that was
+  found and stops answering is looked for again, at most every 10 s and three times in a row; an ITE chip is not
+  (`limits.md`).
 - AMD's die temperatures were to be shown like Intel's core temperatures. The service reads and publishes them
-  (`Status::ccd_temp_c`), but the app only takes the hottest of them (`sampler::hw_readings`).
+  (`Status::ccd_temp_c`), but the app only shows the hottest of them (`sampler::hw_readings`).
+- "Nothing runs as SYSTEM while Cinder is closed" holds only as far as the service can tell: it goes by a program's
+  name, and any signed-in user can start it (`limits.md`, "Outstanding security concerns").
+- The first design had no watchdog and no time limit on set-up and removal. Both were added when a review found
+  that a program keeping one of the service's files busy could hold them up without end.

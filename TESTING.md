@@ -141,7 +141,7 @@ monitoring, so skip it if you're unsure.
 New in Beta 0.21.0 pre-release 1, and **not yet run on any real Windows PC**: processor temperature and power, and
 optionally the motherboard's fan speeds and temperatures. It needs the PawnIO driver, which you install yourself from
 [pawnio.eu](https://pawnio.eu/), and Cinder's hardware service (**Settings → Hardware sensors → Set up…**, one
-Windows permission prompt). It only reads. [docs/windows-driver/install.md](docs/windows-driver/install.md) explains
+Windows permission prompt). It sets nothing. [docs/windows-driver/install.md](docs/windows-driver/install.md) explains
 every step and how to remove it all again; [docs/windows-driver/testing.md](docs/windows-driver/testing.md) has the
 full checks for each kind of PC. The short version:
 

@@ -15,8 +15,8 @@ Two things are needed, and Cinder installs neither by itself: the **PawnIO** dri
 say what is missing.
 
 **Please read this first:** none of this has run on a real Windows PC yet. It was written from public documentation
-and other programs' source, and tested against simulated hardware only. It only reads; it sets no fan speed, power
-limit or voltage. If you try it, a test report is very welcome, whether it worked or not (see "What to send in a bug
+and other programs' source, and tested against simulated hardware only. It sets no fan speed, power limit or
+voltage. If you try it, a test report is very welcome, whether it worked or not (see "What to send in a bug
 report").
 
 ## What PawnIO is, and where to get it
@@ -51,8 +51,8 @@ What the set-up does, and nothing more:
   with system rights, because PawnIO admits nobody else.
 - The service runs only while Cinder is open. Cinder asks Windows to start it when Cinder opens, and it stops by
   itself about 15 seconds after the last Cinder window closed. It does not start with Windows.
-- The service only reads, once a second, and writes what it read into a small file that Cinder shows. It takes no
-  commands from anyone.
+- The service reads the sensors once a second and writes what it read into a small file that Cinder shows. It sets
+  nothing, and takes no commands from anyone.
 
 ## What Windows' permission prompts show
 
@@ -62,8 +62,9 @@ Setting up, updating and removing the service each bring up Windows' own permiss
   code-signed yet. It is the same `cinder.exe` you are already running, asking to run once more with administrator
   rights.
 - On an account that is not an administrator's, Windows asks for an administrator's password instead of a yes.
+  Whoever types it lets that account's copy of `cinder.exe` run with administrator rights.
 - If you say no, nothing is changed. Cinder says "Windows didn't get permission, so the hardware service isn't set
-  up." (or "…is still installed." for a removal), and a service that was set up before stays as it was.
+  up." ("…stays as it was." when a service was set up before, "…is still installed." for a removal).
 
 You see the box when you click **Set up…**, **Update…** or **Remove**, when you change the motherboard switch after
 the service is set up, and once when you uninstall Cinder. PawnIO's own installer has a prompt of its own, which
@@ -73,10 +74,13 @@ names PawnIO.
 
 On the Hardware sensors card there is a switch: **Also read the motherboard's sensor chip (fan speeds, board
 temperatures) — experimental**. It is off at first. Under it Cinder says: "It hasn't been run on real boards yet.
-Don't use it alongside the board maker's own fan software, which talks to the same chip. It only reads."
+Don't use it alongside the board maker's own fan software, which talks to the same chip. It sets no fan speed. On
+Nuvoton chips it opens the lock on the sensor registers when the firmware closed it, as other monitoring tools do."
 
 - Switch it on **before** you click **Set up…**, or afterwards. Afterwards, the service is set up again with the
   new choice, so Windows asks for permission once more.
+- Once the service is set up, the switch shows what the service does. There is one service for the whole PC, so
+  the switch is the same for every Windows account, and changing it on one changes it for all.
 - With it on, fan speeds show on Overview, Performance and Sensors, and the board's temperatures on the Sensors
   page under "Motherboard" with the chip's name. A fan gets its row once it has been seen turning.
 
@@ -87,7 +91,11 @@ Don't use it alongside the board maker's own fan software, which talks to the sa
   and ITE IT8620E, IT8628E, IT8686E, IT8688E and IT8689E. On any other chip it reads nothing and says which chip it
   found.
 - It sets no fan speed and changes no fan setting. But a chip like this can't be read without writing a few bytes
-  to it first, to open it and to pick what to read. `support.md` lists every one of them.
+  to it first, to open it and to pick what to read, and on Nuvoton chips Cinder opens the lock on the sensor
+  registers when the board's firmware closed it. `support.md` lists every byte.
+- After the PC wakes from sleep, the fans can show no reading for a while. On a Nuvoton chip the service then looks
+  for the chip again, up to three times, ten seconds apart. If the readings stay away, close Cinder, wait a quarter
+  of a minute and open it again, and please send a bug report.
 - Laptops usually have no such chip. Their fans can't be read this way.
 - Don't run the board maker's fan program (or another fan-control program) at the same time. Two programs talking
   to the chip at once can read wrong values.
@@ -120,7 +128,7 @@ only administrators can change it.
 | `config.json` | One setting: whether to read the motherboard's chip. |
 | `version.txt` | Which Cinder version set the service up. |
 | `status.json` | What the service read in the last second, and anything that went wrong. Rewritten every second while the service runs. |
-| `service.log`, `service.old.log` | The service's log: when it started and stopped, what it opened, which chip it found, and each new problem once. Small (64 KiB each at most). |
+| `service.log`, `service.old.log` | The service's log: when it started and stopped, what it opened, which chip it found, each new problem once, and why a set-up failed. Small (two files of at most 64 kilobytes). |
 
 In Windows' own Services list the service is **Cinder hardware sensors**.
 
@@ -145,10 +153,19 @@ set up. Because the service lives in Program Files, the uninstaller needs Window
 a box of its own.
 
 - Say yes, and the service and its folder are removed.
-- Say no, and the rest of Cinder is uninstalled but the service stays on the PC. To remove it afterwards, open a
-  terminal as administrator and run `sc.exe stop CinderHardware`, then `sc.exe delete CinderHardware`, then delete
-  the folder `C:\Program Files\Cinder\Hardware`.
+- Say no, and the rest of Cinder is uninstalled but the service stays on the PC. To remove it afterwards,
+  right-click the Start button, choose **Terminal (Admin)** (on Windows 10: **Windows PowerShell (Admin)**), say
+  yes, then type each of these lines and press Enter:
+
+  ```
+  sc.exe stop CinderHardware
+  sc.exe delete CinderHardware
+  ```
+
+  Then delete the folder `C:\Program Files\Cinder\Hardware` in File Explorer; Windows asks for permission.
 - PawnIO stays either way.
+- The service is the whole PC's. If another Windows account on the PC has its own Cinder, that one loses the
+  service too, and can set it up again.
 
 ## What to send in a bug report
 
@@ -179,23 +196,23 @@ example "(PawnIO 2.2.0, service from Cinder 0.21.0-pre.1)".
 | The card says | And under it | What to do |
 |---|---|---|
 | **PawnIO isn't installed** | "Get it from pawnio.eu and install it, then come back here to set up Cinder's service." | Click **Get PawnIO…**, install it, come back. |
-| **PawnIO … is too old** | "Cinder's service needs PawnIO 2.2.0 or newer. Get the current one from pawnio.eu." | Close Cinder, install the current PawnIO, open Cinder again. |
+| **PawnIO … is too old** | "Cinder's service needs PawnIO 2.2.0 or newer. Get the current one from pawnio.eu." | Close Cinder, wait a quarter of a minute, install the current PawnIO, open Cinder again. |
 | **Not set up** | "PawnIO … is installed. Set up Cinder's service to read the sensors: Windows asks for permission once." | Click **Set up…**. |
 | **Set up by another version of Cinder** | "The service is from Cinder …, and this is …. Update it: Windows asks for permission once. It keeps reading until then." | Click **Update…**. |
-| **Set up, not running** | "Cinder starts the service when it opens, and the service stops when Cinder closes. If it stays stopped, remove it and set it up again." | Wait a few seconds after opening Cinder. If it stays, click **Remove**, then **Set up…**. In safe mode it says instead: "Cinder doesn't start the service in safe mode, so its readings are off until Cinder runs in normal mode again." |
-| **Running, but it can't read** | The service's own sentence for what is wrong (see below). | Depends on the sentence. |
+| **Set up, not running** | "Cinder starts the service when it opens, and the service stops when Cinder closes. If it stays stopped, remove it and set it up again." | Wait a few seconds after opening Cinder. If it stays, close Cinder and open it again: Cinder only asks Windows to start the service when it opens. If that doesn't help, click **Remove**, then **Set up…**. A portable copy has to be called `cinder.exe`: the service looks for a program of that name and stops when it finds none. In safe mode it says instead: "Cinder doesn't start the service in safe mode, so its readings are off until Cinder runs in normal mode again." |
+| **Running, with a problem** | The service's own sentence for what is wrong (see below). One part can have a problem while the other still reads. | Depends on the sentence. |
 | **Running** | "Processor: …. Motherboard: …" | Nothing: this is the working state. Each half names where the readings come from, or says why there are none. |
 
-Sentences under **Running, but it can't read**:
+Sentences under **Running, with a problem**:
 
 | Sentence | What it means |
 |---|---|
 | "PawnIO isn't installed, or Windows hasn't loaded it. It comes from its site (https://pawnio.eu/)." | Windows knows PawnIO as installed, but the driver isn't there to talk to. Restart the PC. If it stays, install PawnIO again. On some PCs Windows may refuse to load the driver; Cinder then reads nothing. Do not switch any Windows protection off for it. |
-| "PawnIO … is older than 2.2.0, which Cinder needs. Update it from its site (https://pawnio.eu/)." or "This PawnIO is older than 2.2.0, …" | Update PawnIO (close Cinder first). |
+| "PawnIO … is older than 2.2.0, which Cinder needs. Update it from its site (https://pawnio.eu/)." or "This PawnIO is older than 2.2.0, …" | Update PawnIO (close Cinder first and wait a quarter of a minute). |
 | "Windows wouldn't open PawnIO (error …)." | Something else kept the service from the driver. Please send a bug report with the number. |
 | "PawnIO didn't say its version (status …)." | The same. |
 | "PawnIO refused Cinder's … module (status …)." | The driver did not accept one of the three modules Cinder brings, or the module did not accept this PC. Please send a bug report. |
-| "Windows wouldn't open the lock that monitoring programs share (…)." | The same. |
+| "Windows wouldn't open the lock that monitoring programs share (…)." | Another program holds that lock's name in a way the service can't use. On an AMD processor this takes all processor readings away. Close other monitoring programs, then close Cinder, wait a quarter of a minute and open it again. If it stays, please send a bug report. |
 | "This build of Cinder has no PawnIO modules." | This cinder.exe was built without them. The downloads from Cinder's releases page have them; a copy built from source needs `packaging\windows\pawnio-modules.ps1` run first. |
 
 What the **Running** card can say instead of a source:
@@ -203,10 +220,12 @@ What the **Running** card can say instead of a source:
 | Sentence | What it means |
 |---|---|
 | "Processor: Cinder doesn't know this Intel processor family yet (family …)." / "…this AMD processor family yet (family …)." / "Cinder reads Intel's and AMD's processors; this one is neither." | The processor is not one the service can read (`support.md`). |
+| "Processor: … registers, which give no temperature and no power on this processor." (or only "no temperature", or "no power reading") | The service runs, but the processor's registers for that aren't there. Usual in a virtual machine. |
+| "Processor: no readings." / "Motherboard: no readings." | The service has nothing from that part yet and no reason to give. If it stays, please send a bug report. |
 | "Motherboard: Motherboard sensors are switched off." | The experimental switch is off. |
 | "Motherboard: no sensor chip found" | No chip answered where Cinder looks. Usual on laptops. |
 | "Motherboard: a chip Cinder doesn't know (id 0x….)" | The board has a chip that is not on the list. The id in a bug report helps. |
-| "Motherboard: an ITE chip that must be left alone (id 0x….)" | A chip that reading could disturb. Cinder does not touch it. |
+| "Motherboard: an ITE chip that must be left alone (id 0x….)" | A chip that reading could disturb. Cinder stops as soon as it knows the id. |
 | "Motherboard: …: its monitoring is switched off by the firmware" | The chip is known, but the board's firmware switched its sensors off. Cinder does not switch them on. |
 | "Motherboard: …: it gives an address Cinder can't use (0x….)" | The chip is known, but PawnIO's current module can't reach it on this board. |
 | "Motherboard: the sensor chip's ports couldn't be read (…)" | A read failed while looking for the chip. It is looked for again the next time the service starts: close Cinder, wait a quarter of a minute, open it again. |
@@ -221,20 +240,26 @@ Messages after clicking a button:
 | "The hardware service is set up but didn't start. Its log is in Program Files\Cinder\Hardware." | Look at `service.log` there, and send a bug report. |
 | "The hardware service is set up, but Windows refused the rules that let Cinder start it." | Please send a bug report. |
 | "Windows is still removing an older hardware service. Close the Services window if it's open, or restart the PC, and set it up again." | As it says. |
-| "… The service that was set up before is still set up." | Added when an update or a change of the motherboard switch failed: the earlier service was not touched. |
+| "Windows didn't get permission, so the hardware service stays as it was." | You said no to an update or to a change of the motherboard switch. The earlier service was not touched. |
+| "Couldn't copy Cinder into Program Files, so the hardware service wasn't updated." | The copy failed during an update. The earlier service is still set up. Try again; restart the PC first if it stays. |
+| "Setting up the hardware service didn't finish in 2 minutes and was stopped. Another program may be keeping one of its files in Program Files busy. Try again." (the same for "Removing…") | As it says. The service may be half set up or half removed until you try again. |
+| "Setting up the hardware service stopped (code …)." / "Couldn't remove the hardware service (code …)." | Something else went wrong. Please send a bug report with the number. |
 | "Windows didn't get permission, so the hardware service is still installed." | You said no to a removal. |
 | "Windows' service manager wouldn't remove the hardware service." | Restart the PC and try again. |
 | "The hardware service is removed, but its folder in Program Files couldn't be deleted." | Delete `C:\Program Files\Cinder\Hardware` by hand, as administrator. |
 
 If a reading is missing on a page while the card says **Running**, the page says why in its place: this processor
-has no such reading, or the read failed. `support.md` says which processor has which readings.
+has no such reading, or the read failed. "No reading right now" means that the read of that second didn't answer,
+for example because another monitoring program was using the same registers. `support.md` says which processor has
+which readings.
 
 ---
 
 Checked against: `src/hw/setup.rs` (`State`, `MIN_DRIVER`, `PAWNIO_SITE`, `set_up_error`, `remove_error`,
 `SERVICE_SDDL`, the folder and its files), `src/pages/prefs.rs` (`HW_ABOUT`, `HW_BOARD`, `HW_BOARD_WARNING`,
-`hw_words`, `hw_action`, the Remove button), `src/app.rs` (the toasts, `WAITING_PERMISSION`, `hw_failed`),
-`src/hw/service.rs` (`NAME`, `DISPLAY`, `NO_MODULES`, `stop_now`, the log), `src/hw/pawnio.rs` (the driver's
-sentences), `src/hw/superio.rs` (the board's sentences), `src/diag.rs` (`hw_files`, `hw_line`) and
+`hw_words`, `hw_action`, `hw_board_shown`, the Remove button), `src/app.rs` (the toasts, `WAITING_PERMISSION`),
+`src/hw/service.rs` (`NAME`, `DISPLAY`, `NO_MODULES`, `stop_now`, `window_open`, the log), `src/hw/pawnio.rs` (the
+driver's sentences), `src/hw/superio.rs` (the board's sentences, `read_or_find`), `src/diag.rs` (`hw_files`,
+`hw_line`) and
 `packaging/windows/cinder.iss` (`CurUninstallStepChanged`). The permission box's own wording is Windows', not
 Cinder's, and was not looked at on a PC for this version.

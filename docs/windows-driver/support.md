@@ -26,7 +26,7 @@ no reader and one of these sentences (`Intel::new`, `Amd::new`, `src/hw/service.
 | Temperature of each core | Those that report core sensors (CPUID leaf 6, EAX bit 0). One reading per physical core. | Not per thread: the two threads of a core share its sensor. |
 | Temperature limit | TjMax from the processor, the same one for all cores | Read on the first core only. |
 | Package power | All but the six Atom models below, where the unit and energy registers answer | Atom models 0x37, 0x4A, 0x4C, 0x4D, 0x5A, 0x75 (`NO_RAPL`: Silvermont and Airmont): they count energy another way, or the references disagree on how. No figure rather than one that is off by orders of magnitude. |
-| Power limits: PL1, PL2, PL1's time window, locked or not | The same processors as package power | Shown, never changed. Whether a limit is switched on is not read (`limits.md`). PL2's own time window, PL4 and the second copy of the limits that some laptops keep are not read. |
+| Power limits: PL1, PL2, PL1's time window, locked or not | The same processors as package power | Shown, never changed. A limit that is switched off says "switched off" after its number. PL2's own time window, PL4 and the second copy of the limits that some laptops keep are not read (`limits.md`). |
 | What is holding it back: heat or a power limit | Those that report a package sensor | From the package's thermal status register. |
 | What is holding it back, in more detail: heat, the voltage regulator's current, or a power limit | Models 0x4E, 0x5E, 0x8E, 0x9E, 0xA5, 0xA6, 0x7D, 0x7E, 0x8C, 0x8D, 0xA7, 0x97, 0x9A, 0xB7, 0xBA, 0xBF, 0xAA, 0xAC, 0xC5, 0xC6 (`tune::PERF_LIMIT_MODELS`: Skylake to Arrow Lake desktop and laptop parts) | A fixed list of the models Intel's manual documents the register for. A newer model, a server model or an Atom shows only the line above. |
 | Voltage each core requests | The 20 models above, and 0x2A, 0x2D, 0x3A, 0x3E, 0x3C, 0x3F, 0x45, 0x46, 0x3D, 0x47, 0x4F, 0x56 (`tune::VOLTAGE_MODELS`: Sandy Bridge, Ivy Bridge, Haswell, Broadwell) | A fixed list: older processors and Atoms keep other things in those bits. It is the voltage the core asks its regulator for, not a measured one, and the app says so. Values outside 0.2 to 2 V are dropped. |
@@ -44,7 +44,7 @@ their registers).
 | Reading | Which processors | Where not, and why |
 |---|---|---|
 | Processor temperature | Every model of the three families | It is the processor's reported temperature (Tctl) less the model's offset. The offsets are the kernel's (`TCTL_OFFSETS`, family 17h only, by the name the processor gives itself): Ryzen 5 1600X, Ryzen 7 1700X and 1800X: 20 °C; Ryzen 7 2700X: 10 °C; Threadripper 19xx and 29xx: 27 °C. A reading of 125 °C or more is dropped (`TOO_HOT_C`). |
-| Temperature of each core complex die (CCD) | The models in the table below | Read by the service and written to its status file. The app does not list the dies one by one: the hottest of them counts into its "hottest" processor temperature (`sampler::hw_readings`), which the stress test's heat stop watches. A model that is not in the table has the processor temperature only. |
+| Temperature of each core complex die (CCD) | The models in the table below | Read by the service and written to its status file. The app does not list the dies one by one: it shows the hottest of them as "hottest die" (`sampler::hw_readings`), and a stress test's heat stop goes by the hotter of that and the processor temperature. A model that is not in the table has the processor temperature only. |
 | Package power | Those that report energy counters (CPUID 0x80000007, EDX bit 14) | |
 | Temperature limit | None is read | AMD gives none in a register. The app assumes what is typical of the kind (as on Linux) and marks it as an assumption (`sampler::hw_cpu_limit`). |
 | Temperature of each core | Not supported | AMD's processors have no sensor per core. |
@@ -100,7 +100,7 @@ only read.
 | 0x1A2 | MSR_TEMPERATURE_TARGET | The temperature limit, TjMax (bits 23:16). |
 | 0x1B1 | IA32_PACKAGE_THERM_STATUS | The package's temperature the same way, and whether heat or a power limit holds the package back now. |
 | 0x606 | MSR_RAPL_POWER_UNIT | What one count of power, energy and time is. |
-| 0x610 | MSR_PKG_POWER_LIMIT | PL1 (bits 14:0), PL2 (bits 46:32), PL1's time window, the lock (bit 63). |
+| 0x610 | MSR_PKG_POWER_LIMIT | PL1 (bits 14:0) and whether it is on (bit 15), PL2 (bits 46:32) and whether it is on (bit 47), PL1's time window, the lock (bit 63). |
 | 0x611 | MSR_PKG_ENERGY_STATUS | The package's energy counter (32 bits). Power is the difference between two reads over the time between them. |
 | 0x64F | MSR_CORE_PERF_LIMIT_REASONS | What holds the cores back now: heat, the regulator's current, or a power limit (PL1 or PL2, not told apart). |
 
@@ -150,8 +150,9 @@ The exact list (`superio::SUPPORTED`): the chip's name, the id it answers with, 
 | ITE IT8689E | 0x8689 | 6 |
 
 The id must match exactly. Any other chip is named by its id and not read ("a chip Cinder doesn't know (id
-0x….)"). Four ITE ids are never touched beyond reading the id, because leaving configuration mode harms them
-(`LEAVE_ALONE`: 0x8790, 0x8733, 0x8695, 0x8883).
+0x….)"). For four ITE ids nothing more is sent once the id is read, not even the exit, because leaving
+configuration mode harms them (`LEAVE_ALONE`: 0x8790, 0x8733, 0x8695, 0x8883). The keys that ask for the id have
+been sent by then.
 
 ### What is read
 
@@ -163,6 +164,12 @@ The id must match exactly. Any other chip is named by its id and not read ("a ch
   a temperature input. Only 1 to 125 °C counts as a reading: an input with nothing connected reads outside that.
   CPUTIN is a sensor of the board near the processor's socket. It is shown under that name, as the board's, and
   never as the processor's temperature.
+- **Checked reads on ITE chips.** After each value the register number is read back, and the value is dropped
+  ("no reading") if it is no longer the one that was asked for. Not on the IT8688E, whose values go unchecked
+  (`limits.md`).
+- **A second without an answer.** When another program holds the ports' lock, or the chip doesn't answer as
+  itself, each fan input has no reading for that second and the temperatures are left out. Nothing from the second
+  before is shown in their place.
 
 ### What is not read or done
 
@@ -185,7 +192,8 @@ Reading such a chip can't be done without writing: a register's number has to be
 value can be read from the next. This is the complete list (`src/hw/superio.rs`; the test
 `each_supported_chip_is_found_named_and_read_with_allowed_writes_only` holds every write of every chip to it).
 
-To the configuration ports 0x2E and 0x2F, while finding the chip (once in each run of the service):
+To the configuration ports 0x2E and 0x2F, while finding the chip (when the service starts, and again while a
+Nuvoton chip that was found gives no fan readings: at most every 10 s, and at most three times in a row):
 
 1. **Register numbers** of the registers that are read: 0x20 and 0x21 (the id), 0x07, 0x30 (monitoring switched on
    or not), 0x60 and 0x61 (the monitoring ports' address), 0x28 (Nuvoton).
@@ -208,12 +216,13 @@ To the chip's monitoring ports (its address + 5 and + 6), every second:
    back to 0 after each pass. ITE chips are never written a bank; Cinder checks that the bank is 0 before and after
    and drops the pass if not.
 
-Nothing else is written. Never: a fan, mode, limit or alarm register; ports 0x4E and 0x4F; any port of a chip whose
-id is not on the list.
+Nothing else is written. Never: a fan, mode, limit or alarm register; ports 0x4E and 0x4F; the monitoring ports of
+a chip whose id is not on the list. To such a chip only the keys, the id's two register numbers and the exit are
+sent, at ports 0x2E and 0x2F.
 
 The address the chip gives is checked before it is used (`superio::base`): two reads must agree, it must be between
 0x100 and 0xFFF and a multiple of 8 (a Nuvoton chip may give it plus 5). On every pass the chip must still answer
-as itself (Nuvoton: its maker's id 0x5CA3; ITE: its own marks), or the pass gives nothing.
+as itself (Nuvoton: its maker's id 0x5CA3; ITE: its own marks), or the pass gives no reading.
 
 ## 4. Compatibility matrix
 
@@ -231,7 +240,7 @@ a processor model or chip.
 
 | Hardware | Linux readings | Windows readings |
 |---|---|---|
-| Intel Core i7-12700KF (Alder Lake, model 0x97), the test PC's | Temperatures, power: run on real hardware. Requested voltage and limit reasons: unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
+| Intel Core i7-12700KF (Alder Lake, model 0x97), the test PC's | Temperatures, power: run on real hardware in earlier versions; no run of this version's changed code there is recorded here (`testing.md`, "Results"). Requested voltage and limit reasons: unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
 | Other Intel Core, Skylake to Arrow Lake (`PERF_LIMIT_MODELS`) | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
 | Intel Core, Sandy Bridge to Broadwell (`VOLTAGE_MODELS`) | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware (no detailed limit reasons) |
 | Other Intel family 6: newer models, Xeon and others not on the two lists | unit-tested against simulated hardware, not run on real hardware (no voltage, no detailed limit reasons) | unit-tested against simulated hardware, not run on real hardware (no voltage, no detailed limit reasons) |
@@ -240,7 +249,7 @@ a processor model or chip.
 | AMD 17h, 19h, 1Ah, models in the die table | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
 | AMD 17h, 19h, 1Ah, other models | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware (processor temperature and power only) |
 | AMD before family 17h, Hygon | unit-tested against simulated hardware, not run on real hardware (whatever the kernel's drivers give) | not supported |
-| Nuvoton NCT6798D, the test PC's | Fan speeds and Sensors rows: run on real hardware | unit-tested against simulated hardware, not run on real hardware |
+| Nuvoton NCT6798D, the test PC's | Fan speeds and Sensors rows: run on real hardware in earlier versions; no run of this version's changed code there is recorded here (`testing.md`, "Results") | unit-tested against simulated hardware, not run on real hardware |
 | Nuvoton NCT6791D | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
 | Nuvoton NCT6792D | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
 | Nuvoton NCT6793D | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
@@ -267,7 +276,7 @@ of it. "Service" on Windows is Cinder's hardware service with PawnIO; on Linux i
 |---|---|---|---|
 | CPU utilization | as before | as before | Nothing that matters. |
 | GPU monitoring | as before | as before | As before. |
-| CPU temperatures | The kernel's sensor drivers: package, Intel per core, AMD per die. "Hottest core" is the hottest of the package, core and die readings (`limits.md`). | The service: package, Intel per core. AMD's dies are read but only count into "hottest core"; they have no rows of their own. The temperature alert is offered. | Windows needs PawnIO and the service, Linux needs nothing. Windows knows the AMD families and models in section 1 only; Linux knows what its kernel knows. Not run on real Windows hardware. |
+| CPU temperatures | The kernel's sensor drivers: package, Intel per core, AMD per die. "Hottest core" is the hottest core's (AMD: the hottest die's) own reading; the stress test's heat stop goes by the hotter of it and the package reading. | The service: package, Intel per core. AMD's dies are read and the hottest of them is shown as "hottest die"; they have no rows of their own. The temperature alert is offered. | Windows needs PawnIO and the service, Linux needs nothing. Windows knows the AMD families and models in section 1 only; Linux knows what its kernel knows. Not run on real Windows hardware. |
 | CPU power | The kernel's energy counter, usually through the service. The energy zone is now picked by name. No power is worked out across a sleep. | The service, from the processor's energy counter. Total power is processor plus graphics card. | Both need their service on most PCs. Windows: none on six Atom models. Linux: the `zenpower` fallback has no Windows twin. |
 | CPU voltage | Intel only, through the service. | Intel only, through the service, by the same code and the same model lists. | AMD on neither. It is the requested voltage on both, and labelled so. |
 | Per-core clocks | as before | The average is now the mean of the cores' own clocks, as on Linux. | Windows still works a core's clock out from a performance percentage; never run on a real processor. |
@@ -277,7 +286,7 @@ of it. "Service" on Windows is Cinder's hardware service with PawnIO; on Linux i
 | Case fan monitoring | The first `nct67*` chip. | The chip's fan inputs, for the 13 chips of section 3, when switched on. | Linux: Nuvoton only for the fan rows on Overview. Windows: none of it run on a real board. |
 | Fan control | Case fans through the service. Now also: a header whose speed can't be set goes back to the motherboard, and a temperature that goes missing puts custom fans at full speed. | Graphics card fans only. | Case fans on Windows: left out. No Windows PC with a known chip can be tested, and a fan left at a set speed by a crashed service would stay there. |
 | CPU tuning | as before | as before | As before. |
-| CPU power limits | Intel PL1/PL2 can be set. A PL2 below PL1 is now refused by the service too. | Intel PL1, PL2, PL1's time window and the firmware's lock are shown, read by the service. Not changed. | Setting them on Windows: left out. It needs a way to send requests into the service and a tested processor. |
+| CPU power limits | Intel PL1/PL2 can be set. A PL2 below PL1 is now refused by the service too. | Intel PL1, PL2, whether each is switched on, PL1's time window and the firmware's lock are shown, read by the service. Not changed. | Setting them on Windows: left out. It needs a way to send requests into the service and a tested processor. |
 | GPU tuning | as before | as before | As before. |
 | Hardware health | as before | as before | As before. |
 | Storage monitoring | as before | as before | As before. |

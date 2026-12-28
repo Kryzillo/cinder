@@ -112,14 +112,14 @@ run.
 |---|---|---|
 | Processor temperature, each core's temperature, the processor's temperature limit | Intel family 6 (Core and its relatives) that gives its limit | Written, not yet run on real hardware; testers wanted |
 | Processor power | Intel family 6, except six Atom models | Written, not yet run on real hardware; testers wanted |
-| Power limits set by the firmware (PL1, PL2, time window, locked), shown and not changed | The same | Written, not yet run on real hardware; testers wanted |
+| Power limits set by the firmware (PL1, PL2, each switched on or off, time window, locked), shown and not changed | The same | Written, not yet run on real hardware; testers wanted |
 | What is holding the processor back | Intel family 6 with a package sensor: heat or a power limit. Skylake to Arrow Lake desktop and laptop models: also the regulator's current | Written, not yet run on real hardware; testers wanted |
 | Voltage each core requests (not a measured voltage) | Intel Sandy Bridge to Broadwell, and Skylake to Arrow Lake desktop and laptop models | Written, not yet run on real hardware; testers wanted |
 | Processor temperature | AMD families 17h, 19h and 1Ah (Ryzen, Threadripper, EPYC from Zen to Zen 5) | Written, not yet run on real hardware; testers wanted |
-| Core complex die temperatures, read by the service; the app only takes the hottest of them | The AMD models listed in support.md | Written, not yet run on real hardware; testers wanted |
+| Core complex die temperatures, read by the service; the app shows only the hottest of them, as "hottest die" | The AMD models listed in support.md | Written, not yet run on real hardware; testers wanted |
 | Processor power | AMD processors of those families that report energy counters | Written, not yet run on real hardware; testers wanted |
 | Case fan speeds and board temperatures (experimental, off by default) | Boards with a Nuvoton NCT6791D, NCT6792D, NCT6793D, NCT6795D, NCT6796D, NCT6797D, NCT6798D or NCT6799D, or an ITE IT8620E, IT8628E, IT8686E, IT8688E or IT8689E, as the first sensor chip | Written, not yet run on real hardware; testers wanted |
-| The hardware service itself: set-up, update and removal through Windows' permission prompt, starting with Cinder and stopping after it, removal by the uninstaller | Any Windows PC with PawnIO 2.2.0 or newer | Written, not yet run on real hardware or in a virtual machine as far as this list knows; testers wanted |
+| The hardware service itself: set-up, update and removal through Windows' permission prompt, starting with Cinder and stopping after it, removal by the uninstaller | Any Windows PC with PawnIO 2.2.0 or newer | Written, not yet run on real hardware; anything run in a virtual machine is in docs/windows-driver/testing.md, "Results"; testers wanted |
 | PawnIO loading with Memory Integrity on | | Not known. Cinder needs no Windows protection off and never asks for it |
 
 Not read on Windows, with or without the service: AMD core voltage, power limits and limit reasons; Intel
@@ -132,7 +132,8 @@ embedded controller; voltages from the sensor chip. Nothing is set: no fan speed
   here yet: the background service's status
   file readable only by its own account; a case fan whose speed can't be set handed back to the motherboard; custom
   fans at full speed when a temperature they went by goes missing; a boost limit below the sustained one refused by
-  the service; no processor power worked out across a sleep; the energy counter picked by name.
+  the service; no processor power worked out across a sleep; the energy counter picked by name; "hottest core" as
+  the hottest core's (on AMD the hottest die's) own reading, empty on a PC that only has the whole processor's.
 - **Pre-release 2's changes to fans and tuning**, checked with made-up files and stand-ins for the drivers only.
   TESTING.md says how to check each one on a real PC:
   - The Linux background service: a case fan at 100% handed back to the motherboard; full speed when the fan driver
@@ -474,10 +475,11 @@ These have code paths but have never been run on the real thing:
   installs don't. After several tests in a row Cloudflare turns tests away for a while; Cinder says so rather than showing a wrong figure.
 - CPU temperature and power on Windows only with the PawnIO driver and Cinder's hardware service; without them
   there is none, and so no red throttling temperature (Windows gives Cinder none without a kernel driver). With them:
-  only the first processor of a PC with two; AMD's temperature limit is an assumption; a power limit that is
-  switched off in the firmware still shows as a number; no reading for the first second and none across a sleep.
-  The motherboard's sensor chip: 13 chips, the first chip only, and after a sleep a Nuvoton chip's readings may
-  stay away until Cinder is closed and opened again. The service's status file can be read by every user of the PC.
+  only the first processor of a PC with two; AMD's temperature limit is an assumption; no power reading for the
+  first second and none across a sleep; the readings stay away if the service stops while Cinder is open, until
+  Cinder is closed and opened again. The motherboard's sensor chip: 13 chips, the first chip only; a chip that is
+  not found when the service starts is not looked for again until Cinder is closed and opened again. The service's
+  status file can be read by every user of the PC.
   [docs/windows-driver/limits.md](docs/windows-driver/limits.md) has the full list and the open security concerns.
 - Spinning hard drives never show a live temperature, on purpose: asking for it can restart their spin-down timer.
   On Linux, SATA SSDs show one only with the `drivetemp` module loaded. The Health page shows the temperature

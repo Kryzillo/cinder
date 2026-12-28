@@ -131,8 +131,8 @@ against simulated hardware only.
   install yourself from [pawnio.eu](https://pawnio.eu/), and Cinder's **hardware service**, which you set up in
   **Settings → Hardware sensors** with one click and one Windows permission prompt. Without them Cinder works as
   before and says what is missing.
-- The service runs with system rights only while Cinder is open, and only reads. It sets no fan speed, power limit
-  or voltage, and takes no commands from anyone. Cinder switches no Windows protection off and needs none off.
+- The service runs with system rights only while Cinder is open. It sets no fan speed, power limit or voltage, and
+  takes no commands from anyone. Cinder switches no Windows protection off and needs none off.
 - Intel: the processor's and each core's temperature, power, the firmware's power limits, what is holding the
   processor back, and the voltage each core requests. AMD (Ryzen and its relatives): the processor's temperature and
   power.
