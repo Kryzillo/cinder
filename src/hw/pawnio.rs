@@ -514,8 +514,12 @@ mod tests {
 
     #[test]
     fn the_modules_register_writing_functions_are_named_nowhere_in_cinder() {
+        let src = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        if !src.is_dir() {
+            return; // the test program was copied to a PC without the source (the Windows test machine); every build machine has it
+        }
         let mut files = Vec::new();
-        sources(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")), &mut files);
+        sources(src, &mut files);
         assert!(files.iter().any(|f| f.ends_with("hw/pawnio.rs")) && files.iter().any(|f| f.ends_with("main.rs")), "{files:?}");
         // (in two halves, so that this file doesn't name it either)
         let writing = ["ioctl_", "write"].concat();
