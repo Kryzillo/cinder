@@ -481,7 +481,7 @@ fn the_support_report_names_nothing() {
         let g = rig.app.shared.lock().unwrap();
         (g.info.clone(), g.now.clone(), g.sensors.clone(), crate::diag::counts(&g.health, rig.app.bench.view().records.len()))
     };
-    let zip = crate::diag::test_report(crate::diag::ReportInput { info, now, sensors, renderer: "none: a live check".into(), safe: None, description: None, counts }).unwrap();
+    let zip = crate::diag::test_report(crate::diag::ReportInput { info, now, sensors, renderer: "none: a live check".into(), safe: None, description: None, counts, crashes: rig.app.shared.lock().unwrap().crashes.clone(), battery: Vec::new(), net: crate::netmon::report(&rig.app.netmon) }).unwrap();
     let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
     let allowed = ["report.txt", "cinder.log", "cinder.log.1", "settings.json", "tune.json", "helper-status.json", "thermal-history.json", "stress-results.json", "drive-health.json", "benchmark-results.json"];
     let mut in_zip = Vec::new();
@@ -489,7 +489,7 @@ fn the_support_report_names_nothing() {
         let mut f = archive.by_index(i).unwrap();
         let (name, mut text) = (f.name().unwrap().to_string(), String::new());
         std::io::Read::read_to_string(&mut f, &mut text).unwrap();
-        assert!(allowed.contains(&name.as_str()) || name.starts_with("crash-"), "a file in the report that shouldn't be there");
+        assert!(allowed.contains(&name.as_str()) || name.starts_with("crash-") || name.starts_with("sensor-log-"), "a file in the report that shouldn't be there");
         let found = search(&text);
         println!("in the report, {name} ({} bytes): {found:?}", text.len());
         // (the account's name: a default one that names nobody is left in, see diag::scrub)
@@ -524,7 +524,7 @@ fn the_support_report_names_nothing() {
         let rel = f.strip_prefix(&config).unwrap().to_string_lossy().into_owned();
         let found = search(&String::from_utf8_lossy(&std::fs::read(f).unwrap()));
         // the stores that are there to hold games' and programs' names, and drives by their key; none goes in a report
-        let names_things = rel == "games.json" || rel.starts_with("game-sessions") || rel.starts_with("sessions/") || rel.starts_with("storage/");
+        let names_things = rel == "games.json" || rel.starts_with("game-sessions") || rel.starts_with("sessions/") || rel.starts_with("storage/") || rel == "crash-history.json";
         let keyed = names_things || ["drive-health.json", "benchmark-results.json", "drive-salt"].contains(&rel.as_str());
         println!("kept: {} ({} bytes): {found:?}", if rel.starts_with("sessions/") { "sessions/<a session>".to_string() } else { rel.clone() }, std::fs::metadata(f).map_or(0, |m| m.len()));
         assert!(found[0] == 0 && found[2] == 0, "{rel} holds a drive's identifier or the home folder");

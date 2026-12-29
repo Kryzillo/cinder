@@ -121,7 +121,7 @@ fn ecc_code() -> Option<u8> {
 
 /// Whether Windows keeps this account from reading an event log, asked with the read wevtutil makes: what wevtutil
 /// prints about it is in the display language.
-fn log_denied(log: &str) -> bool {
+pub fn log_denied(log: &str) -> bool {
     use windows_sys::Win32::System::EventLog::{EvtClose, EvtQuery, EvtQueryChannelPath};
     let (log, all) = (super::wide(log), super::wide("*"));
     // SAFETY: NUL-terminated strings; the answer's handle is closed once
