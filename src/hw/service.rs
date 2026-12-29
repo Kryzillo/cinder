@@ -569,7 +569,8 @@ mod tests {
     #[test]
     fn the_watchdog_writes_no_file_and_a_stop_of_its_own_is_on_the_clock_before_the_log_line() {
         // (these run on Windows only, as SYSTEM: what they do is read from the source)
-        let code = include_str!("service.rs");
+        // without the carriage returns a Windows checkout puts at each line's end
+        let code = include_str!("service.rs").replace('\r', "");
         let body = |from: &str| {
             let rest = &code[code.find(from).unwrap()..];
             &rest[..rest.find("\n    }\n").unwrap()]
