@@ -436,7 +436,7 @@ struct Watch {
 
 impl Watch {
     /// The events, and which are worth a notification (those come later: only once they last).
-    fn look(&mut self, t: f64, links: &[Link]) -> (Vec<(String, What)>, Vec<(String, What)>) {
+    fn look(&mut self, t: f64, links: &[Link]) -> [Vec<(String, What)>; 2] {
         let (mut events, mut alerts) = (Vec::new(), Vec::new());
         // the first look, or one after sleep or a pause: what changed meanwhile has no time, so counting starts over
         let first = self.t.replace(t).is_none_or(|was| t - was > GAP_S || t < was);
@@ -497,7 +497,7 @@ impl Watch {
             }
             !lasted
         });
-        (events, alerts)
+        [events, alerts]
     }
 }
 
@@ -959,7 +959,7 @@ fn counters(mon: &NetMon) {
             continue;
         }
         let (links, tcp_now) = (crate::sys::net::links(), crate::sys::net::tcp_counts());
-        let (events, alerts) = watch.look(t, &links);
+        let [events, alerts] = watch.look(t, &links);
         let secs = last.replace(t).map(|l| t - l).filter(|s| *s <= GAP_S);
         let at = crate::tune::unix_now();
         {
@@ -1243,4 +1243,305 @@ pub fn live_check() {
     drop(here);
     println!("tcp to this PC, closed: {:?}", connect("127.0.0.1".parse().unwrap(), port, second));
     report(&NetMon::default()).iter().for_each(|l| println!("report: {l}"));
+}
+
+/// A made-up network for the tests and the screenshots: a wired and a Wi-Fi adapter, four targets of which one never
+/// answers, and a week of history. Addresses are from the ranges kept for examples.
+#[cfg(test)]
+pub fn demo(targets: &[Target]) -> Live {
+    let (now, unix) = (clock(Instant::now()), crate::tune::unix_now());
+    let bump = |i: usize| ((i * 7919) % 101) as f32 / 101.0;
+    let mut live = Live { targets: targets.to_vec(), tcp: Some(TcpCounts { resets: 676, resent: 38_212 }), ..Default::default() };
+    live.aims = vec![Aim { method: Some(Method::Ping), last: Some(Outcome::Reply(0.4)), ..Default::default() }, Aim { method: Some(Method::Ping), last: Some(Outcome::Reply(12.0)), ..Default::default() }, Aim { method: Some(Method::Tcp(443)), last: Some(Outcome::Lost), misses: 4, ..Default::default() }, Aim { last: Some(Outcome::Silent), ..Default::default() }];
+    live.aims.truncate(targets.len());
+    for i in 0..900 {
+        let t = now - (900 - i) as f64;
+        let lost = (640..648).contains(&i) || i % 211 == 0;
+        live.round(Round { t, out: [Outcome::Reply(0.3 + bump(i) * 0.3), if lost { Outcome::Lost } else { Outcome::Reply(11.0 + bump(i * 3) * 4.0) }, if lost || i > 895 { Outcome::Lost } else { Outcome::Reply(24.0 + bump(i * 5) * 9.0) }, Outcome::Silent] });
+        let mut v = [f32::NAN; m::N];
+        (v[slot::RESETS], v[slot::RESENT]) = ((i % 97 == 0) as u32 as f32, if lost { 9.0 } else { 0.0 });
+        push(&mut live.tcp_frames, t, v);
+    }
+    for (name, wifi) in [("enp5s0", false), ("wlan0", true)] {
+        let mut frames = VecDeque::new();
+        for i in 0..900 {
+            let mut v = [f32::NAN; m::N];
+            (v[slot::ERR], v[slot::DROP], v[slot::RATE], v[slot::RATE + 1]) = ((i == 640) as u32 as f32 * 3.0, if i % 180 == 0 { 2.0 } else { 0.0 }, 1.6, 0.21);
+            v[slot::SIGNAL] = if wifi { -58.0 - bump(i / 20) * 9.0 } else { f32::NAN };
+            push(&mut frames, now - (900 - i) as f64, v);
+        }
+        let counts = Counts { bytes: [Some(48_300_000_000), Some(6_100_000_000)], packets: [Some(35_120_448), Some(9_871_203)], errors: [Some(3), Some(0)], drops: [Some(1204), Some(0)], changes: Some(4) };
+        live.links.push(LinkLive { link: Link { name: name.into(), wifi, up: true, mbps: Some(2500), signal: wifi.then_some(-61.0), counts }, frames });
+    }
+    for (ago, who, what) in [(300_000, "enp5s0", What::Speed { from: 2500, to: 100 }), (299_000, "enp5s0", What::Speed { from: 100, to: 2500 }), (90_000, "wlan0", What::Gone), (89_000, "wlan0", What::New), (7200, "enp5s0", What::Down), (7190, "enp5s0", What::Up), (4000, "enp5s0", What::Blip), (900, "wlan0", What::Down), (880, "wlan0", What::Up), (260, "vpn.example:443", What::Silent), (252, "vpn.example:443", What::Answers { secs: 8 }), (4, "vpn.example:443", What::Silent)] {
+        live.event(unix - ago, who.into(), what);
+    }
+    for (k, target) in targets.iter().take(3).enumerate() {
+        for i in 0..2016u64 {
+            // Cinder was closed for a day
+            if !(700..990).contains(&i) {
+                let avg = [0.4, 12.0, 27.0][k] + bump(i as usize * (k + 2)) * [0.2, 5.0, 14.0][k];
+                live.saved.lines.push(Line { t: unix - (2016 - i) * 300, id: target.id(), how: "ping".into(), n: 150, lost: (i % 400 == 3) as u32 * 12, avg: Some(avg), min: Some(avg * 0.8), max: Some(avg * 1.9), jit: Some(avg * 0.1), cuts: (i % 400 == 3) as u32 });
+            }
+        }
+    }
+    live.saved.at = Some(now);
+    let p = |pid, name: &str, down: f32, up: f32, total: [u64; 2], conns| crate::netprocs::Prog { pid, name: name.into(), rate: Some([down, up]), total, conns };
+    live.programs = crate::netprocs::Programs { list: vec![p(4120, "example-browser", 1.4e6, 52e3, [184_000_000, 6_000_000], 23), p(5233, "example-launcher", 210e3, 9e3, [41_000_000, 900_000], 6), p(6001, "an-example-program-with-a-very-long-name-that-goes-on", 0.0, 0.0, [0, 0], 1)], known: crate::netprocs::Known::Bytes, others: 4 };
+    live
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Outcome::*;
+
+    fn cfg(alerts: bool) -> Cfg {
+        Cfg { on: true, alerts, targets: vec![Target::gateway()], every_s: 2, ms: 100.0, loss: 10.0, again_s: 600.0 }
+    }
+
+    #[test]
+    fn a_typed_target_is_a_host_or_is_turned_away() {
+        let t = |host: &str, port| Ok(Target { host: host.into(), port });
+        for (text, want) in [(" Example.COM. ", t("example.com", None)), ("192.168.1.1", t("192.168.1.1", None)), ("example.com:443", t("example.com", Some(443))), ("2001:db8::1", t("2001:db8::1", None)), ("[2001:db8::1]:53", t("2001:db8::1", Some(53))), ("[::1]", t("::1", None)), ("my_nas", t("my_nas", None))] {
+            assert_eq!(Target::parse(text), want, "{text}");
+        }
+        for text in ["", "  ", "https://example.com", "example.com/x", "a b", "-c1", "--help", "a..b", "a-.com", "example.com:0", "example.com:70000", "example.com:+5", "example.com:", ":80", "[::1", "[::1]80", "[x]:80", "1.1", "300.1.1.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "::", "ex;ample", "$(id)", "a\nb", "\u{fc}ber.example", &"a".repeat(64), &["abcdefgh"; 32].join(".")] {
+            assert!(Target::parse(text).is_err(), "{text:?} was taken");
+        }
+        // what a hand-edited file can hold: the same rules, at most four, none twice, figures in range
+        let file = r#"{"net_monitor":true,"net_every_s":3,"net_alert_ms":0,"net_alert_loss":900,"net_alert_every_min":0,"net_targets":[{"host":"gateway"},{"host":"gateway"},{"host":"-x"},{"host":"EXAMPLE.com"},{"host":"a.example","port":0},{"host":"a.example:80"},{},{"host":"a.example"},{"host":"b.example"},{"host":"c.example"},{"host":"d.example"}]}"#;
+        let c = Cfg::of(&serde_json::from_str(file).unwrap());
+        assert_eq!(c.targets.iter().map(|t| t.host.as_str()).collect::<Vec<_>>(), [GATEWAY, "a.example", "b.example", "c.example"]);
+        assert_eq!((c.every_s, c.ms, c.loss, c.again_s), (2, 5.0, 100.0, 60.0));
+        // off, with only the router in the list and no notification, until someone says otherwise
+        let c = Cfg::of(&Settings::default());
+        assert_eq!((c.on, c.alerts, c.targets), (false, false, vec![Target::gateway()]));
+        assert_eq!([Target::gateway(), t("::1", Some(80)).unwrap(), t("a.example", Some(80)).unwrap(), t("a.example", None).unwrap()].map(|t| t.label()), ["Router", "[::1]:80", "a.example:80", "a.example"]);
+    }
+
+    #[test]
+    fn the_figures_count_answers_and_losses_only() {
+        let s = stats([Reply(10.0), Reply(14.0), Lost, Reply(12.0), Skip, Reply(20.0), Lost, Lost, Lost, Lost, Reply(20.0), Lost, Lost, Skip, Lost, NoRoute, Unresolved, Closed, Silent].into_iter());
+        assert_eq!((s.sent, s.lost, s.min, s.max, s.interruptions), (13, 8, 10.0, 20.0, 1), "four in a row are one interruption, and a pause ends a run");
+        assert!((s.avg - 15.2).abs() < 1e-4 && (s.jitter - 2.0).abs() < 1e-4 && (s.loss_pct() - 61.538).abs() < 0.01, "{s:?}");
+        let none = stats([Silent, Skip].into_iter());
+        assert!(none.sent == 0 && [none.avg, none.min, none.max, none.jitter, none.loss_pct()].iter().all(|v| v.is_nan()), "nothing asked is nothing known, not 0% lost");
+        let lost = stats([Lost, Lost].into_iter());
+        assert!(lost.loss_pct() == 100.0 && lost.avg.is_nan());
+    }
+
+    #[test]
+    fn a_target_that_never_answered_has_lost_nothing() {
+        let mut a = Aim::default();
+        let mut asked = Vec::new();
+        for i in 0..7 {
+            let how = a.next(None, true);
+            asked.push(how);
+            // a closed port is no news on a port nobody asked for
+            assert_eq!(a.take(i as f64, how, None, if i == 4 { Closed } else { Lost }), (Silent, None));
+        }
+        assert_eq!(asked, [Method::Ping, Method::Ping, Method::Ping, Method::Tcp(443), Method::Tcp(80), Method::Tcp(53), Method::Ping]);
+        assert_eq!(a.text(None), "Doesn't answer");
+        assert_eq!(Aim::default().next(None, false), Method::Tcp(443), "where pings aren't allowed");
+        // its first answer settles the method; from then on silence is loss, and three in a row are news
+        a.take(10.0, Method::Tcp(443), None, Reply(9.0));
+        assert_eq!((a.next(None, true), a.text(None)), (Method::Tcp(443), "TCP port 443".into()));
+        let got: Vec<_> = (0..5).map(|i| a.take(12.0 + i as f64 * 2.0, Method::Tcp(443), None, Lost)).collect();
+        assert_eq!(got, [(Lost, None), (Lost, None), (Lost, Some(What::Silent)), (Lost, None), (Lost, None)]);
+        assert_eq!(a.text(None), "TCP port 443 · no answer");
+        assert_eq!(a.take(22.0, Method::Tcp(443), None, Reply(8.0)).1, Some(What::Answers { secs: 10 }));
+        // sleep in the middle of an outage: how long it was can't be told, so nothing is
+        for i in 0..3 {
+            a.take(30.0 + i as f64, Method::Tcp(443), None, Lost);
+        }
+        a.take(5000.0, Method::Tcp(443), None, Skip);
+        assert_eq!(a.take(5002.0, Method::Tcp(443), None, Reply(8.0)).1, None);
+        // a port the user gave is said to be closed
+        let mut b = Aim::default();
+        assert_eq!((b.next(Some(81), true), b.take(0.0, Method::Tcp(81), Some(81), Closed).0, b.text(Some(81))), (Method::Tcp(81), Closed, "TCP port 81 · closed".into()));
+    }
+
+    #[test]
+    fn sleep_and_a_held_up_cinder_arent_loss() {
+        let mut grace = f64::MIN;
+        let mut held = |last, t, took| held_up(last, t, took, 2.0, 1.0, &mut grace);
+        assert!(!held(None, 100.0, 1.0) && !held(Some(100.0), 102.0, 1.0));
+        assert!(held(Some(102.0), 9000.0, 1.0), "the first round after sleep");
+        assert!(held(Some(9010.0), 9012.0, 1.0) && !held(Some(9015.0), 9017.0, 0.1), "and those in the 15 s after it");
+        assert!(held(Some(9017.0), 9019.0, 700.0), "a round the PC slept in");
+    }
+
+    fn link(name: &str, up: bool, mbps: u32) -> Link {
+        Link { name: name.into(), up, mbps: Some(mbps), ..Default::default() }
+    }
+
+    #[test]
+    fn what_happens_to_an_adapter_becomes_an_event_and_lasting_trouble_a_notification() {
+        let mut w = Watch::default();
+        let mut at = |t: f64, links: &[Link]| w.look(t, links).map(|v| v.into_iter().map(|(who, what)| Event { at: 0, what, who }.text()).collect::<Vec<_>>());
+        let none = || [Vec::<String>::new(), Vec::new()];
+        assert_eq!(at(0.0, &[link("eth0", true, 2500)]), none(), "what's there at the start is no event");
+        assert_eq!(at(1.0, &[link("eth0", false, 0)]), [vec!["eth0 disconnected".to_string()], vec![]]);
+        assert_eq!(at(3.0, &[link("eth0", true, 2500)]), [vec!["eth0 connected".to_string()], vec![]], "back within five seconds: no notification");
+        assert_eq!(at(4.0, &[link("eth0", false, 0)])[0].len(), 1);
+        assert_eq!(at(8.0, &[link("eth0", false, 0)]), none());
+        assert_eq!(at(9.0, &[link("eth0", false, 0)]), [vec![], vec!["eth0 disconnected".to_string()]]);
+        assert_eq!(at(20.0, &[link("eth0", false, 0)]), none(), "once");
+        // it comes back slower: said when that has lasted
+        assert_eq!(at(21.0, &[link("eth0", true, 100)])[0], ["eth0 connected"]);
+        assert_eq!(at(24.0, &[link("eth0", true, 100)]), none());
+        assert_eq!(at(26.0, &[link("eth0", true, 100)]), [vec!["eth0 link speed changed from 2.5 Gb/s to 100 Mb/s".to_string()], vec!["eth0 link speed changed from 2.5 Gb/s to 100 Mb/s".to_string()]]);
+        // pulled out, and put back after it was forgotten
+        assert_eq!(at(27.0, &[]), [vec!["eth0 was removed or switched off".to_string()], vec![]]);
+        assert_eq!(at(33.0, &[]), [vec![], vec!["eth0 was removed or switched off".to_string()]]);
+        assert_eq!(at(34.0, &[]), none());
+        assert_eq!(at(35.0, &[link("eth0", true, 100)])[0], ["eth0 was plugged in or switched on"]);
+        // sleep, or the clock set back: whatever changed meanwhile has no time
+        assert_eq!(at(9000.0, &[link("eth0", false, 0), link("usb0", true, 1000)]), none());
+        assert_eq!(at(10.0, &[link("usb0", true, 1000)]), none());
+
+        // Linux counts what happened between two looks; Wi-Fi's speed changing is no news
+        let mut w = Watch::default();
+        let mut l = Link { wifi: true, counts: Counts { changes: Some(2), ..Default::default() }, ..link("wlan0", true, 866) };
+        w.look(0.0, std::slice::from_ref(&l));
+        (l.counts.changes, l.mbps) = (Some(4), Some(300));
+        assert_eq!(w.look(1.0, std::slice::from_ref(&l)), [vec![("wlan0".into(), What::Blip)], vec![]]);
+        assert_eq!(w.look(9.0, std::slice::from_ref(&l)), [vec![], vec![]]);
+    }
+
+    #[test]
+    fn notifications_stay_few() {
+        let s = |lost, avg| Stats { sent: 30, lost, avg, min: avg, max: avg, jitter: 0.0, interruptions: 0 };
+        let mut bell = Bell::default();
+        let mut ring = |cfg: &Cfg, who: &str, s: Stats, t: f64| latency_alerts(&mut bell, cfg, who, &s, t).len();
+        assert_eq!(ring(&cfg(false), "Router", s(30, f32::NAN), 0.0), 0, "off until switched on");
+        assert_eq!(ring(&cfg(true), "Router", Stats { sent: 9, ..s(9, f32::NAN) }, 0.0), 0, "too few answers to judge");
+        assert_eq!(ring(&cfg(true), "Router", s(6, 20.0), 1.0), 1);
+        // an hour of it, and of hovering around the limit: silence
+        for t in 2..3600 {
+            assert_eq!(ring(&cfg(true), "Router", s(if t % 2 == 0 { 3 } else { 2 }, 20.0), t as f64), 0, "{t}");
+        }
+        assert_eq!(ring(&cfg(true), "a.example", s(6, 20.0), 3600.0), 1, "another target has its own");
+        // it passes and comes back: again, but not within the ten minutes the user set
+        assert_eq!(ring(&cfg(true), "a.example", s(0, 20.0), 3700.0) + ring(&cfg(true), "a.example", s(9, 20.0), 3710.0), 0);
+        assert_eq!(ring(&cfg(true), "a.example", s(9, 20.0), 4201.0), 1);
+        assert_eq!(ring(&cfg(true), "Router", s(9, 300.0), 9000.0), 1, "slow answers are another kind; the loss never passed");
+        // a cable that is loose for an hour
+        let mut bell = Bell::default();
+        let n = (0..3600).filter(|t| link_alert(&mut bell, &cfg(true), "eth0", &What::Down, *t as f64).is_some()).count();
+        assert_eq!(n, 6);
+        assert_eq!((link_alert(&mut bell, &cfg(true), "eth0", &What::Up, 9e9), link_alert(&mut bell, &cfg(false), "eth0", &What::Gone, 9e9)), (None, None));
+    }
+
+    #[test]
+    fn a_counter_that_went_back_or_isnt_there_is_unknown_not_zero() {
+        let c = |e, d, b| Counts { errors: [Some(e), None], drops: [d, d], bytes: [Some(b), Some(b)], ..Default::default() };
+        let l = |counts| Link { counts, signal: Some(-60.0), ..Default::default() };
+        let v = moved(&c(5, None, 1_000_000), &l(c(8, None, 3_000_000)), 2.0);
+        assert_eq!((v[slot::ERR], v[slot::RATE], v[slot::SIGNAL]), (3.0, 1.0, -60.0));
+        assert!(v[slot::DROP].is_nan());
+        let v = moved(&c(5, Some(9), 1_000_000), &l(c(0, Some(9), 10)), 1.0);
+        assert!(v[slot::ERR].is_nan() && v[slot::RATE].is_nan() && v[slot::DROP] == 0.0);
+    }
+
+    #[test]
+    fn days_of_running_stay_within_their_limits() {
+        let mut live = Live { aims: vec![Aim::default()], ..Default::default() };
+        for i in 0..20_000 {
+            live.round(Round { t: i as f64, out: [Reply(1.0), Lost, Skip, Skip] });
+            live.event(i, "eth0".into(), What::Up);
+        }
+        assert_eq!([live.rounds.len(), live.frames.len(), live.events.len(), live.unsaved.len()], [FRAMES, FRAMES, MAX_EVENTS, MAX_EVENTS]);
+        assert_eq!((live.stats(0, 19_999.0, 59.0).sent, live.stats(1, 19_999.0, 59.0).lost), (60, 60));
+        // a sleep breaks the line
+        live.round(Round { t: 50_000.0, out: [Reply(1.0); 4] });
+        assert!(live.frames[live.frames.len() - 2].v[0].is_nan());
+        live.forget(0);
+        assert!(live.stats(0, 50_000.0, 1e9).sent == 0 && live.frames.iter().all(|f| f.v[0].is_nan()));
+    }
+
+    #[test]
+    fn the_history_survives_cut_lines_and_newer_files_and_names_no_host() {
+        let dir = std::env::temp_dir().join(format!("cinder-test-{}-nethistory", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let now = 1_800_000_000u64;
+        let target = Target { host: "secret.example".into(), port: None };
+        let line = |t: u64, avg: f32| Rec::L(Line::of(t, &target, Method::Ping, &Stats { sent: 150, lost: 50, avg, min: 1.0, max: 9.0, jitter: 0.5, interruptions: 2 }).unwrap());
+        assert_eq!(load(&dir, 0, 1).unwrap(), (vec![], vec![]), "no folder yet");
+        append(&dir, now, &[line(now - 300, 4.0), Rec::E(Event { at: now, what: What::Speed { from: 2500, to: 100 }, who: "eth0".into() })]).unwrap();
+        let file = dir.join(file_name(now as i64 / 86400));
+        // power went in the middle of a line; junk; more lost than sent
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("secret"), "{text}");
+        text += "\n{\"l\":{\"t\":18000\nnot json\n{\"l\":{\"t\":1799999999,\"id\":\"x\",\"how\":\"ping\",\"n\":1,\"lost\":2}}\n{\"l\":{\"t\":17999";
+        std::fs::write(&file, text).unwrap();
+        append(&dir, now, &[line(now, 8.0)]).unwrap();
+        let (lines, events) = load(&dir, now - BACK_S, now).unwrap();
+        assert_eq!((lines.len(), events.len()), (2, 1));
+        let (vals, all) = curve(&lines, &target, now - 900, now, 300);
+        assert_eq!((vals.len(), vals[2], vals[3]), (4, 4.0, 8.0));
+        assert!(vals[0].is_nan() && (all.sent, all.lost, all.avg, all.min, all.max, all.interruptions) == (300, 100, 6.0, 1.0, 9.0, 4), "{all:?}");
+        assert!(curve(&lines, &Target::gateway(), now - 900, now, 300).1.avg.is_nan(), "another target's");
+        // a target that only went unanswered has a loss and no average
+        let l = Line::of(5, &target, Method::Tcp(443), &stats([Lost, Lost].into_iter())).unwrap();
+        assert_eq!((l.avg, l.lost, l.how.as_str()), (None, 2, "443"));
+        assert!(Line::of(5, &target, Method::Ping, &stats([Skip].into_iter())).is_none(), "nothing asked, nothing saved");
+
+        // over 30 days old: gone, one at a time
+        for day in [31, 40, 30] {
+            std::fs::write(dir.join(file_name(now as i64 / 86400 - day)), "{\"v\":1}").unwrap();
+        }
+        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        let files = || std::fs::read_dir(&dir).unwrap().count();
+        append(&dir, now, &[]).unwrap();
+        assert_eq!(files(), 4);
+        append(&dir, now, &[]).unwrap();
+        append(&dir, now, &[]).unwrap();
+        assert_eq!(files(), 3, "30 days are kept, and what isn't Cinder's");
+        // a newer Cinder's file is neither added to nor read, and one that grew without end isn't added to
+        std::fs::write(&file, "{\"v\":2}\n{\"l\":{}}").unwrap();
+        assert!(append(&dir, now, &[line(now, 1.0)]).is_err() && load(&dir, now - 900, now).unwrap().0.is_empty());
+        std::fs::write(&file, vec![b' '; MAX_FILE as usize + 1]).unwrap();
+        assert!(append(&dir, now, &[line(now, 1.0)]).is_err());
+        assert_eq!([day_of_file("network-2026-12-29.jsonl"), day_of_file("network-2026-13-40.jsonl"), day_of_file("network-1-2-3.jsonl"), day_of_file("x")].map(|d| d.is_some()), [true, false, false, false]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The latency thread itself against a port of this PC: answers, then a program that stopped listening, then off.
+    #[test]
+    fn the_thread_times_a_target_and_stops_when_its_switched_off() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mon = Arc::new(NetMon::default());
+        let mut s = Settings { net_monitor: true, net_every_s: 1, net_targets: vec![Target { host: "127.0.0.1".into(), port: Some(server.local_addr().unwrap().port()) }], ..Default::default() };
+        mon.set(&s);
+        let (run, me) = (mon.clone(), std::thread::current());
+        let thread = std::thread::spawn(move || latency(&run)).thread().clone();
+        let _ = mon.threads.set([thread, me]);
+        let until = |what: &str, done: &dyn Fn(&Live) -> bool| {
+            let t = Instant::now();
+            while !done(&mon.live()) {
+                assert!(t.elapsed().as_secs() < 20, "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        until("answers", &|l| l.rounds.iter().filter(|r| matches!(r.out[0], Reply(ms) if ms > 0.0 && ms < 900.0)).count() >= 2);
+        drop(server);
+        // (Linux says at once that the port is closed; Windows asks again for longer than Cinder waits)
+        until("closed", &|l| matches!(l.rounds.back().unwrap().out[0], Closed | Lost));
+        s.net_monitor = false;
+        mon.set(&s);
+        std::thread::sleep(Duration::from_millis(1500));
+        let n = mon.live().rounds.len();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(mon.live().rounds.len(), n, "off is off");
+    }
+
+    #[test]
+    fn a_report_names_no_target() {
+        let mon = NetMon::default();
+        mon.set(&Settings { net_monitor: true, net_targets: vec![Target { host: "secret.example".into(), port: Some(8443) }], ..Default::default() });
+        let text = report(&mon).join("\n");
+        assert!(text.contains("latency monitoring: on, every 2 s · 1 targets, 0 answer") && !text.contains("secret") && !text.contains("8443"), "{text}");
+    }
 }

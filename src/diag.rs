@@ -685,6 +685,8 @@ mod tests {
         assert!(!out.contains("Alex") && out.contains("dark") && out.contains("\"x\": 1"), "{out}");
         let out = String::from_utf8(without_names(br#"{"cpu_presets":[{"name":"Alex's quiet","cfg":{"cpu_pl1_w":80}}]}"#)).unwrap();
         assert!(!out.contains("Alex") && out.contains("80"), "{out}");
+        let out = String::from_utf8(without_names(br#"{"net_targets":[{"host":"gateway","port":null},{"host":"nas.alex.example","port":8443}]}"#)).unwrap();
+        assert!(!out.contains("alex") && out.contains("gateway") && out.contains("<name>"), "{out}");
         let out = String::from_utf8(without_key(br#"{"events":[{"activity":"Some Game","secs":3}],"open":[{"activity":null}]}"#, "activity")).unwrap();
         assert_eq!(out, r#"{"events":[{"activity":"<name>","secs":3}],"open":[{"activity":null}]}"#);
         // the NVIDIA task's status, which may serve another Windows account than the one making the report

@@ -314,3 +314,145 @@ pub fn live_check() {
     println!("a pass took {:?}", t.elapsed());
     drop(open);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn who(list: &[(u32, u64, &str)]) -> HashMap<u32, (u64, String)> {
+        list.iter().map(|w| (w.0, (w.1, w.2.to_string()))).collect()
+    }
+
+    #[test]
+    fn a_programs_figures_are_its_own_and_start_over_with_it() {
+        let mut totals = HashMap::new();
+        let look = |down: u64| Look { moved: HashMap::from([(7, [down, 100]), (8, [1, 1])]), conns: HashMap::from([(7, 2), (9, 1)]), known: Known::Bytes, others: 3 };
+        // the first look has no time before it: no speed, not a speed of 0. Process 8 ended before it could be named
+        let p = fold(&mut totals, look(0), None, &who(&[(7, 1, "browser"), (9, 1, "chat")]));
+        assert_eq!(p.list.iter().map(|x| (x.name.as_str(), x.rate, x.conns)).collect::<Vec<_>>(), [("browser", None, 2), ("chat", None, 1)]);
+        let p = fold(&mut totals, look(4000), Some(2.0), &who(&[(7, 1, "browser"), (9, 1, "chat")]));
+        assert_eq!((p.list[0].rate, p.list[0].total, p.list[1].rate, p.others), (Some([2000.0, 50.0]), [4000, 200], Some([0.0, 0.0]), 3));
+        // the process ended and its number went to another program
+        let p = fold(&mut totals, look(10), Some(2.0), &who(&[(7, 55, "other")]));
+        assert_eq!((p.list.len(), p.list[0].total), (1, [10, 100]));
+        assert_eq!(totals.len(), 1, "what has ended is forgotten");
+        // only connections are known: no speed is made up
+        let p = fold(&mut totals, Look { known: Known::Counts(5), moved: HashMap::new(), ..look(0) }, Some(2.0), &who(&[(9, 1, "chat")]));
+        assert_eq!((p.list[0].rate, p.known), (None, Known::Counts(5)));
+    }
+
+    /// A made-up sock_diag message: an IPv4 connection to `far` with its counters (`info` bytes of tcp_info).
+    fn sock(cookie: u64, inode: u32, far: [u8; 4], down: u64, up: u64, info: usize) -> Vec<u8> {
+        let mut m = vec![0u8; 72];
+        m[0] = 2;
+        m[24..28].copy_from_slice(&far);
+        m[44..52].copy_from_slice(&cookie.to_ne_bytes());
+        m[68..72].copy_from_slice(&inode.to_ne_bytes());
+        let mut i = vec![0u8; 136];
+        i[120..128].copy_from_slice(&up.to_ne_bytes());
+        i[128..136].copy_from_slice(&down.to_ne_bytes());
+        // another attribute first, of an odd length
+        for (kind, data) in [(5u16, &[1u8, 2, 3][..]), (2, &i[..info])] {
+            m.extend((data.len() as u16 + 4).to_ne_bytes());
+            m.extend(kind.to_ne_bytes());
+            m.extend(data);
+            m.resize(m.len().next_multiple_of(4), 0);
+        }
+        nl(20, &m)
+    }
+
+    fn nl(kind: u16, body: &[u8]) -> Vec<u8> {
+        let mut m = (body.len() as u32 + 16).to_ne_bytes().to_vec();
+        m.extend(kind.to_ne_bytes());
+        m.resize(16, 0);
+        m.extend(body);
+        m
+    }
+
+    #[test]
+    fn the_kernels_list_of_sockets_is_read_and_junk_isnt() {
+        let buf = [sock(1, 11, [192, 0, 2, 1], 500, 60, 136), sock(2, 12, [127, 0, 0, 1], 9, 9, 136), sock(3, 13, [192, 0, 2, 1], 0, 0, 104)].concat();
+        let mut out = Vec::new();
+        assert_eq!(diag::parse(&buf, &mut out), Ok(false));
+        assert_eq!(out[0], diag::Sock { cookie: 1, inode: 11, bytes: Some([500, 60]), home: false });
+        assert_eq!((out[1].home, out[2].bytes), (true, None), "a kernel whose tcp_info is shorter doesn't say");
+        assert_eq!(diag::parse(&nl(3, &[0; 4]), &mut out), Ok(true));
+        assert_eq!(diag::parse(&nl(2, &(-1i32).to_ne_bytes()), &mut out), Err(1));
+        // cut anywhere, and lengths that lie: an error or nothing, never a panic or an endless loop
+        let whole = sock(1, 11, [192, 0, 2, 1], 500, 60, 136);
+        for n in 0..whole.len() {
+            let mut o = Vec::new();
+            let _ = diag::parse(&whole[..n], &mut o);
+            assert!(o.is_empty(), "{n}");
+            for lie in [0u8, 1, 3, 255] {
+                let mut b = whole.clone();
+                b[n] = lie;
+                let _ = diag::parse(&b, &mut Vec::new());
+            }
+        }
+    }
+
+    #[test]
+    fn a_connections_bytes_count_from_the_first_look_or_from_its_start() {
+        let s = |cookie, inode, down| diag::Sock { cookie, inode, bytes: Some([down, 0]), home: false };
+        let owner = HashMap::from([(11, 7), (12, 7), (14, 9)]);
+        let mut prev = HashMap::new();
+        let l = diag::tally(&mut prev, &[s(1, 11, 1_000_000), s(2, 99, 5)], &owner, true);
+        assert_eq!((l.moved[&7], l.conns[&7], l.others), ([0, 0], 1, 1), "what came before the first look isn't this list's");
+        // one went on, one is new and did all of it since, one is another account's, one is only being wound up
+        let l = diag::tally(&mut prev, &[s(1, 11, 1_000_400), s(3, 12, 70), s(2, 99, 900), s(4, 0, 5), diag::Sock { home: true, ..s(5, 14, 999) }], &owner, false);
+        assert_eq!((l.moved[&7], l.conns[&7], l.others, l.moved.get(&9)), ([470, 0], 2, 1, None));
+        assert_eq!(prev.len(), 4);
+        assert_eq!(diag::tally(&mut prev, &[diag::Sock { bytes: None, ..s(1, 11, 0) }], &owner, false).known, Known::Counts(0));
+    }
+
+    /// A socket address as the driver writes it, behind its length.
+    fn addr(ip: &str) -> Vec<u8> {
+        let mut a = match ip.parse().unwrap() {
+            IpAddr::V4(ip) => [&[2, 0, 1, 187][..], &ip.octets(), &[0; 8]].concat(),
+            IpAddr::V6(ip) => [&[23, 0, 1, 187, 0, 0, 0, 0][..], &ip.octets(), &[0; 4]].concat(),
+        };
+        a.splice(..0, (a.len() as u32).to_ne_bytes());
+        a
+    }
+
+    #[test]
+    fn windows_records_go_to_the_connections_program() {
+        let n = |v: u32| v.to_ne_bytes().to_vec();
+        let b = |v: u64| v.to_ne_bytes().to_vec();
+        let there = |block, far: &str, pid| [b(block), addr("192.0.2.9"), addr(far), n(4), n(pid)].concat();
+        let made = |block, far: &str, pid| [addr("192.0.2.9"), addr(far), n(0), n(pid), n(1), b(block)].concat();
+        let (got, sent) = (|block, bytes| [b(block), n(bytes), n(0)].concat(), |block, bytes| [b(block), n(1), n(2), n(bytes)].concat());
+        let udp = |far: &str, bytes, pid| [b(5), n(1), n(bytes), addr("192.0.2.9"), addr(far), n(pid)].concat();
+        let mut s = tcpip::Seen::default();
+        s.take(1300, &there(1, "192.0.2.1", 7));
+        s.take(1033, &made(2, "2001:db8::1", 8));
+        s.take(1017, &made(3, "127.0.0.1", 9));
+        s.take(1074, &got(1, 500));
+        s.take(1332, &sent(1, 40));
+        s.take(1332, &sent(2, 60));
+        s.take(1074, &got(3, 999)); // stays on this PC
+        s.take(1074, &got(4, 999)); // a connection nobody introduced
+        s.take(1169, &udp("192.0.2.1", 30, 7));
+        s.take(1170, &udp("2001:db8::1", 20, 7));
+        s.take(1170, &udp("::1", 999, 7));
+        assert_eq!(s.moved, HashMap::from([(7, [520, 70]), (8, [0, 60])]));
+        // records cut anywhere, and lengths that lie, change nothing or are left out, without a panic
+        for (id, full) in [(1300, there(1, "192.0.2.1", 7)), (1033, made(2, "2001:db8::1", 8)), (1074, got(1, 5)), (1332, sent(1, 5)), (1169, udp("192.0.2.1", 5, 7))] {
+            for k in 0..full.len() {
+                let mut lie = full.clone();
+                lie[k] = 255;
+                let mut s = tcpip::Seen::default();
+                s.take(id, &full[..k]);
+                assert!(s.moved.is_empty(), "{id} cut at {k}");
+                s.take(id, &lie);
+            }
+        }
+        // a server with endless connections: what's remembered starts over, the sums stay
+        for k in 0..120_000u64 {
+            s.take(1033, &made(100 + k, "192.0.2.1", 7));
+        }
+        s.take(1074, &got(100 + 119_999, 1));
+        assert_eq!(s.moved[&7], [521, 70]);
+    }
+}

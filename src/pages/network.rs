@@ -2,7 +2,7 @@
 //! the user chose, and the programs that use the network.
 
 use super::cols;
-use super::prefs::{divider, row as setting};
+use super::prefs::divider;
 use crate::app::App;
 use crate::net::{self, Adapter, SpeedTest};
 use crate::netmon::{self, LinkLive, Live, Stats, Target, slot};
@@ -82,7 +82,10 @@ fn page(app: &mut App, ui: &mut Ui, data: &Shared) -> Vec<Rect> {
     }
     boxed(ui, &mut |ui| changed |= latency_card(ui, &mut app.net_ui, &mut app.settings, &live, now, range));
     boxed(ui, &mut |ui| events_card(ui, &mut app.net_ui, shown.map(|a| a.name.as_str()), &live, now, range));
+    #[cfg(windows)]
     let allowed = app.overlay.fps_allowed;
+    #[cfg(not(windows))]
+    let allowed = false;
     let r = boxed(ui, &mut |ui| allow |= programs_card(ui, &live.programs, allowed));
     if ui.is_rect_visible(r) {
         mon.list_drawn();
@@ -109,6 +112,11 @@ fn note(ui: &mut Ui, text: &str) {
 
 fn problem(ui: &mut Ui, text: &str) {
     ui.add(Label::new(RichText::new(format!("{} {text}", icon::WARNING_CIRCLE)).font(regular(BODY)).color(pal().crit)).wrap());
+}
+
+/// A setting's row as Settings has it. In a space of no height: the row centers in what there is, which grows from there.
+fn setting(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), Layout::top_down(Align::Min), |ui| super::prefs::row(ui, title, desc, control));
 }
 
 fn heading(ui: &mut Ui, text: &str) {
@@ -153,7 +161,7 @@ fn table_row(ui: &mut Ui, (name, sub): (&str, &str), cells: &[(String, f32)], he
 }
 
 /// A line graph with its name and present value above it.
-fn small_chart(ui: &mut Ui, id: &str, title: &str, series: &[(&str, Color32, usize)], value: &dyn Fn(f32) -> String, floor: Option<f32>, frames: &VecDeque<Frame>, now: f64, range: f64) {
+fn small_chart(ui: &mut Ui, id: &str, title: &str, series: &[(&str, Color32, usize)], value: &dyn Fn(f32) -> String, floor: Option<f32>, (frames, now, range): (&VecDeque<Frame>, f64, f64)) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
         ui.add(Label::new(RichText::new(title).font(medium(SMALL)).color(pal().text2)).truncate());
@@ -192,7 +200,7 @@ fn bytes(b: u64) -> String {
 /// A count with its thousands apart: "48,312".
 fn count(n: u64) -> String {
     let s = n.to_string();
-    s.bytes().enumerate().flat_map(|(i, b)| (i > 0 && (s.len() - i) % 3 == 0).then_some(',').into_iter().chain([b as char])).collect()
+    s.bytes().enumerate().flat_map(|(i, b)| (i > 0 && (s.len() - i).is_multiple_of(3)).then_some(',').into_iter().chain([b as char])).collect()
 }
 
 // ---------------------------------------------------------------- the adapter's details
@@ -364,7 +372,7 @@ fn latency_card(ui: &mut Ui, state: &mut NetUi, s: &mut Settings, live: &Live, n
                         note(ui, "Not enough saved yet. One point is added every five minutes while latency is monitored.");
                     }
                 } else if let Some(at) = place(t) {
-                    small_chart(ui, &format!("net-latency-{at}"), &name, &[("Latency", pal().cpu, at)], &ms, Some(0.0), &live.frames, now, range);
+                    small_chart(ui, &format!("net-latency-{at}"), &name, &[("Latency", pal().cpu, at)], &ms, Some(0.0), (&live.frames, now, range));
                 }
             });
             ui.add_space(8.0);
@@ -501,13 +509,13 @@ fn events_card(ui: &mut Ui, state: &mut NetUi, adapter: Option<&str>, live: &Liv
     ui.add_space(6.0);
     let with_signal = link.filter(|l| l.link.signal.is_some() || l.frames.iter().any(|f| f.v[slot::SIGNAL].is_finite()));
     panes(ui, 150.0, 1 + link.is_some() as usize, 400.0, |ui, i| match link.filter(|_| i == 0) {
-        Some(l) => small_chart(ui, "net-errors", "Errors and drops each second", &[("Errors", pal().magenta, slot::ERR), ("Drops", pal().cpu, slot::DROP)], &whole, Some(0.0), &l.frames, now, range),
-        None => small_chart(ui, "net-tcp", "Whole PC, each second", &[("Reset", pal().magenta, slot::RESETS), ("Sent again", pal().cpu, slot::RESENT)], &whole, Some(0.0), &live.tcp_frames, now, range),
+        Some(l) => small_chart(ui, "net-errors", "Errors and drops each second", &[("Errors", pal().magenta, slot::ERR), ("Drops", pal().cpu, slot::DROP)], &whole, Some(0.0), (&l.frames, now, range)),
+        None => small_chart(ui, "net-tcp", "Whole PC, each second", &[("Reset", pal().magenta, slot::RESETS), ("Sent again", pal().cpu, slot::RESENT)], &whole, Some(0.0), (&live.tcp_frames, now, range)),
     });
     if let Some(l) = with_signal {
         ui.add_space(8.0);
         let strength = |v: f32| if cfg!(windows) { format!("{}%", num(v, 0)) } else { format!("{} dBm", num(v, 0)) };
-        panes(ui, 150.0, 1, 0.0, |ui, _| small_chart(ui, "net-signal", "Wi-Fi signal", &[("Signal", pal().cpu, slot::SIGNAL)], &strength, None, &l.frames, now, range));
+        panes(ui, 150.0, 1, 0.0, |ui, _| small_chart(ui, "net-signal", "Wi-Fi signal", &[("Signal", pal().cpu, slot::SIGNAL)], &strength, None, (&l.frames, now, range)));
     }
 
     divider(ui);
@@ -734,14 +742,40 @@ fn adapters_card(ui: &mut Ui, list: &[Adapter]) {
     }
 }
 
+/// Fills the page with a made-up network for the tests and the screenshots.
+#[cfg(test)]
+pub fn demo(app: &mut App, on: bool, back: usize) {
+    app.settings.net_targets = vec![Target::gateway(), Target { host: "1.1.1.1".into(), port: None }, Target { host: "vpn.example".into(), port: Some(443) }, Target { host: "a-rather-long-name-of-a-server.somewhere.example".into(), port: None }];
+    (app.settings.net_monitor, app.settings.net_alerts, app.settings.chart_range_s) = (on, on, 900);
+    app.netmon.fake(netmon::demo(&app.settings.net_targets));
+    let a = Adapter {
+        name: "enp5s0".into(), up: true, link_mbps: Some(2500), model: "Example 2.5G Ethernet Controller".into(), driver: "example".into(), mac: Some("02:00:5E:00:53:01".into()), ipv4: vec!["192.0.2.20".into()], ipv6: vec!["fe80::1".into(), "2001:db8::20".into()],
+        gateway: Some("192.0.2.1".into()), dns: vec!["192.0.2.1".into(), "2001:db8::1".into()], rx: 48_300_000_000, tx: 6_100_000_000, ..Default::default()
+    };
+    let w = Adapter { name: "wlan0".into(), wifi: true, up: true, link_mbps: Some(866), model: "Example Wi-Fi 6E".into(), driver: "example".into(), mac: Some("02:00:5E:00:53:02".into()), ssid: Some("Example Network".into()), band: Some("5 GHz".into()), signal_dbm: Some(-61), quality_pct: Some(70), ipv4: vec!["192.0.2.21".into()], ..Default::default() };
+    *app.net.adapters.lock().unwrap() = vec![a, w];
+    app.net.asked = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+    app.net_ui = NetUi { back, notify_open: on, ..Default::default() };
+}
+
+/// The demo's Wi-Fi adapter, with its names shown.
+#[cfg(test)]
+pub fn demo_wifi(app: &mut App) {
+    (app.net_ui.adapter, app.net_ui.reveal, app.net_ui.typed, app.net_ui.wrong) = (Some("wlan0".into()), true, None, "");
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::netprocs::Known;
+    use egui::{Pos2, Shape};
+
     #[test]
     fn speeds_read_naturally() {
-        assert_eq!(super::mbps(941.6), "942");
-        assert_eq!(super::mbps(94.27), "94.3");
-        assert_eq!(super::mbps(9.421), "9.42");
-        assert_eq!(super::mbps(f32::NAN), "—");
+        assert_eq!(mbps(941.6), "942");
+        assert_eq!(mbps(94.27), "94.3");
+        assert_eq!(mbps(9.421), "9.42");
+        assert_eq!(mbps(f32::NAN), "—");
     }
 
     #[test]
@@ -751,7 +785,112 @@ mod tests {
         app.net.asked = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600)); // leaves this PC's adapters alone
         // by the clock on the wall, which runs on through standby
         *app.net.test.lock().unwrap() = crate::net::SpeedTest { down_mbps: Some(941.0), finished: Some(crate::tune::unix_now() - 8 * 3600), ..Default::default() };
-        let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| super::show(app, ui, data));
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| show(app, ui, data));
         assert!(drawn.iter().any(|t| t.starts_with("Tested 480 min")), "{drawn:?}");
+    }
+
+    type Drawn = (Vec<(String, Rect)>, Vec<Rect>);
+
+    fn draw(app: &mut App, width: f32) -> Drawn {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 9000.0))), ..Default::default() };
+        let data = Shared::default();
+        // dropping an output with its font upload unapplied asserts in debug builds
+        let mut cards = Vec::new();
+        // in a scroll area, as in the app
+        let mut pass = |app: &mut App| ctx.run_ui(input(), |ui| cards = egui::ScrollArea::vertical().show(ui, |ui| page(app, ui, &data)).inner);
+        pass(app).textures_delta.clear();
+        let mut out = pass(app);
+        out.textures_delta.clear();
+        (out.shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).filter(|t| !t.0.trim().is_empty()).collect(), cards)
+    }
+
+    fn app() -> App {
+        App::build(&egui::Context::default(), false, None)
+    }
+
+    fn has((texts, _): &Drawn, what: &str) -> bool {
+        texts.iter().any(|t| t.0.contains(what))
+    }
+
+    #[test]
+    fn everything_stays_inside_its_card_at_every_width_and_off_every_other_text() {
+        let mut app = app();
+        for (on, back, wifi) in [(false, 0, false), (true, 0, true), (true, 1, false), (true, 2, true)] {
+            demo(&mut app, on, back);
+            if wifi {
+                demo_wifi(&mut app);
+            }
+            app.net_ui.events_open = on;
+            for width in [624.0, 760.0, 1000.0, 1440.0, 2264.0] {
+                let (texts, cards) = draw(&mut app, width);
+                for (i, (text, r)) in texts.iter().enumerate() {
+                    assert!(cards.iter().any(|c| c.shrink(PAD - 2.0).contains_rect(*r)), "{width} on {on} back {back}: {text:?} at {r:?} is outside every card");
+                    for (other, o) in &texts[i + 1..] {
+                        let both = r.shrink(2.0).intersect(o.shrink(2.0));
+                        assert!(!both.is_positive(), "{width} on {on} back {back}: {text:?} at {r:?} is over {other:?} at {o:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_mac_address_and_a_wifi_name_wait_for_the_eye() {
+        let mut app = app();
+        demo(&mut app, true, 0);
+        app.net_ui.adapter = Some("wlan0".into());
+        let d = draw(&mut app, 1000.0);
+        assert!(has(&d, "Hidden") && has(&d, "Show") && !has(&d, "02:00:5E") && !has(&d, "Example Network"));
+        demo_wifi(&mut app);
+        let d = draw(&mut app, 1000.0);
+        assert!(has(&d, "02:00:5E:00:53:02") && has(&d, "Example Network") && has(&d, "5 GHz") && has(&d, "-61 dBm · Good · 70%") || has(&d, "\u{2212}61 dBm · Good · 70%"));
+        // Windows keeps the Wi-Fi details back while location access is off; what isn't known isn't made up
+        let a = Adapter { wifi: true, up: true, wifi_denied: true, ..Default::default() };
+        let rows = details(&a, None, true);
+        let of = |k: &str| rows.iter().find(|r| r.0 == k).unwrap().1.clone();
+        assert_eq!((of("Wi-Fi name"), of("Link speed (negotiated)"), of("Traffic now"), of("MAC address")), ("Location access is off in Windows".into(), "Not reported".into(), "Not reported".into(), "Not reported".into()));
+        assert!(!details(&Adapter::default(), None, true).iter().any(|r| r.0 == "Traffic now" || r.0 == "Router"), "nothing about a connection there isn't");
+    }
+
+    #[test]
+    fn latency_says_what_it_knows() {
+        let mut app = app();
+        demo(&mut app, false, 0);
+        let d = draw(&mut app, 1000.0);
+        assert!(has(&d, "Not monitored") && !has(&d, "Ask every") && has(&d, "Up to 4 targets"));
+        demo(&mut app, true, 0);
+        let d = draw(&mut app, 1000.0);
+        for what in ["Doesn't answer", "TCP port 443 · no answer", "Ping", "Ask every", "Interruptions", "stopped answering", "Lost answers", "Slow answers", "Quiet time"] {
+            assert!(has(&d, what), "{what}");
+        }
+        assert!(!has(&d, "100%"), "a target that never answers has lost nothing");
+        // nothing measured yet
+        app.netmon.fake(Live::default());
+        app.settings.net_targets.truncate(1);
+        let d = draw(&mut app, 1000.0);
+        assert!(has(&d, "Waiting for an answer…") && has(&d, "No disconnection") && has(&d, "Waiting for the adapters' counters…") && has(&d, "Looking…") && has(&d, "8.8.8.8"));
+        app.net_ui.back = 2;
+        assert!(has(&draw(&mut app, 1000.0), "Not enough saved yet"));
+        assert_eq!([ms(0.31), ms(4.26), ms(141.7), ms(f32::NAN), bytes(999), bytes(1_500_000), count(48_312), count(7), count(1_000_000)], ["0.31 ms", "4.3 ms", "142 ms", "—", "999 B", "1.5 MB", "48,312", "7", "1,000,000"]);
+    }
+
+    #[test]
+    fn the_programs_card_says_what_it_cant_see() {
+        let mut app = app();
+        demo(&mut app, true, 0);
+        for (known, what) in [(Known::Bytes, "184"), (Known::Counts(5), "one-time permission"), (Known::Counts(0), "This system doesn't say"), (Known::Counts(1450), "(code 1450)"), (Known::Nothing, "couldn't be read")] {
+            let mut live = netmon::demo(&app.settings.net_targets);
+            live.programs.known = known;
+            if known != Known::Bytes {
+                live.programs.list.iter_mut().for_each(|p| p.rate = None);
+            }
+            app.netmon.fake(live);
+            let d = draw(&mut app, 624.0);
+            assert!(has(&d, what) || (known == Known::Bytes && has(&d, "190.0 MB")), "{known:?}");
+        }
+        let p = Programs { others: 1, ..Default::default() };
+        assert!(scope(&p, false).ends_with("1 connection of such programs is left out now.") && !scope(&p, true).contains("such programs"));
     }
 }

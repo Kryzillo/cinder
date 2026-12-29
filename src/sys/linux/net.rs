@@ -267,7 +267,7 @@ mod tests {
         assert_eq!(dns(), ["127.0.0.53"]);
         f.put("run/systemd/resolve/resolv.conf", "nameserver 192.0.2.1\nnameserver 2001:db8::1%2\nnameserver junk\nnameserver\n");
         assert_eq!(dns(), ["192.0.2.1", "2001:db8::1%2"]);
-        assert_eq!([band(5_180_000_00, 1), band(2412, 6), band(6135, 6), band(36, 0)].map(|b| b.unwrap_or_default()), ["5 GHz", "2.4 GHz", "6 GHz", ""]);
+        assert_eq!([band(518_000_000, 1), band(2412, 6), band(6135, 6), band(36, 0)].map(|b| b.unwrap_or_default()), ["5 GHz", "2.4 GHz", "6 GHz", ""]);
     }
 
     /// This PC's own figures, by hand: `--ignored --nocapture this_pcs_network`. Prints no address and no name.

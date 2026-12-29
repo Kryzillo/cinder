@@ -571,6 +571,23 @@ fn feature_shots() {
     crate::pages::sessions::demo_clear(h.state_mut());
     shoot(&mut h, "sessions-clear");
 
+    // Network: monitored live with the notifications open, the saved week, and as it is before it's switched on
+    h.state_mut().page = Page::Network;
+    let range = h.state().settings.chart_range_s;
+    for (name, on, back, wifi, size, appearance) in [("network-live", true, 0, false, vec2(1320.0, 3000.0), 2), ("network-7-days", true, 2, false, vec2(1920.0, 2700.0), 2), ("network-wifi-light-narrow", true, 0, true, vec2(760.0, 4600.0), 1), ("network-off", false, 0, false, vec2(1320.0, 2500.0), 2)] {
+        crate::pages::network::demo(h.state_mut(), on, back);
+        if wifi {
+            crate::pages::network::demo_wifi(h.state_mut());
+        }
+        h.state_mut().settings.appearance = appearance;
+        h.set_size(size);
+        shoot(&mut h, name);
+    }
+    // (the tests' home is shared: nothing of this is left in its settings)
+    let d = crate::settings::Settings::default();
+    let s = &mut h.state_mut().settings;
+    (s.net_monitor, s.net_alerts, s.net_targets, s.chart_range_s) = (d.net_monitor, d.net_alerts, d.net_targets, range);
+
     // Settings, down to "History and recording"
     h.state_mut().page = Page::Settings;
     h.set_size(vec2(1320.0, 2400.0));
