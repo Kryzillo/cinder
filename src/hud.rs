@@ -173,6 +173,7 @@ mod win {
         if msg == WM_ENDSESSION && w != 0 {
             ENDING.store(true, Relaxed);
             crate::fps::stop();
+            crate::sys::net::stop();
             return 0;
         }
         // SAFETY: Windows' own arguments, passed on

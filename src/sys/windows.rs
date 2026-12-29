@@ -1580,8 +1580,7 @@ pub fn curl() -> std::process::Command {
     quiet(r"System32\curl.exe")
 }
 
-/// Network adapters with an address. shortcut: no Wi-Fi signal on Windows; read it from WlanQueryInterface if
-/// testers miss it.
+/// Network adapters with an address.
 pub fn net_adapters() -> Vec<crate::net::Adapter> {
     let nets = sysinfo::Networks::new_with_refreshed_list();
     let details = adapter_details();
@@ -1592,19 +1591,20 @@ pub fn net_adapters() -> Vec<crate::net::Adapter> {
             let ips: Vec<std::net::IpAddr> = n.ip_networks().iter().map(|ip| ip.addr).collect();
             let lower = name.to_lowercase();
             let d = details.get(name).cloned().unwrap_or_default();
+            let up = ips.iter().any(|a| a.is_ipv4() && !a.is_unspecified() && !a.to_string().starts_with("169.254."));
             crate::net::Adapter {
                 name: name.clone(),
                 // by its name only if Windows didn't say
                 wifi: if details.contains_key(name) { d.wifi } else { ["wi-fi", "wifi", "wireless", "wlan"].iter().any(|w| lower.contains(w)) },
                 link_mbps: d.link_mbps,
-                model: d.model,
-                gateway: d.gateway,
-                up: ips.iter().any(|a| a.is_ipv4() && !a.is_unspecified() && !a.to_string().starts_with("169.254.")),
+                model: d.model.clone(),
+                gateway: d.gateway.clone(),
+                up,
                 ipv4: ips.iter().filter(|a| a.is_ipv4()).map(|a| a.to_string()).collect(),
                 ipv6: ips.iter().filter(|a| a.is_ipv6()).map(|a| a.to_string()).collect(),
                 rx: n.total_received(),
                 tx: n.total_transmitted(),
-                ..Default::default()
+                ..d
             }
         })
         .collect();
@@ -1616,9 +1616,9 @@ pub fn net_adapters() -> Vec<crate::net::Adapter> {
 /// router), by its friendly name: the name sysinfo lists it under.
 fn adapter_details() -> HashMap<String, crate::net::Adapter> {
     use windows_sys::Win32::NetworkManagement::IpHelper::*;
-    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_UNSPEC, SOCKADDR_IN};
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6};
     let mut out = HashMap::new();
-    let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
     let mut size = 16 * 1024u32;
     let mut buf: Vec<u64> = Vec::new();
     // the list can grow between the sizing call and the next: try a few times
@@ -1638,11 +1638,13 @@ fn adapter_details() -> HashMap<String, crate::net::Adapter> {
         // SAFETY: a NUL-terminated string inside `buf`
         unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(w, (0..).take_while(|&k| *w.add(k) != 0).count())) }
     };
+    // (asked once, for all of them)
+    let wifi = net::wifi();
     let mut p = if buf.is_empty() { null() } else { buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>() };
     while !p.is_null() {
         // SAFETY: nodes of the list GetAdaptersAddresses wrote into `buf`, which outlives this loop; a gateway's
         // address is a SOCKADDR_IN when its family says AF_INET
-        let (a, gateway) = unsafe {
+        let (a, gateway, dns, guid) = unsafe {
             let a = &*p;
             let (mut g, mut gateway) = (a.FirstGatewayAddress, None);
             while !g.is_null() && gateway.is_none() {
@@ -1652,12 +1654,35 @@ fn adapter_details() -> HashMap<String, crate::net::Adapter> {
                 }
                 g = (*g).Next;
             }
-            (a, gateway)
+            let (mut d, mut dns) = (a.FirstDnsServerAddress, Vec::new());
+            while !d.is_null() && dns.len() < 8 {
+                let sa = (*d).Address.lpSockaddr;
+                if !sa.is_null() && (*sa).sa_family == AF_INET {
+                    dns.push(std::net::Ipv4Addr::from((*sa.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr.to_ne_bytes()).to_string());
+                } else if !sa.is_null() && (*sa).sa_family == AF_INET6 {
+                    dns.push(std::net::Ipv6Addr::from((*sa.cast::<SOCKADDR_IN6>()).sin6_addr.u.Byte).to_string());
+                }
+                d = (*d).Next;
+            }
+            // Windows' made-up servers for an adapter that has none
+            dns.retain(|d| !d.starts_with("fec0:0:0:ffff::"));
+            // "{4D36E972-…}": the adapter's GUID, which the Wi-Fi service goes by
+            let name: Vec<u8> = if a.AdapterName.is_null() { Vec::new() } else { (0..64).map(|k| *a.AdapterName.add(k)).take_while(|c| *c != 0).collect() };
+            (a, gateway, dns, String::from_utf8_lossy(&name).trim_matches(['{', '}']).to_lowercase())
         };
-        let speed = a.TransmitLinkSpeed;
+        let mine = |g: &windows_sys::core::GUID| format!("{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{}", g.data1, g.data2, g.data3, g.data4[0], g.data4[1], g.data4[2..].iter().map(|b| format!("{b:02x}")).collect::<String>()) == guid;
+        let is_wifi = a.IfType == IF_TYPE_IEEE80211;
+        let air = wifi.as_ref().ok().and_then(|w| w.iter().find(|w| mine(&w.0))).map(|w| &w.1);
+        let mac = &a.PhysicalAddress[..(a.PhysicalAddressLength as usize).min(8)];
         out.insert(text(a.FriendlyName), crate::net::Adapter {
-            wifi: a.IfType == IF_TYPE_IEEE80211,
-            link_mbps: (speed > 0 && speed != u64::MAX).then(|| (speed / 1_000_000) as u32),
+            wifi: is_wifi,
+            link_mbps: net::speed(a.TransmitLinkSpeed),
+            mac: (mac.len() == 6 && mac.iter().any(|b| *b != 0)).then(|| mac.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")),
+            dns,
+            ssid: air.map(|w| w.ssid.clone()).filter(|s| !s.is_empty()),
+            band: air.and_then(|w| w.band.clone()),
+            quality_pct: air.map(|w| w.quality),
+            wifi_denied: is_wifi && matches!(wifi, Err(5)),
             model: text(a.Description).replace("(R)", "").replace("(TM)", ""),
             gateway,
             ..Default::default()
