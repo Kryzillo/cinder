@@ -7,7 +7,8 @@
 //! Epic's server (`allowed`), nothing it answers is followed elsewhere, and what comes back is kept only if it is a
 //! picture Cinder can show.
 //! shortcut: a cover the server refuses, or one that isn't a picture, is asked for again at every start (nothing
-//! remembers it); write the refusals down if that ever shows in someone's traffic.
+//! remembers it), and 60 such covers at the head of the list keep the ones after them from ever being asked for; write
+//! the refusals down if that ever shows in someone's traffic or library.
 
 use super::{Lib, lock};
 use std::path::{Path, PathBuf};
@@ -224,6 +225,11 @@ pub(crate) mod tests {
             let l = lock(&lib);
             assert!(l.rev >= 3 && !l.fetching, "the page hears of the cover, and that the downloads are over");
         }
+        // no more than 60 in one start, however long the list
+        asked.lock().unwrap().clear();
+        let many: Vec<Want> = (0..61).map(|n| want(&format!("many-{n}"))).collect();
+        run(&lib, many, &get, &[0]);
+        assert_eq!(asked.lock().unwrap().len(), 60);
         // the next start asks only for what is still missing
         asked.lock().unwrap().clear();
         run(&lib, wanted.clone(), &get, &[0]);

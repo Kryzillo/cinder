@@ -386,6 +386,9 @@ fn nothing(ui: &mut Ui, status: &[Status]) -> bool {
 
 fn page(state: &mut LibraryUi, ui: &mut Ui, lib: &Lib, history: &dyn Fn(&str) -> Option<Played>, seen: &dyn Fn() -> Vec<Seen>, now: u64) -> Out {
     let mut out = Out::default();
+    // before the library's changes are looked at: a decode that found no file just before its download landed is then
+    // dropped with the other failures, and tried again
+    state.covers.collect(ui.ctx());
     let save_error = {
         let mut l = games::lock(lib);
         // a game installed or removed while the page is open shows without a restart
@@ -405,7 +408,6 @@ fn page(state: &mut LibraryUi, ui: &mut Ui, lib: &Lib, history: &dyn Fn(&str) ->
         }
         l.save_error()
     };
-    state.covers.collect(ui.ctx());
     if state.view.scanning || state.view.fetching {
         // the scan's end, and each cover that was downloaded, comes from its thread, which can't wake the window
         ui.ctx().request_repaint_after(Duration::from_millis(200));

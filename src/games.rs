@@ -1417,7 +1417,6 @@ pub(crate) mod tests {
         spawn_with(lib.clone(), env, root.join("games.json"), LOOK, get(&asked));
         wait(&lib, "the first scan", |l| l.scanned && !l.scanning);
         if cfg!(windows) {
-            let before = lock(&lib).rev;
             for _ in 0..1000 {
                 if want.file.exists() && !lock(&lib).fetching {
                     break;
@@ -1427,7 +1426,7 @@ pub(crate) mod tests {
             assert_eq!(*asked.lock().unwrap(), std::slice::from_ref(&want.url));
             let l = lock(&lib);
             assert_eq!(l.games.iter().map(|g| (g.name.as_str(), g.art.clone())).collect::<Vec<_>>(), [("Example Quest", Some(want.file.clone()))], "the tile asked for this file all along");
-            assert!(l.rev >= before && art::decode(&want.file).is_some());
+            assert!(art::decode(&want.file).is_some());
         }
         // a rescan asks nobody, whether the cover is there or not
         let _ = fs::remove_file(&want.file);

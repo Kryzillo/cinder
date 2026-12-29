@@ -4,7 +4,7 @@
 //! names and kinds are in its catalog beside it. Both are read, since either may be on a PC. Add-ons, engine content
 //! and other software are not games.
 //!
-//! A game's cover is the tall box picture its catalog entry names. The rebuilt launcher keeps a copy of most of them
+//! A game's cover is the tall box picture its catalog entry names. The rebuilt launcher keeps a copy of some of them (seen for one game)
 //! (images\<md5>.jpg), which is used where it is there. Any other is a file in Cinder's own folder that covers.rs
 //! downloads, when the setting allows it: until then the tile shows the game's name.
 //! Not checked against a real file: the old launcher's catalog (`catcache`), which no PC at hand had. The rebuilt
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 /// Nothing the launcher writes here is near this size (an item is a few KB).
 const MAX_FILE: u64 = 4 << 20;
 /// A catalog lists everything the account owns, at about 2 KB an item.
-const MAX_CATALOG: u64 = 32 << 20;
+const MAX_CATALOG: u64 = 8 << 20;
 
 /// The program a launcher names: its path is relative to the game's folder, with forward slashes.
 fn program(dir: &Path, relative: &str) -> PathBuf {
@@ -125,8 +125,9 @@ fn old(env: &Env) -> Scan {
         match super::read_small(&file, MAX_FILE) {
             Some(bytes) => match item(&String::from_utf8_lossy(&bytes), cfg!(windows)) {
                 Some((mut g, id)) if g.dir.is_dir() => {
-                    // this launcher keeps no covers on the PC, only where each is
-                    g.art = id.and_then(|id| catalog.iter().find(|i| i["id"] == id)).and_then(|i| art(i, None, &env.covers, &mut scan.covers));
+                    // this launcher keeps no covers on the PC, only where each is; the rebuilt one's copy, on a PC that
+                    // has both, saves asking for it
+                    g.art = id.and_then(|id| catalog.iter().find(|i| i["id"] == id)).and_then(|i| art(i, Some(&env.local_data.join("com.epicgames.eglv2").join("images")), &env.covers, &mut scan.covers));
                     scan.games.push(g);
                 }
                 // an install whose folder is gone is not installed; on a drive that isn't there now it is watched, so
@@ -498,7 +499,7 @@ pub(crate) mod tests {
         let item = entry("item-quest", "Example Quest", "0123456789ABCDEF0123456789abcdef", URL);
         let file = folder.join(format!("epic-{MD5}.cover"));
         assert_eq!(look(&item, Some(&images)), (Some(file.clone()), vec![Want { url: URL.into(), file: file.clone() }]), "the tall picture, not the wide one");
-        assert_eq!(look(&item, None).0, Some(file.clone()), "the old launcher has no pictures of its own");
+        assert_eq!(look(&item, None).0, Some(file.clone()), "with no pictures folder to look in");
         put(&images.join(format!("{MD5}.jpg")), "a picture");
         assert_eq!(look(&item, Some(&images)), (Some(images.join(format!("{MD5}.jpg"))), vec![]));
         let with = |change: &dyn Fn(&mut Value)| {

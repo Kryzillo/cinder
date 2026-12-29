@@ -43,7 +43,7 @@ Source: "..\..\assets\fonts\Geist-LICENSE.txt"; DestDir: "{app}"
 Source: "..\..\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"
 
 [UninstallDelete]
-; logs and crash reports; settings in %APPDATA%\Cinder stay for a reinstall
+; logs, crash reports and downloaded covers; settings in %APPDATA%\Cinder stay for a reinstall
 Type: filesandordirs; Name: "{localappdata}\Cinder"
 
 [Icons]
