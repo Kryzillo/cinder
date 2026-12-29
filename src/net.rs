@@ -72,10 +72,11 @@ impl NetPage {
     }
 }
 
-/// The adapter Overview and the Network page describe: the busiest connected one, so a virtual machine's
-/// host-only adapter doesn't take the card.
+/// The adapter Overview and the Network page describe: the busiest connected one, so a virtual machine's host-only
+/// adapter doesn't take the card. With none connected, the busiest: the one that was in use.
 pub fn main_adapter(list: &[Adapter]) -> Option<&Adapter> {
-    list.iter().filter(|a| a.up).max_by_key(|a| a.rx + a.tx).or(list.first())
+    // (from the end: of equals, the first)
+    list.iter().rev().max_by_key(|a| (a.up, a.rx + a.tx))
 }
 
 /// A link speed as network gear prints it: "2.5 Gb/s", "1 Gb/s", "866 Mb/s".
@@ -340,6 +341,16 @@ fn parse_latency(out: &str) -> Latency {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_adapter_that_was_in_use_is_described() {
+        let a = |name: &str, up, rx| Adapter { name: name.into(), up, rx, ..Default::default() };
+        let main = |l: &[Adapter]| main_adapter(l).map(|a| a.name.clone());
+        assert_eq!(main(&[a("Ethernet", false, 0), a("Wi-Fi", false, 900)]).as_deref(), Some("Wi-Fi"));
+        assert_eq!(main(&[a("Ethernet", true, 5), a("Wi-Fi", false, 900)]).as_deref(), Some("Ethernet"));
+        assert_eq!(main(&[a("Ethernet", false, 0), a("Wi-Fi", false, 0)]).as_deref(), Some("Ethernet"));
+        assert_eq!(main(&[]), None);
+    }
 
     /// The real thing, against Cloudflare: `cargo test --release live_network -- --ignored --nocapture`.
     #[test]

@@ -408,8 +408,8 @@ fn only_a_new_serious_hardware_error_marks_the_page() {
 #[test]
 fn what_came_before_is_looked_for_in_the_right_place() {
     let d = folder("before");
-    let min = |t: u64, closed: bool| format!("{{\"t\":{t},\"n\":60{}}}\n", if closed { ",\"closed\":true" } else { "" });
     let now = T / 1000;
+    let min = |t: u64, closed: bool| format!("{{\"t\":{t},\"n\":60,\"boot\":{}{}}}\n", now - 90000, if closed { ",\"closed\":true" } else { "" });
     let day = crate::history::date_of((now / 86400) as i64);
     let put = |lines: String| std::fs::write(d.join(format!("trail-{:04}-{:02}-{:02}.jsonl", day.0, day.1, day.2)), lines).unwrap();
     put((0..60).map(|i| min(now - 7200 + i * 60, false)).collect());
@@ -427,6 +427,12 @@ fn what_came_before_is_looked_for_in_the_right_place() {
     // (it can be long out of date, as on a real blue screen: Cinder's own later minutes are nearer)
     let b = before(&Event { down: Some((now - 6000) * 1000), ..stop.clone() }, &d);
     assert_eq!((b.until, b.loose, b.lines.len(), b.lines.last().unwrap().t), (now - 3600, false, 10, now - 3660));
+    // the clock ran ahead when it was logged: minutes from after the restart look like minutes before it, and aren't
+    let ahead = Event { at: (now + 18000) * 1000, last: (now + 18000) * 1000, down: Some((now - 3630) * 1000), ..stop.clone() };
+    let after = |i: u64| format!("{{\"t\":{},\"n\":60,\"boot\":{}}}\n", now - 1800 + i * 60, now - 1900);
+    put((0..60).map(|i| min(now - 7200 + i * 60, false)).chain((0..20).map(after)).collect());
+    let b = before(&ahead, &d);
+    assert_eq!((b.until, b.closed, b.lines.last().unwrap().t), (now - 3630, false, now - 3660));
     // Cinder had been closed before: its last minutes say nothing about this
     put((0..5).map(|i| min(now - 7200 + i * 60, i == 4)).collect());
     let b = before(&stop, &d);

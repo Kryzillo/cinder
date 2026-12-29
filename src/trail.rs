@@ -21,6 +21,9 @@ pub struct Line {
     /// The minute's start (unix seconds), and how many samples it is made of.
     pub t: u64,
     pub n: u32,
+    /// When the PC had been started, by its clock in this minute (unix seconds): which side of a restart this is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub boot: Option<u64>,
     /// Average and highest, by the names in `KEYS`.
     #[serde(flatten)]
     pub v: std::collections::BTreeMap<String, [f32; 2]>,
@@ -49,6 +52,7 @@ pub struct Trail {
     /// The minute's number since 1970.
     minute: u64,
     n: u32,
+    boot: Option<u64>,
     /// Sum, count and highest, in `KEYS` order.
     acc: [(f64, u32, f32); KEYS.len()],
     mv: f32,
@@ -71,7 +75,7 @@ pub struct Due {
 }
 
 impl Trail {
-    /// Takes in a sample. Runs under the lock the window draws under: arithmetic only.
+    /// Takes in a sample. Runs under the lock the window draws under: arithmetic, and the PC's uptime once a minute.
     pub fn feed(&mut self, s: &Sample) {
         self.feed_at(s, crate::tune::unix_now(), crate::activity::heavy());
     }
@@ -80,6 +84,7 @@ impl Trail {
         if now / 60 != self.minute {
             self.finish(false);
             self.minute = now / 60;
+            self.boot = now.checked_sub(crate::sys::uptime_s());
         }
         self.n += 1;
         for (acc, (_, i)) in self.acc.iter_mut().zip(KEYS) {
@@ -105,7 +110,7 @@ impl Trail {
         }
         let round = |x: f32| (x * 10.0).round() / 10.0;
         let v = was.acc.iter().zip(KEYS).filter(|(a, _)| a.1 > 0).map(|(a, (key, _))| (key.to_string(), [round((a.0 / a.1 as f64) as f32), round(a.2)])).collect();
-        self.lines.push(Line { t: was.minute * 60, n: was.n, v, core_mv: (was.mv > 0.0).then_some(was.mv.round()), held: was.can.then_some(was.held), battery: was.battery, test: was.test.map(String::from), closed });
+        self.lines.push(Line { t: was.minute * 60, n: was.n, boot: was.boot, v, core_mv: (was.mv > 0.0).then_some(was.mv.round()), held: was.can.then_some(was.held), battery: was.battery, test: was.test.map(String::from), closed });
         // (nobody took them: the window's tests)
         self.lines.drain(..self.lines.len().saturating_sub(60));
     }
@@ -274,7 +279,8 @@ mod tests {
         let mut t = Trail::default();
         t.feed_at(&Sample::default(), T, None);
         t.finish(false);
-        assert_eq!(serde_json::to_string(&t.lines[0]).unwrap(), format!(r#"{{"t":{T},"n":1}}"#));
+        assert!(t.lines[0].boot.is_some_and(|b| b < T), "and when it was started");
+        assert_eq!(serde_json::to_string(&Line { boot: None, ..t.lines[0].clone() }).unwrap(), format!(r#"{{"t":{T},"n":1}}"#));
         // a test that ran for part of the minute is noted
         let mut t = Trail::default();
         t.feed_at(&sample(50.0), T, Some("GPU stress test"));

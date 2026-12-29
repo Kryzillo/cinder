@@ -398,7 +398,7 @@ fn demo_ui(data: &Shared, open: bool) -> CrashUi {
     let end = e.down.unwrap() / 1000;
     let line = |i: u64| {
         let v = [("cpu_c", 71.0), ("cpu_w", 142.0), ("cpu_pct", 38.0), ("cpu_mhz", 4850.0), ("gpu_c", 74.0), ("gpu_hot_c", 92.0), ("gpu_w", 341.0), ("gpu_pct", 98.0), ("gpu_mhz", 2510.0), ("ram_gb", 18.4)];
-        Line { t: (end / 60 - 10 + i) * 60, n: 60, v: v.iter().map(|(k, x)| (k.to_string(), [x + i as f32 / 4.0, x + 4.0 + i as f32 / 4.0])).collect(), core_mv: Some(1287.0), held: Some([0, why::POWER]), battery: Some(false), test: Some("GPU stress test".into()), closed: false }
+        Line { t: (end / 60 - 10 + i) * 60, n: 60, boot: None, v: v.iter().map(|(k, x)| (k.to_string(), [x + i as f32 / 4.0, x + 4.0 + i as f32 / 4.0])).collect(), core_mv: Some(1287.0), held: Some([0, why::POWER]), battery: Some(false), test: Some("GPU stress test".into()), closed: false }
     };
     let before = Before { lines: (0..10).map(line).collect(), until: end, loose: false, closed: false };
     CrashUi { open: open.then(|| key(e)), slot: Arc::new(Mutex::new(Some(((key(e), e.last), Some(before))))), ..Default::default() }

@@ -268,8 +268,10 @@ pub fn before(e: &Event, dir: &std::path::Path) -> Before {
     let mut end = e.down.unwrap_or(e.last) / 1000;
     if e.kind.restart() && e.down.is_some() {
         // Windows' time is when it last noted that it was running, which can be over half an hour early: whole minutes
-        // that Cinder saved after it, before the start that logged this, are nearer
-        match crate::trail::read(dir, end, e.last / 1000).iter().rfind(|l| l.t + 60 <= e.last / 1000) {
+        // that Cinder saved after it, before the start that logged this, are nearer. Only those of a start before the
+        // note: the clock can have run ahead when this was logged, and minutes from after the restart look earlier.
+        let same_start = |l: &crate::trail::Line| l.t + 60 <= e.last / 1000 && l.boot.is_some_and(|b| b <= end);
+        match crate::trail::read(dir, end, e.last / 1000).iter().rfind(|l| same_start(l)) {
             Some(l) if l.closed => return Before { until: l.t, closed: true, ..Default::default() },
             Some(l) => end = end.max(l.t + 60),
             None => {}
