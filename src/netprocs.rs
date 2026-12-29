@@ -356,7 +356,7 @@ mod tests {
         m[24..28].copy_from_slice(&far);
         m[44..52].copy_from_slice(&cookie.to_ne_bytes());
         m[68..72].copy_from_slice(&inode.to_ne_bytes());
-        let mut i = vec![0u8; 136];
+        let mut i = [0u8; 136];
         i[120..128].copy_from_slice(&up.to_ne_bytes());
         i[128..136].copy_from_slice(&down.to_ne_bytes());
         // another attribute first, of an odd length
