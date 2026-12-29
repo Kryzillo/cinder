@@ -92,7 +92,7 @@ pub enum Kind {
     Shutdown,
     /// The hardware reported an error (WHEA, MCE, EDAC, AER).
     Hardware,
-    /// The graphics driver reset the card or gave up on it.
+    /// The graphics driver reported an error, reset the card or gave up on it.
     Gpu,
     Storage,
     /// The kernel went wrong and carried on.
@@ -106,7 +106,7 @@ pub enum Kind {
 impl Kind {
     /// What the report's summary counts it as.
     pub fn name(self) -> &'static str {
-        ["blue screen", "kernel panic", "unexpected shutdown", "hardware error", "graphics driver reset", "drive error", "kernel error", "firmware speed limit", "program crash"][self as usize]
+        ["blue screen", "kernel panic", "unexpected shutdown", "hardware error", "graphics driver error", "drive error", "kernel error", "firmware speed limit", "program crash"][self as usize]
     }
 
     fn restart(self) -> bool {
@@ -156,18 +156,34 @@ impl Event {
         self
     }
 
-    /// A physical part said this, or Windows stopped because one did.
+    /// A physical part said this, or Windows stopped because one did: of the stop codes only those that report a hardware
+    /// error, as a driver can be behind every other. (One that names no part, like the firmware's, doesn't count.)
     pub fn hardware(&self) -> bool {
-        matches!(self.part, Part::Cpu | Part::Gpu | Part::Ram | Part::Storage | Part::Motherboard | Part::Pcie) || self.code == "0x124"
+        if self.kind == Kind::Bugcheck {
+            return ["0x124", "0x9C", "0x80"].contains(&self.code.as_str());
+        }
+        matches!(self.part, Part::Cpu | Part::Gpu | Part::Ram | Part::Storage | Part::Motherboard | Part::Pcie)
     }
 
-    /// The same thing happening again.
+    fn value(&self, fact: &str) -> &str {
+        self.facts.iter().find(|f| f.0 == fact).map_or("", |f| &f.1)
+    }
+
+    /// The same thing happening again, to the same device. (Older kernels name the graphics card in only some of the
+    /// lines about one reset: there, no name is no other card.)
     fn same(&self, e: &Event) -> bool {
         (self.kind, self.part, self.severity, &self.code, &self.title, &self.program, &self.module) == (e.kind, e.part, e.severity, &e.code, &e.title, &e.program, &e.module)
+            && ["Drive", "Controller", "PCIe address", "Memory module", "Card", "Module"].iter().all(|n| {
+                let (a, b) = (self.value(n), e.value(n));
+                a == b || (self.kind == Kind::Gpu && (a.is_empty() || b.is_empty()))
+            })
     }
 
     /// The search field's words are all in it.
     pub fn matches(&self, words: &str) -> bool {
+        if words.trim().is_empty() {
+            return true; // (asked for every event on every frame)
+        }
         let all = [self.title.as_str(), &self.text, &self.code, &self.program, &self.module, self.part.name()].into_iter().chain(self.facts.iter().flat_map(|f| [f.0.as_str(), &f.1])).collect::<Vec<_>>().join("\n").to_lowercase();
         words.to_lowercase().split_whitespace().all(|w| all.contains(w))
     }
@@ -349,9 +365,10 @@ impl Store {
         self.save_error = done.err().map(|e| format!("The list of crashes and errors couldn't be saved: {e}"));
     }
 
-    /// From when to read a log. Never from the future: the clock may have been set back.
+    /// From when to read a log. A time in the future is a clock that ran ahead: how far the log was really read isn't
+    /// known then, so it is read as the first time.
     fn from(&self, source: &str, now: u64) -> u64 {
-        self.seen.get(source).map_or(now.saturating_sub(FIRST_S), |t| (*t).min(now).saturating_sub(OVERLAP_S))
+        self.seen.get(source).filter(|t| **t <= now).map_or(now.saturating_sub(FIRST_S), |t| t.saturating_sub(OVERLAP_S))
     }
 
     /// Adds what a scan read, each entry once however often it is read.
@@ -399,6 +416,9 @@ impl Store {
                 let one = matches!(e.kind, Kind::Gpu | Kind::Storage | Kind::Kernel | Kind::Limit) && e.at.abs_diff(o.last) <= BURST_MS;
                 o.count = if one { o.count } else { o.count.saturating_add(1) };
                 if e.at > o.last {
+                    if e.kind == Kind::Gpu && e.value("PCIe address").is_empty() {
+                        e.facts.extend(o.facts.iter().filter(|f| f.0 == "PCIe address").cloned());
+                    }
                     (o.last, o.facts) = (e.at, e.facts);
                 }
                 o.at = o.at.min(e.at);
@@ -501,15 +521,17 @@ fn pass(shared: &Mutex<Shared>, store: &mut Store, readers: &[Reader], clock: fn
         sources.push(Source { name, gap: found.gap, full: found.full });
     }
     let now = clock();
-    let (clicked, cleared) = {
+    let (clicked, cleared, viewed) = {
         let g = shared.lock().unwrap();
         let clicked = g.crashes.cleared > store.cleared || g.crashes.viewed > store.viewed;
         // (a clock that ran ahead when the list was cleared must not hide what comes)
         store.cleared = store.cleared.max(g.crashes.cleared).min(now);
         store.viewed = store.viewed.max(g.crashes.viewed);
-        (clicked, g.crashes.cleared)
+        (clicked, g.crashes.cleared, g.crashes.viewed)
     };
     store.events.retain(|e| e.last / 1000 > store.cleared);
+    // (nor may one that ran ahead when the list was looked at; what is listed with a later time stays seen)
+    store.viewed = store.viewed.min(store.events.iter().map(|e| e.last / 1000).max().unwrap_or(0).max(now));
     // saved on a change, and once a day for how far the logs were read: reading a day of them twice costs nothing
     if clicked || store.events != before || (!readers.is_empty() && now.abs_diff(store.saved_at) >= 86400) {
         store.save(now);
@@ -517,11 +539,11 @@ fn pass(shared: &Mutex<Shared>, store: &mut Store, readers: &[Reader], clock: fn
     let events: Vec<Event> = store.events.iter().rev().cloned().collect();
     let mut g = shared.lock().unwrap();
     let c = &mut g.crashes;
-    // (cleared again while this was saved: the next pass has it)
+    // (cleared or looked at again while this was saved: the next pass has it)
     c.cleared = if c.cleared == cleared { store.cleared } else { c.cleared };
     c.events = events.into_iter().filter(|e| e.last / 1000 > c.cleared).collect();
     c.problems = store.load_error.iter().chain(&store.save_error).cloned().collect();
-    (c.viewed, c.since) = (c.viewed.max(store.viewed), store.since);
+    (c.viewed, c.since) = (if c.viewed == viewed { store.viewed } else { c.viewed }, store.since);
     if !readers.is_empty() {
         (c.sources, c.read_at, c.busy) = (sources, now, false);
     }
@@ -718,9 +740,11 @@ const STOPS: &[(u32, &str, &str, Part, Confidence)] = {
     ]
 };
 
-/// A stop code's name, meaning, part and how sure that is; an unknown one is said to be that.
+/// A stop code's name, meaning, part and how sure that is; an unknown one is said to be that. 0x1000007E is 0x7E, as
+/// Windows writes it in a small dump.
 #[cfg(any(windows, test))]
 fn stop(code: u32) -> (&'static str, &'static str, Part, Confidence) {
+    let code = if code >> 28 == 1 { code & 0x0FFF_FFFF } else { code };
     STOPS.iter().find(|s| s.0 == code).map_or(("", "Cinder doesn't know this stop code. Microsoft lists them all under \"bug check code reference\".", Part::Unknown, Confidence::Low), |s| (s.1, s.2, s.3, s.4))
 }
 
@@ -839,7 +863,11 @@ fn windows_event(e: &Logged) -> Option<Event> {
             let code = hex(e.get("P1", 5))?;
             let (name, text, part, sure) = stop(code);
             let gpu = part == Part::Gpu;
-            let title = if gpu { "The graphics driver was reset" } else { "Windows noted a problem in its core and carried on" };
+            let title = match code {
+                0x117 | 0x141 => "The graphics driver was reset",
+                _ if gpu => "Windows noted a problem with the graphics and carried on",
+                _ => "Windows noted a problem in its core and carried on",
+            };
             Some(Event::new(e.at, if gpu { Kind::Gpu } else { Kind::Kernel }, Severity::Medium, (part, sure, if part == Part::Unknown { "The code alone doesn't say which part it was." } else { "The code usually means this part." }), format!("LiveKernelEvent {code:X}"), title, text).fact("Code name", name))
         }
         ("disk" | "storahci" | "stornvme" | "iaStorAC" | "iaStorVD" | "iaStorA" | "Ntfs" | "Microsoft-Windows-Ntfs", id) => {
@@ -855,8 +883,8 @@ fn windows_event(e: &Logged) -> Option<Event> {
                 _ => return None,
             };
             // (a volume's name is an identifier: only the disk's number is kept)
-            let disk = e.data.iter().find_map(|d| d.1.split_once("Harddisk")).map(|(_, r)| r.chars().take_while(char::is_ascii_digit).collect::<String>()).filter(|n| !n.is_empty());
-            Some(Event::new(e.at, Kind::Storage, severity, (Part::Storage, Confidence::High, "Windows names the drive or its connection."), format!("{} {id}", e.provider.trim_start_matches("Microsoft-Windows-")), title, text).fact("Drive", &disk.map_or(String::new(), |n| format!("Disk {n}, as Windows' Disk Management numbers them"))))
+            let number = |after: &str| e.data.iter().find_map(|d| d.1.split_once(after)).map(|(_, r)| r.chars().take_while(char::is_ascii_digit).collect::<String>()).filter(|n| !n.is_empty());
+            Some(Event::new(e.at, Kind::Storage, severity, (Part::Storage, Confidence::High, "Windows names the drive or its connection."), format!("{} {id}", e.provider.trim_start_matches("Microsoft-Windows-")), title, text).fact("Drive", &number("Harddisk").map_or(String::new(), |n| format!("Disk {n}, as Windows' Disk Management numbers them"))).fact("Controller", &number("RaidPort").map_or(String::new(), |n| format!("RaidPort{n}, Windows' name for it"))))
         }
         ("Microsoft-Windows-Kernel-Processor-Power", 37) => Some(Event::new(e.at, Kind::Limit, Severity::Low, (Part::Motherboard, Confidence::Medium, "Windows says the firmware set the limit. Heat, the power adapter or the battery can be its reason."), "37", "The PC's firmware held the processor's speed back", "The firmware (BIOS) told Windows to run the processor slower than it can. That protects the PC from heat or too much power draw and isn't a fault by itself. Windows logs it for each thread; Cinder counts that once.").fact("Held back for", &e.num("CapDurationInSeconds").map_or(String::new(), |s| format!("{s} seconds since Windows' last note")))),
         ("Application Error", 1000) => {
@@ -921,8 +949,8 @@ const XIDS: &[(u32, &str, Severity, Confidence)] = &[
 pub fn kernel_line(at: u64, line: &str) -> Option<Event> {
     let has = |s: &str| line.contains(s);
     let upto = |end: &str| line.split(end).next().unwrap_or("");
-    // the PCI address or device a driver puts first: "amdgpu 0000:03:00.0: …"
-    let pci = || line.split_whitespace().map(|w| w.trim_end_matches(':')).find(|w| w.len() == 12 && w.as_bytes()[4] == b':' && w.as_bytes()[7] == b':' && w.as_bytes()[10] == b'.').unwrap_or("");
+    // the PCI address or device a driver puts first: "amdgpu 0000:03:00.0: …" (behind Intel's VMD the first number is longer)
+    let pci = || line.split_whitespace().map(|w| w.trim_end_matches(':')).find(|w| matches!(w.as_bytes(), [d @ .., b':', _, _, b':', _, _, b'.', _] if (4..=8).contains(&d.len()) && d.iter().all(u8::is_ascii_hexdigit))).unwrap_or("");
     let ev = |kind, severity, filed, code: &str, title: &str, text: &str, said: &str| Some(Event::new(at, kind, severity, filed, code, title, text).fact("The log's line", said));
     let cpu = (Part::Cpu, Confidence::Medium, "The processor reported it. Unstable clocks, voltage or memory can cause it as well as the processor itself.");
     let fixed = "The hardware noticed an error and put it right: nothing was lost. One now and then is harmless; many, or more and more, mean something is wearing out or isn't stable.";
@@ -933,19 +961,34 @@ pub fn kernel_line(at: u64, line: &str) -> Option<Event> {
         if let Some((_, rest)) = line.split_once("Machine Check") {
             let status = rest.split("Bank ").nth(1).and_then(|b| b.split(": ").nth(1)).and_then(|s| u64::from_str_radix(s.split_whitespace().next()?, 16).ok());
             let lost = rest.starts_with(" Exception") || status.is_some_and(|s| s >> 61 & 1 == 1);
+            // bit 44 is AMD's "deferred"; Intel counts corrected errors there, and the line doesn't say whose it is
+            if !lost && status.is_some_and(|s| s >> 44 & 1 == 1) {
+                return ev(Kind::Hardware, Severity::Medium, cpu, "MCE", "Hardware error noted: the processor", "The processor reported an error and carried on. From an AMD processor this record means data that couldn't be corrected and that nothing had used yet; from an Intel one, many corrected errors.", line);
+            }
             return if lost { ev(Kind::Hardware, Severity::Critical, cpu, "MCE", "Hardware error: the processor", bad, line) } else { ev(Kind::Hardware, Severity::Medium, cpu, "MCE", "Hardware error corrected: the processor", fixed, line) };
         }
         return if has("Corrected error, no action required") {
             ev(Kind::Hardware, Severity::Medium, cpu, "MCE", "Hardware error corrected: the processor", fixed, "")
         } else if has("Uncorrected, software") || has("System Fatal error") {
             ev(Kind::Hardware, Severity::Critical, cpu, "MCE", "Hardware error: the processor", bad, "")
+        } else if has("Deferred error") {
+            ev(Kind::Hardware, Severity::Medium, cpu, "MCE", "Hardware error set aside: the processor", "The hardware found data it couldn't correct and marked it before anything used it. The PC carries on; if that data is needed later, a program or the PC can stop.", "")
         } else {
-            None
+            // "{1}[Hardware Error]: event severity: corrected": the firmware's own report (APEI)
+            let firmware = (Part::Unknown, Confidence::Low, "The PC's firmware reported it. The lines after it in the system's log can say which part it was.");
+            match line.split_once("event severity: ").map_or("", |(_, r)| r.trim()) {
+                "corrected" => ev(Kind::Hardware, Severity::Medium, firmware, "APEI", "Hardware error corrected, reported by the firmware", fixed, line),
+                "recoverable" | "fatal" => ev(Kind::Hardware, Severity::Critical, firmware, "APEI", "Hardware error, reported by the firmware", bad, line),
+                _ => None,
+            }
         };
     }
     if has("EDAC MC") && (has(" CE ") || has(" UE ")) {
         let ram = (Part::Ram, Confidence::High, "The memory controller counted it as a memory error.");
-        return if has(" UE ") { ev(Kind::Hardware, Severity::Critical, ram, "EDAC UE", "Hardware error: the memory", bad, line) } else { ev(Kind::Hardware, Severity::Medium, ram, "EDAC CE", "Hardware error corrected: the memory", fixed, line) };
+        // "… on DIMM_A1 (channel:1 slot:0 page:0x… offset:0x…": what follows the name is different every time
+        let module = upto(" (").rsplit_once(" on ").map_or("", |(_, m)| m);
+        let e = if has(" UE ") { ev(Kind::Hardware, Severity::Critical, ram, "EDAC UE", "Hardware error: the memory", bad, line) } else { ev(Kind::Hardware, Severity::Medium, ram, "EDAC CE", "Hardware error corrected: the memory", fixed, line) };
+        return e.map(|e| e.fact("Memory module", module));
     }
     if let Some((_, rest)) = line.split_once("PCIe Bus Error: severity=") {
         let pcie = (Part::Pcie, Confidence::High, "The kernel names the PCIe connection. The device, its slot, a riser cable or the board can be behind it.");
@@ -967,32 +1010,41 @@ pub fn kernel_line(at: u64, line: &str) -> Option<Event> {
     let driver = ["amdgpu", "i915", "xe", "nouveau", "radeon"].into_iter().find(|d| line.trim_start().starts_with(&format!("{d} ")) || has(&format!("[{d}]")));
     if let Some(driver) = driver {
         let failed = has("reset failed") || has("Recovery Failed") || has("device wedged") || has("declared wedged") || has("GPU is lost");
-        // (i915 names the program after ", in": it ends there)
-        let said = line.split(", in ").next().unwrap_or("");
-        if failed || has("GPU reset begin") || has("GPU HANG") || (has("ring ") && has(" timeout")) || has("ngine reset") || has("Timedout job") || has("resetting chip") {
-            let (severity, title, text) = if failed { (Severity::Critical, "The graphics driver couldn't bring the card back", "The card stopped answering and resetting it didn't help. It usually works again after a restart.") } else { (Severity::Medium, "The graphics card stopped answering and was reset", "The driver restarted the card. The screen can go black for a moment, and the program that was drawing often closes.") };
+        // (i915 names the program after ", in", xe after " in": it ends there)
+        let said = upto(" in ").trim_end_matches(',');
+        // i915's "Resetting chip for …" and "Resetting rcs0 for …"
+        let resetting = line.split_once("Resetting ").is_some_and(|(_, r)| r.split(' ').nth(1) == Some("for"));
+        if failed || has("GPU reset begin") || has("GPU HANG") || (has("ring ") && has(" timeout")) || has("ngine reset") || has("Timedout job") || resetting {
+            let (severity, title, text) = if failed { (Severity::Critical, "The graphics driver couldn't bring the card back", "The card stopped answering and resetting it didn't help. It usually works again after a restart.") } else if has("soft recovered") || has("Timedout job") { (Severity::Medium, "The graphics card took too long, and its work was ended", "The driver ended the work the card was stuck on. The program that was drawing can close.") } else { (Severity::Medium, "The graphics card stopped answering and was reset", "The driver restarted the card. The screen can go black for a moment, and the program that was drawing often closes.") };
             return ev(Kind::Gpu, severity, gpu, driver, title, text, said).map(|e| e.fact("PCIe address", pci()));
         }
     }
     // ---- drives
-    let drive = |severity, code: &str, title: &str, text: &str, said: &str| ev(Kind::Storage, severity, (Part::Storage, Confidence::High, "The kernel names the drive or its connection."), code, title, text, said);
+    // (`before`: what stands before the device's name; "ata1.00" and "ata1" are one)
+    let drive = |severity, before: &str, code: &str, title: &str, text: &str, said: &str| {
+        let name: String = line.split_once(before).map_or("", |(_, r)| r).chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        ev(Kind::Storage, severity, (Part::Storage, Confidence::High, "The kernel names the drive or its connection."), code, title, text, said).map(|e| e.fact("Drive", &name))
+    };
     let stuck = "The kernel restarted the connection to a drive that didn't answer. The drive, its firmware, its cable or power saving can be behind it.";
+    let slow = "The drive, its firmware, its cable or power saving can be behind it.";
     if has("critical medium error") {
-        return drive(Severity::Critical, "Medium error", "A drive couldn't read part of itself", "The drive has a bad spot. Copy what matters and look at the drive's health.", line);
+        return drive(Severity::Critical, ", dev ", "Medium error", "A drive couldn't read part of itself", "The drive has a bad spot. Copy what matters and look at the drive's health.", line);
     }
     if (has("I/O error, dev ") || has("I/O Error (sct")) && !has("dev loop") {
-        return drive(Severity::Medium, "I/O error", "A drive operation failed", "The drive or its connection had a problem. A USB drive that is pulled out does this too.", line);
+        return drive(Severity::Medium, if has(", dev ") { ", dev " } else { "" }, "I/O error", "A drive operation failed", "The drive or its connection had a problem. A USB drive that is pulled out does this too.", line);
     }
     if line.starts_with("nvme ") && ((has("I/O") && has("timeout")) || has("controller is down")) {
-        return drive(Severity::Medium, "nvme", "A drive stopped answering and was reset", stuck, line);
+        let (title, text) = if has("reset controller") || has("controller is down") { ("A drive stopped answering and was reset", stuck) } else { ("A drive took too long to answer", slow) };
+        return drive(Severity::Medium, "nvme ", "nvme", title, text, line);
     }
     if line.starts_with("ata") && (has("exception Emask") || has("hard resetting link")) {
-        return drive(Severity::Medium, "ata", "A drive stopped answering and was reset", stuck, line);
+        let (title, text) = if has("hard resetting link") { ("A drive stopped answering and was reset", stuck) } else { ("A drive or its connection had an error", slow) };
+        return drive(Severity::Medium, "", "ata", title, text, line);
     }
     if has("EXT4-fs error") || has("BTRFS error") || has("BTRFS critical") || (has("XFS (") && has("orruption")) {
         // (what follows the device can name a file)
         let said = line.split("):").next().map_or(String::new(), |s| format!("{s})"));
-        return drive(Severity::Medium, "File system", "A drive's file system reported an error", "The kernel found the file system's own records wrong, or couldn't read them. The drive or a crash can be behind it.", &said);
+        return drive(Severity::Medium, if has("XFS (") { "XFS (" } else { "(device " }, "File system", "A drive's file system reported an error", "The kernel found the file system's own records wrong, or couldn't read them. The drive or a crash can be behind it.", &said);
     }
     // ---- the kernel itself
     let os = (Part::Os, Confidence::Low, "It happened in the kernel. A driver, the kernel or unstable hardware can be behind it.");
@@ -1003,7 +1055,10 @@ pub fn kernel_line(at: u64, line: &str) -> Option<Event> {
         return ev(Kind::Kernel, Severity::Medium, os, "Lockup", "A processor core was stuck", "One core did nothing but one job in the kernel for many seconds.", upto(" ["));
     }
     if line.starts_with("BUG: ") || line.starts_with("Oops: ") || has("kernel BUG at") || line.starts_with("general protection fault") || line.starts_with("Internal error: Oops") {
-        return ev(Kind::Kernel, Severity::Medium, os, "Oops", "The Linux kernel hit an error", "Something in the kernel or a driver failed. The PC may carry on, but a restart is wise.", line);
+        // (other lines that start with "BUG: " can name a program: of those only what is known not to is kept)
+        let whole = !line.starts_with("BUG: ") || line.starts_with("BUG: unable to handle") || line.starts_with("BUG: kernel NULL pointer");
+        let said = if whole { line } else { ["BUG: Bad page state", "BUG: Bad page map"].into_iter().find(|f| line.starts_with(f)).unwrap_or("") };
+        return ev(Kind::Kernel, Severity::Medium, os, "Oops", "The Linux kernel hit an error", "Something in the kernel or a driver failed. The PC may carry on, but a restart is wise.", said);
     }
     if line.starts_with("INFO: task ") && has("blocked for more than") {
         return ev(Kind::Kernel, Severity::Low, os, "Hung task", "A program waited in the kernel for minutes", "Usually a drive or a network share that didn't answer.", "");

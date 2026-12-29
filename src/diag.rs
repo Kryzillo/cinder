@@ -866,7 +866,7 @@ mod tests {
         let info = Info { cpu_name: "Example CPU".into(), gpu_name: "Example GPU".into(), os: "Example OS".into(), ..Default::default() };
         let text = summary(&info, &c, now);
         assert!(text.starts_with("Summary\n  This PC: Example CPU · Example GPU · Example OS\n"), "{text}");
-        assert!(text.contains("in the last 30 days: 1 blue screen, 13 hardware errors, 1 graphics driver reset, 1 program crash\n"), "{text}");
+        assert!(text.contains("in the last 30 days: 1 blue screen, 13 hardware errors, 1 graphics driver error, 1 program crash\n"), "{text}");
         assert!(text.contains("Critical, 2027-01-15 06:00 UTC: Windows stopped with a blue screen [0x116] (GPU, confidence high)") && text.contains("Not known: Program crashes (needs more rights)"), "{text}");
         let text = crash_lines(&c);
         assert!(!text.contains("Example Game") && !text.contains("Example.dll") && text.contains("Program: <name>\n    In the file: <name>\n"), "{text}");

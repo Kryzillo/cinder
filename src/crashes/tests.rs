@@ -32,6 +32,9 @@ fn blue_screens_and_restarts() {
     // a stop code nobody knows is said to be that, with its number
     let e = one(&xml("Microsoft-Windows-WER-SystemErrorReporting", 1001, AT, &[("", "0x00000abc (0x1)")]));
     assert!((e.part, e.confidence, e.code.as_str()) == (Part::Unknown, Confidence::Low, "0xABC") && e.text.contains("doesn't know this stop code"));
+    // the form a small dump gives a code it does know, shown as Windows wrote it
+    let e = one(&xml("Microsoft-Windows-WER-SystemErrorReporting", 1001, AT, &[("param1", "0x1000007e (0xffffffffc0000005, 0x1)")]));
+    assert_eq!((e.part, e.code.as_str(), fact(&e, "Stop code")), (Part::Driver, "0x1000007E", "SYSTEM_THREAD_EXCEPTION_NOT_HANDLED"));
     // Kernel-Power 41 gives the code in decimal; 0 is a restart nothing explains, and never a part's fault
     let power = |code: &str, held: &str| one(&xml("Microsoft-Windows-Kernel-Power", 41, AT, &[("BugcheckCode", code), ("BugcheckParameter1", "0x0"), ("SleepInProgress", "0"), ("PowerButtonTimestamp", "0"), ("LongPowerButtonPressDetected", held)]));
     assert_eq!((power("292", "false").code.as_str(), power("292", "false").hardware()), ("0x124", true));
@@ -74,6 +77,10 @@ fn graphics_drives_programs_and_the_rest() {
         let e = one(&live(code, "LiveKernelEvent"));
         assert!((e.kind, e.part) == (kind, part) && !format!("{e:?}").contains("Someone"), "{e:?}");
     }
+    // a reset only where the code is one
+    for (code, reset) in [("141", true), ("117", true), ("193", false), ("1a8", false), ("1b0", false), ("fff", false)] {
+        assert_eq!(one(&live(code, "LiveKernelEvent")).title.contains("reset"), reset, "{code}");
+    }
     assert!(windows_events(&live("MicrosoftEdgeUpdate.exe", "crashpad_log")).is_empty());
     // positional, as Windows 10 logs it, and named
     let old = one(&xml("Windows Error Reporting", 1001, AT, &[("", ""), ("", "0"), ("", "LiveKernelEvent"), ("", "Not available"), ("", "0"), ("", "141")]));
@@ -81,7 +88,7 @@ fn graphics_drives_programs_and_the_rest() {
     let e = one(&xml("disk", 7, AT, &[("", r"\Device\Harddisk1\DR1")]));
     assert_eq!((e.part, e.severity, fact(&e, "Drive")), (Part::Storage, Severity::Critical, "Disk 1, as Windows' Disk Management numbers them"));
     let e = one(&xml("stornvme", 129, AT, &[("", r"\Device\RaidPort1")]));
-    assert_eq!((e.part, e.title.as_str(), e.facts.len()), (Part::Storage, "A drive stopped answering and was reset", 0));
+    assert_eq!((e.part, e.title.as_str(), e.facts.len(), fact(&e, "Controller")), (Part::Storage, "A drive stopped answering and was reset", 1, "RaidPort1, Windows' name for it"));
     assert!(windows_events(&xml("Microsoft-Windows-Ntfs", 98, AT, &[("DriveName", r"\\?\Volume{dc780e20-9d57-4cd5-879b-6e20e64cf8a4}")])).is_empty());
     let e = one(&xml("Microsoft-Windows-Kernel-Processor-Power", 37, AT, &[("Group", "0"), ("Number", "23"), ("CapDurationInSeconds", "71")]));
     assert_eq!((e.kind, e.severity, fact(&e, "Held back for")), (Kind::Limit, Severity::Low, "71 seconds since Windows' last note"));
@@ -125,6 +132,11 @@ fn the_kernels_lines() {
         ("mce: [Hardware Error]: CPU 3: Machine Check: 0 Bank 5: bea0000000000108", Kind::Hardware, Part::Cpu, Severity::Critical, "MCE"),
         ("mce: [Hardware Error]: CPU 3: Machine Check Exception: 5 Bank 5: 9c20000000010151", Kind::Hardware, Part::Cpu, Severity::Critical, "MCE"),
         ("[Hardware Error]: Corrected error, no action required.", Kind::Hardware, Part::Cpu, Severity::Medium, "MCE"),
+        ("[Hardware Error]: Deferred error, no action required.", Kind::Hardware, Part::Cpu, Severity::Medium, "MCE"),
+        ("mce: [Hardware Error]: CPU 3: Machine Check: 0 Bank 17: 9c2030000001011b", Kind::Hardware, Part::Cpu, Severity::Medium, "MCE"),
+        ("{1}[Hardware Error]: event severity: recoverable", Kind::Hardware, Part::Unknown, Severity::Critical, "APEI"),
+        ("{1}[Hardware Error]: event severity: fatal", Kind::Hardware, Part::Unknown, Severity::Critical, "APEI"),
+        ("{2}[Hardware Error]: event severity: corrected", Kind::Hardware, Part::Unknown, Severity::Medium, "APEI"),
         ("EDAC MC0: 1 CE memory read error on CPU_SrcID#0_MC#0_Chan#1_DIMM#0", Kind::Hardware, Part::Ram, Severity::Medium, "EDAC CE"),
         ("EDAC MC0: 1 UE memory read error on CPU_SrcID#0", Kind::Hardware, Part::Ram, Severity::Critical, "EDAC UE"),
         ("pcieport 0000:00:01.1: PCIe Bus Error: severity=Correctable, type=Physical Layer, (Receiver ID)", Kind::Hardware, Part::Pcie, Severity::Low, "AER"),
@@ -133,6 +145,10 @@ fn the_kernels_lines() {
         ("amdgpu 0000:03:00.0: amdgpu: GPU reset begin!", Kind::Gpu, Part::Gpu, Severity::Medium, "amdgpu"),
         ("[drm:amdgpu_device_gpu_recover [amdgpu]] *ERROR* GPU Recovery Failed: -110", Kind::Gpu, Part::Gpu, Severity::Critical, "amdgpu"),
         ("i915 0000:00:02.0: [drm] GPU HANG: ecode 12:1:85dffffb, in Example Game [1234]", Kind::Gpu, Part::Gpu, Severity::Medium, "i915"),
+        ("i915 0000:00:02.0: [drm] GT0: Resetting chip for stopped heartbeat on rcs0", Kind::Gpu, Part::Gpu, Severity::Medium, "i915"),
+        ("i915 0000:00:02.0: [drm] Resetting rcs0 for preemption time out", Kind::Gpu, Part::Gpu, Severity::Medium, "i915"),
+        ("xe 0000:03:00.0: [drm] GT0: Timedout job: seqno=4294967169, lrc_seqno=4294967169, guc_id=2, flags=0x0 in Example Game [1234]", Kind::Gpu, Part::Gpu, Severity::Medium, "xe"),
+        ("xe 0000:03:00.0: [drm] GT0: Engine reset: engine_class=rcs, logical_mask: 0x1, guc_id=2", Kind::Gpu, Part::Gpu, Severity::Medium, "xe"),
         ("NVRM: Xid (PCI:0000:01:00): 79, pid='<unknown>', name=<unknown>, GPU has fallen off the bus.", Kind::Gpu, Part::Gpu, Severity::Critical, "Xid 79"),
         ("NVRM: Xid (PCI:0000:01:00): 31, pid=1234, name=Example Game, Ch 00000018", Kind::Gpu, Part::Gpu, Severity::Low, "Xid 31"),
         ("NVRM: Xid (PCI:0000:01:00): 999, pid=1", Kind::Gpu, Part::Gpu, Severity::Medium, "Xid 999"),
@@ -144,6 +160,10 @@ fn the_kernels_lines() {
         ("Kernel panic - not syncing: Fatal exception", Kind::Panic, Part::Os, Severity::Critical, "Panic"),
         ("watchdog: BUG: soft lockup - CPU#3 stuck for 22s! [Example Game:99]", Kind::Kernel, Part::Os, Severity::Medium, "Lockup"),
         ("BUG: unable to handle page fault for address: ffffb0a", Kind::Kernel, Part::Os, Severity::Medium, "Oops"),
+        ("BUG: Bad page state in process Example Game  pfn:12345", Kind::Kernel, Part::Os, Severity::Medium, "Oops"),
+        ("BUG: Bad page map in process Example Game  pte:8000 pmd:1234", Kind::Kernel, Part::Os, Severity::Medium, "Oops"),
+        ("BUG: scheduling while atomic: Example Game/991/0x00000002", Kind::Kernel, Part::Os, Severity::Medium, "Oops"),
+        ("BUG: using smp_processor_id() in preemptible [00000000] code: Example Game/991", Kind::Kernel, Part::Os, Severity::Medium, "Oops"),
         ("INFO: task Example Game:991 blocked for more than 122 seconds.", Kind::Kernel, Part::Os, Severity::Low, "Hung task"),
         ("CPU3: Core temperature above threshold, cpu clock throttled (total events = 1)", Kind::Limit, Part::Cpu, Severity::Low, "Too hot"),
     ] {
@@ -152,11 +172,41 @@ fn the_kernels_lines() {
         assert!(!e.why.is_empty() && !e.text.is_empty() && !format!("{e:?}").contains("Example Game") && !format!("{e:?}").contains("comm example"), "{e:?}");
     }
     assert_eq!(fact(&of("pcieport 0000:00:01.1: PCIe Bus Error: severity=Correctable, type=Physical Layer"), "PCIe address"), "0000:00:01.1");
+    // what is known to name no program is kept
+    assert_eq!(fact(&of("BUG: Bad page state in process Example Game  pfn:12345"), "The log's line"), "BUG: Bad page state");
+    assert!(fact(&of("BUG: unable to handle page fault for address: ffffb0a"), "The log's line").contains("ffffb0a"));
+    // neither corrected nor lost isn't called either
+    for line in ["[Hardware Error]: Deferred error, no action required.", "mce: [Hardware Error]: CPU 3: Machine Check: 0 Bank 17: 9c2030000001011b"] {
+        assert!(!of(line).title.contains("corrected") && !of(line).text.contains("damaged") && !of(line).text.contains("put it right"), "{line}");
+    }
+    // a reset only where the line says one
+    for (line, reset) in [
+        ("nvme nvme0: I/O tag 5 (1005) QID 3 timeout, completion polled", false),
+        ("nvme nvme0: I/O tag 5 (1005) opcode 0x2 (I/O Cmd) QID 3 timeout, aborting req_op:READ(0) size:4096", false),
+        ("nvme nvme0: I/O tag 5 (1005) QID 0 timeout, disable controller", false),
+        ("nvme nvme0: I/O tag 5 (1005) QID 3 timeout, reset controller", true),
+        ("nvme nvme0: controller is down; will reset: CSTS=0xffffffff, PCI_STATUS=0x10", true),
+        ("ata1.00: exception Emask 0x0 SAct 0x0 SErr 0x0 action 0x0", false),
+        ("ata1: hard resetting link", true),
+        ("amdgpu 0000:03:00.0: amdgpu: ring gfx_0.0.0 timeout, but soft recovered", false),
+        ("amdgpu 0000:03:00.0: amdgpu: GPU reset begin!", true),
+    ] {
+        assert_eq!(of(line).title.contains("reset"), reset, "{line}");
+        assert!(reset || !of(line).text.contains("restarted"), "{line}");
+    }
+    for (line, drive) in [
+        ("critical medium error, dev sda, sector 1234 op 0x0:(READ) flags 0x0", "sda"), ("nvme0n1: I/O Cmd(0x2) @ LBA 12, 8 blocks, I/O Error (sct 0x3 / sc 0x71)", "nvme0n1"), ("I/O error, dev nvme0n1, sector 12 op 0x0:(READ)", "nvme0n1"),
+        ("nvme nvme1: I/O tag 5 (1005) QID 3 timeout, aborting", "nvme1"), ("ata1.00: exception Emask 0x0 SAct 0x0", "ata1"), ("ata1: hard resetting link", "ata1"),
+        ("EXT4-fs error (device dm-0): ext4_lookup:1234: inode #2: comm example: x", "dm-0"), ("BTRFS error (device sda1: state EA): x", "sda1"), ("XFS (sdb2): Metadata corruption detected at x", "sdb2"),
+    ] {
+        assert_eq!(fact(&of(line), "Drive"), drive, "{line}");
+    }
+    assert_eq!(fact(&of("EDAC MC0: 1 CE memory read error on CPU_SrcID#0_MC#0_Chan#1_DIMM#0 (channel:1 slot:0 page:0x12 offset:0x40 grain:32)"), "Memory module"), "CPU_SrcID#0_MC#0_Chan#1_DIMM#0");
     // out of memory says nothing about bad memory; the program is kept as one, so the report can leave it out
     let e = of("Out of memory: Killed process 991 (Example Game) total-vm:1kB");
     assert_eq!((e.part, e.severity, e.program.as_str()), (Part::Os, Severity::Low, "Example Game"));
     // what isn't an error of these kinds, two of them from the real PC's log
-    for line in ["amdgpu 0000:03:00.0: [drm] enabling link 2 failed: 15", "input: Pen Tablet as /devices/virtual/input/input61", "amdgpu 0000:03:00.0: amdgpu: GPU reset(1) succeeded!", "traps: example[99] general protection fault ip:1 sp:2 error:0", "loop: I/O error, dev loop0, sector 1", "usb 1-1: reset high-speed USB device"] {
+    for line in ["amdgpu 0000:03:00.0: [drm] enabling link 2 failed: 15", "input: Pen Tablet as /devices/virtual/input/input61", "amdgpu 0000:03:00.0: amdgpu: GPU reset(1) succeeded!", "traps: example[99] general protection fault ip:1 sp:2 error:0", "loop: I/O error, dev loop0, sector 1", "{3}[Hardware Error]: event severity: info", "{1}[Hardware Error]:  Error 0, type: corrected", "usb 1-1: reset high-speed USB device"] {
         assert_eq!(kernel_line(T, line), None, "{line}");
     }
 }
@@ -195,6 +245,30 @@ fn repeats_are_one_event_however_often_the_log_is_read() {
     let mut s = Store::default();
     s.take((0..16).map(|i| Event { kind: Kind::Limit, ..ev(T + i * 10, "37") }).chain([Event { kind: Kind::Limit, ..ev(T + 60_000, "37") }]).collect());
     assert_eq!((s.events.len(), s.events[0].count), (1, 2));
+}
+
+#[test]
+fn two_devices_are_never_one_event() {
+    let lines = |lines: &[&str]| {
+        let mut s = Store::default();
+        s.take(lines.iter().enumerate().map(|(i, l)| kernel_line(T + i as u64 * 60_000, l).unwrap_or_else(|| panic!("{l}"))).collect());
+        s.events.iter().map(|e| e.count).collect::<Vec<_>>()
+    };
+    assert_eq!(lines(&["critical medium error, dev sda, sector 1", "critical medium error, dev sda, sector 2", "critical medium error, dev sdb, sector 1"]), [2, 1]);
+    assert_eq!(lines(&["EDAC MC0: 1 CE memory read error on DIMM_A1 (channel:0 page:0x1)", "EDAC MC0: 1 CE memory read error on DIMM_A1 (channel:0 page:0x2)", "EDAC MC0: 1 CE memory read error on DIMM_B1 (channel:1 page:0x1)"]), [2, 1]);
+    assert_eq!(lines(&["ata1.00: exception Emask 0x0", "ata1: exception Emask 0x10"]), [2], "one drive in both of its names");
+    // an older amdgpu names the card in only one of a reset's lines; a second card is one of its own
+    let card = |n: u32| format!("amdgpu 0000:0{n}:00.0: amdgpu: GPU reset begin!");
+    assert_eq!(lines(&[&card(3), "[drm:amdgpu_job_timedout [amdgpu]] *ERROR* ring gfx_0.0.0 timeout, signaled seq=1, emitted seq=3", &card(4)]), [2, 1]);
+    // two devices behind Intel's VMD, whose addresses start with a longer number
+    assert_eq!(lines(&["pcieport 10000:e0:06.0: PCIe Bus Error: severity=Correctable", "pcieport 10000:e0:06.0: PCIe Bus Error: severity=Correctable", "pcieport 10000:e0:1d.0: PCIe Bus Error: severity=Correctable"]), [2, 1]);
+    // Windows' disks, controllers, PCIe addresses and memory modules
+    let bus = |n: &'static str| [("Bus", n), ("Device", "0x0"), ("Function", "0x0")];
+    for (provider, id, a, b) in [("disk", 7, vec![("", r"\Device\Harddisk0\DR0")], vec![("", r"\Device\Harddisk1\DR1")]), ("stornvme", 129, vec![("", r"\Device\RaidPort0")], vec![("", r"\Device\RaidPort1")]), ("Microsoft-Windows-WHEA-Logger", 17, bus("0x1").to_vec(), bus("0x4").to_vec()), ("Microsoft-Windows-WHEA-Logger", 47, vec![("Card", "0"), ("Module", "0")], vec![("Card", "0"), ("Module", "1")])] {
+        let mut s = Store::default();
+        s.take([("08:00", &a), ("08:05", &a), ("08:10", &b)].iter().map(|(at, d)| one(&xml(provider, id, &format!("2027-01-15T{at}:00Z"), d))).collect());
+        assert_eq!(s.events.iter().map(|e| e.count).collect::<Vec<_>>(), [2, 1], "{provider}");
+    }
 }
 
 #[test]
@@ -272,8 +346,8 @@ fn a_scan_goes_on_from_where_the_last_good_one_ended() {
     // a restart of Cinder reads on from what was saved, and has the list at once
     let mut store = Store::load_from(path.clone());
     assert_eq!((store.events.len(), store.from("Good", now + 900)), (1, now - OVERLAP_S));
-    // the clock was set back a year: it asks from there, not from the future
-    assert_eq!(store.from("Good", now - 365 * 86400), now - 365 * 86400 - OVERLAP_S);
+    // the clock had run ahead: how far the log was read isn't known, so it is read as the first time
+    assert_eq!(store.from("Good", now - 5 * 3600), now - 5 * 3600 - FIRST_S);
     // cleared: gone here and in the file, and what the log still holds stays away
     shared.lock().unwrap().crashes.clear(now + 700);
     NOW.store(now + 700, Relaxed);
@@ -285,6 +359,14 @@ fn a_scan_goes_on_from_where_the_last_good_one_ended() {
     shared.lock().unwrap().crashes.clear(now + 9_000_000);
     pass(&shared, &mut store, &[], clock);
     assert_eq!((store.cleared, shared.lock().unwrap().crashes.cleared), (now + 700, now + 700));
+    // looked at then: neither may that hide a new error, and one listed with a later time stays seen
+    shared.lock().unwrap().crashes.viewed = now + 9_000_000;
+    pass(&shared, &mut store, &[], clock);
+    assert_eq!((store.viewed, shared.lock().unwrap().crashes.viewed), (now + 700, now + 700));
+    store.events = vec![ev((now + 5000) * 1000, "A")];
+    shared.lock().unwrap().crashes.viewed = now + 5000;
+    pass(&shared, &mut store, &[], clock);
+    assert_eq!((store.viewed, shared.lock().unwrap().crashes.viewed), (now + 5000, now + 5000));
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -314,9 +396,13 @@ fn only_a_new_serious_hardware_error_marks_the_page() {
     c.seen(now);
     assert!(!c.alarm(now) && c.viewed == now);
     // a program's crash, a corrected error and a blue screen that no part is behind don't
-    let quiet = [ev(T, "CE"), Event { severity: Severity::Critical, ..program(T, String::new(), "", "", "a", "") }, blue_screen(T, "1001", 0xEF, "")];
-    assert!(!Crashes { events: quiet.to_vec(), ..Default::default() }.alarm(now));
-    assert!(Crashes { events: vec![blue_screen(T, "1001", 0x124, "")], ..Default::default() }.alarm(now));
+    let quiet = [ev(T, "CE"), blue_screen(T, "1001", 0x1A, ""), blue_screen(T, "1001", 0x154, ""), blue_screen(T, "1001", 0x116, ""), Event { severity: Severity::Critical, ..program(T, String::new(), "", "", "a", "") }, blue_screen(T, "1001", 0xEF, "")];
+    for e in quiet {
+        assert!(!Crashes { events: vec![e.clone()], ..Default::default() }.alarm(now), "{e:?}");
+    }
+    for code in [0x124, 0x9C, 0x80] {
+        assert!(Crashes { events: vec![blue_screen(T, "1001", code, "")], ..Default::default() }.alarm(now), "{code:x}");
+    }
 }
 
 #[test]

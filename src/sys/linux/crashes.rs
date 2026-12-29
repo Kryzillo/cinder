@@ -13,6 +13,8 @@ pub const READERS: &[Reader] = &[("Kernel messages", |since| kernel(since, &jour
 /// Lines read of one log at a time, and bytes.
 const LINES: usize = 5000;
 const BYTES: u64 = 16 << 20;
+/// Intel's graphics drivers log a hang and a reset as a notice or less, so those are searched for.
+const INTEL: &str = "--grep=GPU HANG|Resetting [a-z0-9]+ for |Timedout job|Engine reset";
 /// systemd's names for "Shutting down" and "Journal stopped", and for a program's crash.
 const ENDS: [&str; 2] = ["98268866d1d54a499c4e98921d93bc40", "d93fb3c9c24d451a97cea615ce59c00b"];
 const COREDUMP: &str = "fc2e22bc6ee647b6b90729ab34a250b1";
@@ -79,7 +81,20 @@ fn kernel(since: u64, call: &dyn Fn(&[&str]) -> Said) -> Found {
         return Found { gap, ..Default::default() };
     }
     // (not -k: that is this boot's messages only)
-    gave(ask(&["_TRANSPORT=kernel", "-p", "4"], "MESSAGE", since, call), |v| kernel_line(journal_ms(v, "__REALTIME_TIMESTAMP")?, &field(v, "MESSAGE")))
+    let read = |what: &[&str], call: &dyn Fn(&[&str]) -> Said| gave(ask(what, "MESSAGE", since, call), |v| kernel_line(journal_ms(v, "__REALTIME_TIMESTAMP")?, &field(v, "MESSAGE")));
+    let mut found = read(&["_TRANSPORT=kernel", "-p", "4"], call);
+    if found.gap == Gap::None {
+        // (finding nothing is an error too, but with -q a silent one; a journalctl that can't search says so. A journal file
+        // broken by a crash is named every time, whatever is asked)
+        let search = |args: &[&str]| match call(args)? {
+            (out, said, false) if out.is_empty() && said.lines().any(|l| !l.trim().is_empty() && !l.ends_with("ignoring file.")) => Err(Gap::Failed("The system log couldn't be searched for hangs of Intel graphics, so those would be missing here. The other kernel messages were read.".into())),
+            got => Ok(got),
+        };
+        let intel = read(&["_TRANSPORT=kernel", "-q", "-p", "5..6", INTEL], &search);
+        found.events.extend(intel.events);
+        (found.full, found.gap) = (found.full || intel.full, intel.gap);
+    }
+    found
 }
 
 fn dumps(since: u64, call: &dyn Fn(&[&str]) -> Said) -> Found {
@@ -232,7 +247,8 @@ mod tests {
             said("{\"MESSAGE\":\"nvme nvme0: I/O tag 1 (1001) opcode 0x2 QID 3 timeout, reset controller\",\"__REALTIME_TIMESTAMP\":\"1800000000123456\"}\nnot json\n{\"MESSAGE\":null}\n[1]\n{\"MESSA")
         };
         let found = kernel(1_799_999_000, &call);
-        assert_eq!((found.gap, found.full, found.events.len()), (Gap::None, false, 1));
+        // (the same made-up answer to both of its questions)
+        assert_eq!((found.gap, found.full, found.events.len()), (Gap::None, false, 2));
         assert_eq!((found.events[0].part, found.events[0].at), (Part::Storage, 1_800_000_000_123));
         dumps(1_799_999_000, &call);
         let asked = asked.borrow();
@@ -241,6 +257,30 @@ mod tests {
         for private in ["CMDLINE", "ENVIRON", "CWD", "HOSTNAME", "_UID", "OWNER"] {
             assert!(!asked.iter().any(|a| a.contains(private)), "{private}");
         }
+    }
+
+    #[test]
+    fn intels_hangs_are_asked_for_apart() {
+        // (made up, in the forms of i915's and xe's source)
+        let line = |m: &str| format!(r#"{{"MESSAGE":"{m}","__REALTIME_TIMESTAMP":"1800000000000000"}}"#);
+        let with = |answer: Said| move |a: &[&str]| -> Said {
+            match a.iter().any(|a| a.starts_with("--grep=")) {
+                true if a.contains(&"5..6") && a.contains(&"-n") => answer.clone(),
+                true => panic!("{a:?}"),
+                false => said(&line("nvme nvme0: I/O tag 1 (1001) QID 3 timeout, reset controller")),
+            }
+        };
+        let found = kernel(0, &with(said(&line("i915 0000:00:02.0: [drm] GT0: Resetting chip for stopped heartbeat on rcs0"))));
+        assert_eq!((found.gap, found.events.iter().map(|e| e.part).collect::<Vec<_>>()), (Gap::None, vec![Part::Storage, Part::Gpu]));
+        // nothing found, and as many as are read at once
+        assert_eq!(kernel(0, &with(Ok((Vec::new(), String::new(), false)))).gap, Gap::None);
+        let broken = "Journal file /var/log/journal/x/system.journal is truncated, ignoring file.\n";
+        assert_eq!(kernel(0, &with(Ok((Vec::new(), broken.into(), false)))).gap, Gap::None);
+        assert!(matches!(kernel(0, &with(Ok((Vec::new(), format!("{broken}Compiled without pattern matching support"), false)))).gap, Gap::Failed(_)));
+        assert!(kernel(0, &with(said(&vec![line("x"); LINES].join("\n")))).full);
+        // a journalctl that can't search: what was read is kept, and it isn't passed off as everything
+        let found = kernel(0, &with(Ok((Vec::new(), "Compiled without pattern matching support".into(), false))));
+        assert!(matches!(found.gap, Gap::Failed(_)) && found.events.len() == 1, "{:?}", found.gap);
     }
 
     #[test]
