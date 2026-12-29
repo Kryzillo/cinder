@@ -12,6 +12,7 @@ use crate::stress;
 use crate::theme::*;
 use crate::tune::{self, Cfg, CpuState, CpuStock};
 use crate::widgets::*;
+use egui::emath::GuiRounding;
 use egui::{Align2, RichText, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 use std::collections::VecDeque;
@@ -290,32 +291,42 @@ pub fn tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
     if refused && setup_needed {
         super::tuning::set_up_again(ui);
     }
-    if let Some(gone) = profiles_card(ui, &mut app.settings.cpu_presets, t) {
-        app.sync_settings();
-        app.toast(format!("Deleted profile “{gone}”"), true);
-    }
-    ui.add_space(GAP);
     let cs = data.cpu.clone();
     let n = fit_cols(ui.available_width());
+    let compared = app.tuning.cpu.cmp.is_some();
+    // three columns with a comparison: the profiles go above the clocks, which are the shortest column by as much
+    let beside = cs.is_some() && n == 3 && compared;
+    let mut gone = None;
+    if !beside {
+        gone = profiles_card(ui, &mut app.settings.cpu_presets, t, 0.0);
+        ui.add_space(GAP);
+    }
     const LIVE: usize = 0;
     const COMPARE: usize = 1;
     const POWER: usize = 2;
     const CLOCK: usize = 3;
     const LIMITS: usize = 4;
+    const PROFILES: usize = 5;
     let (stock, mut again) = (cs.as_ref().map(|cs| stock_of(data, cs)).unwrap_or_default(), false);
     let can_again = super::tuning::can_apply_again(app);
-    let mut draw = |ui: &mut Ui, card: usize, extra: f32| match (card, &cs) {
-        (POWER, Some(cs)) => power_card(ui, t, cs, &stock, data, hw.as_ref(), extra),
-        (CLOCK, Some(cs)) => clock_card(ui, t, cs, &stock, data, extra),
-        (LIMITS, Some(cs)) => again = limits_card(ui, data, cs, &stock, setup_needed, can_again, extra),
-        (COMPARE, _) => before_after_card(ui, &mut app.tuning.cpu, data, setup_needed, f, extra),
-        _ => live_card(ui, data, cs.as_ref(), setup_needed, f, extra),
+    // (`round_ui`: a card starting between two of egui's steps has its widgets marked "Unaligned" in a debug build)
+    let mut draw = |ui: &mut Ui, card: usize, extra: f32| match (card, &cs, extra.round_ui()) {
+        (POWER, Some(cs), extra) => power_card(ui, t, cs, &stock, data, hw.as_ref(), extra),
+        (CLOCK, Some(cs), extra) => clock_card(ui, t, cs, &stock, data, extra),
+        (LIMITS, Some(cs), extra) => again = limits_card(ui, data, cs, &stock, setup_needed, can_again, extra),
+        (PROFILES, _, extra) => gone = profiles_card(ui, &mut app.settings.cpu_presets, t, extra),
+        (COMPARE, _, extra) => before_after_card(ui, &mut app.tuning.cpu, data, setup_needed, f, extra),
+        (_, _, extra) => live_card(ui, data, cs.as_ref(), setup_needed, f, extra),
     };
-    // about as tall as each other in every state (a comparison made or not, limits set or stock); `balance` does the rest
+    // about as tall as each other in every state (a comparison made or not, limits set or stock); `balance` does the rest.
+    // By the saved limits, not the ones being edited: no card moves from under the pointer
+    let limited = data.tune_saved.as_ref().is_ok_and(|saved| saved.contains_key("cpu_pl1_w") || saved.contains_key("cpu_pl2_w"));
     let cols: &[(f32, &[usize])] = match (cs.is_some(), n) {
         (false, _) => &[(1.0, &[LIVE])],
         (_, 1) => &[(1.0, &[LIVE, POWER, CLOCK, COMPARE, LIMITS])],
-        (_, 2) => &[(1.0, &[LIVE, POWER]), (1.0, &[CLOCK, COMPARE])],
+        (_, 2) => &[(1.0, &[LIVE, COMPARE, LIMITS]), (1.0, &[POWER, CLOCK])],
+        _ if beside => &[(1.0, &[LIVE, COMPARE]), (1.0, &[POWER, LIMITS]), (1.0, &[PROFILES, CLOCK])],
+        _ if limited => &[(1.0, &[LIVE, LIMITS]), (1.0, &[POWER, COMPARE]), (1.0, &[CLOCK])],
         _ => &[(1.0, &[LIVE, COMPARE]), (1.0, &[POWER, LIMITS]), (1.0, &[CLOCK])],
     };
     balance(ui, "cpu-cards", cols, &[], &mut draw);
@@ -323,9 +334,10 @@ pub fn tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
         ui.add_space(GAP);
         let why = if cfg!(windows) { "Windows didn't answer for its power plan, so there's nothing to set here. The readings above still work." } else { "Linux doesn't offer adjustable power or clock limits for it. The readings above still work." };
         empty(ui, "Nothing to tune on this processor", why);
-    } else if n == 2 {
-        ui.add_space(GAP);
-        draw(ui, LIMITS, 0.0);
+    }
+    if let Some(gone) = gone {
+        app.sync_settings();
+        app.toast(format!("Deleted profile “{gone}”"), true);
     }
     if again {
         app.apply_tune(ui.ctx());
@@ -350,8 +362,8 @@ pub fn tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
 }
 
 /// Saved processor profiles as chips; picking one fills the editor. Returns the name of a profile just deleted.
-fn profiles_card(ui: &mut Ui, presets: &mut Vec<Preset>, t: &mut Tune) -> Option<String> {
-    card(ui, |ui| {
+fn profiles_card(ui: &mut Ui, presets: &mut Vec<Preset>, t: &mut Tune, extra: f32) -> Option<String> {
+    card_taller(ui, extra, |ui| {
         card_title(ui, icon::BOOKMARKS_SIMPLE, "Profiles", "Processor settings · load one, then apply");
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
@@ -503,10 +515,17 @@ fn limits_read(ui: &mut Ui, st: &Status) {
     note(ui, "What the processor's power-limit register holds now, as Cinder's hardware service reads it. Other software may have changed it, and on some laptops a second copy of the limits may be the one in force. Cinder doesn't change it on Windows: set the limits in the BIOS.");
 }
 
+/// How much wider each of a card's `n` gaps gets with `extra` px to spare, and what is left for its foot: controls that
+/// drift apart read as a hole.
+fn spread(extra: f32, n: usize) -> (f32, f32) {
+    let more = (extra / n as f32).min(10.0).round_ui();
+    (more, extra - more * n as f32)
+}
+
 fn power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: &Shared, hw: Option<&Status>, extra: f32) {
-    // with sliders shown the room left over goes between them, not under them
     let set = t.cpu_pl1_w.is_some() || t.cpu_pl2_w.is_some();
-    card_taller(ui, if set { 0.0 } else { extra }, |ui| {
+    let (more, foot) = if set { spread(extra, 2) } else { (0.0, extra) };
+    card_taller(ui, foot, |ui| {
         let ty = card_title(ui, icon::LIGHTNING, "Power limits", "");
         if data.now.v[m::CPU_W].is_finite() {
             ui.painter().text(pos2(ui.max_rect().right(), ty), Align2::RIGHT_CENTER, format!("Drawing {} W", num(data.now.v[m::CPU_W], 0)), medium(BODY), pal().text2);
@@ -559,14 +578,14 @@ fn power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: 
         }
         let (lo, hi) = power_range(cs.tdp_w, [t.cpu_pl1_w, t.cpu_pl2_w]);
         let rated = cs.tdp_w.filter(|w| (lo..=hi).contains(w));
-        ui.add_space(14.0 + extra / 2.0);
+        ui.add_space(14.0 + more);
         let mut pl1 = t.cpu_pl1_w.or(t.cpu_pl2_w).unwrap_or(lo).clamp(lo, hi);
         let hint = cs.tdp_w.map_or("What the CPU may draw indefinitely. This processor doesn't give its rated power: check the number before applying.".to_string(), |w| format!("What the CPU may draw indefinitely. Rated {w} W."));
         if slider_row(ui, "Sustained power (PL1)", &mut pl1, (lo, hi), 5, rated, "W", &hint) {
             t.cpu_pl1_w = Some(pl1);
             t.cpu_pl2_w = Some(t.cpu_pl2_w.unwrap_or(pl1).max(pl1));
         }
-        ui.add_space(14.0 + extra / 2.0);
+        ui.add_space(14.0 + more);
         let mut pl2 = t.cpu_pl2_w.unwrap_or(pl1).clamp(lo, hi);
         if slider_row(ui, "Boost power (PL2)", &mut pl2, (lo, hi), 5, None, "W", "Allowed in bursts of up to about a minute, then the CPU settles to PL1.") {
             t.cpu_pl2_w = Some(pl2);
@@ -580,8 +599,9 @@ fn power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: 
 }
 
 fn clock_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: &Shared, extra: f32) {
-    let gap = 14.0 + extra / (1 + cs.groups.len().min(2)) as f32;
-    card(ui, |ui| {
+    let (more, foot) = spread(extra, 1 + cs.groups.len().min(2));
+    let gap = 14.0 + more;
+    card_taller(ui, foot, |ui| {
         let ty = card_title(ui, icon::CPU, "Clocks", "");
         let fastest = data.now.v[m::CPU_MHZ_MAX];
         ui.painter().text(pos2(ui.max_rect().right(), ty), Align2::RIGHT_CENTER, format!("Fastest core {}", clock_text(fastest)), medium(BODY), pal().text2);
@@ -693,7 +713,17 @@ fn limits_card(ui: &mut Ui, data: &Shared, cs: &CpuState, stock: &CpuStock, setu
             rows.push(vec![kinds[i].to_string(), mhz(g.max), or_stock([saved.cpu_p_max, saved.cpu_e_max][i].map(|m| format!("{m} MHz"))), top.map_or("—".into(), |m| format!("{m} MHz")), can]);
         }
         rows.push(vec!["Boost".into(), on_off(cs.turbo), or_stock(saved.cpu_turbo.map(|on| on_off(Some(on)))), on_off(stock.turbo.filter(|_| !cs.open_top)), if cs.turbo.is_some() { "On or off".into() } else { "—".into() }]);
-        table(ui, &["", "Now", "Saved", "Stock", "Can set"], &rows, 0.3);
+        // a narrow column has no room for five figures across: what can be set goes under the table
+        if ui.available_width() >= 475.0 {
+            table(ui, &["", "Now", "Saved", "Stock", "Can set"], &rows, 0.27);
+        } else {
+            let can: Vec<String> = rows.iter_mut().filter_map(|r| r.pop().filter(|c| c != "—" && c != "Firmware only").map(|c| format!("{} {}", r[0], c.replace("On or", "on or")))).collect();
+            table(ui, &["", "Now", "Saved", "Stock"], &rows, 0.34);
+            if !can.is_empty() {
+                ui.add_space(6.0);
+                note(ui, &format!("Can set: {}.", can.join(" · ")));
+            }
+        }
         ui.add_space(6.0);
         let drift = tune::cpu_drift(cs, cfg);
         let mut clicked = false;
@@ -815,9 +845,9 @@ fn compare_card(ui: &mut Ui, records: &[stress::Record], label: &str, blocked: O
         card_title(ui, icon::CHART_BAR, "Profiles compared", "the newest full-load test of each");
         ui.add_space(8.0);
         let clicked = ui
-            .horizontal_wrapped(|ui| {
+            .horizontal(|ui| {
                 let clicked = ui.add_enabled_ui(blocked.is_none(), |ui| button(ui, Some(icon::PLAY), "Benchmark this profile", Kind::Secondary)).inner.clicked();
-                ui.label(RichText::new(blocked.map_or(format!("A 60-second full load on every core, saved as “{label}”. It asks before it starts."), String::from)).font(regular(SMALL)).color(pal().text3));
+                ui.add(egui::Label::new(RichText::new(blocked.map_or(format!("A 60-second full load on every core, saved as “{label}”. It asks before it starts."), String::from)).font(regular(SMALL)).color(pal().text3)).wrap());
                 clicked
             })
             .inner;
@@ -1148,6 +1178,64 @@ mod tests {
         assert_eq!(app.tuning.cpu.cmp.as_ref().map(|c| (c.before.secs, c.after.map(|a| a.secs))), Some((60.0, Some(60.0))));
     }
 
+    /// The Processor tab's texts and where they are, as drawn `width` wide.
+    fn placed(app: &mut App, data: &mut Shared, width: f32) -> Vec<(std::sync::Arc<egui::Galley>, egui::Rect)> {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 4000.0))), ..Default::default() };
+        for _ in 0..2 {
+            ctx.run_ui(input(), |ui| super::super::tuning::show(app, ui, data)).textures_delta.clear();
+        }
+        let mut out = ctx.run_ui(input(), |ui| super::super::tuning::show(app, ui, data));
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.clone(), t.visual_bounding_rect())) } else { None }).filter(|t| !t.0.text().trim().is_empty()).collect()
+    }
+
+    /// No hole in a card: between its controls or at its foot, at every number of columns and in every state.
+    #[test]
+    fn the_cards_have_no_large_gaps_at_any_width() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        for (state, compared, limited) in [("compared", true, true), ("limited", false, true), ("stock", false, false)] {
+            for width in [804.0, 834.0, 1024.0, 1204.0, 1404.0, 1624.0, 2264.0] {
+                let (mut app, mut data) = (App::build(&ctx, false, None), Shared::default());
+                demo(&mut app, &mut data);
+                if !compared {
+                    app.tuning.cpu = CpuUi::default();
+                }
+                if !limited {
+                    data.tune_saved = Ok(Cfg::new());
+                }
+                let texts = placed(&mut app, &mut data, width);
+                let cards = crate::pages::tests::held(&ctx, &mut app, &mut data, super::super::tuning::show, width);
+                for card in &cards {
+                    let mut inside: Vec<egui::Rect> = texts.iter().map(|t| t.1).filter(|r| card.contains_rect(*r)).collect();
+                    inside.sort_by(|a, b| a.top().total_cmp(&b.top()));
+                    let mut y = card.top();
+                    for r in inside {
+                        assert!(r.top() - y < 60.0, "{state} at {width}: {} px of nothing above {r:?} in {card:?}", r.top() - y);
+                        y = y.max(r.bottom());
+                    }
+                    assert!(card.bottom() - y < 125.0, "{state} at {width}: {} px of nothing at the foot of {card:?}", card.bottom() - y);
+                }
+                let table = cards.iter().find(|c| texts.iter().any(|t| t.0.text() == "Limits side by side" && c.contains_rect(t.1))).unwrap();
+                let cut: Vec<&str> = texts.iter().filter(|t| t.0.elided && table.contains_rect(t.1)).map(|t| t.0.text()).collect();
+                assert!(cut.is_empty(), "{state} at {width}: {cut:?}");
+                assert!(texts.iter().any(|t| t.0.text().contains("25–300 W")), "what can be set is said at {width}");
+            }
+        }
+        assert_eq!((spread(12.0, 2), spread(100.0, 3)), ((6.0, 0.0), (10.0, 70.0)));
+    }
+
+    #[test]
+    fn the_benchmarks_sentence_stays_beside_its_button() {
+        let (mut app, mut data) = (App::build(&egui::Context::default(), false, None), Shared::default());
+        demo(&mut app, &mut data);
+        let texts = placed(&mut app, &mut data, 624.0);
+        let of = |what: &str| texts.iter().find(|t| t.0.text().starts_with(what)).unwrap().1;
+        assert!(of("A 60-second full load").left() > of("Benchmark this profile").right());
+    }
+
     /// Another power plan, or a reinstall: the saved settings are in the editor unchanged, so the bar with Apply isn't
     /// there, and the text that says to apply again has a button of its own.
     #[test]
@@ -1431,7 +1519,7 @@ mod tests {
             let mut presets = vec![Preset { name: "Daily".into(), cfg: saved.cpu_only() }];
             for setup_needed in [false, true] {
                 ctx.run_ui(Default::default(), |ui| {
-                    assert_eq!(profiles_card(ui, &mut presets, &mut t), None);
+                    assert_eq!(profiles_card(ui, &mut presets, &mut t, 0.0), None);
                     live_card(ui, data, data.cpu.as_ref(), setup_needed, false, 0.0);
                     cores_card(ui, data, setup_needed, true);
                     if let Some(cs) = &data.cpu {

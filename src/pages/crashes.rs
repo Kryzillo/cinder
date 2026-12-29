@@ -14,8 +14,8 @@ use egui::{Align, Align2, Color32, Label, Layout, Rect, RichText, Sense, Stroke,
 use egui_phosphor::regular as icon;
 use std::sync::{Arc, Mutex};
 
-const LEVELS: [&str; 4] = ["All", "Critical", "Medium", "Low"];
-const TIMES: [(&str, u64); 4] = [("24 hours", 86400), ("7 days", 7 * 86400), ("30 days", 30 * 86400), ("All", u64::MAX)];
+const LEVELS: [&str; 4] = ["All levels", "Critical", "Medium", "Low"];
+const TIMES: [(&str, u64); 4] = [("24 hours", 86400), ("7 days", 7 * 86400), ("30 days", 30 * 86400), ("All time", u64::MAX)];
 /// Now (unix seconds), and how many seconds local time is ahead of a Unix time.
 type Clock = (u64, fn(i64) -> i64);
 /// An event's place in the list may change; this doesn't.
@@ -166,7 +166,7 @@ fn page(state: &mut CrashUi, ui: &mut Ui, data: &Shared, f: bool, trail: bool, f
                 }
             });
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             segmented(ui, "crash-level", &mut state.level, &LEVELS);
             segmented(ui, "crash-time", &mut state.time, &TIMES.map(|t| t.0));
         });
@@ -447,7 +447,7 @@ mod tests {
                     assert!(cards.iter().any(|c| c.shrink(PAD - 2.0).contains_rect(*r)), "{width}, open {open}: {text:?} at {r:?} is outside every card");
                 }
                 // each row in words, a repeat with its count, and the log that is closed by name
-                for what in ["Windows stopped with a blue screen", "Hardware error: the processor", "12 times", "Example Game.exe", "Critical", "Program crashes: Needs more rights.", "Jan 15, 2027"] {
+                for what in ["Windows stopped with a blue screen", "Hardware error: the processor", "12 times", "All levels", "All time", "Example Game.exe", "Critical", "Program crashes: Needs more rights.", "Jan 15, 2027"] {
                     assert!(has(&texts, what), "{width}: {what} in {texts:?}");
                 }
                 for what in ["VIDEO_TDR_FAILURE", "Category", "GPU (confidence: high)", "Why this category: ", "The PC went down", "What Cinder recorded before this", "This doesn't show the cause.", "Cinder was running a test: GPU stress test.", "The graphics card was held back at times: power limit.", "1.287 V", "96 °C"] {
