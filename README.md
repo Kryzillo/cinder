@@ -45,7 +45,7 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 | Drive benchmark | Yes, on a temporary file | Tested on a VM only |
 | Drive activity history | Yes; per program for your own programs only | Tested on a VM only; per program it counts all reading and writing, not only drives |
 | Game library | Steam; Heroic and Legendary too, not yet tested on real installs | Tested on a VM only, with made-up Steam and Epic Games installs; the rebuilt Epic Games launcher's games were read on one real PC with one game; GOG Galaxy and the Xbox app not yet tested |
-| Game sessions | Yes, without frame rates; not yet tested with a real game | Tested on a VM only, with a stand-in for a game; frame rates after the one-time FPS permission, not yet tested with a real game |
+| Game sessions | Yes, without frame rates; not yet tested with a real game | Two real games on one laptop (one from Steam, one from the rebuilt Epic Games launcher with anti-cheat): sessions with frame rates, after the one-time FPS permission; otherwise a VM with a stand-in for a game |
 
 **Experimental** means it has worked on one tester's card; for the motherboard's sensor chip on Windows it means
 less, since that has not run on a real board at all. **Alpha** means it has not run on a real card yet. Both

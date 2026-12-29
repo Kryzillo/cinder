@@ -240,10 +240,12 @@ These have code paths but have never been run on the real thing:
   stand-in for AMD's driver. The function tables were checked against AMD's ADLX 2.0 headers
   (`tools/check_adlx_vtables.py`), and on the VM, which has no AMD driver, Cinder said so and changed nothing. RX 500
   and Vega cards stay monitoring-only.
-- **The Windows game overlay over a real game** (Beta 0.19.1): only run over the desktop of a virtual machine. Borderless
-  and windowed games should show it; exclusive fullscreen is expected to cover it.
-- **FPS in the Windows overlay with a real game** (Beta 0.19.2): counted only for Cinder's own window on a virtual
-  machine. Vulkan and OpenGL games use a different Windows record (the graphics kernel's) that nothing has exercised.
+- **The Windows game overlay and its FPS over a real game**: run on one laptop with Intel graphics (Beta
+  0.21.0-pre.2) over two Direct3D games, one from Steam and one from the rebuilt Epic Games launcher that runs with
+  anti-cheat. The overlay showed over both, with FPS and frame times, and each game's session recorded its frame
+  rates. Only after the FPS permission was given and Windows signed in again: before that the line shows a dash.
+  Nothing checked the numbers against another counter. Exclusive fullscreen is still expected to cover the overlay,
+  and Vulkan and OpenGL games use a different Windows record (the graphics kernel's) that nothing has exercised.
 - **Intel graphics** on real Linux (i915 and xe) and Windows. Beta 0.19.0 corrected which files Linux reads, from the
   drivers' source, and added Intel's driver library (IGCL) on Windows; all of it ran only against simulated cards
   (made-up sensor files, and a stand-in for the library's functions).

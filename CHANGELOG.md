@@ -30,6 +30,9 @@ A pre-release (`0.21.0-pre.2`), not published yet.
   launcher as it was before, the addresses of the covers come from a catalog file whose format is taken from other
   projects' descriptions and hasn't been checked against a real file: if it differs, those games keep showing their
   names.
+- Tested for the first time with real games, on one laptop: the overlay's FPS and the sessions' frame rates in a
+  Steam game and in a game from the rebuilt Epic Games launcher that runs with anti-cheat. FPS shows a dash until
+  **Allow FPS…** on the Game overlay page was used and Windows was signed in again.
 - If the settings file is damaged and Cinder starts over, covers aren't downloaded until you turn the switch on
   again, like the update check.
 
