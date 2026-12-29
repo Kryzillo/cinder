@@ -31,7 +31,7 @@ pub const KEEP_LEVELS: usize = 1008;
 const KEEP_BATTERIES: usize = 8;
 const MAX_FILE: u64 = 4 << 20;
 const VERSION: u32 = 1;
-/// 1 Dec 2026: Cinder 1.0 is newer, so an earlier date can't be right (as in health.rs).
+/// Dec 1, 2026: Cinder 1.0 is newer, so an earlier date can't be right (as in health.rs).
 const OLDEST: u32 = 20_788;
 
 /// What the battery is doing, as it says itself.
@@ -466,8 +466,8 @@ pub fn report(batteries: &[Battery]) -> Vec<String> {
         if let Some((state, why)) = r.gap.words() {
             return format!("battery {}: {state} ({why})", r.name);
         }
-        let n = |v: Option<f32>, unit: &str| v.map_or("not reported".into(), |v| format!("{v:.1} {unit}"));
-        let figure = |f: Option<Figure>, unit: &str| f.map_or("not reported".into(), |f| format!("{:.1} {unit}{}", f.v, if f.calculated { " (calculated)" } else { "" }));
+        let n = |v: Option<f32>, unit: &str| v.map_or("not reported".into(), |v| format!("{v:.1}{}{unit}", if unit.starts_with('%') { "" } else { " " }));
+        let figure = |f: Option<Figure>, unit: &str| f.map_or("not reported".into(), |f| format!("{:.1}{}{unit}{}", f.v, if unit == "%" { "" } else { " " }, if f.calculated { " (calculated)" } else { "" }));
         let who = [r.maker.as_str(), r.model.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
         format!(
             "battery {}: {} · {} · charge {} · design {} · full {} · wear {} · {} · rate {} · temperature {} · cycles {} · {} days kept",
@@ -776,7 +776,7 @@ mod tests {
     fn the_reports_lines_hold_no_key() {
         assert_eq!(report(&[]), ["battery: none found"]);
         let lines = report(&demo(NOW));
-        assert_eq!(lines[0], "battery BAT0: Example Maker EX-90 · discharging · charge 62.0 % · design 90.0 Wh · full 74.7 Wh · wear 17.0 % (calculated) · 15.4 V · rate 18.6 W · temperature 31.4 °C · cycles 212 · 120 days kept");
+        assert_eq!(lines[0], "battery BAT0: Example Maker EX-90 · discharging · charge 62.0% · design 90.0 Wh · full 74.7 Wh · wear 17.0% (calculated) · 15.4 V · rate 18.6 W · temperature 31.4 °C · cycles 212 · 120 days kept");
         assert!(lines[1].contains("maker and model not reported") && lines[1].contains("cycles not reported") && lines[2].contains("Needs more rights") && !lines.concat().contains("example-"), "{lines:?}");
     }
 

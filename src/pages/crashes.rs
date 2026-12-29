@@ -76,7 +76,7 @@ fn mark(s: Severity) -> (&'static str, &'static str, Color32) {
     }
 }
 
-/// "29 Dec 2026, 14:03".
+/// "Dec 29, 2026, 14:03".
 fn when(unix: u64, offset: fn(i64) -> i64) -> String {
     let local = offset(unix as i64);
     let s = (unix as i64 + local).rem_euclid(86400);
@@ -353,7 +353,7 @@ fn minutes(ui: &mut Ui, lines: &[Line], f: bool, offset: fn(i64) -> i64) {
         match key {
             k if k.ends_with("_c") => temp(v, f),
             k if k.ends_with("_w") => format!("{} W", num(v, 0)),
-            k if k.ends_with("_pct") => format!("{} %", num(v, 0)),
+            k if k.ends_with("_pct") => format!("{}%", num(v, 0)),
             k if k.ends_with("_mhz") => clock_text(v),
             _ => format!("{} GB", num(v, 1)),
         }
@@ -447,7 +447,7 @@ mod tests {
                     assert!(cards.iter().any(|c| c.shrink(PAD - 2.0).contains_rect(*r)), "{width}, open {open}: {text:?} at {r:?} is outside every card");
                 }
                 // each row in words, a repeat with its count, and the log that is closed by name
-                for what in ["Windows stopped with a blue screen", "Hardware error: the processor", "12 times", "Example Game.exe", "Critical", "Program crashes: Needs more rights.", "15 Jan 2027"] {
+                for what in ["Windows stopped with a blue screen", "Hardware error: the processor", "12 times", "Example Game.exe", "Critical", "Program crashes: Needs more rights.", "Jan 15, 2027"] {
                     assert!(has(&texts, what), "{width}: {what} in {texts:?}");
                 }
                 for what in ["VIDEO_TDR_FAILURE", "Category", "GPU (confidence: high)", "Why this category: ", "The PC went down", "What Cinder recorded before this", "This doesn't show the cause.", "Cinder was running a test: GPU stress test.", "The graphics card was held back at times: power limit.", "1.287 V", "96 °C"] {

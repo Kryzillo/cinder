@@ -97,7 +97,7 @@ fn span(secs: u64) -> String {
     }
 }
 
-/// "Today 21:04", "Yesterday 21:04", "12 Dec 21:04", with the year when it isn't this one; "—" for a date a
+/// "Today 21:04", "Yesterday 21:04", "Dec 12 21:04", with the year when it isn't this one; "—" for a date a
 /// hand-edited file made up.
 fn date(at: [u32; 6], today: [u32; 6]) -> String {
     if !(1..=12).contains(&at[1]) || !(1..=31).contains(&at[2]) {
@@ -107,8 +107,8 @@ fn date(at: [u32; 6], today: [u32; 6]) -> String {
     let name = match day(today) - day(at) {
         0 => "Today".into(),
         1 => "Yesterday".into(),
-        _ if at[0] == today[0] => format!("{} {}", at[2], MONTHS[at[1] as usize - 1]),
-        _ => format!("{} {} {}", at[2], MONTHS[at[1] as usize - 1], at[0]),
+        _ if at[0] == today[0] => format!("{} {}", MONTHS[at[1] as usize - 1], at[2]),
+        _ => format!("{} {}, {}", MONTHS[at[1] as usize - 1], at[2], at[0]),
     };
     format!("{name} {:02}:{:02}", at[3].min(23), at[4].min(59))
 }
@@ -1386,7 +1386,7 @@ mod tests {
         let today = [2026, 12, 14, 9, 0, 0];
         assert_eq!(date([2026, 12, 14, 21, 4, 0], today), "Today 21:04");
         assert_eq!(date([2026, 12, 13, 7, 5, 0], today), "Yesterday 07:05");
-        assert_eq!((date([2026, 11, 30, 0, 0, 0], today), date([2025, 12, 31, 23, 59, 0], today)), ("30 Nov 00:00".to_string(), "31 Dec 2025 23:59".to_string()));
+        assert_eq!((date([2026, 11, 30, 0, 0, 0], today), date([2025, 12, 31, 23, 59, 0], today)), ("Nov 30 00:00".to_string(), "Dec 31, 2025 23:59".to_string()));
         assert_eq!((date([0; 6], today), date([2026, 13, 40, 99, 99, 0], today)), ("—".to_string(), "—".to_string()), "a made-up date isn't shown as one");
         assert_eq!((bytes(18_400_000_000), bytes(640_000_000), bytes(0)), ("18.4 GB".to_string(), "640 MB".to_string(), "0 MB".to_string()));
         assert_eq!((shown(118.4, Unit::Fps, false), shown(4650.0, Unit::Mhz, false), shown(71.0, Unit::Temp, true), shown(5340.0, Unit::Secs, false)), ("118 FPS".to_string(), "4.65 GHz".to_string(), "160 °F".to_string(), "1 h 29 min".to_string()));

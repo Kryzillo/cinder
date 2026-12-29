@@ -852,10 +852,10 @@ mod tests {
         let (t, _) = draw(1100.0, &mut HealthUi::default(), &data);
         assert!(has(&t, "Not counted") && has(&t, "Windows stops the PC") && t.iter().any(|x| x.0 == "3 corrected") && !has(&t, "not corrected"), "{t:?}");
         // the date is this PC's own: NOW is the morning of 15 January in UTC, and still the 14th in Alaska
-        assert!(has(&t, "Seen by Cinder since 14 Jan 2027") && has(&draw_at((NOW, |_| -9 * 3600), 1100.0, &mut HealthUi::default(), &data).0, "Seen by Cinder since 13 Jan 2027"), "{t:?}");
+        assert!(has(&t, "Seen by Cinder since Jan 14, 2027") && has(&draw_at((NOW, |_| -9 * 3600), 1100.0, &mut HealthUi::default(), &data).0, "Seen by Cinder since Jan 13, 2027"), "{t:?}");
         // where the clocks went forward since, it is by that day's time: 23:00 on the 13th, an hour later by today's
         let forward: Clock = (NOW, |t| if t < NOW as i64 - 3600 { -9 * 3600 } else { -8 * 3600 });
-        assert!(has(&draw_at(forward, 1100.0, &mut HealthUi::default(), &data).0, "Seen by Cinder since 13 Jan 2027"));
+        assert!(has(&draw_at(forward, 1100.0, &mut HealthUi::default(), &data).0, "Seen by Cinder since Jan 13, 2027"));
         // unsupported, permission-restricted and failed readings, each in its own words, on the row and in the details
         for (gap, state, why) in [
             (Gap::Unsupported("This drive has no self-check (SMART), so it reports nothing about its health.".into()), "Not available", "has no self-check"),

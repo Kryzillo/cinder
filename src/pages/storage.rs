@@ -83,14 +83,14 @@ fn local(t: i64, offset: fn(i64) -> i64) -> [u32; 5] {
     [y, m, d, (s / 3600) as u32, (s % 3600 / 60) as u32]
 }
 
-/// "Today 21:04", "Yesterday 21:04", "12 Dec 21:04", with the year when it isn't this one.
+/// "Today 21:04", "Yesterday 21:04", "Dec 12 21:04", with the year when it isn't this one.
 pub(super) fn when(t: i64, (now, offset): Clock) -> String {
     let (at, today) = (local(t, offset), local(now, offset));
     let day = match day_number(today[0], today[1], today[2]) - day_number(at[0], at[1], at[2]) {
         0 => "Today".into(),
         1 => "Yesterday".into(),
-        _ if at[0] == today[0] => format!("{} {}", at[2], MONTHS[at[1].clamp(1, 12) as usize - 1]),
-        _ => format!("{} {} {}", at[2], MONTHS[at[1].clamp(1, 12) as usize - 1], at[0]),
+        _ if at[0] == today[0] => format!("{} {}", MONTHS[at[1].clamp(1, 12) as usize - 1], at[2]),
+        _ => format!("{} {}, {}", MONTHS[at[1].clamp(1, 12) as usize - 1], at[2], at[0]),
     };
     format!("{day} {:02}:{:02}", at[3], at[4])
 }
@@ -721,7 +721,7 @@ fn total_facts(d: &DriveSeries) -> Option<[(&'static str, String); 7]> {
         let wait = |i: usize| t.latency(i).map_or_else(|| String::from(if t.untimed(i) { "not reported" } else { "none ran" }), ms_text);
         // (neither reported is said once: twice is wider than the column)
         let waits = if t.untimed(0) && t.untimed(1) { "Not reported".to_string() } else { format!("{} / {}", wait(0), wait(1)) };
-        let busy = t.busy_s.map_or("Not reported".to_string(), |b| format!("{} ({} %)", span_text(b), num(t.busy_pct().unwrap_or(0.0), if b < t.secs / 10.0 { 1 } else { 0 })));
+        let busy = t.busy_s.map_or("Not reported".to_string(), |b| format!("{} ({}%)", span_text(b), num(t.busy_pct().unwrap_or(0.0), if b < t.secs / 10.0 { 1 } else { 0 })));
         // the queue length, as the system counts it; a little is not none
         let waiting = match t.queue() {
             None => "Not reported".to_string(),
@@ -882,7 +882,7 @@ mod tests {
         let offset: fn(i64) -> i64 = |_| 3600;
         let now = day_number(2026, 12, 12) * 86400 + 20 * 3600 + 240;
         assert_eq!((local(now, offset), stamp(now, offset)), ([2026, 12, 12, 21, 4], "2026-12-12 21:04".into()));
-        for (t, want) in [(now, "Today 21:04"), (now - 21 * 3600 - 300, "Yesterday 23:59"), (now - 86400 * 3, "9 Dec 21:04"), (now - 86400 * 400, "7 Nov 2025 21:04")] {
+        for (t, want) in [(now, "Today 21:04"), (now - 21 * 3600 - 300, "Yesterday 23:59"), (now - 86400 * 3, "Dec 9 21:04"), (now - 86400 * 400, "Nov 7, 2025 21:04")] {
             assert_eq!(when(t, (now, offset)), want);
         }
         // what's typed for a custom range comes back as the same moment; a date alone is its midnight
@@ -913,7 +913,7 @@ mod tests {
         let offset: fn(i64) -> i64 = |t| if t < CHANGE { -4 * 3600 } else { -5 * 3600 };
         assert_eq!((stamp(CHANGE - 60, offset), stamp(CHANGE, offset)), ("2026-11-01 01:59".into(), "2026-11-01 01:00".into()));
         // a time from before the change, seen from December: as the clock showed it then, and typed it is that moment
-        assert_eq!(when(CHANGE - 86400, (CHANGE + 40 * 86400, offset)), "31 Oct 02:00");
+        assert_eq!(when(CHANGE - 86400, (CHANGE + 40 * 86400, offset)), "Oct 31 02:00");
         // on both sides, up to the hour the clock shows twice
         for t in (-48..48).map(|h| CHANGE + h * 1800).filter(|t| !(-3600..3600).contains(&(t - CHANGE))) {
             assert_eq!(parse_when(&stamp(t, offset), offset), Some(t), "{}", stamp(t, offset));

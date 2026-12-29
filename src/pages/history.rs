@@ -46,13 +46,13 @@ fn dur(secs: f32) -> String {
     }
 }
 
-/// "12 Dec", with the year when it isn't this one.
+/// "Dec 12", with the year when it isn't this one.
 fn date(at: [u32; 6], today: [u32; 6]) -> String {
     let month = MONTHS[at[1].clamp(1, 12) as usize - 1];
-    if at[0] == today[0] { format!("{} {month}", at[2]) } else { format!("{} {month} {}", at[2], at[0]) }
+    if at[0] == today[0] { format!("{month} {}", at[2]) } else { format!("{month} {}, {}", at[2], at[0]) }
 }
 
-/// "Today 21:04", "Yesterday 21:04", "12 Dec 21:04".
+/// "Today 21:04", "Yesterday 21:04", "Dec 12 21:04".
 fn when(at: [u32; 6], today: [u32; 6]) -> String {
     let day = match day_number(today[0], today[1], today[2]) - day_number(at[0], at[1], at[2]) {
         0 => "Today".into(),
@@ -515,7 +515,7 @@ mod tests {
             assert_eq!(dur(secs), want, "{secs}");
         }
         let today = [2026, 12, 22, 9, 30, 0];
-        for (at, want) in [([2026, 12, 22, 0, 5, 59], "Today 00:05"), ([2026, 12, 21, 21, 4, 0], "Yesterday 21:04"), ([2026, 12, 12, 21, 4, 0], "12 Dec 21:04"), ([2025, 12, 31, 23, 59, 0], "31 Dec 2025 23:59"), ([0, 0, 0, 0, 0, 0], "0 Jan 0 00:00"), ([2026, 99, 1, 0, 0, 0], "1 Dec 00:00")] {
+        for (at, want) in [([2026, 12, 22, 0, 5, 59], "Today 00:05"), ([2026, 12, 21, 21, 4, 0], "Yesterday 21:04"), ([2026, 12, 12, 21, 4, 0], "Dec 12 21:04"), ([2025, 12, 31, 23, 59, 0], "Dec 31, 2025 23:59"), ([0, 0, 0, 0, 0, 0], "Jan 0, 0 00:00"), ([2026, 99, 1, 0, 0, 0], "Dec 1 00:00")] {
             assert_eq!(when(at, today), want);
         }
         // across a new year, yesterday is still yesterday
@@ -584,7 +584,7 @@ mod tests {
         };
         let rows = facts(&e, false, today, false);
         let get = |label: &str| rows.iter().find(|r| r.0 == label).map(|r| r.1.as_str());
-        assert_eq!(get("Started"), Some("12 Dec, 21:04:33"));
+        assert_eq!(get("Started"), Some("Dec 12, 21:04:33"));
         assert_eq!((get("Lasted"), get("Part"), get("Reasons reported"), get("The driver said"), get("Running")), (Some("6 min 52 s"), Some("Example GPU"), Some("Temperature, Power limit"), Some("Limited by hotspot temp"), Some("Example Quest II")));
         assert_eq!((get("Highest temperature"), get("Hottest spot"), get("Highest memory temperature")), (Some("88 °C"), Some("110 °C"), None), "what the card doesn't report has no line");
         assert_eq!((get("Clock just before"), get("Clock")), (Some("2.71 GHz"), Some("2.40 GHz average, 2.05 GHz lowest")));

@@ -267,7 +267,7 @@ mod tests {
         let all = batteries(NOW);
         for width in [624.0, 1100.0, 2264.0] {
             let t = draw(width, &mut BatteryUi::default(), &all[..1], Some(true));
-            for what in ["Battery", "Example Maker EX-90", "62% charged, discharging. The PC runs on battery.", "Read just now.", "Reported by the battery", "Calculated by Cinder", "90.0 Wh", "74.7 Wh", "46.3 Wh", "15.42 V", "18.6 W", "Not charging", "31 °C", "212", "17.0%", "83.0%", "2 h 29 min", "Charge level", "Full-charge capacity, 18 Sep 2026 to 15 Jan 2027: from 78.0 Wh to 74.7 Wh"] {
+            for what in ["Battery", "Example Maker EX-90", "62% charged, discharging. The PC runs on battery.", "Read just now.", "Reported by the battery", "Calculated by Cinder", "90.0 Wh", "74.7 Wh", "46.3 Wh", "15.42 V", "18.6 W", "Not charging", "31 °C", "212", "17.0%", "83.0%", "2 h 29 min", "Charge level", "Full-charge capacity, Sep 18, 2026 to Jan 15, 2027: from 78.0 Wh to 74.7 Wh"] {
                 assert!(t.iter().any(|x| x == what), "{width}: {what} in {t:?}");
             }
             assert!(t.iter().any(|x| x == "120 days" || x.contains("(120 days)")) && t.iter().any(|x| x.contains("times a week")) && !t.iter().any(|x| x.contains("example-1") || x.contains("doesn't report")), "{t:?}");

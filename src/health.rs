@@ -184,10 +184,10 @@ pub fn spare(left: u8, min: u8, warn: u8) -> (Option<u8>, Option<u8>) {
     if left == 0 && min == 0 && warn & 1 == 0 { (None, None) } else { (Some(left), Some(min)) }
 }
 
-/// "12 Dec 2026" for a day number (days since 1970).
+/// "Dec 12, 2026" for a day number (days since 1970).
 pub fn date(day: u32) -> String {
     let (y, m, d) = crate::history::date_of(day as i64);
-    format!("{d} {} {y}", crate::history::MONTHS[m.clamp(1, 12) as usize - 1])
+    format!("{} {d}, {y}", crate::history::MONTHS[m.clamp(1, 12) as usize - 1])
 }
 
 /// The day a Unix time falls on where local time is `offset` seconds ahead of it (see `history::clock`), as `date`
@@ -507,7 +507,7 @@ impl Store {
 
     /// Keeps a day's first reading of a drive as that day's snapshot; true when one was added.
     fn record(&mut self, key: &str, r: &Reading, day: u32) -> bool {
-        // 1 Dec 2026: Cinder 1.0 is newer, so an earlier date can't be right
+        // Dec 1, 2026: Cinder 1.0 is newer, so an earlier date can't be right
         const OLDEST: u32 = 20_788;
         // days saved while the clock ran ahead go. Only a few, though: a clock that fell back leaves the whole real
         // past ahead of it, and that stays (as it does when today's date can't be right at all). More than that stay
@@ -1217,7 +1217,7 @@ mod tests {
         // data errors, with what grew since the last earlier day's snapshot
         let before = Day { day: 20_800, media: Some(1), ..Default::default() };
         let (v, w) = judge(&Reading { media_errors: Some(3), ..good.clone() }, Some(&before));
-        assert!(v == Verdict::Attention && w[0].text.contains(": 3, 2 more than on 13 Dec 2026."), "{w:?}");
+        assert!(v == Verdict::Attention && w[0].text.contains(": 3, 2 more than on Dec 13, 2026."), "{w:?}");
         assert!(!judge(&Reading { media_errors: Some(3), ..good.clone() }, Some(&Day { media: Some(3), ..before.clone() })).1[0].text.contains("more than"));
         assert!(!judge(&Reading { media_errors: Some(3), ..good.clone() }, None).1[0].text.contains("more than"));
         // SATA: the drive's own verdict, and the three sector counts (never a time or a temperature)
@@ -1230,7 +1230,7 @@ mod tests {
         assert_eq!(judge(&Reading { attrs: vec![attr(5, 0, "sectors"), attr(5, 9, "ms"), attr(198, 4, "?"), Attr { id: 197, ..Default::default() }], ..sata.clone() }, None).0, Verdict::Good);
         // the system's own bad-sector count stands in where the attributes can't be counted, and isn't said twice
         let (v, w) = judge(&Reading { bad_sectors: Some(12), attrs: vec![attr(5, 12, "?")], ..sata.clone() }, Some(&Day { day: 20_800, bad: Some(10), ..Default::default() }));
-        assert!(v == Verdict::Attention && w.len() == 1 && w[0].text.contains(": 12, 2 more than on 13 Dec 2026."), "{w:?}");
+        assert!(v == Verdict::Attention && w.len() == 1 && w[0].text.contains(": 12, 2 more than on Dec 13, 2026."), "{w:?}");
         assert_eq!(judge(&Reading { bad_sectors: Some(12), attrs: vec![attr(5, 12, "sectors")], ..sata.clone() }, None).1.len(), 1);
         // no verdict read: unknown, never good; the kernel's temperature alarm alone still warns
         assert_eq!(judge(&Reading::default(), None).0, Verdict::Unknown);
@@ -1246,11 +1246,11 @@ mod tests {
         let before = |bad: u64| Day { day: 20_800, bad: Some(bad), ..Default::default() };
         // the snapshot keeps replaced and waiting sectors as one count: 5 new ones, of whichever kind
         let (_, w) = judge(&drive(64, 8), Some(&before(67)));
-        assert!(w[0].text.contains("replaced from its reserve: 64 (replaced and waiting together: 5 more than on 13 Dec 2026). Back it up"), "{w:?}");
+        assert!(w[0].text.contains("replaced from its reserve: 64 (replaced and waiting together: 5 more than on Dec 13, 2026). Back it up"), "{w:?}");
         assert!(w[1].text.contains("hasn't replaced yet: 8. Files there"), "{w:?}");
         // with only one of the two warnings it is said there
         let (_, w) = judge(&drive(0, 8), Some(&before(3)));
-        assert!(w.len() == 1 && w[0].text.contains("hasn't replaced yet: 8 (replaced and waiting together: 5 more than on 13 Dec 2026). Files there"), "{w:?}");
+        assert!(w.len() == 1 && w[0].text.contains("hasn't replaced yet: 8 (replaced and waiting together: 5 more than on Dec 13, 2026). Files there"), "{w:?}");
         // nothing new, or nothing to compare with: the counts alone
         for past in [Some(before(72)), None] {
             let (_, w) = judge(&drive(64, 8), past.as_ref());
@@ -1462,7 +1462,7 @@ mod tests {
         assert!(store.record("key-1", &Reading { media_errors: Some(2), ..good.clone() }, 20_801));
         let (drives, _, changed) = digest(&[disk(1)], vec![Some(Reading { media_errors: Some(3), ..good.clone() })], &[], &mut store, 20_802, 0);
         assert!(changed && drives[0].days.iter().map(|d| d.day).eq([20_801, 20_802]) && store.drives[0].days.len() == 6);
-        assert!(drives[0].warnings[0].text.contains(": 3, 1 more than on 14 Dec 2026."), "{:?}", drives[0].warnings);
+        assert!(drives[0].warnings[0].text.contains(": 3, 1 more than on Dec 14, 2026."), "{:?}", drives[0].warnings);
     }
 
     #[test]
@@ -1501,7 +1501,7 @@ mod tests {
         // (and the third day's first pass, which didn't ask it either, doesn't take the place of the reading that did)
         let kept = pass(None, &kept, 20_802);
         let read = pass(Some(hdd(20_802, 15, 8)), &kept, 20_802);
-        assert!(read[0].warnings[0].text.contains(": 8, 3 more than on 13 Dec 2026."), "{:?}", read[0].warnings);
+        assert!(read[0].warnings[0].text.contains(": 8, 3 more than on Dec 13, 2026."), "{:?}", read[0].warnings);
         assert_eq!(days(&store), [20_800, 20_802]);
         // the same for what UDisks2 still holds of a drive that has slept since
         digest(&[disk(1)], vec![Some(hdd(20_802, 15, 8))], &[], &mut store, 20_803, 0);
@@ -1614,7 +1614,7 @@ mod tests {
 
     #[test]
     fn words_and_the_worst_verdict() {
-        assert_eq!([date(20_800), date(0), date(19_782)], ["13 Dec 2026", "1 Jan 1970", "29 Feb 2024"]);
+        assert_eq!([date(20_800), date(0), date(19_782)], ["Dec 13, 2026", "Jan 1, 1970", "Feb 29, 2024"]);
         assert_eq!([span(59), span(60), span(7199), span(7200), span(86400 * 2 - 1), span(86400 * 3)], ["0 minutes", "1 minute", "119 minutes", "2 hours", "47 hours", "3 days"]);
         assert_eq!([kelvin(0.0), kelvin(313.0), kelvin(309.15), kelvin(65535.0)].map(|c| c.map(|c| (c * 100.0).round())), [None, Some(3985.0), Some(3600.0), None]);
         assert_eq!(Attr { id: 200, name: "multi-zone-error-rate".into(), ..Default::default() }.label(), "200 multi zone error rate");
