@@ -29,7 +29,7 @@ type Ask = (i64, i64, i64);
 
 /// Now (Unix seconds), and how many seconds local time is ahead of a Unix time: where clocks change, that depends on
 /// which time.
-type Clock = (i64, fn(i64) -> i64);
+pub(super) type Clock = (i64, fn(i64) -> i64);
 
 /// What the user picked: the range, the closer look and the custom range. As time passes the same view asks for a
 /// later stretch.
@@ -71,7 +71,7 @@ pub struct StorageUi {
     clock: Option<Clock>,
 }
 
-fn clock() -> Clock {
+pub(super) fn clock() -> Clock {
     (crate::tune::unix_now() as i64, crate::sys::local_offset)
 }
 
@@ -84,7 +84,7 @@ fn local(t: i64, offset: fn(i64) -> i64) -> [u32; 5] {
 }
 
 /// "Today 21:04", "Yesterday 21:04", "12 Dec 21:04", with the year when it isn't this one.
-fn when(t: i64, (now, offset): Clock) -> String {
+pub(super) fn when(t: i64, (now, offset): Clock) -> String {
     let (at, today) = (local(t, offset), local(now, offset));
     let day = match day_number(today[0], today[1], today[2]) - day_number(at[0], at[1], at[2]) {
         0 => "Today".into(),

@@ -809,6 +809,7 @@ impl App {
             safe: self.safe.map(String::from),
             description,
             counts: diag::counts(&data.health, self.bench.view().records.len()),
+            netmon: self.netmon.clone(),
         };
         self.spawn_job(ctx, "Creating test report…", move || {
             let text = input.description.clone();

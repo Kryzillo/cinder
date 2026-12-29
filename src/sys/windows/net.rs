@@ -357,9 +357,6 @@ mod tests {
     #[test]
     #[ignore = "reads the network of the PC it runs on"]
     fn this_pcs_programs() {
-        if let Some(s) = SEEN.lock().unwrap().as_mut() {
-            s.home_too = true;
-        }
         crate::netprocs::live_check();
     }
 }

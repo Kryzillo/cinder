@@ -481,7 +481,7 @@ fn the_support_report_names_nothing() {
         let g = rig.app.shared.lock().unwrap();
         (g.info.clone(), g.now.clone(), g.sensors.clone(), crate::diag::counts(&g.health, rig.app.bench.view().records.len()))
     };
-    let zip = crate::diag::test_report(crate::diag::ReportInput { info, now, sensors, renderer: "none: a live check".into(), safe: None, description: None, counts }).unwrap();
+    let zip = crate::diag::test_report(crate::diag::ReportInput { info, now, sensors, renderer: "none: a live check".into(), safe: None, description: None, counts, netmon: Default::default() }).unwrap();
     let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
     let allowed = ["report.txt", "cinder.log", "cinder.log.1", "settings.json", "tune.json", "helper-status.json", "thermal-history.json", "stress-results.json", "drive-health.json", "benchmark-results.json"];
     let mut in_zip = Vec::new();

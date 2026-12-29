@@ -244,6 +244,20 @@ impl Aim {
         port.map(Method::Tcp).or(self.method).unwrap_or(ladder[self.tries % ladder.len()])
     }
 
+    /// How it is asked and what came of it last, for the page.
+    pub fn text(&self, port: Option<u16>) -> String {
+        let Some(last) = self.last else { return "Waiting for an answer…".into() };
+        let how = self.method.or(port.map(Method::Tcp)).map_or("Ping".into(), |m| m.to_string());
+        match last {
+            Outcome::Silent => "Doesn't answer".into(),
+            Outcome::Unresolved => "Name not found".into(),
+            Outcome::NoRoute => "No connection".into(),
+            Outcome::Closed => format!("{how} · closed"),
+            Outcome::Lost if self.misses >= RUN => format!("{how} · no answer"),
+            _ => how,
+        }
+    }
+
     /// Takes in what came of asking by `how` at `t`: the outcome as it counts, and what happened if something did.
     fn take(&mut self, t: f64, how: Method, port: Option<u16>, o: Outcome) -> (Outcome, Option<What>) {
         let known = self.method.is_some();
@@ -360,12 +374,13 @@ pub struct TcpCounts {
     pub resent: u64,
 }
 
-/// The places in an adapter's `Frame`s: what was added since the look before, the signal, and MB/s.
+/// The places in an adapter's `Frame`s: errors and drops since the look before (both ways together), the signal, and
+/// MB/s received then sent.
 pub mod slot {
     pub const ERR: usize = 0;
-    pub const DROP: usize = 2;
-    pub const SIGNAL: usize = 4;
-    pub const RATE: usize = 5;
+    pub const DROP: usize = 1;
+    pub const SIGNAL: usize = 2;
+    pub const RATE: usize = 3;
     /// In `Live::tcp_frames`.
     pub const RESETS: usize = 0;
     pub const RESENT: usize = 1;
@@ -375,10 +390,15 @@ pub mod slot {
 const FRAMES: usize = 3600;
 const MAX_LINKS: usize = 16;
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct LinkLive {
     pub link: Link,
     pub frames: VecDeque<Frame>,
+}
+
+/// A counter's two ways together; one that isn't reported adds nothing.
+fn both(c: [Option<u64>; 2]) -> Option<u64> {
+    c.into_iter().flatten().reduce(u64::saturating_add)
 }
 
 /// What two readings `secs` apart add to the graphs. A counter that went back was reset with its driver: that second
@@ -386,9 +406,9 @@ pub struct LinkLive {
 fn moved(was: &Counts, now: &Link, secs: f64) -> [f32; m::N] {
     let mut v = [f32::NAN; m::N];
     let diff = |a: Option<u64>, b: Option<u64>| a.zip(b).and_then(|(a, b)| b.checked_sub(a)).map_or(f32::NAN, |d| d as f32);
+    v[slot::ERR] = diff(both(was.errors), both(now.counts.errors));
+    v[slot::DROP] = diff(both(was.drops), both(now.counts.drops));
     for k in 0..2 {
-        v[slot::ERR + k] = diff(was.errors[k], now.counts.errors[k]);
-        v[slot::DROP + k] = diff(was.drops[k], now.counts.drops[k]);
         v[slot::RATE + k] = diff(was.bytes[k], now.counts.bytes[k]) / 1e6 / secs.max(0.05) as f32;
     }
     v[slot::SIGNAL] = now.signal.unwrap_or(f32::NAN);
@@ -419,10 +439,10 @@ impl Watch {
     fn look(&mut self, t: f64, links: &[Link]) -> (Vec<(String, What)>, Vec<(String, What)>) {
         let (mut events, mut alerts) = (Vec::new(), Vec::new());
         // the first look, or one after sleep or a pause: what changed meanwhile has no time, so counting starts over
-        if self.t.replace(t).is_none_or(|was| t - was > GAP_S || t < was) {
+        let first = self.t.replace(t).is_none_or(|was| t - was > GAP_S || t < was);
+        if first {
             self.seen.clear();
         }
-        let first = self.seen.is_empty();
         for l in links {
             let Some(w) = self.seen.get_mut(&l.name) else {
                 if !first {
@@ -1178,7 +1198,7 @@ fn latency(mon: &NetMon) {
 /// address, a network's name or a target. Reads the system, so never on the window's thread.
 pub fn report(mon: &NetMon) -> Vec<String> {
     let (links, cfg) = (crate::sys::net::links(), mon.cfg());
-    let sum = |c: [Option<u64>; 2]| c.into_iter().flatten().reduce(|a, b| a + b).map_or("not reported".into(), |n| n.to_string());
+    let sum = |c| both(c).map_or("not reported".into(), |n| n.to_string());
     let mut out: Vec<String> = crate::sys::net_adapters().iter().filter_map(|a| {
         // (an adapter's own name can be one the user gave it)
         let l = links.iter().find(|l| l.name == a.name)?;

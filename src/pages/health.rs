@@ -644,7 +644,7 @@ fn details(ui: &mut Ui, cards: &mut Vec<Rect>, d: &Drive, (temps, range): (&Temp
 }
 
 /// A small line graph with its highest and lowest value at the right.
-fn graph(ui: &mut Ui, vals: &[f32], what: &str, label: impl Fn(f32) -> String, color: Color32) {
+pub(super) fn graph(ui: &mut Ui, vals: &[f32], what: &str, label: impl Fn(f32) -> String, color: Color32) {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 84.0), Sense::hover());
     let (lo, hi) = vals.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{what}: between {} and {}, now {}", label(lo), label(hi), label(vals.iter().rev().copied().find(|v| v.is_finite()).unwrap_or(lo)))));

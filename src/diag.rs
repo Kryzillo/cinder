@@ -228,6 +228,7 @@ pub struct ReportInput {
     pub description: Option<String>,
     /// What the Health page and the benchmark hold, in counts (`counts`).
     pub counts: String,
+    pub netmon: std::sync::Arc<crate::netmon::NetMon>,
 }
 
 /// The drives' and the memory's health and the saved benchmark runs as the report's text has them: counts only, no
@@ -304,7 +305,7 @@ fn cleaned(name: &str, b: Vec<u8>) -> Vec<u8> {
 /// Builds Cinder-test-report-<time>.zip on the Desktop (or in the home folder; beside the log if it can't be saved
 /// there) and returns its path. Names, the home folder, e-mail and network addresses are removed from everything in it.
 pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
-    let ReportInput { info, now, sensors, renderer, safe, description, counts } = input;
+    let ReportInput { info, now, sensors, renderer, safe, description, counts, netmon } = input;
     let (_, selftest) = self_test(Some(&info.gpu_key), safe.is_some());
     let mut r = format!("{} test report, {}\n\n", crate::NAME, stamp(false));
     r += &format!("System: {} · {}\nProcessor: {} · {}\nBoard: {} · BIOS {}\n", info.os, info.kernel, info.cpu_name, info.cpu_cores, info.board, info.bios);
@@ -324,8 +325,12 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     }
     r += "\n";
     r += &format!("Kept on this PC, in counts only:\n{counts}{}", storage_counts(&settings::storage_dir()));
-    r += "  (not in this report: the drive activity history, the game library and the game sessions; drives are not identified in drive-health.json and benchmark-results.json)\n\n";
-    r += "Missing:\n";
+    r += "  (not in this report: the drive activity history, the network history, the game library and the game sessions; drives are not identified in drive-health.json and benchmark-results.json)\n\n";
+    r += "Network (no address, network name or latency target is named):\n";
+    for l in crate::netmon::report(&netmon) {
+        r += &format!("  {l}\n");
+    }
+    r += "\nMissing:\n";
     for why in &info.missing {
         r += &format!("  {why}\n");
     }
@@ -381,7 +386,7 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// settings.json without the names the user typed (fans, overlay presets), which can be anything.
+/// settings.json without the names the user typed (fans, overlay presets, latency targets), which can be anything.
 fn without_names(json: &[u8]) -> Vec<u8> {
     let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(json) else { return Vec::new() };
     if let Some(f) = v.get_mut("fan_names").and_then(|f| f.as_object_mut()) {
@@ -390,6 +395,11 @@ fn without_names(json: &[u8]) -> Vec<u8> {
     for key in ["presets", "cpu_presets"] {
         for p in v.get_mut(key).and_then(|p| p.as_array_mut()).into_iter().flatten().filter_map(|p| p.as_object_mut()) {
             p.insert("name".into(), "<name>".into());
+        }
+    }
+    for t in v.get_mut("net_targets").and_then(|t| t.as_array_mut()).into_iter().flatten().filter_map(|t| t.as_object_mut()) {
+        if t.get("host").is_some_and(|h| h != crate::netmon::GATEWAY) {
+            t.insert("host".into(), "<name>".into());
         }
     }
     let rows = v.pointer_mut("/overlay/rows").and_then(|r| r.as_array_mut());

@@ -219,8 +219,6 @@ pub mod tcpip {
         /// A connection's block in the driver: its process, and whether it goes to this PC itself.
         owner: HashMap<u64, (u32, bool)>,
         pub moved: HashMap<u32, [u64; 2]>,
-        /// Tests count what stays on this PC.
-        pub home_too: bool,
     }
 
     /// A length and as many bytes at `at` (a socket address): where the next field is, and whether it's this PC.
@@ -274,7 +272,7 @@ pub mod tcpip {
         }
 
         fn add(&mut self, pid: u32, home: bool, way: usize, bytes: u32) {
-            if !home || self.home_too {
+            if !home {
                 let m = self.moved.entry(pid).or_default();
                 m[way] = m[way].saturating_add(bytes as u64);
             }
