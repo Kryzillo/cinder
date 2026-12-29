@@ -260,9 +260,11 @@ fn two_devices_are_never_one_event() {
     // an older amdgpu names the card in only one of a reset's lines; a second card is one of its own
     let card = |n: u32| format!("amdgpu 0000:0{n}:00.0: amdgpu: GPU reset begin!");
     assert_eq!(lines(&[&card(3), "[drm:amdgpu_job_timedout [amdgpu]] *ERROR* ring gfx_0.0.0 timeout, signaled seq=1, emitted seq=3", &card(4)]), [2, 1]);
-    // Windows' disks, controllers and PCIe addresses
+    // two devices behind Intel's VMD, whose addresses start with a longer number
+    assert_eq!(lines(&["pcieport 10000:e0:06.0: PCIe Bus Error: severity=Correctable", "pcieport 10000:e0:06.0: PCIe Bus Error: severity=Correctable", "pcieport 10000:e0:1d.0: PCIe Bus Error: severity=Correctable"]), [2, 1]);
+    // Windows' disks, controllers, PCIe addresses and memory modules
     let bus = |n: &'static str| [("Bus", n), ("Device", "0x0"), ("Function", "0x0")];
-    for (provider, id, a, b) in [("disk", 7, vec![("", r"\Device\Harddisk0\DR0")], vec![("", r"\Device\Harddisk1\DR1")]), ("stornvme", 129, vec![("", r"\Device\RaidPort0")], vec![("", r"\Device\RaidPort1")]), ("Microsoft-Windows-WHEA-Logger", 17, bus("0x1").to_vec(), bus("0x4").to_vec())] {
+    for (provider, id, a, b) in [("disk", 7, vec![("", r"\Device\Harddisk0\DR0")], vec![("", r"\Device\Harddisk1\DR1")]), ("stornvme", 129, vec![("", r"\Device\RaidPort0")], vec![("", r"\Device\RaidPort1")]), ("Microsoft-Windows-WHEA-Logger", 17, bus("0x1").to_vec(), bus("0x4").to_vec()), ("Microsoft-Windows-WHEA-Logger", 47, vec![("Card", "0"), ("Module", "0")], vec![("Card", "0"), ("Module", "1")])] {
         let mut s = Store::default();
         s.take([("08:00", &a), ("08:05", &a), ("08:10", &b)].iter().map(|(at, d)| one(&xml(provider, id, &format!("2027-01-15T{at}:00Z"), d))).collect());
         assert_eq!(s.events.iter().map(|e| e.count).collect::<Vec<_>>(), [2, 1], "{provider}");

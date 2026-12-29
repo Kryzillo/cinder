@@ -172,7 +172,7 @@ impl Event {
     /// lines about one reset: there, no name is no other card.)
     fn same(&self, e: &Event) -> bool {
         (self.kind, self.part, self.severity, &self.code, &self.title, &self.program, &self.module) == (e.kind, e.part, e.severity, &e.code, &e.title, &e.program, &e.module)
-            && ["Drive", "Controller", "PCIe address", "Memory module"].iter().all(|n| {
+            && ["Drive", "Controller", "PCIe address", "Memory module", "Card", "Module"].iter().all(|n| {
                 let (a, b) = (self.value(n), e.value(n));
                 a == b || (self.kind == Kind::Gpu && (a.is_empty() || b.is_empty()))
             })
@@ -939,8 +939,8 @@ const XIDS: &[(u32, &str, Severity, Confidence)] = &[
 pub fn kernel_line(at: u64, line: &str) -> Option<Event> {
     let has = |s: &str| line.contains(s);
     let upto = |end: &str| line.split(end).next().unwrap_or("");
-    // the PCI address or device a driver puts first: "amdgpu 0000:03:00.0: …"
-    let pci = || line.split_whitespace().map(|w| w.trim_end_matches(':')).find(|w| w.len() == 12 && w.as_bytes()[4] == b':' && w.as_bytes()[7] == b':' && w.as_bytes()[10] == b'.').unwrap_or("");
+    // the PCI address or device a driver puts first: "amdgpu 0000:03:00.0: …" (behind Intel's VMD the first number is longer)
+    let pci = || line.split_whitespace().map(|w| w.trim_end_matches(':')).find(|w| matches!(w.as_bytes(), [d @ .., b':', _, _, b':', _, _, b'.', _] if (4..=8).contains(&d.len()) && d.iter().all(u8::is_ascii_hexdigit))).unwrap_or("");
     let ev = |kind, severity, filed, code: &str, title: &str, text: &str, said: &str| Some(Event::new(at, kind, severity, filed, code, title, text).fact("The log's line", said));
     let cpu = (Part::Cpu, Confidence::Medium, "The processor reported it. Unstable clocks, voltage or memory can cause it as well as the processor itself.");
     let fixed = "The hardware noticed an error and put it right: nothing was lost. One now and then is harmless; many, or more and more, mean something is wearing out or isn't stable.";

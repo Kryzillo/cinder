@@ -84,9 +84,10 @@ fn kernel(since: u64, call: &dyn Fn(&[&str]) -> Said) -> Found {
     let read = |what: &[&str], call: &dyn Fn(&[&str]) -> Said| gave(ask(what, "MESSAGE", since, call), |v| kernel_line(journal_ms(v, "__REALTIME_TIMESTAMP")?, &field(v, "MESSAGE")));
     let mut found = read(&["_TRANSPORT=kernel", "-p", "4"], call);
     if found.gap == Gap::None {
-        // (finding nothing is an error too, but with -q a silent one; a journalctl that can't search says so)
+        // (finding nothing is an error too, but with -q a silent one; a journalctl that can't search says so. A journal file
+        // broken by a crash is named every time, whatever is asked)
         let search = |args: &[&str]| match call(args)? {
-            (out, said, false) if out.is_empty() && !said.trim().is_empty() => Err(Gap::Failed("The system log couldn't be searched for hangs of Intel graphics, so those would be missing here. The other kernel messages were read.".into())),
+            (out, said, false) if out.is_empty() && said.lines().any(|l| !l.trim().is_empty() && !l.ends_with("ignoring file.")) => Err(Gap::Failed("The system log couldn't be searched for hangs of Intel graphics, so those would be missing here. The other kernel messages were read.".into())),
             got => Ok(got),
         };
         let intel = read(&["_TRANSPORT=kernel", "-q", "-p", "5..6", INTEL], &search);
@@ -273,6 +274,9 @@ mod tests {
         assert_eq!((found.gap, found.events.iter().map(|e| e.part).collect::<Vec<_>>()), (Gap::None, vec![Part::Storage, Part::Gpu]));
         // nothing found, and as many as are read at once
         assert_eq!(kernel(0, &with(Ok((Vec::new(), String::new(), false)))).gap, Gap::None);
+        let broken = "Journal file /var/log/journal/x/system.journal is truncated, ignoring file.\n";
+        assert_eq!(kernel(0, &with(Ok((Vec::new(), broken.into(), false)))).gap, Gap::None);
+        assert!(matches!(kernel(0, &with(Ok((Vec::new(), format!("{broken}Compiled without pattern matching support"), false)))).gap, Gap::Failed(_)));
         assert!(kernel(0, &with(said(&vec![line("x"); LINES].join("\n")))).full);
         // a journalctl that can't search: what was read is kept, and it isn't passed off as everything
         let found = kernel(0, &with(Ok((Vec::new(), "Compiled without pattern matching support".into(), false))));
