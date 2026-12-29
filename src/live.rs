@@ -810,6 +810,7 @@ fn the_hardware_found_again_keeps_the_clock_and_the_session() {
     assert!(s.start >= t0 && s.start <= t0 + 6 && s.end <= ended_unix && s.end + 6 >= ended_unix, "start {} s after the stand-in's, end {} s before its end", s.start - t0, ended_unix - s.end);
     let secs = s.secs() as u32;
     println!("saved: {secs} s, {} samples; started {} s after the stand-in, ended {} s before it did", s.samples, s.start - t0, ended_unix - s.end);
+    println!("under load: {:?} s, {:?}; drive kind {:?}, operations {:?}, {:?} ms each; share on battery {:?}", s.loaded_s, s.loaded, s.drive_kind, s.disk_ops, s.disk_ms, s.battery);
     assert!(s.samples.abs_diff(secs + 1) <= 3, "a sample a second from start to end: {} in {secs} s", s.samples);
 }
 

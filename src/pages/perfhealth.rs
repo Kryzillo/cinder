@@ -182,7 +182,7 @@ fn change(r: &Change, f: bool) -> String {
     let share = ["gpu_use", "cpu_use", "gpu_fan_pct"].contains(&r.key) || HEAT.contains(&r.key) || POWER.contains(&r.key);
     let text = match r.pct() {
         _ if is_temp(r.key) => degrees(d.abs(), f),
-        _ if share => format!("{} points", num(d.abs(), 0)),
+        _ if share => format!("{} point{}", num(d.abs(), 0), if d.abs().round() == 1.0 { "" } else { "s" }),
         Some(p) => format!("{}%", num(p.abs(), 0)),
         None => return "—".into(),
     };
@@ -232,6 +232,8 @@ fn head(ui: &mut Ui, text: &str) {
 }
 
 fn notice(ui: &mut Ui, glyph: &str, color: Color32, text: &str) {
+    // (as high as its text, not as a button)
+    ui.spacing_mut().interact_size.y = 0.0;
     ui.horizontal(|ui| {
         ui.label(RichText::new(glyph).font(regular(16.0)).color(color));
         ui.add(Label::new(RichText::new(text).font(medium(BODY)).color(pal().text)).wrap());
@@ -299,7 +301,7 @@ fn page(state: &mut PerfUi, ui: &mut Ui, data: &Shared, env: &Env, limits: &mut 
             notice(ui, icon::WARNING, pal().warn, e);
         }
         para(ui, "Cinder can't read a game's own settings. After you change its resolution, quality or frame limit, press \"I changed this game's settings\" under that game, and the comparison starts over.");
-        if env.linux {
+        if env.linux && data.sessions.list.iter().all(|s| s.fps.is_none()) {
             para(ui, "Frame rates aren't recorded on Linux, as there is no reliable way to count another program's frames. Clocks, temperatures, power, fans and throttling under load are compared instead.");
         }
         fold(ui, limits_open, "What counts as a change", |ui| {
@@ -340,7 +342,7 @@ fn page(state: &mut PerfUi, ui: &mut Ui, data: &Shared, env: &Env, limits: &mut 
                 ui.add_space(4.0);
                 ui.add(Label::new(RichText::new(&g.name).font(medium(BODY)).color(pal().text)).truncate());
                 para(ui, &format!("{}.", few_text(x, g.marked.is_some())));
-                ui.push_id(&g.id, |ui| marks(ui, g, &mut acts));
+                ui.push_id(&g.id, |ui| ui.horizontal_wrapped(|ui| marks(ui, g, &mut acts)));
             }
             if few.len() > SHOWN {
                 para(ui, &format!("And {} more.", few.len() - SHOWN));
@@ -384,18 +386,16 @@ fn page(state: &mut PerfUi, ui: &mut Ui, data: &Shared, env: &Env, limits: &mut 
 
 /// The two buttons about the game's own settings: they changed, and (once said) take it back.
 fn marks(ui: &mut Ui, g: &Game, acts: &mut Vec<Act>) {
-    ui.horizontal_wrapped(|ui| {
-        if let Some(id) = g.mark.filter(|id| g.marked != Some(*id))
-            && button(ui, Some(icon::SLIDERS_HORIZONTAL), "I changed this game's settings", Kind::Secondary).on_hover_text("Earlier sessions are kept, but no longer compared with the ones after the change").clicked()
-        {
-            acts.push(Act::Mark(id, true));
-        }
-        if let Some(id) = g.marked
-            && button(ui, Some(icon::ARROW_COUNTER_CLOCKWISE), "Compare with older sessions again", Kind::Ghost).on_hover_text("Takes back that this game's settings changed").clicked()
-        {
-            acts.push(Act::Mark(id, false));
-        }
-    });
+    if let Some(id) = g.mark.filter(|id| g.marked != Some(*id))
+        && button(ui, Some(icon::SLIDERS_HORIZONTAL), "I changed this game's settings", Kind::Secondary).on_hover_text("Earlier sessions are kept, but no longer compared with the ones after the change").clicked()
+    {
+        acts.push(Act::Mark(id, true));
+    }
+    if let Some(id) = g.marked
+        && button(ui, Some(icon::ARROW_COUNTER_CLOCKWISE), "Compare with older sessions again", Kind::Ghost).on_hover_text("Takes back that this game's settings changed").clicked()
+    {
+        acts.push(Act::Mark(id, false));
+    }
 }
 
 /// A game with enough sessions.
@@ -429,7 +429,10 @@ fn game(ui: &mut Ui, g: &Game, r: &Report, turned: &mut BTreeSet<String>, env: &
         }
         for x in &r.factors {
             notice(ui, icon::DOT_OUTLINE, pal().text2, &x.what);
-            para(ui, &format!("To try: {}", x.step));
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                para(ui, &format!("To try: {}", x.step));
+            });
         }
     }
     let usual = !r.found.is_empty();
@@ -440,12 +443,12 @@ fn game(ui: &mut Ui, g: &Game, r: &Report, turned: &mut BTreeSet<String>, env: &
         turned.insert(g.id.clone());
     }
     ui.add_space(4.0);
-    ui.push_id((&g.id, 1), |ui| {
+    ui.push_id((&g.id, 1), |ui| ui.horizontal_wrapped(|ui| {
         if button(ui, Some(icon::CLOCK_COUNTER_CLOCKWISE), "See its sessions", Kind::Secondary).clicked() {
             acts.push(Act::Sessions(g.id.clone()));
         }
         marks(ui, g, acts);
-    });
+    }));
 }
 
 /// Each reading before and now, with its course over the comparable sessions.
@@ -500,7 +503,8 @@ fn demo_data(state: &mut PerfUi, data: &mut Shared, windows: bool) {
     data.sessions.list = list;
     data.info.disks = [("a", "Example SSD 2TB"), ("b", "Example HDD 4TB")].map(|(key, model)| crate::sampler::Disk { key: key.into(), model: model.into(), ..Default::default() }).into();
     let days = crate::degrade::DriveDays { kind: "NVMe SSD".into(), days: (0..30).map(|d| (d, crate::storage::Acc { bytes: [300_000_000, 0], ops: [Some(5000.0), None], lat_ms: [Some(if d < 7 { 12_000.0 } else { 2000.0 }), None], ..Default::default() })).collect() };
-    *state = PerfUi::default();
+    // (the thresholds folded out in one of the two)
+    *state = PerfUi { limits_open: !windows, ..Default::default() };
     state.slot.lock().unwrap().got = Some(Arc::new(Ok(BTreeMap::from([("a".to_string(), judge_drive(&days))]))));
 }
 

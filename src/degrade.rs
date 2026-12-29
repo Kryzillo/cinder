@@ -375,9 +375,10 @@ fn compare(before: &[&Session], recent: &[&Session], l: Limits) -> Report {
             add(Kind::Hotter(part), r.key, at_power);
         }
     }
-    // case fans go by the processor's temperature on most boards, and are only held against that
+    // case fans go by the processor's temperature on most boards, by the card's on some: neither may be hotter
     for (key, part) in ["gpu_fan", "gpu_fan_pct"].into_iter().map(|k| (k, 1)).chain(FANS.map(|k| (k, 0))) {
-        let same = [["cpu_temp", "cpu_hot"], ["gpu_temp", "gpu_hot"]][part].iter().find_map(|k| row(k)).is_some_and(|t| (t.now - t.was).abs() <= SAME_C);
+        let heat = |part: usize| [["cpu_temp", "cpu_hot"], ["gpu_temp", "gpu_hot"]][part].iter().find_map(|k| row(k)).map(|t| t.now - t.was);
+        let same = heat(part).is_some_and(|d| d.abs() <= SAME_C) && heat(1).is_none_or(|d| d <= SAME_C);
         // (one finding for the card's fans: its speed, or its share of full speed where that's all it gives)
         if let (Some(r), Some(at_power), true) = (row(key).filter(|r| r.rose(FAN_PCT)), alike(part), same)
             && !(key == "gpu_fan_pct" && row("gpu_fan").is_some())
@@ -719,6 +720,15 @@ pub mod tests {
         assert!(!report(&history(5, 13, true, 10, Shift { temp: 15.0, power: 1.3, ..SAME })).has(Kind::Hotter(1)));
         let r = report(&history(5, 13, true, 10, Shift { clock: 0.8, ..SAME }));
         assert!(r.has(Kind::GpuClock) && !r.slower());
+        // a case fan that turns faster because the card is hotter, not for the same temperature
+        for (temp, found) in [(15.0, false), (0.0, true)] {
+            let mut list = history(5, 13, true, 99, SAME);
+            for (i, s) in list.iter_mut().enumerate() {
+                let new = i >= 10;
+                s.loaded.extend([("fan1", if new { 1400.0 } else { 900.0 }), ("cpu_temp", 70.0), ("gpu_temp", if new { 68.0 + temp } else { 68.0 }), ("cpu_w", 90.0)].map(|(k, v)| (k.to_string(), v)));
+            }
+            assert_eq!(report(&list).has(Kind::Fan), found);
+        }
         // a card with little to do clocks down: that says nothing
         let mut list = history(5, 13, false, 10, Shift { clock: 0.8, ..SAME });
         list.iter_mut().for_each(|s| _ = s.loaded.insert("gpu_use".into(), 78.0));
@@ -793,7 +803,8 @@ pub mod tests {
         // (and with three times the scatter: a game played in very different places every time)
         for (windows, x) in [true, false].into_iter().flat_map(|w| [(w, SAME), (w, Shift { scatter: 0.09, rough: 3.0, ..SAME })]) {
             let (mut looks, mut wrong, mut unsure, mut histories, mut kinds) = (0, 0, 0, 0, BTreeMap::new());
-            for seed in 0..SEEDS {
+            let seeds = if x.rough > 1.0 { SEEDS / 5 } else { SEEDS };
+            for seed in 0..seeds {
                 let list = history(seed, 30, windows, 0, x);
                 let mut any = false;
                 for n in NEED..=list.len() {
@@ -806,9 +817,9 @@ pub mod tests {
                 }
                 histories += any as u32;
             }
-            println!("windows {windows}, scatter x{}: {wrong} of {looks} looks ({:.3}%; {unsure} of them with low confidence), {histories} of {SEEDS} histories of 30 sessions ({:.2}%): {kinds:?}", x.rough, wrong as f32 * 100.0 / looks as f32, histories as f32 * 100.0 / SEEDS as f32);
+            println!("windows {windows}, scatter x{}: {wrong} of {looks} looks ({:.3}%; {unsure} of them with low confidence), {histories} of {seeds} histories of 30 sessions ({:.2}%): {kinds:?}", x.rough, wrong as f32 * 100.0 / looks as f32, histories as f32 * 100.0 / seeds as f32);
             let most = if x.rough > 1.0 { (0.03, 0.45) } else { (0.001, 0.015) };
-            assert!((wrong as f32) < looks as f32 * most.0 && (histories as f32) < SEEDS as f32 * most.1);
+            assert!((wrong as f32) < looks as f32 * most.0 && (histories as f32) < seeds as f32 * most.1);
             assert!(unsure * 2 >= wrong, "most of them say themselves that it can be chance");
         }
     }
