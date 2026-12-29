@@ -9,6 +9,7 @@
 //! the service implements over PawnIO (`pawnio`) and the tests over made-up hardware.
 
 pub mod amd;
+pub mod boards;
 pub mod bus;
 pub mod cpuid;
 pub mod intel;

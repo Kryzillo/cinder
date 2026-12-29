@@ -4,6 +4,7 @@
 
 use crate::nvml::{self, Nvml};
 use crate::health::Gap;
+use crate::hw::boards;
 use crate::sampler::{AMD_CPU_ONLY, AMD_LIMIT_C, Core, Dimm, Disk, DiskStat, Info, Reading, Sample, Sensor, Throttle, amd_can, amd_cpu_why, amd_limit, cpu_limit_of, m, nvidia_sample, why, why_chip};
 use crate::tune::{asleep, by_label, is_apu};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -512,6 +513,7 @@ pub struct Sampler {
     gpu_port: Option<PathBuf>,
     gpu_link: String,
     fan_hw: Option<PathBuf>,
+    board_found: boards::Found,
     fans: Vec<u8>,
     /// Some laptops have two and drain one after the other. Listed again with `power`: one can be taken out.
     batteries: Vec<PathBuf>,
@@ -619,7 +621,13 @@ impl Sampler {
             "This processor doesn't tell Linux when it throttles.".into()
         };
         let throttle_notes = [cpu_note, gpu.as_ref().map_or_else(|| "No graphics card found.".into(), Gpu::throttle_note)];
-        let fan_hw = chips.iter().find(|(_, n)| n.starts_with("nct67")).map(|c| c.0.clone());
+        let dmi = |f: &str| rd(sys(&format!("/sys/class/dmi/id/{f}"))).unwrap_or_default();
+        let kernel = rd(sys("/proc/sys/kernel/osrelease")).unwrap_or_else(|| "unknown".into());
+        let board_found = boards::Found::new(&dmi("board_vendor"), &dmi("board_name"), chips.iter().map(|c| c.1.as_str()), &kernel);
+        // the chip whose fans can be set comes first, then any other of the board's that measures some
+        let has_fans = |h: &Path| (1..=8).any(|n| h.join(format!("fan{n}_input")).exists());
+        let fan_chip = chips.iter().find(|(h, n)| n.starts_with("nct67") && has_fans(h)).or_else(|| chips.iter().find(|(h, n)| boards::chip_of(n).is_some() && has_fans(h)));
+        let fan_hw = fan_chip.map(|c| c.0.clone());
         let fans: Vec<u8> = (1..=8).filter(|n| fan_hw.as_ref().is_some_and(|h| h.join(format!("fan{n}_input")).exists())).collect();
         let blocks = block_names(&sys("/sys/block"));
         let disk_temp = |b: &str| -> Option<PathBuf> {
@@ -640,7 +648,6 @@ impl Sampler {
         let n_cores = core_ids.iter().flatten().collect::<HashSet<_>>().len();
         let (pc, ec) = (core_ids.iter().zip(&kinds).filter(|(_, k)| **k == 1).filter_map(|(i, _)| i.as_ref()).collect::<HashSet<_>>().len(), core_ids.iter().zip(&kinds).filter(|(i, k)| i.is_some() && **k == 2).count());
         let cpu_cores = if ec > 0 { format!("{n_cores} cores ({pc}P + {ec}E) · {threads} threads") } else { format!("{n_cores} cores · {threads} threads") };
-        let dmi = |f: &str| rd(sys(&format!("/sys/class/dmi/id/{f}"))).unwrap_or_default();
         let g = gpu.as_ref();
         let (mut gpu_name, gpu_vendor, gpu_ids) = g.map_or(("No graphics card found".into(), String::new(), String::new()), |g| found.iter().position(|f| f.key == g.f.key).map_or_else(Default::default, |i| names[i].clone()));
         let mut vram_total_gb = g.map_or(f32::NAN, |g| num(g.f.dev.join("mem_info_vram_total")) / 1073741824.0);
@@ -688,9 +695,16 @@ impl Sampler {
         if rapl.is_none() && svi2.is_empty() {
             gap(&[Reading::CpuPower], "Linux shows no energy counter for this processor.");
         }
-        let fan_ctl: Vec<u8> = fans.iter().copied().filter(|n| fan_hw.as_ref().is_some_and(|h| h.join(format!("pwm{n}")).exists())).collect();
+        if board_found.chips.is_empty() {
+            gap(&[Reading::BoardTemps], "Linux shows no motherboard sensor chip that Cinder knows. Many boards need its driver loaded first (nct6775, nct6683, it87 or asus-ec-sensors).");
+        }
+        // (the service and Settings only ever set fans on these: `tune::case_fan_hwmon`)
+        let settable = fan_chip.is_some_and(|c| c.1.starts_with("nct67"));
+        let fan_ctl: Vec<u8> = fans.iter().copied().filter(|_| settable).filter(|n| fan_hw.as_ref().is_some_and(|h| h.join(format!("pwm{n}")).exists())).collect();
         if fans.is_empty() {
-            gap(&[Reading::CaseFans, Reading::FanControl], "Cinder reads case fans from a Nuvoton NCT67xx sensor chip (Linux's nct6775 driver), and this PC shows none with fan inputs. Cinder's setup loads the driver where the board has the chip.");
+            gap(&[Reading::CaseFans, Reading::FanControl], "Linux shows no motherboard sensor chip with fan inputs. Cinder's setup loads the driver for Nuvoton NCT67xx chips; other chips need theirs loaded (it87, nct6683 or asus-ec-sensors).");
+        } else if !settable {
+            gap(&[Reading::FanControl], &format!("Cinder sets case fans on Nuvoton NCT67xx chips only. It just reads this board's chip ({}).", fan_chip.and_then(|c| boards::chip_of(&c.1)).map_or("unknown", |c| c.name)));
         } else if fan_ctl.is_empty() {
             gap(&[Reading::FanControl], "This board's fan chip only measures speeds here: Linux shows no speed control for its headers.");
         }
@@ -720,13 +734,14 @@ impl Sampler {
             gpu_models: Vec::new(),
             gpu_makers: [found.iter().any(|f| f.driver == "amdgpu" && !f.integrated), found.iter().any(|f| rd(f.dev.join("vendor")).as_deref() == Some("0x10de"))],
             board: format!("{} {}", dmi("board_vendor").replace("ASUSTeK COMPUTER INC.", "ASUS"), dmi("board_name")).trim().to_string(),
+            board_found: board_found.clone(),
             bios: format!("{} ({})", dmi("bios_version"), dmi("bios_date")),
             os: {
                 // most PRETTY_NAMEs already carry the version ("Ubuntu 22.04.5 LTS"); SteamOS's doesn't
                 let (pretty, ver) = (osr.get("PRETTY_NAME").map_or("Linux", |s| s), osr.get("VERSION_ID").map_or("", |s| s));
                 if pretty.contains(ver) { pretty.to_string() } else { format!("{pretty} {ver}") }
             },
-            kernel: rd(sys("/proc/sys/kernel/osrelease")).unwrap_or_default(),
+            kernel: if kernel == "unknown" { String::new() } else { kernel },
             disks: {
                 let mut list: Vec<Disk> = blocks.iter().map(|b| {
                     let dev = sys("/sys/block").join(b);
@@ -766,6 +781,7 @@ impl Sampler {
             gpu_port,
             gpu_link: String::new(),
             fan_hw,
+            board_found,
             fans,
             batteries: Vec::new(),
             power: (f64::NEG_INFINITY, None),
@@ -1013,7 +1029,7 @@ impl Sampler {
     pub fn sensors(&self) -> Vec<Sensor> {
         const KINDS: [(&str, f32, &str); 8] = [("temp", 1000.0, "°C"), ("fan", 1.0, "RPM"), ("in", 1000.0, "V"), ("curr", 1000.0, "A"), ("power", 1e6, "W"), ("energy", 1e6, "J"), ("freq", 1e6, "MHz"), ("humidity", 1000.0, "%")];
         let mut out = Vec::new();
-        let mut chips: Vec<(PathBuf, String)> = hwmons().into_iter().filter_map(|h| {
+        let mut chips: Vec<(PathBuf, String, Option<&boards::Chip>)> = hwmons().into_iter().filter_map(|h| {
             let name = rd(h.join("name")).unwrap_or_default();
             // a spinning hard drive's (see disk_temp): listed, it would be read again and again, hidden window included
             if name == "drivetemp" && spinning(&h) {
@@ -1028,23 +1044,24 @@ impl Sampler {
                 }
                 "nvme" => format!("NVMe · {}", model()),
                 "drivetemp" => format!("SATA · {}", model()),
-                n if n.starts_with("nct67") || n.starts_with("it87") => format!("Motherboard ({name})"),
+                n if boards::chip_of(n).is_some() => crate::sampler::board_heading(boards::chip_of(n).map_or(n, |c| c.name)),
                 "acpitz" => "ACPI thermal zone".into(),
                 n if n.starts_with("iwlwifi") => "Wi-Fi".into(),
                 n if n.starts_with("BAT") => "Battery".into(),
                 _ => name.clone(),
             };
-            Some((h, chip))
+            Some((h, chip, boards::chip_of(&name)))
         }).collect();
         // several of one name (two drives of a model, memory modules, two sockets) each say which device they are
         let names: Vec<String> = chips.iter().map(|c| c.1.clone()).collect();
-        for (h, chip) in &mut chips {
+        for (h, chip, _) in &mut chips {
             if names.iter().filter(|n| *n == chip).count() > 1 {
                 let dev = fs::canonicalize(h.join("device")).unwrap_or_else(|_| h.clone());
                 *chip += &format!(" · {}", dev.file_name().unwrap_or_default().to_string_lossy());
             }
         }
-        for (h, chip) in chips {
+        for (h, chip, known) in chips {
+            let mut fed: Vec<String> = Vec::new();
             let pm = fs::canonicalize(h.join("device")).ok().map(|d| d.join("power/runtime_status")).filter(|p| p.exists());
             let mut files: Vec<String> = fs::read_dir(&h).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
             files.sort_by_key(|f| {
@@ -1058,12 +1075,22 @@ impl Sampler {
                 if !stem[kind.len()..].chars().all(|c| c.is_ascii_digit()) || stem.len() == kind.len() {
                     continue;
                 }
-                let label = match rd(h.join(format!("{stem}_label"))) {
-                    Some(l) => pretty(&l),
+                let raw = rd(h.join(format!("{stem}_label")));
+                // the nct6775 driver labels a temperature with the source it is set to: one label twice is one sensor
+                if kind == "temp" && known.is_some_and(|c| c.driver == "nct6775") && let Some(l) = &raw {
+                    if fed.contains(l) {
+                        continue;
+                    }
+                    fed.push(l.clone());
+                }
+                let board = known.map(|c| self.board_found.tag(c, &kind, stem[kind.len()..].parse().unwrap_or(0), raw.as_deref(), self.fan_hw.as_ref() == Some(&h)));
+                let div = div / board.as_ref().map_or(1.0, |b| b.scale);
+                let label = match &raw {
+                    Some(l) => pretty(l),
                     None => generic(&kind, &stem[kind.len()..]),
                 };
                 let label = if avg { format!("{label} (average)") } else { label };
-                out.push(Sensor { div, path: h.join(&f), pm: pm.clone(), ..Sensor::new(&chip, &label, unit) });
+                out.push(Sensor { div, path: h.join(&f), pm: pm.clone(), board, ..Sensor::new(&chip, &label, unit) });
             }
         }
         // NVIDIA's driver has no hwmon: its readings come from NVML
@@ -2024,7 +2051,7 @@ mod tests {
         let missing = |info: &super::Info| info.gaps.iter().map(|g| g.0).collect::<Vec<_>>();
         // nothing at all (a container): each reading Cinder looked for and found no source of, never a fan chip's alone
         let info = super::Sampler::new(None, true).1;
-        assert_eq!(missing(&info), [CpuTemp, CoreTemp, CpuPower, CaseFans, FanControl]);
+        assert_eq!(missing(&info), [CpuTemp, CoreTemp, CpuPower, BoardTemps, CaseFans, FanControl]);
         assert!(info.gaps.iter().all(|g| matches!(&g.1, Gap::Unsupported(why) if why.ends_with('.'))), "{:?}", info.gaps);
         assert!(matches!(info.gap(CpuTemp), Gap::Unsupported(why) if why.contains("coretemp, k10temp or zenpower")));
         // a virtual machine says so
@@ -2045,6 +2072,68 @@ mod tests {
         // with a control for the header nothing of the fans is missing
         f.put("sys/class/hwmon/hwmon2/pwm1", "128\n");
         assert_eq!(missing(&super::Sampler::new(None, true).1), [CoreTemp]);
+    }
+
+    #[test]
+    fn a_boards_chip_is_read_under_its_own_name_with_the_supplies_its_record_knows() {
+        let f = Fake::new("board");
+        let put = |n: u8, files: &[(&str, &str)]| files.iter().for_each(|(file, text)| f.put(&format!("sys/class/hwmon/hwmon{n}/{file}"), text));
+        f.put("sys/class/dmi/id/board_vendor", "ASUSTeK COMPUTER INC.\n");
+        f.put("sys/class/dmi/id/board_name", "TUF GAMING Z690-PLUS WIFI D4\n");
+        f.put("proc/sys/kernel/osrelease", "6.12.1\n");
+        // made-up values. The second chip is ASUS's embedded controller, whose driver names what it measures
+        put(1, &[("name", "asusec\n"), ("temp1_label", "VRM\n"), ("temp1_input", "51000\n"), ("fan1_label", "CPU_Opt\n"), ("fan1_input", "800\n")]);
+        put(2, &[
+            ("name", "nct6798\n"), ("in4_input", "1000\n"), ("in5_input", "500\n"), ("in7_input", "3300\n"), ("in11_input", "0\n"), ("fan1_input", "900\n"), ("pwm1", "128\n"),
+            ("temp1_label", "SYSTIN\n"), ("temp1_input", "30000\n"), ("temp2_label", "AUXTIN4\n"), ("temp2_input", "127000\n"), ("temp3_label", "SYSTIN\n"), ("temp3_input", "30000\n"),
+        ]);
+        let (mut s, info) = super::Sampler::new(None, true);
+        assert_eq!((info.fan_headers.as_slice(), info.fan_ctl.as_slice()), (&[1][..], &[1][..]), "the chip whose fans can be set, not the first found");
+        assert_eq!(info.board_found.chips.iter().map(|c| c.hwmon).collect::<Vec<_>>(), ["asusec", "nct6798"]);
+        let mut list = s.sensors();
+        s.refresh_sensors(&mut list);
+        let rows: Vec<_> = list.iter().map(|x| { let t = x.board.as_ref().unwrap(); (x.chip.as_str(), x.label.as_str(), t.name.as_str(), t.known, format!("{}", x.value)) }).collect();
+        const NCT: &str = "Motherboard (Nuvoton NCT6798D)";
+        const EC: &str = "Motherboard (ASUS embedded controller)";
+        assert_eq!(rows, [
+            (EC, "CPU_Opt", "CPU_Opt", true, "800".into()), (EC, "VRM", "VRM", true, "51".into()),
+            (NCT, "Fan 1", "Fan 1", true, "900".into()), (NCT, "Voltage 4", "+12V", true, "12".into()), (NCT, "Voltage 5", "Voltage 5", false, "0.5".into()),
+            (NCT, "Voltage 7", "+3.3V standby · 3VSB", true, "3.3".into()), (NCT, "Voltage 11", "Voltage 11", false, "NaN".into()),
+            // the same source twice is one row; an input with nothing connected has no reading
+            (NCT, "System · SYSTIN", "System · SYSTIN", true, "30".into()), (NCT, "AUXTIN4", "AUXTIN4", false, "NaN".into()),
+        ]);
+        assert_eq!([0, 2].map(|i| list[i].board.as_ref().unwrap().fan.clone().unwrap()), ["asusec/1", "1"]);
+    }
+
+    #[test]
+    fn a_chip_cinder_only_reads_shows_its_fans_and_says_why_they_cant_be_set() {
+        use super::{Gap, Reading::*};
+        for (name, chip) in [("it8689", "ITE IT8689E"), ("nct6687", "Nuvoton NCT6687D"), ("asusec", "ASUS embedded controller")] {
+            let f = Fake::new("read-only-chip");
+            f.put("sys/class/hwmon/hwmon2/name", name);
+            f.put("sys/class/hwmon/hwmon2/fan2_input", "700");
+            f.put("sys/class/hwmon/hwmon2/pwm2", "128"); // the driver could; Cinder's service doesn't
+            let info = super::Sampler::new(None, true).1;
+            assert_eq!((info.fan_headers.as_slice(), info.fan_ctl.len(), info.gap(BoardTemps), info.gap(CaseFans)), (&[2][..], 0, &Gap::None, &Gap::None));
+            assert!(matches!(info.gap(FanControl), Gap::Unsupported(why) if why.contains(chip) && why.contains("NCT67xx chips only")), "{:?}", info.gaps);
+        }
+    }
+
+    #[test]
+    fn every_chip_of_the_record_is_read_from_a_simulated_tree() {
+        // what the System page's "Simulated readings only" stands on: each chip's name, with made-up values
+        for c in crate::hw::boards::CHIPS {
+            let f = Fake::new("each-chip");
+            for (file, text) in [("name", c.hwmon), ("temp1_input", "40000"), ("fan1_input", "900"), ("in3_input", "1000")] {
+                f.put(&format!("sys/class/hwmon/hwmon0/{file}"), text);
+            }
+            let (mut s, info) = super::Sampler::new(None, true);
+            let mut list = s.sensors();
+            s.refresh_sensors(&mut list);
+            assert_eq!(info.board_found.chips, [c]);
+            assert!(list.iter().all(|x| x.chip == crate::sampler::board_heading(c.name) && x.board.is_some()), "{}", c.name);
+            assert_eq!(list.iter().map(|x| (x.unit, x.value)).collect::<Vec<_>>(), [("RPM", 900.0), ("V", 1.0), ("°C", 40.0)], "{}", c.name);
+        }
     }
 
     /// A graphics card of the made-up system: its device folder under `key`, which /sys/class/drm lists.

@@ -356,7 +356,7 @@ const HW_ABOUT: &str = "Windows only gives the processor's temperature and power
     Nothing is installed or set up until you click a button here. \
     These readings are new in this pre-release and have been run on one Intel laptop so far. \
     Before updating or removing PawnIO, close Cinder: its service keeps PawnIO open until about 15 seconds after Cinder closes.";
-const HW_BOARD: &str = "Also read the motherboard's sensor chip (fan speeds, board temperatures)";
+const HW_BOARD: &str = "Also read the motherboard's sensor chip (fan speeds, temperatures, voltages)";
 const HW_BOARD_WARNING: &str = "It hasn't been run on real boards yet. Don't use it alongside the board maker's own fan software, which talks to the same chip. It sets no fan speed. On Nuvoton chips it opens the lock on the sensor registers when the firmware closed it, as other monitoring tools do.";
 
 /// What the motherboard switch shows: once the service is set up, what the service does (its config.json, the same
@@ -489,7 +489,7 @@ pub fn hw_demo(app: &mut App, data: &mut Shared, state: usize) {
         core_temp_c: vec![Some(64.0); data.now.cores.len()], core_mv: vec![1215; data.now.cores.len()],
         cpu_why_can: why::THERMAL | why::POWER | why::CURRENT, cpu_why: why::POWER,
         pl1_w: Some(125.0), pl2_w: Some(253.0), pl_tau_s: Some(56.0), pl_locked: Some(true), pl1_on: Some(true), pl2_on: Some(true),
-        board_chip: "Nuvoton NCT6798D".into(), fans: vec![Some(1150.0), Some(0.0)], board_temps: vec![("SYSTIN".into(), 38.0)],
+        board_chip: "Nuvoton NCT6798D".into(), fans: vec![Some(1150.0), Some(0.0)], board_temps: vec![("SYSTIN".into(), 38.0)], board_volts: vec![(3, 3.3)],
         ..Default::default()
     };
     let driver = (state > 0).then(|| "2.2.0".to_string());

@@ -812,3 +812,30 @@ fn the_hardware_found_again_keeps_the_clock_and_the_session() {
     println!("saved: {secs} s, {} samples; started {} s after the stand-in, ended {} s before it did", s.samples, s.start - t0, ended_unix - s.end);
     assert!(s.samples.abs_diff(secs + 1) <= 3, "a sample a second from start to end: {} in {secs} s", s.samples);
 }
+
+/// The motherboard's rows as the Sensors page has them, each beside its file in /sys read again at once: the value is
+/// the file's times the board's divider, or nothing where the file's can't be one.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "reads this PC's own motherboard sensors"]
+fn board_rows_match_the_kernels_files() {
+    let (mut sampler, info) = crate::sys::Sampler::new(None, false);
+    println!("{} · kernel {}", info.board, info.kernel);
+    println!("fan inputs {:?}, can be set {:?}, missing {:?}", info.fan_headers, info.fan_ctl, info.gaps);
+    info.board_found.lines().iter().for_each(|(k, v)| println!("{k}: {v}"));
+    let mut rows = sampler.sensors();
+    sampler.refresh_sensors(&mut rows);
+    let names = crate::settings::Settings::default();
+    let mut read = 0;
+    for s in rows.iter().filter(|s| s.board.is_some()) {
+        let tag = s.board.as_ref().unwrap();
+        let raw: f32 = std::fs::read_to_string(&s.path).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(f32::NAN);
+        println!("{} {:<34} {:>9.3} {:<3} raw {raw:>6} x{:<5} {}{}", if tag.known { "named  " } else { "unknown" }, s.name(&names), s.value, s.unit, tag.scale, s.path.file_name().unwrap().to_string_lossy(), if s.unit == "V" { format!("  [{}]", tag.note) } else { String::new() });
+        let want = raw / s.div;
+        let near = match s.unit { "RPM" => 80.0, "°C" => 4.0, _ => 0.05 * want.abs() + 0.02 };
+        assert!(s.value.is_nan() || (s.value - want).abs() <= near, "{}: {} here, {want} there", s.label, s.value);
+        assert!(s.unit != "°C" || s.value.is_nan() || (s.value > 0.0 && s.value < 125.0));
+        read += usize::from(s.value.is_finite());
+    }
+    assert!(read > 0 || info.board_found.chips.is_empty(), "a chip and no reading");
+}

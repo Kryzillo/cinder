@@ -37,7 +37,7 @@ fn dimm_rows(d: &Dimm) -> Vec<(&'static str, String)> {
         ("Module", if name.is_empty() { "Memory module".into() } else { name }),
         ("Size", join(&[&size, &d.kind, &d.form, &rank])),
         ("Speed", dimm_speed(d.mts, d.rated_mts)),
-        ("Voltage", if d.volts > 0.0 { format!("{} V", d.volts) } else { String::new() }),
+        ("Configured voltage", if d.volts > 0.0 { format!("{} V", d.volts) } else { String::new() }),
     ]
 }
 
@@ -127,6 +127,16 @@ fn sections(data: &Shared, displays: &[Monitor], adapters: &[Adapter], f: bool) 
         ("Motherboard", icon::CIRCUITRY, {
             let mut v = vec![("Motherboard", i.board.clone()), ("BIOS", i.bios.clone()), ("Network adapters", adapters.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "))];
             v.retain(|r| !r.1.is_empty() && !r.1.starts_with('—')); // not reported on this PC
+            v.extend(i.board_found.lines());
+            // how many, not the readings: away from the Sensors page they are read too seldom to show as current
+            let count = |unit: &str, one: &str| {
+                let n = data.sensors.iter().filter(|s| s.unit == unit && s.value.is_finite() && s.board.as_ref().is_some_and(|b| b.known) && (unit != "RPM" || s.max > 0.0)).count();
+                (n > 0).then(|| format!("{n} {one}{}", if n == 1 { "" } else { "s" }))
+            };
+            let counts: Vec<String> = [count("°C", "temperature"), count("V", "voltage"), count("RPM", "fan")].into_iter().flatten().collect();
+            if !counts.is_empty() {
+                v.push(("On the Sensors page", counts.join(", ")));
+            }
             v
         }),
         ("Memory", icon::MEMORY, {
@@ -242,6 +252,22 @@ fn the_network_adapters_are_those_there_now() {
         sections(&Shared::default(), &[], &adapters, false)[2].2.iter().find(|r| r.0 == "Network adapters").map(|r| r.1.clone())
     };
     assert_eq!((row(&["enp5s0"]), row(&["enp5s0", "wlan0"]), row(&[])), (Some("enp5s0".into()), Some("enp5s0, wlan0".into()), None));
+}
+
+#[test]
+fn the_motherboard_card_names_its_sensor_chip_and_how_sure_the_names_are() {
+    let mut data = Shared::default();
+    let rows = |data: &Shared| sections(data, &[], &[], false)[2].2.clone();
+    assert!(rows(&data).is_empty(), "no chip, no lines about one");
+    data.info.board_found = crate::hw::boards::Found::new("ASRock", "Example board", ["it8689"], "7.0");
+    // (made-up rows: one named, one not, one without a reading)
+    data.sensors = [("Temperature 5", "°C", 40.0), ("Voltage 7", "V", 3.3), ("Voltage 8", "V", f32::NAN), ("Fan 1", "RPM", 900.0), ("Fan 2", "RPM", 0.0)]
+        .map(|(label, unit, x)| crate::sampler::Sensor { value: x, max: x, board: data.info.board_found.row(label, unit), ..crate::sampler::Sensor::new("Motherboard", label, unit) }).to_vec();
+    let rows = rows(&data);
+    let row = |k: &str| rows.iter().find(|r| r.0 == k).map(|r| r.1.as_str());
+    assert!(row("Sensor chip").unwrap().starts_with("ITE IT8689E"));
+    assert_eq!((row("Cinder reads its"), row("Tested with")), (Some("fans, temperatures, voltages"), Some("Simulated readings only")));
+    assert_eq!((row("Sensor names"), row("On the Sensors page")), (Some("The chip's own: board not in Cinder's list"), Some("1 voltage, 1 fan")));
 }
 
 #[test]

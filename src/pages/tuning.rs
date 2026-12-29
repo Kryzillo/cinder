@@ -199,8 +199,8 @@ pub struct TuneUi {
     pub preset_name: String,
     pub naming: bool,
     pub drift_since: Option<f64>,
-    /// The fan whose name is being edited, and the text so far.
-    pub renaming: Option<(u8, String)>,
+    /// The fan whose name is being edited (its key in `Settings::fan_names`), and the text so far.
+    pub renaming: Option<(String, String)>,
     /// (curve editor, point) being dragged: editor 0 is the GPU fan, n is case-fan header n.
     drag: Option<(u8, usize)>,
     /// The Processor tab's before/after comparison.
@@ -1102,7 +1102,7 @@ fn fan_cols(kinds: &[Option<bool>], n: usize) -> Vec<Vec<usize>> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, f: bool, drag: &mut Option<(u8, usize)>, renaming: &mut Option<(u8, String)>, extra: f32) {
+fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, f: bool, drag: &mut Option<(u8, usize)>, renaming: &mut Option<(String, String)>, extra: f32) {
     let curve = matches!(t.fans.get(&n), Some(FanRule::Curve(..)));
     let v = &data.now.v;
     let rpm = v.get(m::FAN1 + n as usize - 1).copied().unwrap_or(f32::NAN);
@@ -1126,7 +1126,8 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
                 Some(FanRule::Curve(..)) => 2,
             };
             if speed_only {
-                ui.label(RichText::new("The motherboard has no speed control for this header.").font(regular(SMALL)).color(pal().text3));
+                let why = data.info.gap(Reading::FanControl).words().map_or("The motherboard has no speed control for this header.", |w| w.1);
+                ui.label(RichText::new(why).font(regular(SMALL)).color(pal().text3));
             } else if segmented(ui, &format!("fan-mode-{n}"), &mut mode, &["Motherboard", "Fixed", "Curve"]) {
                 match mode {
                     0 => {
@@ -1144,7 +1145,7 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if button(ui, Some(icon::PENCIL_SIMPLE), "Rename", Kind::Ghost).clicked() {
-                    *renaming = Some((n, name.to_string()));
+                    *renaming = Some((n.to_string(), name.to_string()));
                 }
             });
         });
@@ -1208,13 +1209,14 @@ fn name_box(ui: &mut Ui, edit: egui::TextEdit) -> bool {
     enter
 }
 
-fn rename_dialog(app: &mut App, ui: &mut Ui) {
-    let Some((n, mut text)) = app.tuning.renaming.take() else { return };
+/// The box that names a fan input, on this page and on Sensors. `TuneUi::renaming` opens it.
+pub fn rename_dialog(app: &mut App, ui: &mut Ui) {
+    let Some((key, mut text)) = app.tuning.renaming.take() else { return };
     let resp = modal("fan-name").show(ui.ctx(), |ui| {
         ui.set_width(360.0);
-        ui.label(RichText::new(format!("Rename fan header {n}")).font(semibold(TITLE)).color(pal().text));
+        ui.label(RichText::new(format!("Rename fan header {}", key.rsplit('/').next().unwrap_or(&key))).font(semibold(TITLE)).color(pal().text));
         ui.add_space(4.0);
-        ui.label(RichText::new("For example “AIO radiator” or “Rear exhaust”. Leave it empty for the default name.").font(regular(BODY)).color(pal().text2));
+        ui.label(RichText::new("For example “AIO pump” or “Rear exhaust”. Leave it empty for the default name.").font(regular(BODY)).color(pal().text2));
         ui.add_space(14.0);
         let enter = name_box(ui, egui::TextEdit::singleline(&mut text).char_limit(40));
         ui.add_space(18.0);
@@ -1232,13 +1234,13 @@ fn rename_dialog(app: &mut App, ui: &mut Ui) {
     if resp.inner == Some(true) {
         let name = text.trim().to_string();
         if name.is_empty() {
-            app.settings.fan_names.remove(&n.to_string());
+            app.settings.fan_names.remove(&key);
         } else {
-            app.settings.fan_names.insert(n.to_string(), name);
+            app.settings.fan_names.insert(key, name);
         }
         app.sync_settings();
     } else if resp.inner.is_none() && !resp.should_close() {
-        app.tuning.renaming = Some((n, text));
+        app.tuning.renaming = Some((key, text));
     }
 }
 
@@ -2330,7 +2332,7 @@ mod tests {
         press(&mut h, Key::Enter);
         assert_eq!((saved(&h), h.state().tuning.naming), (vec!["Profile 1 quiet".into(), "Daily".to_string()], false));
         // a fan's name
-        h.state_mut().tuning.renaming = Some((2, "AIO".into()));
+        h.state_mut().tuning.renaming = Some(("2".into(), "AIO".into()));
         h.run_steps(3);
         h.event(Event::Text(" radiator".into()));
         h.run_steps(1);
