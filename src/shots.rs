@@ -571,6 +571,26 @@ fn feature_shots() {
     crate::pages::sessions::demo_clear(h.state_mut());
     shoot(&mut h, "sessions-clear");
 
+    // Sensors: a made-up board with a fan named by the user, its unidentified inputs open in the narrow one, and the
+    // System page's motherboard card
+    h.state_mut().page = Page::Sensors;
+    crate::pages::sensors::demo(h.state_mut(), &mut shared.lock().unwrap());
+    h.set_size(vec2(1320.0, 1250.0));
+    shoot(&mut h, "sensors-board");
+    h.state_mut().tuning.renaming = Some(("2".into(), "Example pump".into()));
+    shoot(&mut h, "sensors-board-rename");
+    h.state_mut().tuning.renaming = None;
+    h.state_mut().settings.appearance = 1;
+    h.state_mut().query = "motherboard".into();
+    h.set_size(vec2(760.0, 1700.0));
+    shoot(&mut h, "sensors-board-light-narrow");
+    h.state_mut().query.clear();
+    h.state_mut().page = Page::System;
+    h.set_size(vec2(760.0, 2000.0));
+    shoot(&mut h, "system-board-light-narrow");
+    h.state_mut().settings.appearance = 2;
+    h.state_mut().settings.fan_names.clear();
+
     // Settings, down to "History and recording"
     h.state_mut().page = Page::Settings;
     h.set_size(vec2(1320.0, 2400.0));

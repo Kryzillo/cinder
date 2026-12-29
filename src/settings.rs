@@ -256,7 +256,7 @@ pub struct Settings {
     pub presets: Vec<Preset>,
     /// Saved processor profiles: the CPU keys of a tune under a name the user chose.
     pub cpu_presets: Vec<Preset>,
-    /// Case-fan header number -> the name the user gave it.
+    /// Case-fan header number -> the name the user gave it. A second sensor chip's fan inputs: "asusec/1".
     pub fan_names: std::collections::BTreeMap<String, String>,
     /// The in-game overlay as last applied.
     pub overlay: crate::overlay::Overlay,
@@ -362,7 +362,12 @@ impl Default for Settings {
 
 impl Settings {
     pub fn fan_name(&self, n: u8) -> String {
-        self.fan_names.get(&n.to_string()).filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| format!("Fan {n}"))
+        self.fan_named(&n.to_string()).unwrap_or_else(|| format!("Fan {n}"))
+    }
+
+    /// The user's name for the fan input `key`, if any.
+    pub fn fan_named(&self, key: &str) -> Option<String> {
+        self.fan_names.get(key).filter(|s| !s.trim().is_empty()).cloned()
     }
 
     pub fn path() -> PathBuf {

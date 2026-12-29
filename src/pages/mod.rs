@@ -86,8 +86,8 @@ pub fn has_fan(data: &Shared, n: u8) -> bool {
     data.now.v[k].is_finite() && (data.now.v[k] > 0.0 || data.fan_turned[n as usize - 1] || driven())
 }
 
-/// What a fan card says when it has no fan to list: Cinder charts the graphics card's and a Nuvoton board's, and any
-/// other chip's are only among the sensors. Where the case fans are missing for want of a part that Settings sets up
+/// What a fan card says when it has no fan to list: Cinder charts the graphics card's and those of one of
+/// the board's chips, and any other chip's are only among the sensors. Where the case fans are missing for want of a part that Settings sets up
 /// (Windows' hardware service), or because that part failed, it points there, as the temperature and power beside
 /// it do.
 pub fn no_fans(data: &Shared) -> &'static str {

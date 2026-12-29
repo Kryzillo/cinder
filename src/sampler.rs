@@ -321,14 +321,24 @@ pub struct Sensor {
     pub path: PathBuf,
     /// The device's runtime power state file: reading a sleeping device's sensors would wake it (Linux).
     pub pm: Option<PathBuf>,
+    /// A row of the motherboard's sensor chip: what it is called and how surely. `label` stays the driver's or the
+    /// service's own.
+    pub board: Option<crate::hw::boards::Tag>,
 }
 
 impl Sensor {
     pub fn new(chip: &str, label: &str, unit: &'static str) -> Self {
-        Sensor { chip: chip.into(), label: label.into(), unit, value: f32::NAN, min: f32::NAN, max: f32::NAN, div: 1.0, path: PathBuf::new(), pm: None }
+        Sensor { chip: chip.into(), label: label.into(), unit, value: f32::NAN, min: f32::NAN, max: f32::NAN, div: 1.0, path: PathBuf::new(), pm: None, board: None }
+    }
+
+    /// The name to show: the user's for a fan input, what the board's record says, or the label.
+    pub fn name(&self, names: &crate::settings::Settings) -> String {
+        let Some(tag) = &self.board else { return self.label.clone() };
+        tag.fan.as_ref().and_then(|key| names.fan_named(key)).unwrap_or_else(|| tag.name.clone())
     }
 
     pub fn update(&mut self, value: f32) {
+        let value = if self.board.is_some() { crate::hw::boards::reading(self.unit, value) } else { value };
         self.value = value;
         if value.is_finite() {
             self.min = if self.min.is_nan() { value } else { self.min.min(value) };
@@ -360,6 +370,9 @@ pub enum Reading {
     PowerLimits,
     /// The motherboard sensor chip's temperatures (rows of the Sensors page: they have no metric).
     BoardTemps,
+    /// Its voltages, where the chip is read and they alone are missing (Windows' service from an older version).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    BoardVolts,
     /// Case fan speeds (`m::FAN1` and on).
     CaseFans,
     /// Setting a case fan's speed.
@@ -374,10 +387,11 @@ impl Reading {
             Reading::CpuTemp => "CPU temperature",
             Reading::CoreTemp => "temperature of each core",
             Reading::CpuPower => "CPU power",
-            Reading::CoreVoltage => "core voltage",
+            Reading::CoreVoltage => "requested core voltage",
             Reading::LimitReasons => "what holds the processor back",
             Reading::PowerLimits => "processor power limits",
             Reading::BoardTemps => "motherboard temperatures",
+            Reading::BoardVolts => "motherboard voltages",
             Reading::CaseFans => "case fan speeds",
             Reading::FanControl => "case fan control",
         }
@@ -418,6 +432,8 @@ pub struct Info {
     /// Whether an AMD and an NVIDIA graphics card are in this PC, shown or not. Integrated graphics don't count.
     pub gpu_makers: [bool; 2],
     pub board: String,
+    /// Its sensor chips, and Cinder's entry for the board.
+    pub board_found: crate::hw::boards::Found,
     pub bios: String,
     pub os: String,
     pub kernel: String,
@@ -1105,7 +1121,7 @@ pub fn hw_facts(state: &crate::hw::setup::State, live: Option<&crate::hw::status
                         add(&[CoreTemp], none("reads no temperature for each core from this processor"));
                     }
                     if st.core_mv.is_empty() {
-                        add(&[CoreVoltage], none("reads no core voltage from this processor"));
+                        add(&[CoreVoltage], none("reads no requested core voltage from this processor"));
                     }
                     if st.cpu_why_can == 0 {
                         add(&[LimitReasons], none("can't read what is holding this processor back"));
@@ -1117,6 +1133,8 @@ pub fn hw_facts(state: &crate::hw::setup::State, live: Option<&crate::hw::status
             }
             if st.board_chip.is_empty() {
                 add(&BOARD, why(&st.board_note, "The hardware service doesn't read this motherboard's sensor chip."));
+            } else if st.board_volts.is_empty() && !st.version.is_empty() && st.version != env!("CARGO_PKG_VERSION") {
+                add(&[BoardVolts], Gap::Restricted(format!("The hardware service was set up by Cinder {}, which didn't read them: update it in {WHERE}.", st.version)));
             }
         }
         None => {
@@ -1199,8 +1217,7 @@ pub fn zone_note(why: Option<&str>, zones: bool) -> String {
     }
 }
 
-/// Windows: the heading the motherboard chip's rows go under on the Sensors page: the chip by name, as on Linux.
-#[cfg(any(windows, test))]
+/// The heading the motherboard chip's rows go under on the Sensors page: the chip by its maker's name.
 pub fn board_heading(chip: &str) -> String {
     format!("Motherboard ({chip})")
 }
@@ -1269,11 +1286,13 @@ pub fn power_parts(cpu_w: f32, gpu_w: f32, integrated: bool) -> Vec<(String, f32
 pub type BoardRow = (String, &'static str, f32);
 
 /// Windows: the motherboard sensor chip's rows for the Sensors page: its temperatures under the chip's own input
-/// names (board sensors, which is why none of them is a metric), and its fan inputs that answered.
+/// names (board sensors, which is why none of them is a metric), its voltage inputs at the chip's pins (`Sensor::div`
+/// undoes the board's divider where it is known), and its fan inputs that answered.
 #[cfg(any(windows, test))]
 pub fn board_rows(st: &crate::hw::status::Status) -> Vec<BoardRow> {
     let temps = st.board_temps.iter().map(|(name, c)| (name.clone(), "°C", *c));
-    temps.chain(st.fans.iter().enumerate().filter_map(|(i, rpm)| Some((format!("Fan {}", i + 1), "RPM", (*rpm)?)))).collect()
+    let volts = st.board_volts.iter().map(|(n, v)| (format!("Voltage {n}"), "V", *v));
+    temps.chain(volts).chain(st.fans.iter().enumerate().filter_map(|(i, rpm)| Some((format!("Fan {}", i + 1), "RPM", (*rpm)?)))).collect()
 }
 
 /// Takes a pass's `board_rows` into the list the Sensors page keeps: a row keeps its place, reads nothing in a pass
@@ -1905,7 +1924,7 @@ mod tests {
             assert!(matches!(info.gap(FanControl), Gap::Unsupported(_)), "Windows has no fan control, whatever the service does");
             // the System page's lines are the same facts: one line for the one reason, and none promises a driver
             assert_eq!(info.missing.len(), 2, "{:?}", info.missing);
-            assert!(info.missing[0].starts_with("CPU temperature, temperature of each core, CPU power, core voltage, what holds the processor back, processor power limits, motherboard temperatures, case fan speeds: ") && info.missing[0].contains(says), "{:?}", info.missing);
+            assert!(info.missing[0].starts_with("CPU temperature, temperature of each core, CPU power, requested core voltage, what holds the processor back, processor power limits, motherboard temperatures, case fan speeds: ") && info.missing[0].contains(says), "{:?}", info.missing);
             assert!(info.missing[1].starts_with("Case fan control: ") && !info.missing.iter().any(|m| m.contains("doesn't install")), "{:?}", info.missing);
             assert!(facts.fans.is_empty() && facts.board_chip.is_empty() && facts.cpu_limit_c.is_none() && !facts.live);
         }
@@ -1951,6 +1970,12 @@ mod tests {
         assert_eq!(facts(Status { cpu_no_temp: true, ..intel.clone() }).gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CpuTemp, FanControl]);
         // and a board pass that was skipped (every input without a reading) is still a chip with those fan inputs
         assert_eq!(facts(Status { fans: vec![None; 3], ..intel.clone() }), f);
+        // a service from before voltages were read: they alone are missing, and updating it is what helps. One of this
+        // version without any has a chip that measures none
+        let old = facts(Status { version: "0.21.0-pre.2".into(), ..intel.clone() });
+        assert_eq!(old.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [BoardVolts, FanControl]);
+        assert!(matches!(gap(&old, BoardVolts), Some(Gap::Restricted(why)) if why.contains("set up by Cinder 0.21.0-pre.2") && why.contains("Settings → Hardware sensors")));
+        assert_eq!(facts(Status { version: ours.into(), ..intel.clone() }).gaps, f.gaps);
         // an AMD processor: what it has no register for is missing, the board (switched off) for the service's reason
         let amd = facts(Status { cpu_source: "AMD temperature and energy registers".into(), cpu_temp_c: Some(60.0), ccd_temp_c: vec![58.0], board_note: "Reading the motherboard's sensor chip is switched off.".into(), ..Default::default() });
         assert_eq!(amd.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CoreTemp, CoreVoltage, LimitReasons, PowerLimits, BoardTemps, CaseFans, FanControl]);
@@ -2133,6 +2158,8 @@ mod tests {
         keep_rows(&mut kept, board_rows(&st(&[("SYSTIN", 34.0), ("CPUTIN", 41.5)], &[Some(900.0), Some(0.0), None])));
         // an input at 0 RPM may be an empty header: no row until it turns. One that failed has nothing to show
         assert_eq!(shown(&kept), ["SYSTIN 34 °C", "CPUTIN 41.5 °C", "Fan 1 900 RPM"]);
+        // voltages come between, by the chip's input number
+        assert_eq!(shown(&board_rows(&Status { board_volts: vec![(4, 1.008)], ..st(&[("SYSTIN", 34.0)], &[Some(900.0)]) })), ["SYSTIN 34 °C", "Voltage 4 1.008 V", "Fan 1 900 RPM"]);
         // the next pass: an input missing from it reads nothing and keeps its place, a new one goes at the end, and
         // a fan that has turned shows its 0
         keep_rows(&mut kept, board_rows(&st(&[("CPUTIN", 43.0), ("AUXTIN0", 29.0)], &[Some(0.0), Some(650.0)])));
@@ -2140,6 +2167,29 @@ mod tests {
         // the service stopped: the rows stay, without readings
         keep_rows(&mut kept, Vec::new());
         assert!(kept.len() == 5 && kept.iter().all(|r| r.2.is_nan()));
+    }
+
+    #[test]
+    fn a_board_row_is_called_what_the_user_or_the_record_says_and_impossible_values_are_no_readings() {
+        let found = crate::hw::boards::Found::new("ASUSTeK COMPUTER INC.", "TUF GAMING Z690-PLUS WIFI D4", ["nct6798"], "7.0");
+        let row = |label: &str, unit: &'static str| Sensor { board: found.row(label, unit), ..Sensor::new("Motherboard (Nuvoton NCT6798D)", label, unit) };
+        let mut names = crate::settings::Settings::default();
+        let fan = row("Fan 2", "RPM");
+        assert_eq!(fan.name(&names), "Fan 2");
+        names.fan_names.insert("2".into(), "Pump".into());
+        assert_eq!((fan.name(&names).as_str(), fan.label.as_str()), ("Pump", "Fan 2"), "what a saved overlay line finds it by stays");
+        names.fan_names.insert("2".into(), "  ".into());
+        assert_eq!((fan.name(&names).as_str(), row("Voltage 4", "V").name(&names).as_str(), Sensor::new("Fan", "Fan 2", "RPM").name(&names).as_str()), ("Fan 2", "+12V", "Fan 2"));
+        let mut temp = row("AUXTIN4", "°C");
+        temp.update(127.0);
+        assert!(temp.value.is_nan() && temp.min.is_nan() && temp.max.is_nan());
+        temp.update(30.0);
+        temp.update(0.0);
+        assert!(temp.value.is_nan() && (temp.min, temp.max) == (30.0, 30.0));
+        // not the board's: a drive or a card may really be at 0 °C
+        let mut other = Sensor::new("Graphics", "Edge", "°C");
+        other.update(0.0);
+        assert_eq!(other.value, 0.0);
     }
 
     #[test]

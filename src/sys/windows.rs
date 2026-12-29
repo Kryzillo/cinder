@@ -716,6 +716,7 @@ pub struct Sampler {
     hw_status: Option<Status>,
     /// The motherboard chip's rows of `sensors()`, after the metrics'.
     board: Vec<BoardRow>,
+    board_found: crate::hw::boards::Found,
 }
 
 impl Sampler {
@@ -803,6 +804,7 @@ impl Sampler {
             gpu_models: all.iter().map(|a| format!("{:04x}:{:04x}", a.ids.0, a.ids.1)).collect(),
             gpu_makers: gpu_makers(all.iter().map(|a| (a.ids.0, a.integrated))),
             board: format!("{} {}", breg("BaseBoardManufacturer"), breg("BaseBoardProduct")).trim().to_string(),
+            board_found: crate::hw::boards::Found::new(&breg("BaseBoardManufacturer"), &breg("BaseBoardProduct"), [hw.board_chip.as_str()], ""),
             bios: format!("{} ({})", breg("BIOSVersion"), breg("BIOSReleaseDate")),
             os: format!("{product} {}", reg_str(hklm, nt, "DisplayVersion").unwrap_or_default()).trim().to_string(),
             kernel: format!("build {build}.{}", reg_dword(hklm, nt, "UBR").unwrap_or(0)),
@@ -822,6 +824,7 @@ impl Sampler {
         };
         let mut s = Sampler {
             sys,
+            board_found: info.board_found.clone(),
             pdh,
             freq,
             core_perf,
@@ -1058,13 +1061,16 @@ impl Sampler {
             let chip = if matches!(*idx, m::CPU_USE | m::CPU_MHZ | m::CPU_TEMP | m::CPU_W) { "Processor" } else if *idx == m::RAM { "Memory" } else { gpu.as_str() };
             Sensor::new(chip, label, unit)
         });
-        metrics.chain(self.board.iter().map(|row| Sensor::new(&board, &row.0, row.1))).collect()
+        metrics.chain(self.board.iter().map(|row| {
+            let tag = self.board_found.row(&row.0, row.1);
+            Sensor { div: 1.0 / tag.as_ref().map_or(1.0, |t| t.scale), board: tag, ..Sensor::new(&board, &row.0, row.1) }
+        })).collect()
     }
 
     pub fn refresh_sensors(&mut self, list: &mut [Sensor]) {
         let values = self.sensor_idx.iter().map(|i| self.last[*i]).chain(self.board.iter().map(|row| row.2));
         for (s, value) in list.iter_mut().zip(values) {
-            s.update(value);
+            s.update(value / s.div); // (only a voltage behind the board's divider has one)
         }
     }
 }

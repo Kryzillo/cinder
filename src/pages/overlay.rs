@@ -304,16 +304,11 @@ fn chip(ui: &mut Ui, label: &str, on: bool) -> bool {
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
-/// The name a picked sensor starts with: the user's fan names, and a drive's model for its temperature.
-fn sensor_label(chip: &str, label: &str, names: &Settings) -> String {
-    if chip.starts_with("Motherboard")
-        && let Some(n) = label.strip_prefix("Fan ").and_then(|n| n.parse::<u8>().ok())
-    {
-        return names.fan_name(n);
-    }
-    match chip.strip_prefix("NVMe · ").or_else(|| chip.strip_prefix("SATA · ")) {
-        Some(model) if ["Drive · Composite", "Temperature 1"].contains(&label) => model.to_string(),
-        _ => label.to_string(),
+/// The name a picked sensor starts with: a drive's model for its temperature, else the one the Sensors page shows.
+fn sensor_label(s: &Sensor, names: &Settings) -> String {
+    match s.chip.strip_prefix("NVMe · ").or_else(|| s.chip.strip_prefix("SATA · ")) {
+        Some(model) if ["Drive · Composite", "Temperature 1"].contains(&s.label.as_str()) => model.to_string(),
+        _ => s.name(names),
     }
 }
 
@@ -412,10 +407,10 @@ fn rows_card(ui: &mut Ui, o: &mut Overlay, data: &Shared, names: &Settings) {
                 }
                 let now = if s.value.is_finite() { format!("  {} {}", num(s.value, if s.unit == "V" { 2 } else { 0 }), s.unit) } else { String::new() };
                 // Windows' readings have no file: the overlay finds them by name
-                if ui.selectable_label(false, format!("{}{now}", s.label)).clicked()
+                if ui.selectable_label(false, format!("{}{now}", s.name(names))).clicked()
                     && let Some(path) = if cfg!(windows) { Some(String::new()) } else { s.stable_path() }
                 {
-                    let label = sensor_label(&s.chip, &s.label, names);
+                    let label = sensor_label(s, names);
                     let sensor = SensorRef { label, chip: s.chip.clone(), name: s.label.clone(), path, unit: s.unit.to_string(), div: s.div };
                     o.rows.push(Row { id: "sensor".into(), on: true, sensor: Some(sensor) });
                 }
@@ -632,7 +627,7 @@ fn lines(o: &Overlay, data: &Shared, f: bool, screen: Vec2, frames: &Frames) -> 
                 // by its file, which is what a game's overlay reads; Windows' readings have none and go by name
                 let file = Path::new(&s.path).file_name();
                 let picked = |x: &&Sensor| if s.path.is_empty() { x.chip == s.chip && x.label == s.name } else { x.path.file_name() == file && x.stable_path().as_deref() == Some(&s.path) };
-                let x = data.sensors.iter().find(picked).map_or(f32::NAN, |x| x.value);
+                let x = data.sensors.iter().find(picked).map_or(f32::NAN, |x| if s.path.is_empty() { x.value } else { x.value * x.div / s.div }); // (a line saved before the board's divider was known shows the pin's value in the game)
                 let value = match s.unit.as_str() {
                     "°C" => deg(x),
                     "V" => format!("{} V", if x.is_finite() { format!("{x:.2}") } else { "–".into() }),
@@ -965,11 +960,17 @@ mod tests {
     fn picked_sensors_get_friendly_names() {
         let mut s = Settings::default();
         s.fan_names.insert("2".into(), "AIO radiator".into());
-        assert_eq!(sensor_label("Motherboard (nct6798)", "Fan 2", &s), "AIO radiator");
-        assert_eq!(sensor_label("Motherboard (nct6798)", "Fan 4", &s), "Fan 4");
-        assert_eq!(sensor_label("NVMe · Samsung SSD 980 PRO 2TB", "Drive · Composite", &s), "Samsung SSD 980 PRO 2TB");
-        assert_eq!(sensor_label("SATA · Example SSD 1TB · 2:0:0:0", "Temperature 1", &s), "Example SSD 1TB · 2:0:0:0");
-        assert_eq!(sensor_label("Graphics (amdgpu)", "Hotspot · junction", &s), "Hotspot · junction");
+        let found = crate::hw::boards::Found::new("", "", ["nct6798"], "");
+        let named = |chip: &str, label: &str| {
+            let board = if chip.starts_with("Motherboard") { found.row(label, if label.starts_with("Fan") { "RPM" } else { "°C" }) } else { None };
+            sensor_label(&Sensor { board, ..Sensor::new(chip, label, "") }, &s)
+        };
+        assert_eq!(named("Motherboard (Nuvoton NCT6798D)", "Fan 2"), "AIO radiator");
+        assert_eq!(named("Motherboard (Nuvoton NCT6798D)", "Fan 4"), "Fan 4");
+        assert_eq!(named("Motherboard (Nuvoton NCT6798D)", "SYSTIN"), "System · SYSTIN");
+        assert_eq!(named("NVMe · Samsung SSD 980 PRO 2TB", "Drive · Composite"), "Samsung SSD 980 PRO 2TB");
+        assert_eq!(named("SATA · Example SSD 1TB · 2:0:0:0", "Temperature 1"), "Example SSD 1TB · 2:0:0:0");
+        assert_eq!(named("Graphics (amdgpu)", "Hotspot · junction"), "Hotspot · junction");
     }
 
     #[test]
@@ -1098,24 +1099,28 @@ mod tests {
         let sensor = |n: u32, value: f32| {
             let hwmon = dir.join(format!("nvme{n}/hwmon{n}"));
             std::fs::create_dir_all(&hwmon).unwrap();
-            Sensor { path: hwmon.join("temp1_input"), value, ..Sensor::new("NVMe · Example SSD 1TB", "Drive · Composite", "°C") }
+            Sensor { path: hwmon.join("temp1_input"), value, div: 1000.0, ..Sensor::new("NVMe · Example SSD 1TB", "Drive · Composite", "°C") }
         };
         let mut data = Shared::default();
         data.sensors = vec![sensor(0, 41.0), sensor(1, 52.0)];
         let mut picked = SensorRef { label: "SSD".into(), chip: "NVMe".into(), name: "Drive".into(), path: data.sensors[1].stable_path().unwrap(), unit: "°C".into(), div: 1000.0 };
-        let shown = |s: &SensorRef| {
+        let shown = |data: &Shared, s: &SensorRef| {
             let o = Overlay { rows: vec![Row { id: "sensor".into(), on: true, sensor: Some(s.clone()) }], ..Default::default() };
-            lines(&o, &data, false, vec2(1920.0, 1080.0), &example_frames())[0].cells[0].0.clone()
+            lines(&o, data, false, vec2(1920.0, 1080.0), &example_frames())[0].cells[0].0.clone()
         };
         if cfg!(target_os = "linux") {
-            assert_eq!(shown(&picked), "52°C");
+            assert_eq!(shown(&data, &picked), "52°C");
             // one that's gone shows nothing, as in the game, not its twin's reading
             picked.path = picked.path.replace("nvme1", "nvme9");
-            assert_eq!(shown(&picked), "–°C");
+            assert_eq!(shown(&data, &picked), "–°C");
+            // a line picked before Cinder knew this input's divider: the game divides by the line's own number
+            picked.path = data.sensors[1].stable_path().unwrap();
+            (data.sensors[1].div, data.sensors[1].value) = (500.0, 80.0);
+            assert_eq!(shown(&data, &picked), "40°C");
         }
         // Windows' readings have no file
         (picked.path, picked.chip, picked.name) = (String::new(), "NVMe · Example SSD 1TB".into(), "Drive · Composite".into());
-        assert_eq!(shown(&picked), "41°C");
+        assert_eq!(shown(&data, &picked), "41°C");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
