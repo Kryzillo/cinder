@@ -3,9 +3,9 @@
 For Cinder Beta 0.21.0 pre-release 1, written 2026-12-28 from the code. Each part names the file and the list in it
 that it was taken from, so that it can be checked.
 
-**None of the Windows readings below has run on real hardware.** They are compiled and unit-tested against
-simulated hardware. "Supported" in this document means "the code is written for it and its tests are for it", and
-nothing more. The only real hardware any of Cinder's hardware code has run on is one Linux PC (Intel Core i7-12700KF,
+**Of the Windows readings below, only the Intel processor's have run on real hardware, and on one PC**: one Intel laptop (Core i7-12800HX; `testing.md`, "Results").
+Everything else is compiled and unit-tested against simulated hardware. "Supported" in this document means "the code is written for it and its tests are for it", and
+nothing more. The only other real hardware any of Cinder's hardware code has run on is one Linux PC (Intel Core i7-12700KF,
 ASUS board with a Nuvoton NCT6798D), and only for what Linux reads there.
 
 ## 1. Processors

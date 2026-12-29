@@ -3,7 +3,7 @@
 Documents for Cinder Beta 0.21.0 pre-release 1, which adds hardware readings on Windows through the PawnIO driver and
 a small Windows service of Cinder's own.
 
-Nothing in it has run on real Windows hardware. Every Windows hardware path is compiled and unit-tested against
+Only the Intel processor readings have run on real Windows hardware, on one Intel laptop (Core i7-12800HX; `testing.md`, "Results"). Every Windows hardware path is compiled and unit-tested against
 simulated hardware; the service, its set-up and its removal have also run against a real PawnIO in a virtual
 machine that has no sensors (`testing.md`, "Results").
 

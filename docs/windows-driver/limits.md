@@ -8,10 +8,11 @@ the reference notes behind the code could not confirm or found two sources disag
 the parts work. Each names the file it comes from. Where each of the owner's objectives stands is in section 7. The
 security concerns have their own section, and the recommended next steps are at the end.
 
-## 1. Nothing has run on real Windows hardware
+## 1. Almost nothing has run on real Windows hardware
 
-Every Windows hardware path is compiled and unit-tested against simulated hardware. None of it has run on a PC
-with a real processor's registers, a real sensor chip or real fans: no such Windows PC can be reached. The
+Every Windows hardware path is compiled and unit-tested against simulated hardware. The Intel processor readings have run on one Intel laptop (Core i7-12800HX; `testing.md`, "Results"), where
+the power agreed with Windows' own meter. Nothing else has run on a PC with real registers, and nothing at all with
+a real sensor chip or real fans. The
 service, its set-up and removal, and its conversation with a real PawnIO have run in a virtual machine that has no
 sensors (`testing.md`, "Results"); no reading came out of that run. The automated tests prove that the code does what the references say. They cannot prove
 that the references are right for a given PC, or that a real chip behaves like the simulated one (`testing.md`).

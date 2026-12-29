@@ -5,8 +5,8 @@ For Cinder Beta 0.21.0 pre-release 1, written 2026-12-28.
 Two things are here: what the automated tests cover and what they can't show, and a plan for people who have real
 hardware. What was actually run, and how it went, is in "Results" at the end.
 
-No Windows PC with real sensors could be reached while this was written. Every Windows hardware path is compiled and
-unit-tested against simulated hardware, and has never run on real hardware.
+Every Windows hardware path is compiled and unit-tested against simulated hardware. The Intel processor readings
+have run on one real PC, a laptop ("Results" at the end); nothing else has run on real hardware.
 
 ## 1. What the automated tests cover
 
@@ -231,8 +231,8 @@ For each case:
 What was actually run, on 28 December 2026. The automated tests ran on the commit `d18c452` of the work branch, and GitHub's build on `29bd8ee`, which differs
 from it in one line of one test. The
 run of the service in a virtual machine was made on `4b46930`, one commit earlier; the changes between the two are
-the wording of a few sentences, one line the service writes to its log, and a label on the Processor tab. Nothing
-below is a run on real Windows hardware: none could be reached.
+the wording of a few sentences, one line the service writes to its log, and a label on the Processor tab. Only the
+last part, "One real PC", is a run on real Windows hardware.
 
 ### Automated tests
 
@@ -291,9 +291,35 @@ A first run of an earlier commit on the same machine found three defects, which 
 processor that gives nothing got no explanation, one of the chip's notes was not a sentence, and nothing told the
 user that PawnIO can't be removed while the service runs.
 
+### One real PC: an Intel laptop
+
+An MSI Raider GE67HX laptop: Intel Core i7-12800HX (8 performance and 8 efficiency cores, 24 threads), Intel
+graphics only, Windows 11 Home (build 26300), Secure Boot on, Memory Integrity off, on mains power. GitHub's
+Windows build of `29bd8ee` (the portable zip), run from a folder of its own next to an installed Cinder Beta 0.20.0.
+It is one PC: it says nothing about other Intel models, about AMD, or about any sensor chip.
+
+| Step | What happened |
+|---|---|
+| Self-test without PawnIO | Passed; the readings were listed as missing with "Needs PawnIO…", and "PawnIO isn't installed." |
+| PawnIO 2.2.0 installed (same installer, checksum and signature checked on the laptop) | Installed; Windows loaded the driver. |
+| Set-up, from an administrator's session | Finished; the service started, opened PawnIO 2.2.0 and wrote readings from its first second. |
+| Package power | 23 to 25 W idle, 28 to 34 W under a light load, back to 23 W after. Next to each sample, Windows' own energy meter for the package (the `Energy Meter(RAPL_Package0_PKG)` counter) read within 1 W of it, 17 samples out of 17. |
+| Package and core temperatures | Package 65 to 76 °C, cores 58 to 76 °C; they rose under load and fell after. The two threads of a performance core carry the same value, as designed. The temperature limit read 100 °C. There was nothing independent to compare the temperatures with: the laptop's ACPI thermal zone stood at 71.1 °C throughout. |
+| Requested core voltages | 0.75 to 0.86 V idle, 1.25 to 1.31 V under load. Plausible; not compared with anything. |
+| Power limits | PL1 200 W and PL2 200 W, both switched on, 56 s window, not locked. Not compared with anything; whether a second copy of the limits is the one in force on this laptop is not known. |
+| What holds the processor back | Nothing, in every sample. A case where something does was not produced. |
+| Self-test with the service running | Passed; processor temperature, hottest core and power had readings, and the service line read "Running. Processor: Intel thermal and energy registers." |
+| The motherboard chip | Left switched off on purpose: a laptop has an embedded controller, not one of the chips Cinder reads. |
+
+Not done on the laptop: looking at the window (it was run over a remote shell), sleep and wake, a heavy load up to
+the temperature limit, Memory Integrity on, removal.
+
+One thing this run showed that the design did not know: Windows itself offers the package's power on this laptop
+through its energy meter counters, without any driver.
+
 ### Not run
 
-- Anything on real hardware: no register that answers, no sensor chip, no fan, no AMD processor, no laptop.
+- Anything else on real hardware: no sensor chip, no fan, no AMD processor, no other Intel model, no desktop.
 - The cases of section 3 (A to K), except the parts of E, F, G and J that the table above covers.
 - Clicking Yes at Windows' prompt from the window: set-up and removal were run directly from an administrator's
   session, which is the same program the prompt starts.
