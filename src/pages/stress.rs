@@ -278,18 +278,19 @@ fn start(ui: &mut Ui, plan: &Plan, blind: bool) -> bool {
 
 // ---------------------------------------------------------------- while a test runs
 
-/// "All cores · 20 threads", "Single core · tied to thread 4", "Heavy workload", with the tune's name when one was noted.
-fn what(r: &Record) -> String {
-    let mut s = match (r.kind, r.single) {
+/// "All cores · 20 threads", "Single core · tied to thread 4", "Heavy workload".
+fn load(r: &Record) -> String {
+    match (r.kind, r.single) {
         (Kind::Gpu, _) => gpu::LEVELS.get(r.level).map_or("Graphics".to_string(), |l| format!("{} workload", l.0)),
         (Kind::Cpu, true) => r.core.map_or("Single core".to_string(), |c| format!("Single core · tied to thread {c}")),
         (Kind::Cpu, false) if r.threads > 0 => format!("All cores · {} threads", r.threads),
         (Kind::Cpu, false) => "All cores".into(),
-    };
-    if !r.label.is_empty() {
-        s += &format!(" · {} tune", r.label);
     }
-    s
+}
+
+/// `load`, with the tune's name when one was noted.
+fn what(r: &Record) -> String {
+    if r.label.is_empty() { load(r) } else { format!("{} · {} tune", load(r), r.label) }
 }
 
 /// The throttling indicator: its color, icon and words. Not being told is its own state, never "not throttling".
@@ -480,7 +481,7 @@ fn live_view(app: &mut App, ui: &mut Ui, data: &Shared, live: &Live, f: bool) {
             };
             ui.label(RichText::new(progress).font(semibold(TITLE)).color(pal().text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled_ui(!live.stopping, |ui| big_button(ui, icon::STOP, "Stop", Button::Danger)).inner.clicked() {
+                if ui.add_enabled_ui(!live.stopping, |ui| big_button(ui, icon::STOP, "Stop test", Button::Danger)).inner.clicked() {
                     stress::stop(&app.stress);
                 }
             });
@@ -683,7 +684,9 @@ fn past_card(app: &mut App, ui: &mut Ui, records: &[Record], kind: Kind, f: bool
             p.hline(rect.x_range(), rect.top().round() + 0.5, Stroke::new(1.0, pal().border));
             let y = rect.center().y;
             cell(p, 0, y, if when.is_empty() { "—" } else { &when }, regular(BODY), pal().text2);
-            cell(p, 1, y, &what(r), regular(BODY), pal().text);
+            // (the tune first: it's what tells the rows apart where the cell is cut)
+            let test = if r.label.is_empty() { load(r) } else { format!("{} tune · {}", r.label, load(r)) };
+            cell(p, 1, y, &test, regular(BODY), pal().text);
             // the mark's icon in its color, the words in plain text beside it
             p.text(pos2(x(2), y), Align2::LEFT_CENTER, ic, regular(15.0), color);
             crate::widgets::cell(p, x(2) + 22.0, x(3) - x(2) - 32.0, y, label, regular(BODY), pal().text);
@@ -840,7 +843,7 @@ mod tests {
             demo(&mut app, &mut data, Demo::Running);
             app.stress_ui.tab = 1; // the page goes to the running test's tab by itself
             let text = draw(&ctx, &mut app, &data, width);
-            for want in ["Processor test running", "All cores · 20 threads · Stock tune", "6:40 left of 10 minutes", "Stop", "Stops at 95 °C", "blocks/s", "Held back right now by: power limit.", "Held back for about 9 min 31 s so far.", "Temperature", "Clock", "Power", "Fans", "Fan 1", "Clock per thread", "P0", "E19", "Past results"] {
+            for want in ["Processor test running", "All cores · 20 threads · Stock tune", "6:40 left of 10 minutes", "Stop test", "Stops at 95 °C", "blocks/s", "Held back right now by: power limit.", "Held back for about 9 min 31 s so far.", "Temperature", "Clock", "Power", "Fans", "Fan 1", "Clock per thread", "P0", "E19", "Past results"] {
                 assert!(text.contains(want), "running at {width}: no {want:?} in\n{text}");
             }
             assert!(!text.contains("Start…") && app.stress_ui.tab == 0, "no second test can be set up meanwhile\n{text}");
@@ -883,6 +886,13 @@ mod tests {
         for want in ["2030-05-05 00:00", "All cores · 20 threads", "Stopped for safety"] {
             let whole: Vec<bool> = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == want).then_some(!t.galley.elided) } else { None }).collect();
             assert_eq!(whole, [true], "{want}");
+        }
+        // two tunes' rows differ in what is left of a cut cell
+        let records = ["Stock", "Quiet"].map(|label| Record { label: label.into(), ..records[0].clone() });
+        let mut out = ctx.run_ui(input(), |ui| past_card(&mut app, ui, &records, Kind::Cpu, false));
+        out.textures_delta.clear();
+        for want in ["Stock tune", "Quiet tune"] {
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.rows.iter().map(|r| r.text()).collect::<String>().starts_with(want))), "{want}");
         }
     }
 

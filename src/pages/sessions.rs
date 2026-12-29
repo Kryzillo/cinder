@@ -83,7 +83,7 @@ enum Act {
 }
 
 const RANGES: [(&str, u64); 4] = [("All", u64::MAX), ("30 days", 30 * 86400), ("7 days", 7 * 86400), ("24 hours", 86400)];
-const RECORD_OFF: &str = "Game sessions aren't being recorded. Turn on Settings → Game sessions to keep when each game runs and how the PC does while it runs.";
+const RECORD_OFF: &str = "Game sessions aren't being recorded. Turn on Game sessions in Settings, under History and recording, to keep when each game runs and how the PC does while it runs.";
 const ONLY_WHILE_RUNNING: &str = "Sessions are recorded only while Cinder is running: a game played with Cinder closed leaves no session. A game still running when Cinder is closed is kept up to that moment and marked cut short. If Cinder crashes or is ended by the system, the last minute at most is lost.";
 const LINUX_FPS: &str = "Frame rates aren't recorded on Linux: there is no reliable way to count another program's frames here, so sessions keep temperatures, load, clocks and power only.";
 
@@ -1496,7 +1496,7 @@ mod tests {
             // recording off, nothing recorded: said, with where to turn it on; no "playing now", nothing to add
             let (mut state, mut data) = (SessionsUi::default(), Shared::default());
             let t = tab(&mut state, &mut data, &env(false, FpsWhy::Linux));
-            assert!(has(&t, "Game sessions aren't being recorded. Turn on Settings → Game sessions") && has(&t, "No sessions recorded.") && has(&t, "only while Cinder is running"), "{width}: {t:?}");
+            assert!(has(&t, "Game sessions aren't being recorded. Turn on Game sessions in Settings, under History and recording, to keep") && has(&t, "No sessions recorded.") && has(&t, "only while Cinder is running"), "{width}: {t:?}");
             // closing Cinder writes the running game down as it stands; only a crash or a kill loses its last minute
             assert!(has(&t, "when Cinder is closed is kept up to that moment") && has(&t, "the last minute at most is lost") && !has(&t, "kept up to its last minute"), "{width}: {t:?}");
             assert!(!has(&t, "Playing now") && !has(&t, "isn't recognized") && !has(&t, "0 FPS"), "{width}: {t:?}");

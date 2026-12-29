@@ -137,7 +137,9 @@ fn facts(ui: &mut Ui, rows: &[(&str, String)]) {
     const LEAST: f32 = 340.0;
     let n = if ui.available_width() >= 2.0 * LEAST { 2 } else { 1 };
     let each = rows.len().div_ceil(n);
-    panes(ui, each as f32 * 34.0, n, LEAST.min(ui.available_width()), |ui, i| super::kv_rows(ui, &rows[i * each..rows.len().min((i + 1) * each)]));
+    let parts: Vec<_> = rows.chunks(each.max(1)).collect();
+    // (a value at the end of one column and the next column's label would read as one phrase at the cards' own gap)
+    side_by_side(ui, &vec![1.0; parts.len()], 32.0, |ui, i| super::kv_rows(ui, parts[i]));
 }
 
 /// One line of a table: a name with a smaller line under it, and figures in columns of these widths at the right,
@@ -338,7 +340,7 @@ fn latency_card(ui: &mut Ui, state: &mut NetUi, s: &mut Settings, live: &Live, n
     let from = (unix - back.min(unix)) / step * step;
     // (what the monitor has is about the targets it last heard of: a new one has nothing yet)
     let place = |t: &Target| live.targets.iter().position(|x| x == t);
-    let views: Vec<(Vec<f32>, Stats)> = s.net_targets.iter().map(|t| if saved { netmon::curve(&live.saved.lines, t, from, unix, step) } else { (Vec::new(), place(t).map_or_else(|| netmon::stats(std::iter::empty()), |i| live.stats(i, now, range))) }).collect();
+    let views: Vec<(Vec<f32>, Stats)> = s.net_targets.iter().map(|t| if saved { netmon::curve(&live.saved.lines, t, from, unix, step) } else { (Vec::new(), place(t).filter(|_| s.net_monitor).map_or_else(|| netmon::stats(std::iter::empty()), |i| live.stats(i, now, range))) }).collect();
 
     let mut remove = None;
     if !s.net_targets.is_empty() {
@@ -855,6 +857,18 @@ mod tests {
     }
 
     #[test]
+    fn the_two_columns_of_details_keep_apart() {
+        let mut app = app();
+        demo(&mut app, true, 0);
+        for width in [760.0, 1000.0, 2264.0] {
+            let (texts, _) = draw(&mut app, width);
+            let label = texts.iter().find(|t| t.0 == "MAC address").unwrap().1;
+            let end = texts.iter().filter(|t| (t.1.center().y - label.center().y).abs() < 4.0 && t.1.right() < label.left()).map(|t| t.1.right()).fold(0.0, f32::max);
+            assert!(end > 0.0 && label.left() - end > 28.0, "{width}: {} px", label.left() - end);
+        }
+    }
+
+    #[test]
     fn a_mac_address_and_a_wifi_name_wait_for_the_eye() {
         let mut app = app();
         demo(&mut app, true, 0);
@@ -878,6 +892,7 @@ mod tests {
         demo(&mut app, false, 0);
         let d = draw(&mut app, 1000.0);
         assert!(has(&d, "Not monitored") && !has(&d, "Ask every") && has(&d, "Up to 4 targets"));
+        assert!(!d.0.iter().any(|t| t.0.ends_with(" ms")), "old figures look current beside \"Not monitored\"");
         demo(&mut app, true, 0);
         let d = draw(&mut app, 1000.0);
         for what in ["Doesn't answer", "TCP port 443 · no answer", "Ping", "Ask every", "Interruptions", "stopped answering", "Lost answers", "Slow answers", "Quiet time"] {

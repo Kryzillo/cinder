@@ -292,7 +292,7 @@ fn page(state: &mut PerfUi, ui: &mut Ui, data: &Shared, env: &Env, limits: &mut 
             State::Changed => format!("No game runs slower, but the PC runs differently in {}: see below.", n(changed)),
             State::Steady => format!("Nothing got worse in the {} with enough sessions to compare.", n(steady)),
             State::Few => format!("Cinder compares a game's newest 3 sessions with up to {BASE_MAX} before them. It takes {NEED} sessions of 10 minutes or more of one game, on the same hardware, tune, screen mode and power source, before it can say anything."),
-            State::Off => "Game sessions aren't being recorded, so there is nothing to compare. Turn on Settings, under History and recording: Game sessions.".into(),
+            State::Off => "Game sessions aren't being recorded, so there is nothing to compare. Turn on Game sessions in Settings, under History and recording.".into(),
         });
         if !env.record && state != State::Off {
             para(ui, "Game sessions aren't being recorded now: this is about the ones already saved. Turn them on in Settings, under History and recording.");
@@ -572,7 +572,7 @@ mod tests {
         let t = draw(624.0, &mut PerfUi::default(), &empty, &ENV);
         assert!(has(&t, "Not enough sessions yet") && has(&t, "It takes 6 sessions") && has(&t, "Reading the saved drive activity") && !has(&t, "Steady"), "{t:?}");
         let t = draw(624.0, &mut PerfUi::default(), &empty, &Env { record: false, drives_on: false, ..ENV });
-        assert!(has(&t, "Not recorded") && has(&t, "Game sessions aren't being recorded, so there is nothing to compare") && has(&t, "Drive activity isn't being recorded now") && !has(&t, "Steady"), "{t:?}");
+        assert!(has(&t, "Not recorded") && has(&t, "Game sessions aren't being recorded, so there is nothing to compare. Turn on Game sessions in Settings, under History and recording.") && has(&t, "Drive activity isn't being recorded now") && !has(&t, "Steady"), "{t:?}");
         let state = PerfUi::default();
         state.slot.lock().unwrap().got = Some(Arc::new(Err("The saved drive activity couldn't be read: permission denied.".into())));
         assert!(has(&draw(624.0, &mut { state }, &empty, &ENV), "permission denied"));

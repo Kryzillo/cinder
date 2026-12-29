@@ -895,8 +895,7 @@ impl App {
         for action in ctx.input_mut(|i| keybinds::take(&mut i.events, &keys)) {
             match action {
                 Action::Open(page) => {
-                    self.page = page;
-                    self.query.clear();
+                    self.open(page, data);
                 }
                 Action::Record => self.toggle_recording(data),
                 Action::ZoomIn => egui::gui_zoom::zoom_in(ctx),
@@ -934,6 +933,15 @@ impl App {
         self.edit_key(None);
         self.key_note = before.zip(keys).map(|(b, k)| format!("{k} was “{}”, which has no keybind now.", b.name()));
         self.sync_settings();
+    }
+
+    /// Goes to a page. Health opens on the part its mark in the sidebar is about, when that is the system's log.
+    fn open(&mut self, page: Page, data: &Shared) {
+        self.page = page;
+        self.query.clear(); // Processes and Sensors each search their own list
+        if page == Page::Health && data.health.alarm() != Some(crate::health::Verdict::Critical) && data.crashes.alarm(crate::tune::unix_now()) {
+            self.health_ui.section = pages::health::Section::Crashes;
+        }
     }
 
     /// `compact`: icons only, for narrow windows (labels move into tooltips).
@@ -1023,8 +1031,7 @@ impl App {
             go = Some(Page::Settings);
         }
         if let Some(page) = go {
-            self.page = page;
-            self.query.clear(); // Processes and Sensors each search their own list
+            self.open(page, data);
         }
         let lines = self.status_lines(data);
         let h = 18.0 + lines.len() as f32 * 24.0;
@@ -2211,6 +2218,29 @@ mod tests {
         for (tune, nv) in [(None, None), (Some(&radeon), None), (None, Some(&second)), (Some(&radeon), Some(&second))] {
             assert!(matches!(status(tune, nv, nv_only.clone()), TuneStatus::Unknown));
         }
+    }
+
+    #[test]
+    fn health_opens_on_what_its_mark_is_about() {
+        use pages::health::Section;
+        let mut app = App::build(&egui::Context::default(), false, None);
+        let now = crate::tune::unix_now();
+        let mut data = Shared::default();
+        let mut opened = |data: &Shared, page: Page| {
+            app.health_ui.section = Section::Drives;
+            app.open(page, data);
+            app.health_ui.section == Section::Crashes
+        };
+        assert!(!opened(&data, Page::Health), "nothing is wrong");
+        data.crashes = crate::crashes::demo(now);
+        assert!(opened(&data, Page::Health) && !opened(&data, Page::Drives));
+        // a failing drive is the worse of the two, and what the mark says
+        data.health = crate::health::demo(now);
+        assert!(!opened(&data, Page::Health));
+        data.health.drives.truncate(2); // only a worn one: the mark is the log's
+        assert!(opened(&data, Page::Health));
+        data.crashes.seen(now);
+        assert!(!opened(&data, Page::Health));
     }
 
     #[test]
