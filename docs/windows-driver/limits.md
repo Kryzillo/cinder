@@ -10,9 +10,10 @@ security concerns have their own section, and the recommended next steps are at 
 
 ## 1. Nothing has run on real Windows hardware
 
-Every Windows hardware path, from opening PawnIO to the last register, is compiled and unit-tested against simulated
-hardware. None of it has run on a PC with a real processor's registers, a real sensor chip or real fans: no such
-Windows PC can be reached. The automated tests prove that the code does what the references say. They cannot prove
+Every Windows hardware path is compiled and unit-tested against simulated hardware. None of it has run on a PC
+with a real processor's registers, a real sensor chip or real fans: no such Windows PC can be reached. The
+service, its set-up and removal, and its conversation with a real PawnIO have run in a virtual machine that has no
+sensors (`testing.md`, "Results"); no reading came out of that run. The automated tests prove that the code does what the references say. They cannot prove
 that the references are right for a given PC, or that a real chip behaves like the simulated one (`testing.md`).
 
 So a wrong figure on a real PC is possible in every reading below, and reading a sensor chip on a board nobody has
@@ -21,9 +22,9 @@ and marked experimental.
 
 The parts that only exist on Windows and can't be tested anywhere else are reasoned from Microsoft's documentation
 and compiled, not run: the service's watchdog, the time limit on set-up and removal, the logging of Windows' error
-codes, and how Windows behaves when another program keeps one of the service's files busy. No page was looked at on
-a screen after the last changes either (the "Requested voltage" column, the longer text of the Settings card, the
-fan cards' "No fan speeds: see Settings").
+codes, and how Windows behaves when another program keeps one of the service's files busy. Of the changed pages only Overview and
+the Settings card were looked at on a screen, in that virtual machine; the "Requested voltage" column and the fan
+cards' "No fan speeds: see Settings" were not.
 
 ## 2. Processors
 
@@ -143,7 +144,7 @@ fan cards' "No fan speeds: see Settings").
 - **A chip that gives an address the released PawnIO module can't hand out is not read.** The module in release
   0.2.12 accepts an address whose low three bits are 0 or 5. One NCT6799D board is known to report another value
   (0x207). The module's newer source handles it, but that is not in a release, and Cinder ships the release
-  unchanged. Cinder says "…: it gives an address Cinder can't use (0x….)" (`superio::base`).
+  unchanged. Cinder says "…: it gives an address Cinder can't use (0x….)." (`superio::base`).
 - **A failed first search is not repeated.** If the search for the chip fails when the service starts, even for a
   passing reason, the board stays without readings until the service starts again, which is the next time Cinder is
   opened after it was closed for 15 s (`service::Hw::pass`).
@@ -180,10 +181,14 @@ fan cards' "No fan speeds: see Settings").
   chip doesn't give the register number back, this shows no board readings at all; that is the safer failure, and
   nothing tells the user why. LibreHardwareMonitor switches the check off for the IT8688E and neither reference has
   another check that only reads, so that chip's values go unchecked (`superio.rs`, `shortcut:`).
-- **ITE: two things the Linux driver does are neither done nor looked at.** The driver switches the chip's SMBus
+- **ITE: one thing the Linux driver does is neither done nor looked at.** The driver switches the chip's SMBus
   access off around each read on some chips (register 0xF3); Cinder doesn't read that register, and relies on the
-  check above. The driver also starts the chip's monitoring (register 0, bit 0); Cinder never writes that, so on a
-  board whose firmware left monitoring stopped it shows no board readings.
+  check above.
+- **ITE: the start bit is read and never written.** The Linux driver sets bit 0 of register 0 when it starts and
+  again after sleep; Cinder shows board readings only while that bit is set. What the bit means is taken from the
+  name of the driver's function alone, and whether every board's firmware sets it, also after sleep, is not known.
+  On a board that leaves it clear, Cinder shows no board readings where other tools show some. The card names the
+  chip and gives no reason; the service's log has a line with what the chip's three identity registers read.
 - **ITE, other.** Which values mean "no sensor" on a temperature input is a rule of thumb (only 1 to 125 °C
   counts). A fan above 10,500 RPM is taken for noise. The two halves of a fan's count are read one after the other,
   not as one step, and whether the chip holds them still meanwhile was not confirmed. Inputs are called
@@ -203,7 +208,7 @@ fan cards' "No fan speeds: see Settings").
   anything, is in `testing.md`, "Results".
 - **Windows with its hypervisor on** (Memory Integrity, Hyper-V, WSL 2). Windows then runs above a hypervisor that
   may refuse or change some register reads. Microsoft names none, and no official statement says whether PawnIO
-  loads with Memory Integrity on; there are only users' reports (`research.md`). Cinder needs none of these
+  loads with Memory Integrity on. PawnIO 2.2.0 loaded with Memory Integrity and Secure Boot on in the one virtual machine it was tried in (`testing.md`, "Results"); that is one Windows build, and says nothing of register reads on a real PC. Cinder needs none of these
   switched off and never suggests it. If PawnIO doesn't load or a read is refused, the app says so and shows no
   reading.
 - **PCs where PawnIO does not load.** The Settings card says "Running, with a problem" with the service's
@@ -229,6 +234,9 @@ fan cards' "No fan speeds: see Settings").
 - **A service that stops while Cinder is open stays stopped.** Cinder asks Windows to start the service when Cinder
   opens and after a set-up, and at no other time. If an administrator stops it, it breaks off, or its watchdog ends
   it, the readings stay away and the card says "Set up, not running" until Cinder is closed and opened again.
+- **A service that can't register with Windows ends at once.** If Windows refuses the service's control handler,
+  the service's process ends without a line in its own log; only Windows' System log says that it failed to
+  start. No way to make that happen was found.
 - **Set-up and removal give up after 2 minutes.** If another program keeps one of the service's files in Program
   Files busy, the elevated set-up or removal ends itself and Cinder says so ("… didn't finish in 2 minutes and was
   stopped. … Try again."). The service may then be half set up, or deleted with its folder still there. Trying
@@ -403,14 +411,14 @@ enforcement switched off, and Cinder changes none of them (`signing.md`).
    family, a laptop. Until then every Windows reading keeps its "not run on real hardware".
 2. **Close the gaps found while writing this.** Find the board's chip again after a failed first search; give a
    reason where a reading stays blank (an AMD temperature register that answers nothing, an Intel processor without
-   a package sensor, an ITE chip that fails its check); check an ITE chip's start bit; ask Windows to start the
+   a package sensor, an ITE chip that fails its check); ask Windows to start the
    service again when it stops under an open Cinder; restrict or thin out the status file; decide whether the
    service should check more than a program's name before it stays up.
 3. **Sign the Windows downloads** (`RELEASE_PLAN.md`, "Signing"), so that the permission prompt names a publisher,
    and consider installing where only administrators can write.
 4. **Check the unconfirmed points on hardware**: the voltage encoding against a board's own reading, the limit
    reasons under a real power limit, die temperatures on each AMD generation, unwired fan inputs, the Nuvoton lock
-   after sleep, an IT8688E's register-number port, PawnIO with Memory Integrity on.
+   after sleep, an ITE chip's start bit, an IT8688E's register-number port, register reads with Memory Integrity on.
 5. **Then widen what is read**: a second socket, a second chip at 0x4E, the address the released module refuses
    (once PawnIO.Modules releases its fix), AUXTIN4 and AUXTIN5, AMD core voltage once its encoding is confirmed,
    the laptops' second copy of the power limits.

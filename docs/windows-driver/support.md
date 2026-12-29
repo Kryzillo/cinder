@@ -149,8 +149,8 @@ The exact list (`superio::SUPPORTED`): the chip's name, the id it answers with, 
 | ITE IT8688E | 0x8688 | 6 |
 | ITE IT8689E | 0x8689 | 6 |
 
-The id must match exactly. Any other chip is named by its id and not read ("a chip Cinder doesn't know (id
-0x….)"). For four ITE ids nothing more is sent once the id is read, not even the exit, because leaving
+The id must match exactly. Any other chip is named by its id and not read ("A chip Cinder doesn't know (id
+0x….)."). For four ITE ids nothing more is sent once the id is read, not even the exit, because leaving
 configuration mode harms them (`LEAVE_ALONE`: 0x8790, 0x8733, 0x8695, 0x8883). The keys that ask for the id have
 been sent by then.
 
@@ -184,7 +184,7 @@ been sent by then.
 - **Alarms and limits** in the chip: neither read nor written. On ITE chips the registers whose reading clears the
   alarms are never read.
 - **Switching the chip's monitoring on.** If the firmware switched it off, Cinder says so
-  ("…: its monitoring is switched off by the firmware") and leaves it off.
+  ("…: its monitoring is switched off by the firmware.") and leaves it off.
 
 ### Everything the reader writes
 

@@ -112,7 +112,7 @@ run.
 |---|---|---|
 | Processor temperature, each core's temperature, the processor's temperature limit | Intel family 6 (Core and its relatives) that gives its limit | Written, not yet run on real hardware; testers wanted |
 | Processor power | Intel family 6, except six Atom models | Written, not yet run on real hardware; testers wanted |
-| Power limits set by the firmware (PL1, PL2, each switched on or off, time window, locked), shown and not changed | The same | Written, not yet run on real hardware; testers wanted |
+| The processor's power limits (PL1, PL2, each switched on or off, time window, locked), shown and not changed | The same | Written, not yet run on real hardware; testers wanted |
 | What is holding the processor back | Intel family 6 with a package sensor: heat or a power limit. Skylake to Arrow Lake desktop and laptop models: also the regulator's current | Written, not yet run on real hardware; testers wanted |
 | Voltage each core requests (not a measured voltage) | Intel Sandy Bridge to Broadwell, and Skylake to Arrow Lake desktop and laptop models | Written, not yet run on real hardware; testers wanted |
 | Processor temperature | AMD families 17h, 19h and 1Ah (Ryzen, Threadripper, EPYC from Zen to Zen 5) | Written, not yet run on real hardware; testers wanted |
@@ -120,7 +120,7 @@ run.
 | Processor power | AMD processors of those families that report energy counters | Written, not yet run on real hardware; testers wanted |
 | Case fan speeds and board temperatures (experimental, off by default) | Boards with a Nuvoton NCT6791D, NCT6792D, NCT6793D, NCT6795D, NCT6796D, NCT6797D, NCT6798D or NCT6799D, or an ITE IT8620E, IT8628E, IT8686E, IT8688E or IT8689E, as the first sensor chip | Written, not yet run on real hardware; testers wanted |
 | The hardware service itself: set-up, update and removal through Windows' permission prompt, starting with Cinder and stopping after it, removal by the uninstaller | Any Windows PC with PawnIO 2.2.0 or newer | Written, not yet run on real hardware; anything run in a virtual machine is in docs/windows-driver/testing.md, "Results"; testers wanted |
-| PawnIO loading with Memory Integrity on | | Not known. Cinder needs no Windows protection off and never asks for it |
+| PawnIO loading with Memory Integrity on | | It loaded in the one virtual machine it was tried in (Windows 11, Secure Boot on); not known beyond that. Cinder needs no Windows protection off and never asks for it |
 
 Not read on Windows, with or without the service: AMD core voltage, power limits and limit reasons; Intel
 families other than 6 and AMD families before 17h; any other sensor chip, a board's second chip, fans on a laptop's

@@ -19,8 +19,8 @@ What follows from `cinder.exe` not being signed:
 
 Two things about PawnIO's signature are not known (`research.md`, "Do not rely on yet"): which of Microsoft's signing
 routes its author has used since PawnIO 2.1.0, and so how long that signature stays accepted under the rules
-Microsoft announced for 2027 and 2028; and whether the driver loads with Memory Integrity on, for which there are
-only users' reports.
+Microsoft announced for 2027 and 2028; and whether the driver loads with Memory Integrity on everywhere: it did in the one virtual machine it was tried
+in (`testing.md`, "Results"), and beyond that there are only users' reports.
 
 ## How the modules get into a release build
 

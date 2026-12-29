@@ -4,7 +4,8 @@ Documents for Cinder Beta 0.21.0 pre-release 1, which adds hardware readings on 
 a small Windows service of Cinder's own.
 
 Nothing in it has run on real Windows hardware. Every Windows hardware path is compiled and unit-tested against
-simulated hardware only.
+simulated hardware; the service, its set-up and its removal have also run against a real PawnIO in a virtual
+machine that has no sensors (`testing.md`, "Results").
 
 ## The twelve deliverables
 
@@ -18,7 +19,7 @@ simulated hardware only.
 | 6 | Windows/Linux feature parity comparison | [support.md](support.md): section 4 (compatibility matrix) and section 5 (after this work). Before: [audit.md](audit.md), section 1 |
 | 7 | Driver installation and removal instructions | [install.md](install.md), written for users |
 | 8 | Signing and distribution requirements | [signing.md](signing.md) |
-| 9 | Test results | [testing.md](testing.md): "Results", filled in by the release owner. The same file says what the automated tests cover and has the plan for real hardware. |
+| 9 | Test results | [testing.md](testing.md): "Results". The same file says what the automated tests cover and has the plan for real hardware. |
 | 10 | Known limitations | [limits.md](limits.md): sections 1 to 6; section 7 says where each of the owner's objectives stands |
 | 11 | Outstanding security concerns | [limits.md](limits.md): "Outstanding security concerns" |
 | 12 | Recommended next steps | [limits.md](limits.md): "Recommended next steps" |
@@ -66,7 +67,7 @@ Against Beta 0.20.0 (`git diff --name-status`), without the documents.
 | `src/tune.rs` | The Intel decoding takes any register reader; the energy zone by name; power between two readings; a PL2 below PL1 is refused. |
 | `src/helper.rs` | Linux service: private status file, fans handed back, missing temperatures, power across sleep. |
 | `src/pages/prefs.rs` | The Hardware sensors card. |
-| `src/pages/cputune.rs`, `overview.rs`, `sensors.rs`, `stress.rs`, `overlay.rs`, `sessions.rs`, `tuning.rs`, `history.rs`, `mod.rs` | Pages say why a reading is missing, from the table; the firmware's power limits; the overlay's processor lines on Windows; "hottest die" on AMD; a thermal zone named as the zone's. |
+| `src/pages/cputune.rs`, `overview.rs`, `sensors.rs`, `stress.rs`, `overlay.rs`, `sessions.rs`, `tuning.rs`, `history.rs`, `mod.rs` | Pages say why a reading is missing, from the table; the processor's power limits; the overlay's processor lines on Windows; "hottest die" on AMD; a thermal zone named as the zone's. |
 | `src/stress.rs`, `src/history.rs`, `src/sessions.rs` | The stress test's heat stop and the thermal history go by the hotter of the processor's reading and its hottest core's; history and sessions record a limiting thermal zone when the processor itself reports nothing. |
 | `src/overlay.rs`, `src/shots.rs` | The overlay's lines; the pictures of the pages. |
 | `src/diag.rs` | The self-test line and the test report's files for the service. |

@@ -133,7 +133,7 @@ against simulated hardware only.
   before and says what is missing.
 - The service runs with system rights only while Cinder is open. It sets no fan speed, power limit or voltage, and
   takes no commands from anyone. Cinder switches no Windows protection off and needs none off.
-- Intel: the processor's and each core's temperature, power, the firmware's power limits, what is holding the
+- Intel: the processor's and each core's temperature, power, the processor's power limits, what is holding the
   processor back, and the voltage each core requests. AMD (Ryzen and its relatives): the processor's temperature and
   power.
 - The motherboard's sensor chip (fan speeds, board temperatures; 13 Nuvoton and ITE chips) is a separate switch,
@@ -410,7 +410,7 @@ All changes are a draft until you click **Apply**.
   when a setting returns to Stock or Cinder is uninstalled. Game Mode and other Windows power profiles can
   override the plan. After switching plans, click **Apply again**: the button appears under **Limits side by side**
   while your saved settings aren't in force. With the hardware service on an Intel processor, the tab also shows the
-  power limits the firmware set. Cinder doesn't change them on Windows: set them in the BIOS.
+  power limits the processor holds. Cinder doesn't change them on Windows: set them in the BIOS.
 - **Limits side by side**: in force now, saved, the firmware's own, and what Cinder can set. After Apply, every
   setting is read back and anything the firmware locked or ignored is named.
 - Save processor settings as named **profiles**. **Before and after** compares the minute before an applied change with

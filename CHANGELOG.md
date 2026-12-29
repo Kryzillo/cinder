@@ -35,7 +35,7 @@ It also fixes problems found in the Linux code while the two systems were compar
   Cinder window closed. It reads once a second and takes no commands from anyone. It sets no fan speed, power
   limit or voltage.
 - Intel processors (Core and its relatives): the processor's temperature and each core's, the processor's own
-  temperature limit, power, the power limits the firmware set (sustained, boost, time window, locked or not; shown,
+  temperature limit, power, the processor's power limits (sustained, boost, time window, locked or not; shown,
   not changed; one that is switched off says so), what is holding the processor back, and the voltage each core
   requests. The last two in full only on the models Cinder knows them for (Skylake to Arrow Lake; the voltage also
   on Sandy Bridge to Broadwell).

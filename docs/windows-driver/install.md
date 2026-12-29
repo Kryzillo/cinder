@@ -6,7 +6,7 @@ Windows does not let an ordinary program read the processor's temperature and po
 It gives them only to a kernel driver. From this version on Cinder can read them through one, if you want it to:
 
 - **Processor**: temperature (the whole processor's, and each core's on Intel), power, and on Intel also the power
-  limits the firmware set, what is holding the processor back, and the voltage each core requests.
+  limits the processor holds, what is holding the processor back, and the voltage each core requests.
 - **Motherboard** (experimental, switched on separately): fan speeds and board temperatures from the board's sensor
   chip.
 
@@ -224,11 +224,11 @@ What the **Running** card can say instead of a source:
 | "Processor: no readings." / "Motherboard: no readings." | The service has nothing from that part yet and no reason to give. If it stays, please send a bug report. |
 | "Motherboard: Motherboard sensors are switched off." | The experimental switch is off. |
 | "Motherboard: No sensor chip found." | No chip answered where Cinder looks. Usual on laptops. |
-| "Motherboard: a chip Cinder doesn't know (id 0x….)" | The board has a chip that is not on the list. The id in a bug report helps. |
-| "Motherboard: an ITE chip that must be left alone (id 0x….)" | A chip that reading could disturb. Cinder stops as soon as it knows the id. |
-| "Motherboard: …: its monitoring is switched off by the firmware" | The chip is known, but the board's firmware switched its sensors off. Cinder does not switch them on. |
-| "Motherboard: …: it gives an address Cinder can't use (0x….)" | The chip is known, but PawnIO's current module can't reach it on this board. |
-| "Motherboard: the sensor chip's ports couldn't be read (…)" | A read failed while looking for the chip. It is looked for again the next time the service starts: close Cinder, wait a quarter of a minute, open it again. |
+| "Motherboard: A chip Cinder doesn't know (id 0x….)." | The board has a chip that is not on the list. The id in a bug report helps. |
+| "Motherboard: An ITE chip that must be left alone (id 0x….)." | A chip that reading could disturb. Cinder stops as soon as it knows the id. |
+| "Motherboard: …: its monitoring is switched off by the firmware." | The chip is known, but the board's firmware switched its sensors off. Cinder does not switch them on. |
+| "Motherboard: …: it gives an address Cinder can't use (0x….)." | The chip is known, but PawnIO's current module can't reach it on this board. |
+| "Motherboard: The sensor chip's ports couldn't be read (…)." | A read failed while looking for the chip. It is looked for again the next time the service starts: close Cinder, wait a quarter of a minute, open it again. |
 
 Messages after clicking a button:
 
@@ -238,7 +238,7 @@ Messages after clicking a button:
 | "Couldn't copy Cinder into Program Files, so the hardware service isn't set up." | The copy failed. Try again; if another program is holding the old copy, restart the PC first. |
 | "Windows' service manager refused the hardware service." | Windows would not register it. Please send a bug report. |
 | "The hardware service is set up but didn't start. Its log is in Program Files\Cinder\Hardware." | Look at `service.log` there, and send a bug report. |
-| "Windows refused the rules that let Cinder start the hardware service. Set it up again." | Please send a bug report. |
+| "Windows refused the rules that let Cinder start the hardware service. Try again." | Please send a bug report. |
 | "Windows is still removing an older hardware service. Close the Services window if it's open, or restart the PC, and set it up again." | As it says. |
 | "Windows didn't get permission, so the hardware service stays as it was." | You said no to an update or to a change of the motherboard switch. The earlier service was not touched. |
 | "Couldn't copy Cinder into Program Files, so the hardware service wasn't updated." | The copy failed during an update. The earlier service is still set up. Try again; restart the PC first if it stays. |

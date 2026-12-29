@@ -3,7 +3,7 @@
 For Cinder Beta 0.21.0 pre-release 1, written 2026-12-28.
 
 Two things are here: what the automated tests cover and what they can't show, and a plan for people who have real
-hardware. What was actually run, and how it went, is in "Results" at the end, which the release owner fills in.
+hardware. What was actually run, and how it went, is in "Results" at the end.
 
 No Windows PC with real sensors could be reached while this was written. Every Windows hardware path is compiled and
 unit-tested against simulated hardware, and has never run on real hardware.
@@ -228,4 +228,62 @@ For each case:
 
 ## Results
 
-Filled in by the release owner from the actual runs.
+What was actually run, on 28 December 2026. The automated tests ran on the commit `d18c452` of the work branch. The
+run of the service in a virtual machine was made on `4b46930`, one commit earlier; the changes between the two are
+the wording of a few sentences, one line the service writes to its log, and a label on the Processor tab. Nothing
+below is a run on real Windows hardware: none could be reached.
+
+### Automated tests
+
+| Where | What | Result |
+|---|---|---|
+| Linux build machine | `cargo test`, debug | 810 passed, 0 failed, 33 ignored; helper program: 64 passed, 0 failed |
+| Linux build machine | `cargo test --release --locked` (what CI runs) | The same counts |
+| Linux build machine | `cargo clippy`, Linux and Windows targets | Both finish; no warning in `src/hw`, and none added elsewhere (18 and 16 older ones remain in files this work did not write) |
+| Linux build machine | Windows release build (`x86_64-pc-windows-gnu`) with the three PawnIO modules built in | Builds |
+| Windows 11 virtual machine | The Windows build of the unit tests | 725 passed, 0 failed, 16 ignored |
+
+The tests of the readers run against made-up registers and a made-up sensor chip (section 2 says what that proves).
+GitHub's Windows job (the MSVC build that releases are made from, and the step that fetches the modules) has not
+run: the branch has not been pushed.
+
+### The service against a real PawnIO, in a virtual machine
+
+Windows 11 Enterprise (build 26300) in a virtual machine, Secure Boot on, Memory Integrity on. The machine has no
+real processor registers, no sensor chip and no fans, so **no reading was produced or checked**. What this run shows
+is the driver conversation and the service's life, nothing about any value.
+
+PawnIO 2.2.0 came from its author's release page; the installer's size (3,410,960 bytes), SHA-256 and signature
+were checked before it ran. The modules archive (PawnIO.Modules 0.2.12, 83,556 bytes) matched the SHA-256 written
+in `packaging/windows/pawnio-modules.ps1`.
+
+| Step | What happened |
+|---|---|
+| Install PawnIO with Secure Boot and Memory Integrity on | Installed; Windows loaded the driver. Its version in the registry reads "2.2.0.0". |
+| Set-up (the elevated step, run from an administrator's session) | Finished. The service is registered to start on request, as SYSTEM, with its path in quotes and the one fixed argument, the rules from `SERVICE_SDDL`, and one privilege kept. Normal users can read its folder and not write it. |
+| Set-up again over an existing service | Finished; the service was stopped, replaced and started. |
+| The service's first start | Opened PawnIO, read its version (2.2.0), loaded PawnIO's Intel module, wrote the status file each second. |
+| No Cinder window open | The service stopped itself 15 s after starting. |
+| Cinder opened as a normal user (not elevated) | The app started the service without a prompt; it stayed up while the window was open. |
+| A processor whose registers give nothing (the virtual machine's) | The card says "Processor: Intel thermal and energy registers, which give no temperature and no power on this processor." The self-test lists each missing reading with its reason. |
+| Motherboard chip switched on (set-up again, elevated) | PawnIO's port module loaded; "Motherboard: No sensor chip found." (there is none). |
+| "Set up…" clicked in the window, No at Windows' prompt | The prompt showed "cinder.exe", publisher unknown. After No: "Windows didn't get permission, so the hardware service isn't set up."; nothing was installed. |
+| PawnIO uninstalled while the service was set up | The service ran and reported "PawnIO isn't installed, or Windows hasn't loaded it."; the card said "PawnIO isn't installed" with "Get PawnIO…" and "Remove". |
+| PawnIO installed again while Cinder was open | The service found it within its 10 s retry and the card went back to "Running". |
+| Trying to disable PawnIO while the service had it open | Windows refused. PawnIO can't be updated or removed until Cinder is closed (the card says so). |
+| Removal (elevated) while Cinder was open | The service and its folder were gone; the card went back to "Not set up". |
+
+A first run of an earlier commit on the same machine found three defects, which were fixed before the run above: a
+processor that gives nothing got no explanation, one of the chip's notes was not a sentence, and nothing told the
+user that PawnIO can't be removed while the service runs.
+
+### Not run
+
+- Anything on real hardware: no register that answers, no sensor chip, no fan, no AMD processor, no laptop.
+- The cases of section 3 (A to K), except the parts of E, F, G and J that the table above covers.
+- Clicking Yes at Windows' prompt from the window: set-up and removal were run directly from an administrator's
+  session, which is the same program the prompt starts.
+- Updating from an older Cinder's service (both builds had the same version), the installer and the uninstaller.
+- The watchdog, the 2-minute limit, a busy shared lock, sleep and wake, another monitoring program at the same time.
+- The Linux changes on real hardware: the helper's fixes are unit-tested against a made-up system only, and the
+  changed helper was not installed or run.
