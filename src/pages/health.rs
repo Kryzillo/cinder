@@ -15,7 +15,7 @@ use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 /// What stands where a drive (or the memory) gave no value. Never a zero.
-const NONE: &str = "Not reported";
+pub(super) const NONE: &str = "Not reported";
 /// The temperature graph's ranges and how far back each goes (seconds). The first is the hour the sampler keeps in
 /// memory, recording or not; the others are read from the saved drive activity.
 const RANGES: [(&str, u64); 4] = [("Last hour", 3600), ("24 hours", 86400), ("7 days", 7 * 86400), ("30 days", 30 * 86400)];
@@ -253,7 +253,7 @@ fn bytes(n: u64) -> String {
 
 /// How long ago a reading was taken, and whether that makes it stale. One from the future was taken while the clock ran
 /// ahead: nobody knows when.
-fn read_age(at: u64, now: u64) -> (String, bool) {
+pub(super) fn read_age(at: u64, now: u64) -> (String, bool) {
     if at > now + 90 {
         return ("at an unknown time".into(), true);
     }
@@ -298,17 +298,17 @@ fn status(d: &Drive, now: u64) -> String {
     format!("{what} · read {age}{}", if stale { " (stale)" } else { "" })
 }
 
-fn para(ui: &mut Ui, text: &str) {
+pub(super) fn para(ui: &mut Ui, text: &str) {
     ui.add(Label::new(RichText::new(text).font(regular(BODY)).color(pal().text2)).wrap());
 }
 
 /// A card, with its outline noted for the tests.
-fn boxed(ui: &mut Ui, cards: &mut Vec<Rect>, add: impl FnOnce(&mut Ui)) {
+pub(super) fn boxed(ui: &mut Ui, cards: &mut Vec<Rect>, add: impl FnOnce(&mut Ui)) {
     cards.push(ui.scope(|ui| card(ui, add)).response.rect);
 }
 
 /// A mark and a sentence.
-fn notice(ui: &mut Ui, glyph: &str, color: Color32, text: &str) {
+pub(super) fn notice(ui: &mut Ui, glyph: &str, color: Color32, text: &str) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(glyph).font(regular(16.0)).color(color));
         ui.add(Label::new(RichText::new(text).font(regular(BODY)).color(pal().text)).wrap());
@@ -644,7 +644,7 @@ fn details(ui: &mut Ui, cards: &mut Vec<Rect>, d: &Drive, (temps, range): (&Temp
 }
 
 /// A small line graph with its highest and lowest value at the right.
-fn graph(ui: &mut Ui, vals: &[f32], what: &str, label: impl Fn(f32) -> String, color: Color32) {
+pub(super) fn graph(ui: &mut Ui, vals: &[f32], what: &str, label: impl Fn(f32) -> String, color: Color32) {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 84.0), Sense::hover());
     let (lo, hi) = vals.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{what}: between {} and {}, now {}", label(lo), label(hi), label(vals.iter().rev().copied().find(|v| v.is_finite()).unwrap_or(lo)))));

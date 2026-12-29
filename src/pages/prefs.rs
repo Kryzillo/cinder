@@ -199,7 +199,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             });
         }
         divider(ui);
-        row(ui, "Health alerts", "Notify me when a drive turns critical or the memory reports new errors. The Health page keeps one reading per drive a day either way, and Cinder never sends them anywhere.", |ui| {
+        row(ui, "Health alerts", "Notify me when a drive turns critical or the memory reports new errors. The Health page keeps one reading per drive a day, and a battery's use, either way, and Cinder never sends them anywhere.", |ui| {
             changed |= toggle(ui, &mut s.health_alerts, "Health alerts").changed();
         });
     });

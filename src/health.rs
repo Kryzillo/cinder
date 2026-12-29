@@ -682,7 +682,7 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, ctl: Arc<Control>) {
         let _ = WORKER.set(std::thread::current());
         loop {
             // (a `wake` that comes while a reading runs ends the next wait)
-            std::thread::park_timeout(next_wait(read.map(|t| t.elapsed())));
+            std::thread::park_timeout(next_wait(read.map(|t| t.elapsed())).min(battery.wait().max(Duration::from_millis(500))));
             let asked = REFRESH.swap(false, Relaxed);
             // (each keeps its own time)
             battery.pass(&shared, asked);
