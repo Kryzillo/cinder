@@ -1287,7 +1287,7 @@ pub fn demo(targets: &[Target]) -> Live {
     }
     live.saved.at = Some(now);
     let p = |pid, name: &str, down: f32, up: f32, total: [u64; 2], conns| crate::netprocs::Prog { pid, name: name.into(), rate: Some([down, up]), total, conns };
-    live.programs = crate::netprocs::Programs { list: vec![p(4120, "example-browser", 1.4e6, 52e3, [184_000_000, 6_000_000], 23), p(5233, "example-launcher", 210e3, 9e3, [41_000_000, 900_000], 6), p(6001, "an-example-program-with-a-very-long-name-that-goes-on", 0.0, 0.0, [0, 0], 1)], known: crate::netprocs::Known::Bytes, others: 4 };
+    live.programs = crate::netprocs::Programs { list: vec![p(4120, "example-browser", 1.4e6, 52e3, [184_000_000, 6_000_000], 23), p(5233, "example-launcher", 210e3, 9e3, [41_000_000, 900_000], 6), p(6001, "an-example-program-with-a-very-long-name-that-goes-on", 0.0, 0.0, [0, 0], 1)], known: crate::netprocs::Known::Bytes, others: 4, missed: false };
     live
 }
 

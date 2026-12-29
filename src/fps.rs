@@ -130,13 +130,16 @@ mod win {
         /// The session's name, before the sign-in session's number.
         pub name: &'static str,
         pub events: &'static [(GUID, &'static [u16])],
+        /// The size of a buffer in KB and how many there may be, for records that come thousands at a time; 0: Windows'
+        /// own choice.
+        pub buffers: (u32, u32),
         /// Called by Windows on the trace's thread for every record.
         pub on_event: unsafe extern "system" fn(*mut EVENT_RECORD),
         /// Drops what was taken in, once the trace has ended.
         pub forget: fn(),
     }
 
-    static FRAMES: Source = Source { name: "Cinder FPS", events: &[(DXGI.0, &[DXGI.1]), (D3D9.0, &[D3D9.1]), (KRNL.0, &[KRNL.1])], on_event, forget };
+    static FRAMES: Source = Source { name: "Cinder FPS", events: &[(DXGI.0, &[DXGI.1]), (D3D9.0, &[D3D9.1]), (KRNL.0, &[KRNL.1])], buffers: (0, 0), on_event, forget };
 
     fn forget() {
         if let Ok(mut seen) = SEEN.lock() {
@@ -291,7 +294,13 @@ mod win {
         pub fn listen(source: &'static Source) -> Result<Trace, u32> {
             let mut name = session(source.name);
             let stop = || stop_named(source.name);
-            let props = || props(source.name);
+            let props = || {
+                let mut p = props(source.name);
+                // SAFETY: the buffer starts with the struct
+                let s = unsafe { &mut *p.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>() };
+                (s.BufferSize, s.MaximumBuffers) = source.buffers;
+                p
+            };
             // SAFETY: every pointer is to a local that outlives its call; the callback is a plain function
             unsafe {
                 let mut session = CONTROLTRACE_HANDLE { Value: 0 };
@@ -339,6 +348,19 @@ mod win {
         /// The session was ended from outside (another tool, or a Cinder that was restarting): start a new one.
         pub fn ended(&self) -> bool {
             self.thread.as_ref().is_none_or(|t| t.is_finished())
+        }
+    }
+
+    impl Trace {
+        /// Whether Windows had to throw records away so far: they came faster than they were taken in.
+        pub fn lost(&self) -> bool {
+            let mut p = props(self.source.name);
+            // SAFETY: the handle is this trace's; the settings outlive the call, which fills in the struct at their start
+            unsafe {
+                let err = ControlTraceW(self.session, null(), p.as_mut_ptr().cast(), EVENT_TRACE_CONTROL_QUERY);
+                let s = &*p.as_ptr().cast::<EVENT_TRACE_PROPERTIES>();
+                err == 0 && (s.EventsLost > 0 || s.RealTimeBuffersLost > 0)
+            }
         }
     }
 

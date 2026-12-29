@@ -227,7 +227,7 @@ pub fn wifi() -> Result<Vec<(GUID, Wifi)>, u32> {
 
 static SEEN: Mutex<Option<tcpip::Seen>> = Mutex::new(None);
 
-static TCPIP: fps::Source = fps::Source { name: "Cinder Net", events: &[(GUID::from_u128(0x2f07e2ee_15db_40f1_90ef_9d7ba282188a), &tcpip::IDS)], on_event, forget };
+static TCPIP: fps::Source = fps::Source { name: "Cinder Net", events: &[(GUID::from_u128(0x2f07e2ee_15db_40f1_90ef_9d7ba282188a), &tcpip::IDS)], buffers: (128, 128), on_event, forget };
 
 fn forget() {
     *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -273,9 +273,10 @@ impl Source {
             Err(e) => Known::Counts(*e),
         };
         let moved = SEEN.lock().ok().and_then(|mut s| Some(std::mem::take(&mut s.as_mut()?.moved))).unwrap_or_default();
+        let missed = trace.as_ref().is_ok_and(|t| t.lost());
         match connections() {
-            Some(conns) => Look { moved, conns, known, others: 0 },
-            None if known == Known::Bytes => Look { moved, known, ..Default::default() },
+            Some(conns) => Look { moved, conns, known, missed, others: 0 },
+            None if known == Known::Bytes => Look { moved, known, missed, ..Default::default() },
             None => Look { known: Known::Nothing, ..Default::default() },
         }
     }

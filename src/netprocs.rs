@@ -39,6 +39,8 @@ pub struct Programs {
     pub known: Known,
     /// Connections of programs this account can't look into.
     pub others: u32,
+    /// Traffic came faster than Windows' records of it could be taken in: the figures are too low.
+    pub missed: bool,
 }
 
 /// What one look at the system gives: by process, what it moved since the look before and its connections now.
@@ -48,6 +50,7 @@ pub struct Look {
     pub conns: HashMap<u32, u32>,
     pub known: Known,
     pub others: u32,
+    pub missed: bool,
 }
 
 #[derive(Default)]
@@ -93,7 +96,7 @@ fn fold(totals: &mut HashMap<(u32, u64), [u64; 2]>, look: Look, secs: Option<f32
     }).collect();
     let busy = |p: &Prog| p.rate.map_or(0.0, |r| r[0] + r[1]);
     list.sort_by(|a, b| busy(b).total_cmp(&busy(a)).then_with(|| (b.total[0].saturating_add(b.total[1])).cmp(&(a.total[0].saturating_add(a.total[1])))).then_with(|| b.conns.cmp(&a.conns)).then_with(|| a.name.cmp(&b.name)).then_with(|| a.pid.cmp(&b.pid)));
-    Programs { list, known: look.known, others: look.others }
+    Programs { list, known: look.known, others: look.others, missed: look.missed }
 }
 
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
@@ -288,7 +291,7 @@ pub fn live_check() {
     let mut r = Reader::default();
     let show = |p: &Programs, what: &str| {
         let me = p.list.iter().find(|x| x.pid == std::process::id());
-        println!("{what}: {:?}, {} programs, {} with traffic, {} connections of others; this one: {me:?}", p.known, p.list.len(), p.list.iter().filter(|p| p.total != [0, 0]).count(), p.others);
+        println!("{what}: {:?}, {} programs, {} with traffic, {} connections of others, missed {}; this one: {me:?}", p.known, p.list.len(), p.list.iter().filter(|p| p.total != [0, 0]).count(), p.others, p.missed);
     };
     show(&r.pass(Instant::now()), "first");
     std::thread::sleep(std::time::Duration::from_secs(2));
@@ -312,6 +315,11 @@ pub fn live_check() {
     let p = r.pass(t);
     show(&p, "after");
     println!("a pass took {:?}", t.elapsed());
+    // Windows hands its records over up to a few seconds late
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        show(&r.pass(Instant::now()), "two seconds later");
+    }
     drop(open);
 }
 
@@ -326,7 +334,7 @@ mod tests {
     #[test]
     fn a_programs_figures_are_its_own_and_start_over_with_it() {
         let mut totals = HashMap::new();
-        let look = |down: u64| Look { moved: HashMap::from([(7, [down, 100]), (8, [1, 1])]), conns: HashMap::from([(7, 2), (9, 1)]), known: Known::Bytes, others: 3 };
+        let look = |down: u64| Look { moved: HashMap::from([(7, [down, 100]), (8, [1, 1])]), conns: HashMap::from([(7, 2), (9, 1)]), known: Known::Bytes, others: 3, missed: false };
         // the first look has no time before it: no speed, not a speed of 0. Process 8 ended before it could be named
         let p = fold(&mut totals, look(0), None, &who(&[(7, 1, "browser"), (9, 1, "chat")]));
         assert_eq!(p.list.iter().map(|x| (x.name.as_str(), x.rate, x.conns)).collect::<Vec<_>>(), [("browser", None, 2), ("chat", None, 1)]);

@@ -132,6 +132,14 @@ fn panes(ui: &mut Ui, h: f32, n: usize, min_w: f32, mut add: impl FnMut(&mut Ui,
     }
 }
 
+/// Label and value lines: in two columns where there's room, else one list.
+fn facts(ui: &mut Ui, rows: &[(&str, String)]) {
+    const LEAST: f32 = 340.0;
+    let n = if ui.available_width() >= 2.0 * LEAST { 2 } else { 1 };
+    let each = rows.len().div_ceil(n);
+    panes(ui, each as f32 * 34.0, n, LEAST.min(ui.available_width()), |ui, i| super::kv_rows(ui, &rows[i * each..rows.len().min((i + 1) * each)]));
+}
+
 /// One line of a table: a name with a smaller line under it, and figures in columns of these widths at the right,
 /// `keep` px from the edge. The head has no `sub` and says what each column is.
 fn table_row(ui: &mut Ui, (name, sub): (&str, &str), cells: &[(String, f32)], head: Option<&[&str]>, keep: f32, last: bool) -> Rect {
@@ -188,6 +196,15 @@ fn ms(v: f32) -> String {
     if v.is_finite() { format!("{} ms", num(v, if v < 1.0 { 2 } else if v < 10.0 { 1 } else { 0 })) } else { "—".into() }
 }
 
+/// A loss too small for a decimal isn't 0.
+fn loss_text(pct: f32) -> String {
+    match pct {
+        x if !x.is_finite() => "—".into(),
+        x if x > 0.0 && x < 0.1 => "<0.1%".into(),
+        x => format!("{}%", num(x, if x > 0.0 && x < 10.0 { 1 } else { 0 })),
+    }
+}
+
 fn bytes(b: u64) -> String {
     match b as f32 {
         x if x < 1e3 => format!("{b} B"),
@@ -229,8 +246,7 @@ fn details_card(ui: &mut Ui, state: &mut NetUi, all: &[Adapter], a: &Adapter, li
         });
     });
     let rows = details(a, link, state.reveal);
-    let half = rows.len().div_ceil(2);
-    panes(ui, half as f32 * 34.0, 2, 340.0, |ui, i| super::kv_rows(ui, if i == 0 { &rows[..half] } else { &rows[half..] }));
+    facts(ui, &rows);
     ui.add_space(4.0);
     note(ui, "Link speed is what this adapter agreed on with your router or switch. It isn't your internet speed: the speed test measures that.");
 }
@@ -291,7 +307,7 @@ fn signal(a: &Adapter) -> Option<String> {
 /// Targets offered beside the router, with whose they are.
 const OFFERED: [(&str, &str); 2] = [("1.1.1.1", "Cloudflare's public name server"), ("8.8.8.8", "Google's public name server")];
 
-const LATENCY_COLS: [(&str, f32); 6] = [("Average", 62.0), ("Lowest", 60.0), ("Highest", 60.0), ("Jitter", 56.0), ("Loss", 50.0), ("Interruptions", 88.0)];
+const LATENCY_COLS: [(&str, f32); 6] = [("Average", 64.0), ("Lowest", 64.0), ("Highest", 64.0), ("Jitter", 64.0), ("Loss", 52.0), ("Interruptions", 88.0)];
 
 /// Returns whether a setting changed.
 fn latency_card(ui: &mut Ui, state: &mut NetUi, s: &mut Settings, live: &Live, now: f64, range: f64) -> bool {
@@ -332,7 +348,7 @@ fn latency_card(ui: &mut Ui, state: &mut NetUi, s: &mut Settings, live: &Live, n
             let v = &views[i].1;
             let state = if !s.net_monitor { "Not monitored".into() } else { place(t).map_or("Waiting for an answer…".into(), |i| live.aims[i].text(t.port)) };
             let loss = v.loss_pct();
-            let figures = [ms(v.avg), ms(v.min), ms(v.max), ms(v.jitter), if loss.is_finite() { format!("{}%", num(loss, if loss > 0.0 && loss < 10.0 { 1 } else { 0 })) } else { "—".into() }, if v.sent == 0 { "—".into() } else { v.interruptions.to_string() }];
+            let figures = [ms(v.avg), ms(v.min), ms(v.max), ms(v.jitter), loss_text(loss), if v.sent == 0 { "—".into() } else { v.interruptions.to_string() }];
             let cells: Vec<(String, f32)> = figures.into_iter().zip(LATENCY_COLS).map(|(f, c)| (f, c.1)).collect();
             let r = table_row(ui, (&t.label(), &state), &cells, Some(&LATENCY_COLS.map(|c| c.0)), 36.0, i + 1 == s.net_targets.len());
             let x = Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), vec2(28.0, 28.0));
@@ -357,7 +373,7 @@ fn latency_card(ui: &mut Ui, state: &mut NetUi, s: &mut Settings, live: &Live, n
         ui.add_space(6.0);
         let n = s.net_targets.len();
         for pair in (0..n).step_by(2) {
-            panes(ui, 150.0, (n - pair).min(2), 400.0, |ui, k| {
+            panes(ui, if saved { 128.0 } else { 150.0 }, (n - pair).min(2), 400.0, |ui, k| {
                 let (t, i) = (&s.net_targets[pair + k], pair + k);
                 let name = t.label();
                 if saved {
@@ -496,8 +512,7 @@ fn events_card(ui: &mut Ui, state: &mut NetUi, adapter: Option<&str>, live: &Liv
                 rows.push(("Times connected or disconnected", count(n)));
             }
             note(ui, &format!("{} since it was last started. Errors are damaged packets; drops are packets thrown away, for example when the PC was too busy or didn't need them. A few of either are normal.", l.link.name));
-            let half = rows.len().div_ceil(2);
-            panes(ui, half as f32 * 34.0, 2, 340.0, |ui, i| super::kv_rows(ui, if i == 0 { &rows[..half] } else { &rows[half..] }));
+            facts(ui, &rows);
         }
         None => note(ui, if live.links.is_empty() { "Waiting for the adapters' counters…" } else { "Counters are read for network cards only, and this adapter isn't one." }),
     }
@@ -578,6 +593,9 @@ fn programs_card(ui: &mut Ui, p: &Programs, allowed: bool) -> bool {
     }
     ui.spacing_mut().item_spacing.y = ITEM_GAP;
     ui.add_space(6.0);
+    if p.missed {
+        note(ui, "Some traffic came faster than Windows could report it, so these figures are too low.");
+    }
     if p.list.len() > PROGRAMS {
         note(ui, &format!("The busiest {PROGRAMS} of {}.", p.list.len()));
     }
@@ -589,7 +607,7 @@ fn programs_card(ui: &mut Ui, p: &Programs, allowed: bool) -> bool {
 fn scope(p: &Programs, windows: bool) -> String {
     if windows {
         return match p.known {
-            Known::Bytes => "Total is down and up together since this list came on the screen. Traffic that stays on this PC isn't included, and a connection counts once Windows has named its program.".into(),
+            Known::Bytes => "Total is down and up together since this list came on the screen. Traffic that stays on this PC isn't included. Windows reports a second or two late, so a program that has ended by then is missed.".into(),
             _ => "Connections are open TCP connections to other computers. UDP, which most online games and voice chats use, has none.".into(),
         };
     }
@@ -873,7 +891,7 @@ mod tests {
         assert!(has(&d, "Waiting for an answer…") && has(&d, "No disconnection") && has(&d, "Waiting for the adapters' counters…") && has(&d, "Looking…") && has(&d, "8.8.8.8"));
         app.net_ui.back = 2;
         assert!(has(&draw(&mut app, 1000.0), "Not enough saved yet"));
-        assert_eq!([ms(0.31), ms(4.26), ms(141.7), ms(f32::NAN), bytes(999), bytes(1_500_000), count(48_312), count(7), count(1_000_000)], ["0.31 ms", "4.3 ms", "142 ms", "—", "999 B", "1.5 MB", "48,312", "7", "1,000,000"]);
+        assert_eq!([loss_text(0.0), loss_text(0.04), loss_text(1.25), loss_text(50.4), ms(0.31), ms(4.26), ms(141.7), ms(f32::NAN), bytes(999), bytes(1_500_000), count(48_312), count(7), count(1_000_000)], ["0%", "<0.1%", "1.2%", "50%", "0.31 ms", "4.3 ms", "142 ms", "—", "999 B", "1.5 MB", "48,312", "7", "1,000,000"]);
     }
 
     #[test]
