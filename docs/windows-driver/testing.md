@@ -228,7 +228,8 @@ For each case:
 
 ## Results
 
-What was actually run, on 28 December 2026. The automated tests ran on the commit `d18c452` of the work branch. The
+What was actually run, on 28 December 2026. The automated tests ran on the commit `d18c452` of the work branch, and GitHub's build on `29bd8ee`, which differs
+from it in one line of one test. The
 run of the service in a virtual machine was made on `4b46930`, one commit earlier; the changes between the two are
 the wording of a few sentences, one line the service writes to its log, and a label on the Processor tab. Nothing
 below is a run on real Windows hardware: none could be reached.
@@ -244,8 +245,21 @@ below is a run on real Windows hardware: none could be reached.
 | Windows 11 virtual machine | The Windows build of the unit tests | 725 passed, 0 failed, 16 ignored |
 
 The tests of the readers run against made-up registers and a made-up sensor chip (section 2 says what that proves).
-GitHub's Windows job (the MSVC build that releases are made from, and the step that fetches the modules) has not
-run: the branch has not been pushed.
+### GitHub's build
+
+The workflow that releases are made from, started by hand on the branch (no tag, so no release was made).
+
+| Job | What | Result |
+|---|---|---|
+| Linux (ubuntu-22.04) | Tests in release mode, build, glibc check, licence notices, self-test, package | 810 passed, 0 failed; helper program: 64 passed; all steps finished |
+| Windows (windows-2022, MSVC) | The step that fetches PawnIO's modules | The archive matched its SHA-256; the three modules were unpacked (AMDFamily17 10,652 bytes, IntelMSR 5,452, LpcIO 18,076) |
+| Windows (windows-2022, MSVC) | Tests in release mode | 725 passed, 0 failed, 16 ignored |
+| Windows (windows-2022, MSVC) | Build, the check that no Visual C++ runtime is needed, self-test, package | All finished. GitHub's machine has no PawnIO, and the self-test said so: "PawnIO isn't installed. Get it from pawnio.eu and install it, then come back here to set up Cinder's service." |
+
+The first run of this build, on the commit before, failed one Windows test and passed the other 724: a test that
+reads the service's source looked for Unix line ends, and GitHub's Windows machine checks the source out with
+Windows ones. The test was at fault, not the service; it now ignores the difference. The Windows tests run in the
+virtual machine had been built from a checkout with Unix line ends, which is why they did not show it.
 
 ### The service against a real PawnIO, in a virtual machine
 
