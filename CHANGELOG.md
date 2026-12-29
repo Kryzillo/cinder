@@ -13,8 +13,8 @@ A pre-release (`0.21.0-pre.2`), not published yet.
   library, so they get a tile and can get game sessions like any other game in it. That launcher no longer writes
   the files Cinder read, so until now none of its games were found. The launcher as it was before is still read, and a
   game both know is listed once, under the same id as before, so its sessions stay with it.
-  The rebuilt launcher's files were looked at on one real PC with one game installed; Cinder itself hasn't run
-  there yet. What its list looks like after a game is removed or moved hasn't been seen.
+  Run on one real PC with one game installed in the rebuilt launcher: the game was listed, with the launcher's own
+  cover. What the launcher's list looks like after a game is removed or moved hasn't been seen.
 - Epic Games games now have covers. A cover the rebuilt launcher keeps on the PC is read from there. Any other is
   downloaded from Epic's server (`epicgames.com`) once each time Cinder starts, after the library is read: never on
   a rescan, at most 60 per start, and kept in `%LOCALAPPDATA%\Cinder\covers`, which uninstalling Cinder deletes.
@@ -25,7 +25,8 @@ A pre-release (`0.21.0-pre.2`), not published yet.
   covers already downloaded still show and the other games show their names. Cinder only asks `https` addresses on
   `epicgames.com`, follows no redirect, and keeps only what is a picture. The README's Privacy section has the
   details.
-- Not yet run on a real PC: the download itself, which was tested against a stand-in for Epic's server only. For the
+- Not yet run on a real PC: the download itself. In Cinder it was tested against a stand-in for Epic's server only;
+  asked by hand with the same curl options, Epic's server did answer with one game's cover, with no redirect. For the
   launcher as it was before, the addresses of the covers come from a catalog file whose format is taken from other
   projects' descriptions and hasn't been checked against a real file: if it differs, those games keep showing their
   names.
