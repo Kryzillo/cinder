@@ -583,8 +583,17 @@ impl Drop for StandIn {
     }
 }
 
+/// A real installed Steam game for a stand-in, under a made-up Steam number in this test's library only: the user's own
+/// Cinder, open meanwhile, sees the stand-in too and would save sessions of a game nobody played.
+fn stand_in_game(rig: &Rig) -> (u32, String) {
+    let mut lib = crate::games::lock(&rig.app.lib);
+    let g = lib.games.iter_mut().find(|g| g.steam_app.is_some()).expect("a real installed Steam game");
+    g.steam_app = Some(u32::MAX);
+    (u32::MAX, g.id.clone())
+}
+
 /// A game session from start to end with the real detector and recorder at the sampler's pace: the real Steam
-/// library (read only), and a stand-in whose command line is Steam's wrapper for a real installed game. One session
+/// library (read only), and a stand-in whose command line is Steam's wrapper (see `stand_in_game`). One session
 /// opens after the 15 s, is written down while it runs, ends where the stand-in ended and is saved with this PC's
 /// real readings and no frame rates; then a second one is left open by a Cinder that never closes, and the next
 /// start files it as cut short.
@@ -601,7 +610,7 @@ fn a_game_session_from_start_to_end() {
     };
     let mut rig = Rig::new();
     assert!(rig.app.ctl.games_record.load(Relaxed) && rig.app.ctl.games_fps.load(Relaxed), "the settings a new user has");
-    let (app, game) = crate::games::lock(&rig.app.lib).games.iter().find_map(|g| Some((g.steam_app?, g.id.clone()))).expect("a real installed Steam game");
+    let (app, game) = stand_in_game(&rig);
     let before = rig.app.shared.lock().unwrap().sessions.list.len();
     let state = |rig: &Rig| {
         let g = rig.app.shared.lock().unwrap();
@@ -714,7 +723,7 @@ fn the_hardware_found_again_keeps_the_clock_and_the_session() {
         v["sessions"].as_array().unwrap().iter().map(|s| serde_json::from_value(s.clone()).expect("a session")).collect()
     };
     let mut rig = Rig::new();
-    let (app, game) = crate::games::lock(&rig.app.lib).games.iter().find_map(|g| Some((g.steam_app?, g.id.clone()))).expect("a real installed Steam game");
+    let (app, game) = stand_in_game(&rig);
     let before = rig.app.shared.lock().unwrap().sessions.list.len();
     let state = |rig: &Rig| {
         let g = rig.app.shared.lock().unwrap();
