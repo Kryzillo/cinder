@@ -303,7 +303,7 @@ It is one PC: it says nothing about other Intel models, about AMD, or about any 
 | Self-test without PawnIO | Passed; the readings were listed as missing with "Needs PawnIO…", and "PawnIO isn't installed." |
 | PawnIO 2.2.0 installed (same installer, checksum and signature checked on the laptop) | Installed; Windows loaded the driver. |
 | Set-up, from an administrator's session | Finished; the service started, opened PawnIO 2.2.0 and wrote readings from its first second. |
-| Package power | 23 to 25 W idle, 28 to 34 W under a light load, back to 23 W after. Next to each sample, Windows' own energy meter for the package (the `Energy Meter(RAPL_Package0_PKG)` counter) read within 1 W of it, 17 samples out of 17. |
+| Package power | 23 to 25 W idle, 28 to 34 W under a light load, back to 23 W after. Next to each sample, Windows' own energy meter for the package (the `Energy Meter(RAPL_Package0_PKG)` counter) read within 1.5 W of it in all 17 samples (within 1 W in 16; the two are not read at the same instant). |
 | Package and core temperatures | Package 65 to 76 °C, cores 58 to 76 °C; they rose under load and fell after. The two threads of a performance core carry the same value, as designed. The temperature limit read 100 °C. There was nothing independent to compare the temperatures with: the laptop's ACPI thermal zone stood at 71.1 °C throughout. |
 | Requested core voltages | 0.75 to 0.86 V idle, 1.25 to 1.31 V under load. Plausible; not compared with anything. |
 | Power limits | PL1 200 W and PL2 200 W, both switched on, 56 s window, not locked. Not compared with anything; whether a second copy of the limits is the one in force on this laptop is not known. |
