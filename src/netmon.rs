@@ -1188,7 +1188,11 @@ fn latency(mon: &NetMon) {
             }
         }
         news.iter().for_each(|(title, body)| crate::sys::notify(title, body, false));
-        wait(now, cfg.every_s as f64);
+        // (the threads above wake this one as they end, and so does a page that appears: only a change of settings may
+        // cut the wait short, or targets would be asked many times a second)
+        while now.elapsed().as_secs_f64() < cfg.every_s as f64 && mon.cfg() == cfg {
+            wait(now, cfg.every_s as f64);
+        }
     }
 }
 
@@ -1242,7 +1246,25 @@ pub fn live_check() {
     println!("tcp to this PC, open: {:?}", connect("127.0.0.1".parse().unwrap(), port, second));
     drop(here);
     println!("tcp to this PC, closed: {:?}", connect("127.0.0.1".parse().unwrap(), port, second));
-    report(&NetMon::default()).iter().for_each(|l| println!("report: {l}"));
+    // the monitor as Cinder runs it, on the router and a port of this PC, then switched off: what it says and saves
+    let here = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mon = Arc::new(NetMon::default());
+    let mut s = Settings { net_monitor: true, net_every_s: 1, net_targets: vec![Target::gateway(), Target { host: "127.0.0.1".into(), port: Some(here.local_addr().unwrap().port()) }], ..Default::default() };
+    mon.set(&s);
+    spawn(mon.clone());
+    std::thread::sleep(Duration::from_secs(12));
+    for (i, t) in s.net_targets.iter().enumerate() {
+        let live = mon.live();
+        println!("monitored {}: {} {:?}", if i == 0 { "router" } else { "this PC" }, live.aims[i].text(t.port), live.stats(i, clock(Instant::now()), 60.0));
+    }
+    s.net_monitor = false;
+    mon.set(&s);
+    std::thread::sleep(Duration::from_millis(500));
+    let now = crate::tune::unix_now();
+    let (lines, events) = load(&crate::settings::net_dir(), now - 600, now).unwrap();
+    let (readings, seen) = { let l = mon.live(); (l.links.iter().map(|l| l.frames.len()).max().unwrap_or(0), l.events.len()) };
+    println!("{readings} counter readings, {seen} events; saved: {lines:?} {}", events.len());
+    report(&mon).iter().for_each(|l| println!("report: {l}"));
 }
 
 /// A made-up network for the tests and the screenshots: a wired and a Wi-Fi adapter, four targets of which one never
@@ -1526,6 +1548,11 @@ mod tests {
             }
         };
         until("answers", &|l| l.rounds.iter().filter(|r| matches!(r.out[0], Reply(ms) if ms > 0.0 && ms < 900.0)).count() >= 2);
+        // once a second, also when something wakes the thread in between
+        mon.page_drawn();
+        until("goes on", &|l| l.rounds.len() >= 4);
+        let times: Vec<f64> = mon.live().rounds.iter().map(|r| r.t).collect();
+        assert!(times.windows(2).all(|w| w[1] - w[0] > 0.95), "{times:?}");
         drop(server);
         // (Linux says at once that the port is closed; Windows asks again for longer than Cinder waits)
         until("closed", &|l| matches!(l.rounds.back().unwrap().out[0], Closed | Lost));

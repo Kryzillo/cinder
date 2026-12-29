@@ -193,7 +193,7 @@ fn small_chart(ui: &mut Ui, id: &str, title: &str, series: &[(&str, Color32, usi
 }
 
 fn ms(v: f32) -> String {
-    if v.is_finite() { format!("{} ms", num(v, if v < 1.0 { 2 } else if v < 10.0 { 1 } else { 0 })) } else { "—".into() }
+    if v.is_finite() { format!("{} ms", num(v, if v == 0.0 { 0 } else if v < 1.0 { 2 } else if v < 10.0 { 1 } else { 0 })) } else { "—".into() }
 }
 
 /// A loss too small for a decimal isn't 0.
@@ -393,7 +393,7 @@ fn latency_card(ui: &mut Ui, state: &mut NetUi, s: &mut Settings, live: &Live, n
             });
             ui.add_space(8.0);
         }
-        note(ui, "A gap in a line is an answer that never came. Loss counts only targets that have answered before; many routers and servers never do, and that says nothing about your connection. Sleep and time without a network don't count. An interruption is three or more answers missing in a row. Pings and TCP connections take different times, so compare a target only with itself.");
+        note(ui, &format!("{} Loss counts only targets that have answered before; many routers and servers never do, and that says nothing about your connection. Sleep and time without a network don't count. An interruption is three or more answers missing in a row. Pings and TCP connections take different times, so compare a target only with itself.", if saved { "A gap in a line is time that wasn't monitored, or without any answer." } else { "A gap in a line is an answer that never came." }));
         for e in [&live.saved.error, &live.save_error].into_iter().flatten() {
             problem(ui, e);
         }
@@ -891,7 +891,7 @@ mod tests {
         assert!(has(&d, "Waiting for an answer…") && has(&d, "No disconnection") && has(&d, "Waiting for the adapters' counters…") && has(&d, "Looking…") && has(&d, "8.8.8.8"));
         app.net_ui.back = 2;
         assert!(has(&draw(&mut app, 1000.0), "Not enough saved yet"));
-        assert_eq!([loss_text(0.0), loss_text(0.04), loss_text(1.25), loss_text(50.4), ms(0.31), ms(4.26), ms(141.7), ms(f32::NAN), bytes(999), bytes(1_500_000), count(48_312), count(7), count(1_000_000)], ["0%", "<0.1%", "1.2%", "50%", "0.31 ms", "4.3 ms", "142 ms", "—", "999 B", "1.5 MB", "48,312", "7", "1,000,000"]);
+        assert_eq!([loss_text(0.0), loss_text(0.04), loss_text(1.25), loss_text(50.4), ms(0.0), ms(0.31), ms(4.26), ms(141.7), ms(f32::NAN), bytes(999), bytes(1_500_000), count(48_312), count(7), count(1_000_000)], ["0%", "<0.1%", "1.2%", "50%", "0 ms", "0.31 ms", "4.3 ms", "142 ms", "—", "999 B", "1.5 MB", "48,312", "7", "1,000,000"]);
     }
 
     #[test]

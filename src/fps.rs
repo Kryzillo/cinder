@@ -187,6 +187,12 @@ mod win {
         if f.fps.is_finite() { f } else { frames(s.kernel.make_contiguous(), now, freq) }
     }
 
+    /// How many programs have frames counted, for the live check.
+    #[cfg(test)]
+    pub fn drawing() -> usize {
+        SEEN.lock().unwrap().values().filter(|s| !s.api.is_empty() || !s.kernel.is_empty()).count()
+    }
+
     /// The performance counter's ticks a second, which the frame stamps are in.
     pub fn freq() -> i64 {
         ticks().1
@@ -443,6 +449,19 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// This PC's frames for some seconds, by hand: `--ignored --nocapture this_pcs_frames`. Names no program. It ends
+    /// the frame counter of a Cinder that runs in the same sign-in session.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "listens to the PC it runs on"]
+    fn this_pcs_frames() {
+        let t = Trace::start().map_err(|e| format!("code {e}")).unwrap();
+        for _ in 0..4 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            println!("{} programs draw; ended {}, records lost {}", win::drawing(), t.ended(), t.lost());
+        }
+    }
 
     #[test]
     fn frames_are_counted_over_the_last_second() {
