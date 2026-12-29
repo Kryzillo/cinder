@@ -209,7 +209,7 @@ pub fn words(t: &Target) -> (String, String) {
     }
 }
 
-/// Big, red and in words (not colour alone): the warning the dialog starts with, above the part that scrolls.
+/// Big, red and in words (not color alone): the warning the dialog starts with, above the part that scrolls.
 pub fn warning(ui: &mut Ui) {
     egui::Frame::new()
         // a light tint keeps the red text at 4.5:1 or better in both modes
@@ -678,7 +678,7 @@ mod linux {
     fn refusal(err: &str) -> String {
         let err = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("UDisks2 didn't say why").trim().trim_start_matches("Call failed: ");
         if err.contains("dismissed") {
-            "the password prompt was cancelled".into()
+            "the password prompt was canceled".into()
         } else if err.contains("busy") {
             format!("{err}. Close anything using the drive (Steam, a file manager) and try again.")
         } else {
@@ -873,10 +873,10 @@ PARTLABEL=data /data xfs defaults";
         }
 
         #[test]
-        fn a_cancelled_password_never_says_the_drive_is_untouched() {
+        fn a_canceled_password_never_says_the_drive_is_untouched() {
             // the second of the two calls runs into this as well, with the drive already erased
             let said = refusal("Call failed: The authentication dialog was dismissed\n");
-            assert_eq!(said, "the password prompt was cancelled");
+            assert_eq!(said, "the password prompt was canceled");
             assert_eq!(refusal("\nCall failed: Error synchronizing after partition creation\n\n"), "Error synchronizing after partition creation");
             assert!(refusal("Call failed: target is busy").ends_with("target is busy. Close anything using the drive (Steam, a file manager) and try again."));
             assert_eq!(refusal(""), "UDisks2 didn't say why");

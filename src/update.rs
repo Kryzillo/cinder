@@ -408,7 +408,7 @@ fn download(net: &dyn Net, a: &Asset, stop: &AtomicBool, mut progress: impl FnMu
     let (mut out, mut buf) = (Vec::with_capacity(a.size as usize), vec![0u8; 64 << 10]);
     loop {
         if stop.load(Relaxed) {
-            return Err(CANCELLED.into());
+            return Err(CANCELED.into());
         }
         match r.body.read(&mut buf).map_err(|e| format!("The download didn't finish. {e}"))? {
             0 => break,
@@ -428,7 +428,7 @@ fn download(net: &dyn Net, a: &Asset, stop: &AtomicBool, mut progress: impl FnMu
     Ok(out)
 }
 
-const CANCELLED: &str = "Download cancelled";
+const CANCELED: &str = "Download canceled";
 
 /// SHA-256 in hex (FIPS 180-4). Written out rather than brought in: a mistake here could only turn a good file away.
 fn sha256(data: &[u8]) -> String {
@@ -982,7 +982,7 @@ impl Updater {
             let r = me.fetch(&asset.0, &asset.1, &ctx);
             me.lock().stage = match r {
                 Ok(()) => Stage::Ready,
-                Err(e) if e == CANCELLED || me.0.stop.load(Relaxed) => Stage::Available,
+                Err(e) if e == CANCELED || me.0.stop.load(Relaxed) => Stage::Available,
                 Err(e) => {
                     diag::log(&format!("update to {} failed: {e}", asset.1));
                     Stage::Failed(e)
@@ -1002,7 +1002,7 @@ impl Updater {
         let files = unpack(copy.family, &bytes, version, &copy.stage()).inspect_err(|_| _ = fs::remove_dir_all(copy.stage()))?;
         if self.0.stop.load(Relaxed) {
             let _ = fs::remove_dir_all(copy.stage());
-            return Err(CANCELLED.into());
+            return Err(CANCELED.into());
         }
         *self.0.staged.lock().unwrap_or_else(|e| e.into_inner()) = Some((files, sha256(&bytes), lock));
         Ok(())

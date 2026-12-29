@@ -34,7 +34,7 @@ in (`testing.md`, "Results"), and beyond that there are only users' reports.
    the tests and the build. The release files come from that job.
 3. **The build.** `build.rs` looks for all three files. Only when all three are there does it switch on
    `pawnio_modules`, and `src/hw/pawnio.rs` then builds the files into `cinder.exe` as they are (`BLOBS`).
-4. **Not in the repository.** `.gitignore` keeps `assets/pawnio/*.bin` out. Only the licence text
+4. **Not in the repository.** `.gitignore` keeps `assets/pawnio/*.bin` out. Only the license text
    (`assets/pawnio/LGPL-2.1.txt`) is kept there.
 5. **A test** (`src/hw/pawnio.rs`, `the_modules_are_fetched_by_release_size_and_hash_before_the_build`) holds the
    script to its address, size, checksum and three file names, to making both checks before anything is unpacked,
@@ -48,15 +48,15 @@ What the checksum does and does not give: it pins the one archive that was looke
 down, so a different file under the same address is refused. It does not show that the signed files in the archive
 were built from the source at that tag; that was not compared. PawnIO checks each module's signature itself.
 
-## The modules' licence (LGPL-2.1-or-later), and how it is met
+## The modules' license (LGPL-2.1-or-later), and how it is met
 
 The modules are under the GNU Lesser General Public License, version 2.1 or later. Cinder is MIT. What Cinder does
 about it:
 
 - **Unchanged.** The three files are built in exactly as their release has them. (They have to be: the driver runs
   only what its author signed.)
-- **Notice and licence text.** `THIRD-PARTY-LICENSES.txt` has a section for them that names the modules, their
-  authors and the version, says they are under the LGPL, and carries the licence's full text
+- **Notice and license text.** `THIRD-PARTY-LICENSES.txt` has a section for them that names the modules, their
+  authors and the version, says they are under the LGPL, and carries the license's full text
   (`assets/pawnio/LGPL-2.1.txt`). `tools/licenses.py` writes that section, and CI fails if the file is not current.
   The file is in the setup program and in the portable zip (`packaging/windows/cinder.iss`,
   `packaging/windows/package.ps1`).
@@ -66,7 +66,7 @@ about it:
 - **Not linked.** Cinder's own code is not combined with the modules. The service hands each file to the PawnIO
   driver, which runs it. Cinder's code stays under MIT.
 
-This is the implementer's reading of the licence, not legal advice; `research.md` notes that the exact duties for
+This is the implementer's reading of the license, not legal advice; `research.md` notes that the exact duties for
 module files built into an MIT program were not checked. One point to know: Cinder points to the source at its
 authors' repository and does not keep a copy. If that repository went away, Cinder would have to offer the source
 of version 0.2.12 itself.
@@ -82,7 +82,7 @@ pawnio.eu.
   installer to be passed on (`research.md`).
 - The user gets the current PawnIO, from its author, and sees whose it is. It stays theirs to update and remove;
   other programs on the PC may use it too.
-- PawnIO's official installer comes under its author's own terms, not an open-source licence. Cinder's downloads
+- PawnIO's official installer comes under its author's own terms, not an open-source license. Cinder's downloads
   stay what `LICENSE` and `THIRD-PARTY-LICENSES.txt` describe.
 
 ## Windows' protections
@@ -109,7 +109,7 @@ open, it is open.
 - **Every route that loads with Secure Boot on needs a Microsoft Hardware Developer Program account, and that needs
   an EV code-signing certificate.** Whether a private person can get both is open, not a confirmed "no": one
   certificate seller offers EV certificates to individuals (about USD 359 a year, the seller's own claim), but
-  Microsoft's registration is written for organisations and its approval of an individual is unverified. Another
+  Microsoft's registration is written for organizations and its approval of an individual is unverified. Another
   seller's EV certificate starts at EUR 359. Azure Trusted Signing is not accepted for this, by a moderator's
   answer of 2026-04-22.
 - **The cheaper route, attestation signing, is being closed.** Microsoft's own page calls it "for testing purposes

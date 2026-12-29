@@ -190,7 +190,7 @@ mod win {
         }
     }
 
-    const CANCELLED: u32 = windows_sys::Win32::Foundation::ERROR_CANCELLED;
+    const CANCELED: u32 = windows_sys::Win32::Foundation::ERROR_CANCELLED;
 
     /// Set up (or update, or restart) the background task. Windows asks for permission.
     pub fn set_up() -> Result<(), String> {
@@ -199,7 +199,7 @@ mod win {
             return Err("NVIDIA tuning can't be set up for a settings folder in this place.".into());
         }
         run_elevated(&format!("--nvidia-setup \"{tune}\"")).map_err(|code| match code {
-            CANCELLED => "Windows didn't get permission, so NVIDIA tuning isn't set up.".into(),
+            CANCELED => "Windows didn't get permission, so NVIDIA tuning isn't set up.".into(),
             12 => "Couldn't copy Cinder into Program Files, so NVIDIA tuning isn't set up.".into(),
             13 => "Windows' Task Scheduler refused NVIDIA tuning's background task.".into(),
             14 => "NVIDIA tuning is set up but its background task didn't start. Sign out and back in to start it.".into(),
@@ -213,7 +213,7 @@ mod win {
             return Ok(());
         }
         run_elevated("--nvidia-remove").map_err(|code| match code {
-            CANCELLED => "Windows didn't get permission, so NVIDIA tuning's background task is still installed. It no longer changes the card.".into(),
+            CANCELED => "Windows didn't get permission, so NVIDIA tuning's background task is still installed. It no longer changes the card.".into(),
             c => format!("Couldn't remove NVIDIA tuning's background task (code {c})."),
         })
     }

@@ -16,7 +16,7 @@ use egui_phosphor::regular as icon;
 /// the space it leaves instead of running underneath it.
 pub fn row(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        // a fixed height before anything is placed, so a lone title centres on a taller control
+        // a fixed height before anything is placed, so a lone title centers on a taller control
         ui.set_min_height(34.0);
         control(ui);
         ui.add_space(16.0);
@@ -802,7 +802,7 @@ fn the_hardware_sensors_card_offers_only_what_the_state_allows() {
     // the card alone, then the whole page, with the service in each made-up state
     fn card_of<const STATE: usize>(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         hw_demo(app, data, STATE);
-        // (in a column of no height of its own, as on the page: a row centres its parts in whatever height it is given)
+        // (in a column of no height of its own, as on the page: a row centers its parts in whatever height it is given)
         ui.allocate_ui_with_layout(vec2(720.0, 0.0), Layout::top_down(Align::Min), |ui| hw_card(app, ui));
     }
     fn page<const STATE: usize>(app: &mut App, ui: &mut Ui, data: &mut Shared) {

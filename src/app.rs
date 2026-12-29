@@ -286,7 +286,7 @@ pub struct App {
     drawn: Option<std::time::Instant>,
     /// A new copy has been started, and this one is closing for it.
     restarting: bool,
-    /// Current sidebar width, so floating bars can centre on the content area.
+    /// Current sidebar width, so floating bars can center on the content area.
     pub sidebar_w: f32,
     toasts: Vec<Toast>,
     jobs: (Sender<Job>, Receiver<Job>),
@@ -829,7 +829,7 @@ impl App {
         }
     }
 
-    /// The default and saved sizes can be bigger than a small or scaled screen, or next to nothing: `fit` and centre,
+    /// The default and saved sizes can be bigger than a small or scaled screen, or next to nothing: `fit` and center,
     /// once.
     fn fit_to_screen(&mut self, ctx: &egui::Context) {
         let vp = ctx.input(|i| i.viewport().clone());
@@ -844,8 +844,8 @@ impl App {
             // a screen smaller than the usual minimum (1280×720 at 150%) still gets the whole window on it
             ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(fit.min(WINDOW_MIN)));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(fit));
-            // shortcut: centres in the primary monitor's coordinates; a window on another screen may jump. Fine until reported
-            // centred above the bottom 6%, where the taskbar usually is
+            // shortcut: centers in the primary monitor's coordinates; a window on another screen may jump. Fine until reported
+            // centered above the bottom 6%, where the taskbar usually is
             let pos = (egui::vec2(mon.x, mon.y * 0.94) - fit - chrome) * 0.5;
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos.max(egui::Vec2::ZERO).to_pos2()));
         }
@@ -967,7 +967,7 @@ impl App {
         let room = ui.available_height() - 46.0 - items.count() as f32 * 40.0 - if status > 0.0 { 26.0 + 24.0 * status } else { 0.0 };
         let (named, lines) = (!compact && room >= sections * 30.0, room >= (sections - 1.0) * 13.0);
         let mut last = "";
-        // a drive or the memory with a problem marks the Health entry, with the Health page's own mark and colour
+        // a drive or the memory with a problem marks the Health entry, with the Health page's own mark and color
         // (and a serious hardware error of the last day, until the page's list of them has been looked at)
         let logged = data.crashes.alarm(crate::tune::unix_now());
         let alarm = match data.health.alarm() {
@@ -1346,7 +1346,7 @@ impl App {
                     ui.add_space(12.0);
                     let h = ctx.content_rect().height() - 300.0;
                     // a bar that shows when the body overflows (the theme's floating one hides until hovered), so the
-                    // Name and ERASE fields below a small window's fold can be found; its handle in the text colour,
+                    // Name and ERASE fields below a small window's fold can be found; its handle in the text color,
                     // as the floating one's, since a button's fill (solid's) is the dialog's own in dark mode
                     ui.spacing_mut().scroll = egui::style::ScrollStyle { foreground_color: true, ..egui::style::ScrollStyle::solid() };
                     // one heavy job at a time: not while anything else runs, a benchmark or a stress test included
@@ -1359,7 +1359,7 @@ impl App {
             }
             ui.add_space(18.0);
             let mut close = false;
-            // Min, not Center: a centred row fills the height the dialog had last time, so it could never shrink
+            // Min, not Center: a centered row fills the height the dialog had last time, so it could never shrink
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 // disabled, it can't take focus or clicks, so neither Enter nor Space presses it early
                 if ui.add_enabled_ui(ready && wait == 0.0, |ui| button(ui, None, &action, Kind::Danger)).inner.clicked() {
@@ -2033,7 +2033,7 @@ mod tests {
         crate::pages::cputune::demo_data(&mut app.shared.lock().unwrap());
         let change: tune::Cfg = serde_json::from_value(serde_json::json!({"cpu_turbo": false})).unwrap();
         // (how the apply ended) → a comparison is shown?
-        for (job, starts) in [(Job::Apply(setup::Restart::Failed("the service didn't restart".into())), false), (Job::Setup(Err("cancelled".into())), false), (Job::Apply(setup::Restart::Ok), true)] {
+        for (job, starts) in [(Job::Apply(setup::Restart::Failed("the service didn't restart".into())), false), (Job::Setup(Err("canceled".into())), false), (Job::Apply(setup::Restart::Ok), true)] {
             app.tuning.cpu = Default::default();
             app.tuning.cpu.applying(&tune::Cfg::new(), &change, &[]);
             assert!(!app.tuning.cpu.comparing(), "saved isn't applied yet");

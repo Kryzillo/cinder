@@ -62,7 +62,7 @@ where.
 
 ## Features
 
-Cinder is organised as pages in a sidebar. Each heading below is one page, followed by the features that work
+Cinder is organized as pages in a sidebar. Each heading below is one page, followed by the features that work
 across pages. Readings your PC doesn't report are left out or shown as a dash.
 
 ### Overview
@@ -154,7 +154,7 @@ against simulated hardware only.
   on Linux, the full-screen program on Windows, or one of Cinder's stress tests or drive benchmarks), highest
   temperature, hotspot and memory temperature, clocks, power and
   load, and a graph of temperature and clock around it. These are measured; **Performance lost** is an estimate
-  and is labelled as one.
+  and is labeled as one.
 - What each part reports right now, throttled time per day for the last 30 days (the breaks within an event don't
   count), and filters by part, by temperature limits or all limits, and by date.
 - Reported on Linux by Intel processors, AMD graphics cards (RX 5000 and newer; so far only tried on an RX 7900 XTX),
@@ -170,7 +170,7 @@ against simulated hardware only.
 - Read from the launchers' own files on this PC: Steam on Linux and Windows (every library folder, on every
   drive), Epic Games (the launcher as it has been for years, and the rebuilt one that installs per user), GOG
   Galaxy and the Xbox app on Windows, Heroic and Legendary on Linux. Tools, add-ons and other software are left out, and an install two launchers know is listed once. The same game installed twice,
-  in two folders, stays two entries, each labelled with its launcher and drive.
+  in two folders, stays two entries, each labeled with its launcher and drive.
 - A tile for each game, with its cover where the launcher keeps one on the PC (Steam, Xbox games with a PNG
   logo, and the rebuilt Epic Games launcher) and its name where not. An Epic Games cover that isn't on the PC is
   downloaded from Epic's server when Cinder next starts, never on a rescan, and kept in
@@ -225,10 +225,10 @@ against simulated hardware only.
 ### Display
 
 - For each monitor, what it can do, read from the monitor itself: maker, model, size, native resolution, refresh
-  range, variable refresh (FreeSync and HDMI VRR), HDR formats and brightness, colour depth, and its fastest HDMI
+  range, variable refresh (FreeSync and HDMI VRR), HDR formats and brightness, color depth, and its fastest HDMI
   link and HDMI features.
 - What the connection is doing now: the port, and the resolution and refresh rate in use (on Linux these two need a
-  Wayland session). Windows adds whether HDR is on, bits per colour and colour format; KDE Plasma on Wayland adds
+  Wayland session). Windows adds whether HDR is on, bits per color and color format; KDE Plasma on Wayland adds
   scale, HDR and the variable refresh setting.
 - **Variable refresh rate** for each monitor, as three separate answers: supported (by the graphics card, the monitor
   and the connection), switched on, and in use now. "In use now" only ever comes from a state Cinder observed: on
@@ -298,7 +298,7 @@ Three tabs: Drives, Activity and Benchmark.
   be corrected, are also said at the top; those and anything at Attention are marked beside Health in the sidebar.
 - A drive's details: every warning with what to do about it, spare storage against the drive's own limit, lifetime
   used over time, an estimate of the
-  rated life left (labelled as an estimate, and only once there is enough to judge from), temperature with its
+  rated life left (labeled as an estimate, and only once there is enough to judge from), temperature with its
   limits and a graph over the last hour to 30 days, power-on time, unsafe shutdowns, total read and written,
   error counts, an NVMe drive's warning flags and a SATA drive's SMART attributes.
 - **Memory**: corrected and uncorrected error counts where the PC has error-correcting (ECC) memory. Without it
@@ -334,7 +334,7 @@ Design an overlay with a live preview of your screen, then show it over your gam
   clock; swap; frame time.
 - **Any sensor** from the Sensors page as its own line, with your own label.
 - **Layout and look**: eight positions plus a pixel offset, vertical or horizontal, readings per line, text size,
-  background opacity, rounded corners, text outline and eight colours.
+  background opacity, rounded corners, text outline and eight colors.
 
 **On Linux** the overlay is drawn by MangoHud, which has to be installed; Cinder writes MangoHud's settings files
 for you.
@@ -410,7 +410,7 @@ All changes are a draft until you click **Apply**.
   E-cores) and the energy preference, on Intel and AMD processors. AMD processors' power limits are the
   firmware's, and the tab says so.
 - Windows: boost on or off and a maximum clock (separate for P-cores and E-cores), set on the active power plan
-  for mains and battery, without administrator rights. Cinder notes the plan's own values first and puts them back
+  for plugged in and battery, without administrator rights. Cinder notes the plan's own values first and puts them back
   when a setting returns to Stock or Cinder is uninstalled. Game Mode and other Windows power profiles can
   override the plan. After switching plans, click **Apply again**: the button appears under **Limits side by side**
   while your saved settings aren't in force. With the hardware service on an Intel processor, the tab also shows the

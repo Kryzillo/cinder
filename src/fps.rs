@@ -68,7 +68,7 @@ pub static PROBE: AtomicBool = AtomicBool::new(false);
 /// Frame times kept per program: four seconds' worth at 1000 FPS, so a reader that comes with every sample (five
 /// seconds apart at the slowest) loses nothing a game really draws.
 pub const RING: usize = 4096;
-/// A longer wait between two frames is the program not drawing (a loading screen, a minimised game), not a frame.
+/// A longer wait between two frames is the program not drawing (a loading screen, a minimized game), not a frame.
 pub const MAX_FRAME_MS: f32 = 1000.0;
 
 /// The part of `stamps` (oldest first) that is newer than `after`.
@@ -520,7 +520,7 @@ mod tests {
         // a ring that filled up between the looks lost stamps: the frame across the looks can't be told
         let full: Vec<i64> = (0..RING as i64).map(|i| 100 + i).collect();
         assert_eq!(intervals(Some(99), &full, 1000).len(), RING - 1);
-        // the ticks' rate is honoured (Windows' counter runs at ten million a second)
+        // the ticks' rate is honored (Windows' counter runs at ten million a second)
         assert_eq!(intervals(Some(0), &[166_667], 10_000_000), [16.6667]);
     }
 

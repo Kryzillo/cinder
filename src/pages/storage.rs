@@ -243,7 +243,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     page(&mut app.storage_ui, ui, data, now, crate::drivekey::temporary());
 }
 
-/// A card with one message: a mark (never colour alone) and the words.
+/// A card with one message: a mark (never color alone) and the words.
 fn notice(ui: &mut Ui, mark: &str, color: Color32, text: &str) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
@@ -817,7 +817,7 @@ fn period_row(ui: &mut Ui, per: &Period, drive: &str, kind: &str, clock: Clock) 
         if focus_visible(&resp) {
             p.rect_stroke(rect.expand2(vec2(8.0, 0.0)), 8, Stroke::new(2.0, pal().accent_fg), egui::StrokeKind::Inside);
         }
-        // a different mark while it is still going on: colour is never the only sign
+        // a different mark while it is still going on: color is never the only sign
         p.text(pos2(rect.left(), y), Align2::LEFT_CENTER, if per.open { icon::WARNING } else { icon::WARNING_CIRCLE }, regular(16.0), pal().warn);
         cell(p, rect.left() + 24.0, 136.0, y, &when(per.start, clock), regular(BODY), pal().text);
         cell(p, rect.left() + 166.0, 110.0, y, &lasted, regular(BODY), pal().text);
@@ -1123,7 +1123,7 @@ mod tests {
     }
 
     #[test]
-    fn drives_that_cant_be_recognised_after_a_restart_are_said() {
+    fn drives_that_cant_be_recognized_after_a_restart_are_said() {
         let ctx = ctx();
         let (mut state, mut data) = (StorageUi::default(), Shared::default());
         demo(&mut state, &mut data, 0);

@@ -91,7 +91,7 @@ fn page(ui: &mut Ui, list: &[Monitor], loading: bool, fps: &Fps) {
     }
 }
 
-/// A state's icon and colour. The label beside it says the same in words: never the colour alone.
+/// A state's icon and color. The label beside it says the same in words: never the color alone.
 fn mark(s: State) -> (&'static str, Color32) {
     match s {
         State::Yes => (icon::CHECK_CIRCLE, pal().good),
@@ -208,7 +208,7 @@ fn range_bar(ui: &mut Ui, d: &Diagnosis, lo: f64, hi: f64) {
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, said.iter().flatten().cloned().collect::<Vec<_>>().join(", "))); // painted: give screen readers the line
     let p = ui.painter();
     let x = |v: f64| rect.left() + rect.width() * (v / top) as f32;
-    // a label centred on its mark, kept inside the bar's ends; returns where it starts
+    // a label centered on its mark, kept inside the bar's ends; returns where it starts
     let label = |v: f64, y: f32, text: String| {
         let g = galley(p, text, regular(SMALL), pal().text);
         let at = pos2((x(v) - g.size().x / 2.0).clamp(rect.left() + 12.0, (rect.right() - g.size().x).max(rect.left() + 12.0)), y);
@@ -264,9 +264,9 @@ fn monitor_rows(m: &Monitor) -> Vec<(&'static str, String)> {
             v.push(("HDR brightness", join([Some(format!("{} nits peak", num(peak, 0))), avg, low])));
         }
     }
-    let colour = join([e.bpc.map(|b| format!("{b} bits per colour")), e.bt2020.then(|| "BT.2020 wide colour".to_string())]);
-    if !colour.is_empty() {
-        v.push(("Colour", colour));
+    let color = join([e.bpc.map(|b| format!("{b} bits per color")), e.bt2020.then(|| "BT.2020 wide color".to_string())]);
+    if !color.is_empty() {
+        v.push(("Color", color));
     }
     if let Some(y) = e.year {
         v.push(("Year", y.to_string()));
@@ -303,10 +303,10 @@ fn connection_rows(m: &Monitor, wayland: bool) -> Vec<(&'static str, String)> {
         }.to_string()));
     }
     if let Some(b) = m.bpc {
-        v.push(("Bits per colour", b.to_string()));
+        v.push(("Bits per color", b.to_string()));
     }
     if let Some(enc) = m.encoding {
-        v.push(("Colour format", enc.to_string()));
+        v.push(("Color format", enc.to_string()));
     }
     let Some(e) = &m.edid else { return v };
     if let Some(c) = e.max_pclk_mhz {
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(get(&conn, "Fastest link").as_deref(), Some("HDMI 2.1 FRL · 48 Gbit/s (4 lanes × 12)"));
         assert_eq!(get(&conn, "HDMI features").as_deref(), Some("Auto low latency · Display Stream Compression"));
         // nothing the OS didn't say: no scale, VRR setting or bit depth here
-        for k in ["Scale", "Variable refresh setting", "Bits per colour", "Colour format"] {
+        for k in ["Scale", "Variable refresh setting", "Bits per color", "Color format"] {
             assert_eq!(get(&conn, k), None, "{k}");
         }
         // the compositor's or driver's switch is a setting, never a row that reads as "variable refresh is on"

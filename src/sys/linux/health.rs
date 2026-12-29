@@ -563,7 +563,7 @@ mod tests {
         put(&root, "run/udev/data/+dmi:id", "E:MEMORY_ARRAY_LOCATION=System Board Or Motherboard\nE:MEMORY_ARRAY_EC_TYPE=Multi-bit ECC\n");
         let m = memory_at(&root);
         assert!(m.ecc == Some(true) && m.ecc_kind == "Multi-bit ECC" && m.errors.is_none() && matches!(&m.gap, Gap::Unsupported(why) if why.contains("EDAC")), "{m:?}");
-        // two controllers, one with a corrected error on a labelled module
+        // two controllers, one with a corrected error on a labeled module
         for (mc, ce, ue, since) in [("mc0", "2", "0", "260000"), ("mc1", "0", "0", "259000")] {
             for (f, v) in [("ce_count", ce), ("ue_count", ue), ("ce_noinfo_count", "0"), ("seconds_since_reset", since), ("mc_name", "Example memory controller")] {
                 put(&root, &format!("sys/devices/system/edac/mc/{mc}/{f}"), &format!("{v}\n"));

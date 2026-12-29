@@ -186,7 +186,7 @@ pub fn cell(p: &Painter, left: f32, width: f32, y: f32, text: &str, font: FontId
 }
 
 /// Icon + title at the top of a card, with optional muted detail.
-/// Returns the title's centre line, for lining up anything painted at the card's top right.
+/// Returns the title's center line, for lining up anything painted at the card's top right.
 pub fn card_title(ui: &mut Ui, icon: &str, title: &str, detail: &str) -> f32 {
     card_title_beside(ui, icon, title, detail, 0.0)
 }
@@ -231,7 +231,7 @@ pub fn figure(p: &Painter, pos: Pos2, value: &str, unit: &str, size: f32, color:
     r
 }
 
-/// A labelled figure: small label, the number, and an optional muted line beneath. Returns the figure's rect.
+/// A labeled figure: small label, the number, and an optional muted line beneath. Returns the figure's rect.
 pub fn metric(p: &Painter, pos: Pos2, label: &str, value: &str, unit: &str, sub: &str, size: f32, color: Color32) -> Rect {
     let lr = p.text(pos, Align2::LEFT_TOP, label, medium(SMALL), pal().text2);
     let fr = figure(p, pos2(pos.x, lr.bottom() + 4.0), value, unit, size, color);
@@ -529,7 +529,7 @@ pub fn chart(ui: &mut Ui, c: &Chart, hist: &VecDeque<Frame>, now: f64, range: f6
     }
 }
 
-/// "● CPU  54 °C" legend entry: colour mark beside text, never coloured text.
+/// "● CPU  54 °C" legend entry: color mark beside text, never colored text.
 pub fn legend(ui: &mut Ui, color: Color32, name: &str, value: &str) {
     let p = ui.painter();
     let ng = galley(p, name, regular(SMALL), pal().text2);
@@ -571,14 +571,14 @@ pub fn big_button(ui: &mut Ui, icon: &str, label: &str, kind: Kind) -> Response 
     button_of(ui, Some((icon, 22.0)), label, semibold(TITLE), kind, 28.0, 52.0)
 }
 
-/// A button's fill, outline and label colours. A disabled one goes grey with plain text whatever its kind: egui already
+/// A button's fill, outline and label colors. A disabled one goes gray with plain text whatever its kind: egui already
 /// fades the whole button to half, and a faded accent or red behind a faded label left it unreadable.
 pub fn button_colors(p: &Palette, kind: Kind, enabled: bool, hov: bool, down: bool) -> (Color32, Color32, Color32) {
     if !enabled {
         return if kind == Kind::Ghost { (Color32::TRANSPARENT, Color32::TRANSPARENT, p.text) } else { (p.raised, p.border, p.text) };
     }
     match kind {
-        // the accent is the text colour, so hovering eases it toward the card rather than toward white or black
+        // the accent is the text color, so hovering eases it toward the card rather than toward white or black
         Kind::Primary => (if down { mix(p.accent, p.card, 0.25) } else if hov { mix(p.accent, p.card, 0.12) } else { p.accent }, Color32::TRANSPARENT, p.on_accent),
         Kind::Secondary => (if down { p.raised } else if hov { p.raised_hi } else { p.raised }, if hov { p.border_hi } else { p.border }, p.text),
         Kind::Ghost => (if hov { p.hover } else { Color32::TRANSPARENT }, Color32::TRANSPARENT, if hov { p.text } else { p.text2 }),
@@ -613,7 +613,7 @@ fn button_of(ui: &mut Ui, icon: Option<(&str, f32)>, label: &str, font: FontId, 
         p.galley_with_override_text_color(pos2(x, rect.center().y - g.size().y / 2.0), g.clone(), fg);
         x += iw;
     }
-    // the label was laid out in the text colour for measuring; each kind paints it in its own (egui fades a disabled one)
+    // the label was laid out in the text color for measuring; each kind paints it in its own (egui fades a disabled one)
     p.galley_with_override_text_color(pos2(x, rect.center().y - tg.size().y / 2.0), tg, fg);
     if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
 }
@@ -846,7 +846,7 @@ pub fn slider(ui: &mut Ui, value: &mut i64, range: (i64, i64), step: i64, stock:
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// A centred dialog over a dimmed page.
+/// A centered dialog over a dimmed page.
 pub fn modal(id: &str) -> egui::Modal {
     let frame = egui::Frame::new().fill(pal().popup).stroke(Stroke::new(1.0, pal().border_hi)).corner_radius(16).inner_margin(24);
     egui::Modal::new(egui::Id::unique(id)).frame(frame).backdrop_color(Color32::from_black_alpha(pal().scrim))
@@ -857,7 +857,7 @@ pub fn chip_width(p: &Painter, text: &str) -> f32 {
     25.0 + galley(p, text, medium(SMALL), pal().text).size().x + 12.0
 }
 
-/// A status chip with its right edge at `right_center`: the dot carries the state's colour, the text says it.
+/// A status chip with its right edge at `right_center`: the dot carries the state's color, the text says it.
 pub fn chip_at(p: &Painter, right_center: Pos2, text: &str, color: Color32) -> Rect {
     let tg = galley(p, text, medium(SMALL), pal().text);
     let w = chip_width(p, text);
@@ -987,7 +987,7 @@ mod tests {
         Color32::from_rgb(c(src.r(), dst.r()), c(src.g(), dst.g()), c(src.b(), dst.b()))
     }
 
-    /// WCAG 2 contrast ratio of two opaque colours.
+    /// WCAG 2 contrast ratio of two opaque colors.
     fn contrast(a: Color32, b: Color32) -> f32 {
         let lum = |c: Color32| {
             let f = |v: u8| {

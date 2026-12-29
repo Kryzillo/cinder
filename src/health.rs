@@ -121,7 +121,7 @@ pub struct Reading {
     pub gap: Gap,
     /// What this source leaves out even when it answers.
     pub notes: Vec<String>,
-    /// "NVMe SSD", "Hard drive"… where the reader learnt it (Windows; Linux has it in `Disk::kind`).
+    /// "NVMe SSD", "Hard drive"… where the reader learned it (Windows; Linux has it in `Disk::kind`).
     pub kind: &'static str,
     /// An NVMe drive's critical-warning bits (see `NVME_FLAGS`).
     pub nvme_warn: Option<u8>,

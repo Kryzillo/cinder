@@ -95,7 +95,7 @@ pub struct SpeedTest {
     pub jitter_ms: Option<f32>,
     pub down_mbps: Option<f32>,
     pub up_mbps: Option<f32>,
-    /// Cloudflare's data centre that answered (an airport code such as "FRA").
+    /// Cloudflare's data center that answered (an airport code such as "FRA").
     pub server: Option<String>,
     pub error: Option<String>,
     /// When it ended, in unix seconds: Linux's `Instant` stands still while the PC sleeps.

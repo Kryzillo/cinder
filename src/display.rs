@@ -26,7 +26,7 @@ pub struct Monitor {
     pub hdr_on: Option<bool>,
     /// What the OS and the graphics driver said about variable refresh, for the Display page's diagnosis.
     pub vrr_seen: crate::vrr::Seen,
-    /// Bits per colour and colour format sent now ("RGB", "YCbCr 4:2:0").
+    /// Bits per color and color format sent now ("RGB", "YCbCr 4:2:0").
     pub bpc: Option<u32>,
     pub encoding: Option<&'static str>,
 }

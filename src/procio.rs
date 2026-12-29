@@ -115,7 +115,7 @@ fn fold(prev: &mut HashMap<(u32, u64), Option<[u64; 2]>>, readings: Vec<Reading>
             continue;
         };
         let moved = match prev.get(&id) {
-            // a counter that went down (Linux takes cancelled writes off) moved nothing
+            // a counter that went down (Linux takes canceled writes off) moved nothing
             Some(Some(was)) => [now[0].saturating_sub(was[0]), now[1].saturating_sub(was[1])],
             // it couldn't be read last time: what it did before then isn't this interval's
             Some(None) => continue,

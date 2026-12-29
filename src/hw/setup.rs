@@ -186,15 +186,15 @@ pub fn mode(args: &[String]) -> Option<Mode> {
 }
 
 /// Windows' code for a permission prompt the user said no to.
-const CANCELLED: u32 = 1223;
+const CANCELED: u32 = 1223;
 
 /// Why the elevated `--hw-setup` didn't finish, from its exit code. `before`: a service was set up already
 /// (Update…, or the motherboard switch, sets up over it). A "no" at Windows' prompt leaves that one as it was, and a
 /// copy that failed leaves its program: neither is a PC without the service.
 pub fn set_up_error(code: u32, before: bool) -> String {
     match code {
-        CANCELLED if before => "Windows didn't get permission, so the hardware service stays as it was.".into(),
-        CANCELLED => "Windows didn't get permission, so the hardware service isn't set up.".into(),
+        CANCELED if before => "Windows didn't get permission, so the hardware service stays as it was.".into(),
+        CANCELED => "Windows didn't get permission, so the hardware service isn't set up.".into(),
         11 | 12 if before => "Couldn't copy Cinder into Program Files, so the hardware service wasn't updated.".into(),
         11 | 12 => "Couldn't copy Cinder into Program Files, so the hardware service isn't set up.".into(),
         13 => "Windows' service manager refused the hardware service.".into(),
@@ -209,7 +209,7 @@ pub fn set_up_error(code: u32, before: bool) -> String {
 /// Why the elevated `--hw-remove` didn't finish, from its exit code.
 pub fn remove_error(code: u32) -> String {
     match code {
-        CANCELLED => "Windows didn't get permission, so the hardware service is still installed.".into(),
+        CANCELED => "Windows didn't get permission, so the hardware service is still installed.".into(),
         13 => "Windows' service manager wouldn't remove the hardware service.".into(),
         17 => "The hardware service is removed, but its folder in Program Files couldn't be deleted.".into(),
         18 => "Removing the hardware service didn't finish in 2 minutes and was stopped. Another program may be keeping one of its files in Program Files busy. Try again.".into(),

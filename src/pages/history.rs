@@ -62,7 +62,7 @@ fn when(at: [u32; 6], today: [u32; 6]) -> String {
     format!("{day} {:02}:{:02}", at[3], at[4])
 }
 
-/// What a part reports this second: an icon, the words, and the icon's colour. A part that reports nothing says
+/// What a part reports this second: an icon, the words, and the icon's color. A part that reports nothing says
 /// exactly that: silence never reads as "not throttling". `said`: whose word it is where it isn't the part's own
 /// (a thermal zone of the PC), which is then named instead of calling it the part's throttling.
 fn status(thr: Throttle, asleep: bool, said: Option<&str>) -> (&'static str, String, Color32) {
@@ -268,7 +268,7 @@ fn page(state: &mut HistoryUi, ui: &mut Ui, data: &mut Shared, f: bool) -> bool 
         ui.add(egui::Label::new(RichText::new(format!("Forgets {which} on this PC. This can't be undone.{going}")).font(regular(BODY)).color(pal().text2)).wrap());
         ui.add_space(18.0);
         let mut done = None;
-        // Min, not Center: a centred row fills the height the dialog had last time, so it could never shrink
+        // Min, not Center: a centered row fills the height the dialog had last time, so it could never shrink
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             if button(ui, None, "Clear history", Kind::Danger).clicked() {
                 done = Some(true);
@@ -304,7 +304,7 @@ fn now_card(ui: &mut Ui, data: &Shared) {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.label(RichText::new(part_icon).font(regular(16.0)).color(pal().text2));
                 ui.label(RichText::new(PARTS[device as usize]).font(medium(BODY)).color(pal().text));
-                // the state in words, with its icon: the colour only repeats it
+                // the state in words, with its icon: the color only repeats it
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(words).font(medium(BODY)).color(pal().text));
                     ui.label(RichText::new(mark).font(regular(16.0)).color(color));
@@ -542,7 +542,7 @@ mod tests {
         // a reason outside what the part can report isn't taken as in force
         assert_eq!(status(Throttle { can: why::POWER, now: why::THERMAL }, false, None).1, "Not throttling");
         assert_eq!(status(Throttle { can: all, now: why::THERMAL }, true, None).1, "Asleep");
-        // every state has its own icon: the colour is never the only sign
+        // every state has its own icon: the color is never the only sign
         let icons: std::collections::HashSet<_> = [status(Throttle::default(), false, None), status(Throttle { can: all, now: 0 }, false, None), status(Throttle { can: all, now: 1 }, false, None), status(Throttle { can: all, now: 2 }, false, None), status(Throttle::default(), true, None)].map(|s| s.0).into();
         assert_eq!(icons.len(), 5);
         let live = Event { why: why::THERMAL, secs: 182.0, activity: Some("Example Quest II".into()), ..Default::default() };

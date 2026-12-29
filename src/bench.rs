@@ -2,7 +2,7 @@
 //! with direct I/O that is checked against the drive's own counters, never a raw device. Results are kept in
 //! `settings::bench_path`, keyed by `Disk::key`.
 //!
-//! Modelled on `stress::Stress`: a shared state the page draws from, `start` (which refuses while another heavy job
+//! Modeled on `stress::Stress`: a shared state the page draws from, `start` (which refuses while another heavy job
 //! runs, and tags itself with `activity::set_bench`), `stop`, and a guard that ends a run when the window closes.
 //! The file is the platform's (`sys::volumes::open`): unlinked as soon as it's made on Linux, delete-on-close on
 //! Windows, so it can't outlive Cinder. Where that isn't enough (a filesystem that loses track of a nameless file

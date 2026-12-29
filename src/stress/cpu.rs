@@ -318,7 +318,7 @@ mod tests {
         for (clocks, want) in [
             (vec![], None),
             (vec![(0, 3_900_000, 0)], Some(0)),
-            // two favoured cores above the rest; hyperthreads share a clock, the first is taken
+            // two favored cores above the rest; hyperthreads share a clock, the first is taken
             (vec![(0, 4_900_000, 0), (1, 4_900_000, 0), (8, 5_000_000, 0), (9, 5_000_000, 0), (16, 3_800_000, 0)], Some(8)),
             (vec![(4, 5_100_000, 0), (2, 5_100_000, 0), (16, 3_900_000, 0)], Some(2)),
             // a Ryzen: one clock for all, and the ranking tells them apart (a core's two threads share theirs)

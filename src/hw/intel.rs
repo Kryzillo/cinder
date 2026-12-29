@@ -359,7 +359,7 @@ mod tests {
     #[test]
     fn only_family_6_is_known() {
         assert!(Intel::new(&CpuId { family: 6, model: 0x97, ..CpuId::default() }).is_ok());
-        // Nova Lake is family 18 model 1: not Core 2's neighbour family 6 model 1
+        // Nova Lake is family 18 model 1: not Core 2's neighbor family 6 model 1
         for family in [18, 19, 15, 5] {
             let note = Intel::new(&CpuId { family, model: 1, ..CpuId::default() }).err().unwrap();
             assert_eq!(note, format!("Cinder doesn't know this Intel processor family yet (family {family})."));

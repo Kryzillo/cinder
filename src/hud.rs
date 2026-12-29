@@ -95,7 +95,7 @@ impl Soft {
     }
 }
 
-/// Fills one triangle: vertex colours times the texture, blended over what's there.
+/// Fills one triangle: vertex colors times the texture, blended over what's there.
 fn triangle(c: &mut Canvas, clip: Rect, v: &[Vertex; 3], tex: &([usize; 2], Vec<Color32>)) {
     // The edge from a to b as seen from p, always computed from the same end: two triangles that share an edge get
     // the same number with opposite signs, so a pixel near it lands in exactly one of them.
@@ -373,13 +373,13 @@ mod tests {
         assert!(pic.w > 100 && pic.h > 40, "{}x{}", pic.w, pic.h);
         let at = |x: usize, y: usize| pic.px[y * pic.w + x];
         assert_eq!(at(0, 0)[3], 0, "outside the rounded corner: see-through");
-        // the background: fully opaque at 100%, in the layout's colour, with no seam where its triangles meet
+        // the background: fully opaque at 100%, in the layout's color, with no seam where its triangles meet
         let bg = o.colors.background;
         assert_eq!(at(pic.w / 2, 3), [bg[0], bg[1], bg[2], 255]);
         assert!((0..pic.h.min(pic.w)).all(|i| at(i, i)[3] == 255 || i < 12 || i + 12 > pic.h.min(pic.w)), "a line along the diagonal");
         // text was drawn: some pixel is much brighter than the background
         assert!(pic.px.iter().any(|p| p[0] > 200 && p[1] > 200 && p[2] > 200), "no text");
-        // half see-through background: alpha about half, colours premultiplied
+        // half see-through background: alpha about half, colors premultiplied
         let half = Soft::new(false).frame(&Overlay { background: 50, outline: false, ..Overlay::default() }, &data, false, Vec2::new(1920.0, 1080.0), &Frames { fps: 60.0, ms: vec![16.0, 17.0, 16.5] });
         let p = half.px[3 * half.w + half.w / 2];
         assert!((120..=135).contains(&p[3]) && p[0] <= p[3], "{p:?}");

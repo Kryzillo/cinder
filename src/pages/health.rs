@@ -222,7 +222,7 @@ fn by_second(mut recent: Vec<(i64, f32)>) -> Option<(i64, Vec<f32>)> {
     (vals.len() >= 2).then_some((first, vals))
 }
 
-/// A verdict's mark, word and colour.
+/// A verdict's mark, word and color.
 fn mark(v: Verdict) -> (&'static str, &'static str, Color32) {
     match v {
         Verdict::Good => (icon::CHECK_CIRCLE, "Good", pal().good),
@@ -394,7 +394,7 @@ fn drive_row(ui: &mut Ui, d: &Drive, live: Option<f32>, f: bool, now: u64) -> (R
         return (rect, false);
     }
     let p = ui.painter();
-    // a critical drive is outlined in its colour: it stands out without a wall of red
+    // a critical drive is outlined in its color: it stands out without a wall of red
     p.rect(rect, RADIUS, pal().card, Stroke::new(1.0, if d.verdict == Verdict::Critical { color } else { pal().border }), StrokeKind::Inside);
     if resp.hovered() {
         p.rect_filled(rect.shrink(1.0), RADIUS, pal().hover);

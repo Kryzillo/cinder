@@ -15,7 +15,7 @@ pub enum AmdTable {
     /// Time spent in each throttler so far (v3.0, Ryzen AI 300): processor hot, the three power limits, then core,
     /// graphics and chip temperature.
     Residency([u32; 7]),
-    /// Older tables only have a status word whose bits differ from chip to chip, and the data-centre ones (v1.4 on)
+    /// Older tables only have a status word whose bits differ from chip to chip, and the data-center ones (v1.4 on)
     /// are laid out differently again: nothing a program can rely on.
     Unknown,
 }
@@ -164,7 +164,7 @@ mod tests {
         for (revision, len) in [(2, 128), (3, 136), (4, 156)] {
             assert_eq!(amd_table(&table(2, revision, len, &[(120, &hotspot)])), AmdTable::Bits(1 << 36 | 1), "v2.{revision}");
         }
-        // older tables have only the chip-specific status word (set here, and never read); v1.4 on are data-centre
+        // older tables have only the chip-specific status word (set here, and never read); v1.4 on are data-center
         // layouts; v3.1 doesn't exist yet
         for (format, revision, len) in [(1, 0, 96), (1, 1, 96), (1, 2, 104), (1, 4, 352), (1, 5, 120), (2, 0, 104), (2, 1, 116), (3, 1, 264), (0, 0, 120)] {
             let old = table(format, revision, len, &[(68, &[0xFF; 4])]);

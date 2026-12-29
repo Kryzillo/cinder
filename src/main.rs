@@ -261,7 +261,7 @@ fn run(safe: Option<&'static str>) -> eframe::Result {
             .with_title("Cinder")
             .with_app_id(settings::APP_ID)
             .with_icon(icon)
-            // Linux: Cinder draws its own title bar (src/chrome.rs), as KWin's can't match its colours or drop the icon
+            // Linux: Cinder draws its own title bar (src/chrome.rs), as KWin's can't match its colors or drop the icon
             .with_decorations(!chrome::OWN)
             .with_inner_size(app::WINDOW)
             .with_min_inner_size(app::WINDOW_MIN),

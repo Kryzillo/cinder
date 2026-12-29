@@ -1,5 +1,5 @@
 //! The window's own title bar on Linux, so it matches Cinder in both modes (KWin drew its bar in the desktop's
-//! colours, with the app's icon in it): the header strip moves the window, thin edges resize it, and the window
+//! colors, with the app's icon in it): the header strip moves the window, thin edges resize it, and the window
 //! controls sit at the right end of the page header (widgets::window_controls). Windows keeps its own title bar.
 
 use crate::theme::pal;
@@ -47,7 +47,7 @@ pub fn edges(ui: &Ui) {
         if let Some(dir) = r.hover_pos().and_then(|p| resize_dir(win, p, BORDER)) {
             ctx.set_cursor_icon(cursor(dir));
         }
-        // where the press began: by the time a drag is recognised the pointer may have left the strip
+        // where the press began: by the time a drag is recognized the pointer may have left the strip
         if r.drag_started_by(PointerButton::Primary)
             && let Some(dir) = ctx.input(|i| i.pointer.press_origin()).and_then(|p| resize_dir(win, p, BORDER))
         {

@@ -74,7 +74,7 @@ fn at_limit(limit: f32, assumed: bool, f: bool) -> String {
 }
 
 /// Why this temperature is red: its part says it's thermal throttling right now, or (the processor, where it can't
-/// say) reads at its limit, which is worded as only that. None keeps the normal colour.
+/// say) reads at its limit, which is worded as only that. None keeps the normal color.
 fn hot(data: &Shared, idx: usize, f: bool) -> Option<String> {
     // the package reading; "hottest core" stays as it is so one cause doesn't paint two rows
     if idx == m::CPU_TEMP {
@@ -108,7 +108,7 @@ fn why_title(why: &str) -> &'static str {
     }
 }
 
-/// The red (i) beside a temperature that has something to say, centred on `at`; hovering it explains.
+/// The red (i) beside a temperature that has something to say, centered on `at`; hovering it explains.
 pub fn why_icon(ui: &Ui, at: Pos2, align: Align2, id: impl std::hash::Hash + std::fmt::Debug, why: &str) {
     let r = ui.painter().text(at, align, icon::INFO, regular(15.0), pal().crit);
     let resp = ui.interact(r.expand(4.0), ui.scope_id().with(("why", id)), Sense::hover());
@@ -241,7 +241,7 @@ fn power_card(ui: &mut Ui, data: &Shared, locked: Option<[&'static str; 2]>) {
     let st = &data.stats[m::TOTAL_W];
     p.text(pos2(rect.right(), fr.bottom() - 6.0), Align2::RIGHT_BOTTOM, bare(&format!("Avg {} W · max {} W", num(st.avg(), 0), num(st.max, 0))), regular(SMALL), pal().text3);
 
-    // what the total is made of; anything past CPU and GPU is grey, it's "the rest"
+    // what the total is made of; anything past CPU and GPU is gray, it's "the rest"
     let color = |n: &str| match n {
         "CPU" => pal().cpu,
         "GPU" => gpu_color(),
@@ -263,12 +263,12 @@ fn power_card(ui: &mut Ui, data: &Shared, locked: Option<[&'static str; 2]>) {
     let vals = recent(data, m::TOTAL_W, 180.0);
     let peak = vals.iter().copied().filter(|x| x.is_finite()).fold(0.0, f32::max);
     p.hline(spark.x_range(), spark.bottom() - 0.5, Stroke::new(1.0, pal().grid));
-    // Total power's colour on the Performance page
+    // Total power's color on the Performance page
     sparkline(p, spark.shrink2(vec2(0.0, 1.0)), &vals, gpu_partner(), 0.0, ((peak / 100.0).ceil() * 100.0).max(100.0));
     p.text(pos2(rect.left(), rect.bottom()), Align2::LEFT_BOTTOM, "Last 3 minutes", regular(SMALL), pal().text3);
 }
 
-/// Four labelled figures in a row; a temperature with something to say (its `why` set) turns red with an (i).
+/// Four labeled figures in a row; a temperature with something to say (its `why` set) turns red with an (i).
 fn grid4(ui: &Ui, rect: Rect, y: f32, cells: [(&str, String, &str, String, Option<&str>); 4]) {
     let w = rect.width() / 4.0;
     for (i, (label, value, unit, sub, why)) in cells.into_iter().enumerate() {
@@ -341,7 +341,7 @@ fn cpu_card(ui: &mut Ui, data: &Shared, locked: Option<[&'static str; 2]>, f: bo
     }
 }
 
-/// The colour of a GPU limit chip: power and current limits are routine and stay neutral; temperature limits
+/// The color of a GPU limit chip: power and current limits are routine and stay neutral; temperature limits
 /// are thermal throttling, red like the reading that causes them.
 fn level_color(l: Level) -> Color32 {
     match l {
@@ -412,7 +412,7 @@ fn memory_card(ui: &mut Ui, data: &Shared) {
     let fr = figure(p, pos2(rect.left(), rect.top() + 34.0), &num(used, 1), "GB", HERO, pal().text);
     let of = format!("{}% of {} GB", num(used / s.ram_total_gb * 100.0, 0), num(installed_gb(s.ram_total_gb), 0));
     p.text(pos2(rect.right(), fr.bottom() - 6.0), Align2::RIGHT_BOTTOM, of, regular(SMALL), pal().text3);
-    // System RAM's colour on the Performance page, where it shares a chart with VRAM
+    // System RAM's color on the Performance page, where it shares a chart with VRAM
     let color = gpu_partner();
     let bar = Rect::from_min_size(pos2(rect.left(), fr.bottom() + 8.0), vec2(rect.width(), 6.0));
     meter(p, bar, used / s.ram_total_gb, color);

@@ -76,7 +76,7 @@ pub struct Nvapi {
 }
 
 impl Nvapi {
-    /// The driver's library, initialised; None without an NVIDIA driver. Kept for as long as Cinder runs.
+    /// The driver's library, initialized; None without an NVIDIA driver. Kept for as long as Cinder runs.
     pub fn load() -> Option<Nvapi> {
         let lib = crate::nvml::open_system_lib("nvapi64.dll")?;
         // SAFETY: nvapi_QueryInterface takes a function's number and returns that function, or null
@@ -221,7 +221,7 @@ mod tests {
         // SAFETY: as above
         let nv = unsafe { Nvapi::start(&all) }.unwrap();
         assert_eq!(nv.vrr(103).map_err(|why| why.contains("525")), Err(false));
-        // no display-by-name call, initialising fails, or the library has nothing: no NVAPI
+        // no display-by-name call, initializing fails, or the library has nothing: no NVAPI
         let unnamed = |id: u32| if id == DISPLAY_ID_BY_NAME { std::ptr::null() } else { all(id) };
         let dead = |id: u32| if id == INITIALIZE { init_fails as *const c_void } else { all(id) };
         // SAFETY: as above

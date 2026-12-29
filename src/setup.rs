@@ -150,7 +150,7 @@ rm -rf /run/cinder-uninstalled
 chown root:root /etc/cinder/cinder-helper.new
 chmod 755 /etc/cinder/cinder-helper.new
 mv -f /etc/cinder/cinder-helper.new /etc/cinder/cinder-helper
-# SELinux (Fedora, Bazzite) won't let a service run a file labelled as config
+# SELinux (Fedora, Bazzite) won't let a service run a file labeled as config
 # shortcut: chcon is undone by a full relabel; use semanage fcontext if that bites
 if [ -e /sys/fs/selinux/enforce ] && command -v chcon >/dev/null; then chcon -t bin_t /etc/cinder/cinder-helper || true; fi
 # polkit before 0.106 (Ubuntu 22.04 and its relatives) has no JavaScript rules: Apply then asks for a password
@@ -397,7 +397,7 @@ exit 0"#;
     fn result(out: &std::process::Output, what: &str) -> Result<(), String> {
         match out.status.code() {
             Some(0) => Ok(()),
-            Some(126) => Err(format!("{what} was cancelled")),
+            Some(126) => Err(format!("{what} was canceled")),
             _ => {
                 let all = String::from_utf8_lossy(&out.stderr);
                 crate::diag::log(&format!("{what} failed: {}", all.trim()));
@@ -428,7 +428,7 @@ exit 0"#;
             .spawn()
             .map_err(|e| format!("Couldn't start pkexec: {e}"))?;
         let mut pipe = child.stdin.take().ok_or("Couldn't talk to pkexec")?;
-        // a cancelled prompt closes the pipe early; the exit code says what happened
+        // a canceled prompt closes the pipe early; the exit code says what happened
         std::thread::scope(|s| {
             s.spawn(move || {
                 let _ = pipe.write_all(stdin);
@@ -452,7 +452,7 @@ exit 0"#;
     fn refused_restart(stderr: &str) -> Restart {
         let all = stderr.to_lowercase();
         if all.contains("access denied") {
-            return Restart::Failed("the password prompt was cancelled, or the password wasn't accepted. Your settings are saved and apply when the PC restarts.".into());
+            return Restart::Failed("the password prompt was canceled, or the password wasn't accepted. Your settings are saved and apply when the PC restarts.".into());
         }
         if ["authenticat", "not found"].iter().any(|s| all.contains(s)) {
             return Restart::NeedsSetup;
@@ -729,8 +729,8 @@ exit 0"#;
             let job = "Job for cinder.service failed because the control process exited with error code.";
             assert_eq!(failed(&format!("\n{job}\nSee \"systemctl status cinder.service\" and \"journalctl -xeu cinder.service\" for details.\n")), job);
             assert_eq!(failed(""), "systemctl didn't say why");
-            // systemctl's own prompt was cancelled: no second one
-            assert!(failed(&format!("Failed to restart cinder.service: Access denied\n{hint}")).starts_with("the password prompt was cancelled"));
+            // systemctl's own prompt was canceled: no second one
+            assert!(failed(&format!("Failed to restart cinder.service: Access denied\n{hint}")).starts_with("the password prompt was canceled"));
         }
 
         #[test]
@@ -738,7 +738,7 @@ exit 0"#;
             use std::os::unix::process::ExitStatusExt;
             let run = |code: i32, stderr: &str| result(&std::process::Output { status: ExitStatusExt::from_raw(code << 8), stdout: Vec::new(), stderr: stderr.into() }, "Setup");
             assert_eq!(run(0, "a warning"), Ok(()));
-            assert_eq!(run(126, "Error executing command as another user: Request dismissed"), Err("Setup was cancelled".into()));
+            assert_eq!(run(126, "Error executing command as another user: Request dismissed"), Err("Setup was canceled".into()));
             for (stderr, want) in [
                 ("Error executing command as another user: Not authorized\n\nThis incident has been reported.\n", "Setup failed: the password wasn't accepted, or this account may not change the system. Try again with an administrator's password."),
                 ("Error executing command as another user: No authentication agent found.\n", "Setup failed: nothing on this desktop could ask for your password. Sign out and back in, then try again."),

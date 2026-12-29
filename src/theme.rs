@@ -1,8 +1,8 @@
 //! Design tokens: two palettes (dark and light), the type scale, and the egui styles built from them.
 //!
-//! Series colours are max-chroma steps validated for colour-blind separation on each mode's CARD surface
-//! (adjacent-pair ΔE ≥ 8, contrast ≥ 3:1). CPU is always blue; the GPU wears its maker's colour (`gpu_color`).
-//! The accent is neutral: primary buttons, switches and sliders are drawn in the text colour, not a hue.
+//! Series colors are max-chroma steps validated for color-blind separation on each mode's CARD surface
+//! (adjacent-pair ΔE ≥ 8, contrast ≥ 3:1). CPU is always blue; the GPU wears its maker's color (`gpu_color`).
+//! The accent is neutral: primary buttons, switches and sliders are drawn in the text color, not a hue.
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke, vec2};
 use std::sync::Arc;
@@ -35,7 +35,7 @@ pub struct Palette {
     pub text: Color32,
     pub text2: Color32,
     pub text3: Color32,
-    /// Primary fills (buttons, a switch that's on, a slider's filled part): the text colour, no hue.
+    /// Primary fills (buttons, a switch that's on, a slider's filled part): the text color, no hue.
     pub accent: Color32,
     /// The accent for icons, lines and focus rings on a card.
     pub accent_fg: Color32,
@@ -48,9 +48,9 @@ pub struct Palette {
     pub green: Color32,
     /// CPU series: blue.
     pub cpu: Color32,
-    /// GPU series when its maker is unknown: orange. `gpu_color` picks the colour shown.
+    /// GPU series when its maker is unknown: orange. `gpu_color` picks the color shown.
     pub gpu: Color32,
-    // status: always shown with an icon and a label, never colour alone
+    // status: always shown with an icon and a label, never color alone
     pub good: Color32,
     pub warn: Color32,
     /// Red text and icons: a part that is thermal throttling, errors.
@@ -161,9 +161,9 @@ pub fn set_gpu_maker(pci_ids: &str) {
     GPU_MAKER.store(maker, Relaxed);
 }
 
-/// The GPU's series colour, its maker's: AMD red, NVIDIA green, and Intel's cyan, as Intel's blue is the CPU's.
-/// Each passed the palette checks (colour-blind ΔE ≥ 11, plain-vision ΔE ≥ 15, contrast ≥ 3:1) beside the CPU blue
-/// and `gpu_partner` on both cards; NVIDIA's and Intel's are a step off the brand colour to stay distinct.
+/// The GPU's series color, its maker's: AMD red, NVIDIA green, and Intel's cyan, as Intel's blue is the CPU's.
+/// Each passed the palette checks (color-blind ΔE ≥ 11, plain-vision ΔE ≥ 15, contrast ≥ 3:1) beside the CPU blue
+/// and `gpu_partner` on both cards; NVIDIA's and Intel's are a step off the brand color to stay distinct.
 pub fn gpu_color() -> Color32 {
     let light = LIGHT_ON.load(Relaxed);
     match GPU_MAKER.load(Relaxed) {
@@ -175,7 +175,7 @@ pub fn gpu_color() -> Color32 {
 }
 
 /// The third line in a chart with the GPU's (its edge temperature, memory clock, total power, system RAM): teal,
-/// or a colour that stays apart from NVIDIA's green and Intel's cyan, which teal doesn't.
+/// or a color that stays apart from NVIDIA's green and Intel's cyan, which teal doesn't.
 pub fn gpu_partner() -> Color32 {
     match GPU_MAKER.load(Relaxed) {
         2 => pal().magenta,
@@ -212,7 +212,7 @@ pub fn follow(ctx: &egui::Context, appearance: u8) {
     };
     if ctx.options(|o| o.theme_preference) != want {
         ctx.set_theme(want);
-        // this pass was laid out in the old colours: run it again rather than show a mix
+        // this pass was laid out in the old colors: run it again rather than show a mix
         ctx.request_discard("appearance changed");
     }
     LIGHT_ON.store(ctx.theme() == egui::Theme::Light, Relaxed);
@@ -348,7 +348,7 @@ fn style(s: &mut egui::Style, p: &Palette, dark: bool) {
     v.menu_corner_radius = CornerRadius::same(10);
     v.window_shadow = Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(p.shadow) };
     v.popup_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(p.shadow.saturating_sub(10)) };
-    // a grey highlight with the text still readable on it (≥ 5.8:1 in dark mode, ≥ 8:1 in light)
+    // a gray highlight with the text still readable on it (≥ 5.8:1 in dark mode, ≥ 8:1 in light)
     v.selection.bg_fill = p.accent.gamma_multiply(0.3);
     v.selection.stroke = Stroke::new(1.0, p.accent_fg);
     v.hyperlink_color = p.accent_fg;

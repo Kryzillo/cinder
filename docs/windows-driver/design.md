@@ -16,7 +16,7 @@ On Windows, with PawnIO installed and Cinder's hardware service set up (both opt
 - Processor: package temperature, a temperature for each core (Intel), package power from the processor's own
   energy counter, the temperature limit (Intel), the power limits PL1 and PL2 with PL1's time window and the
   firmware's lock (Intel, shown, not changed), what is holding the processor back (Intel), and the voltage each
-  core requests (Intel, labelled as requested). On AMD the service also reads each core complex die's temperature;
+  core requests (Intel, labeled as requested). On AMD the service also reads each core complex die's temperature;
   the app shows the hottest of them as "hottest die" and does not list them one by one.
 - Motherboard (opt-in, experimental): fan speeds and the sensor chip's board temperatures, on the Nuvoton and ITE
   chips listed in `support.md`.
@@ -79,7 +79,7 @@ the code the Linux helper already uses (`tune::msr_plan_for`, `tune::read_regs_w
 The kernel surface is PawnIO's, not Cinder's. What Cinder controls is who can reach it through Cinder.
 
 1. **No input channel.** The service reads no file, pipe, socket or argument that a normal user can write. Windows
-   passes it one fixed argument; start arguments from anyone else are ignored. Its behaviour is fixed by its own
+   passes it one fixed argument; start arguments from anyone else are ignored. Its behavior is fixed by its own
    program and by `config.json` in its folder, written by the elevated setup and read once as the service starts
    (one true-or-false: read the board's chip or not; anything unreadable counts as "not"). What a normal user's
    program can still do to it, none of which gains rights: start it and ask whether it runs; read its files; keep
@@ -141,7 +141,7 @@ What this does not give is in `limits.md`, "Outstanding security concerns".
 - A board pass that was skipped, or that the chip didn't answer, gives each fan input "no reading", not an empty
   list (`Chip::no_reading`). On ITE chips other than the IT8688E a value is dropped when the register number it
   was asked under no longer reads back.
-- A voltage from a processor's request field is labelled "requested". AMD's is not shown: its encoding on AM5 is
+- A voltage from a processor's request field is labeled "requested". AMD's is not shown: its encoding on AM5 is
   not confirmed.
 - A board temperature is shown under the chip's own input name and never stands in for the processor's.
 - A fan input with no signal reads 0, which the chip cannot tell from an empty header; it gets a row once it has

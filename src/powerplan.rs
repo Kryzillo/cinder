@@ -126,7 +126,7 @@ fn record(file: std::io::Result<Vec<u8>>, plans: &dyn Plans) -> Result<Record, S
 }
 
 /// What to put back when the note is lost: Windows' own defaults, for the settings of the active plan that look like
-/// Cinder's (boost off, one clock ceiling for mains and battery). Others are left out, as they're the plan's own.
+/// Cinder's (boost off, one clock ceiling for plugged in and battery). Others are left out, as they're the plan's own.
 /// shortcut: a plan that isn't in use now keeps what Cinder set (nothing tells it was changed), until its defaults are
 /// restored in Windows' power options; go through every plan if someone gets stuck there
 fn lost(plans: &dyn Plans) -> Record {

@@ -13,10 +13,10 @@ void main() {
 }";
 
 /// The work: for every pixel, `u_steps` rounds of folding and turning a point (an orbit fractal, which a driver
-/// can't shortcut), coloured by where it went and blended with the last pass's picture, so that each pass depends
+/// can't shortcut), colored by where it went and blended with the last pass's picture, so that each pass depends
 /// on the one before and the card's memory is read as well as written. The first rounds draw the picture and the
 /// later ones count for less and less: the point ends up everywhere, so counted alike they average to one flat
-/// colour, with nothing to see an artefact against. Kept in step with the Direct3D version.
+/// color, with nothing to see an artifact against. Kept in step with the Direct3D version.
 const FRAGMENT: &str = "
 precision highp float;
 uniform vec2 u_res;

@@ -52,7 +52,7 @@ Against Beta 0.20.0 (`git diff --name-status`), without the documents.
 | File | What it is |
 |---|---|
 | `packaging/windows/pawnio-modules.ps1` | Fetches the three PawnIO modules for a build, by size and SHA-256. |
-| `assets/pawnio/LGPL-2.1.txt` | The modules' licence text. |
+| `assets/pawnio/LGPL-2.1.txt` | The modules' license text. |
 
 **Modified: the app**
 
@@ -81,7 +81,7 @@ Against Beta 0.20.0 (`git diff --name-status`), without the documents.
 | `Cargo.toml`, `Cargo.lock` | The version, and the Windows interfaces the service needs. |
 | `.github/workflows/build.yml` | The Windows job fetches the modules before it tests and builds. |
 | `.gitignore` | Keeps the module files out of the repository. |
-| `tools/licenses.py`, `THIRD-PARTY-LICENSES.txt` | The modules' notice and licence. |
+| `tools/licenses.py`, `THIRD-PARTY-LICENSES.txt` | The modules' notice and license. |
 | `packaging/windows/cinder.iss` | The uninstaller removes the service. |
 | `packaging/windows/README.txt` | Says so. |
 

@@ -56,7 +56,7 @@ Please check these and note anything strange:
 - [ ] Does Cinder slow anything down or make a game stutter?
 - [ ] **Game overlay** lets you show stats on top of games. Does it appear? On Windows: turn on **Show the overlay**
       at the top of the page and set the game to borderless or windowed mode. Does it show over the game, in the
-      place and colours you picked? Does Alt+Shift+F9 hide and show it, and after you give it other keys in
+      place and colors you picked? Does Alt+Shift+F9 hide and show it, and after you give it other keys in
       **Settings → Keybinds**, do those do it in the game and the old ones no longer? Does the game still get all your clicks and
       keys? For FPS, click **Allow FPS…** on the page, say yes to Windows, then sign out and back in. Does the FPS
       line match the game's own counter or another tool's?
@@ -71,7 +71,7 @@ Please check these and note anything strange:
       service reads an Intel processor's own reasons, see "Hardware sensors (Windows)" below; on a laptop it may
       say "Limited by a thermal zone of this PC".) After a long game, are there events, and do the times and the
       game's name look right? An event when nothing was hot or loaded is worth a report.
-- [ ] **Tuning → Processor**: are your P-cores and E-cores labelled correctly, and do the clocks of both kinds match
+- [ ] **Tuning → Processor**: are your P-cores and E-cores labeled correctly, and do the clocks of both kinds match
       Task Manager or another tool? (Changing the settings is covered below.)
 - [ ] **Network**: does it show your connection (wired or Wi-Fi), your address and your router? Click **Start**
       to run a speed test. Is the result close to your internet plan or another speed test? (It runs for a few
@@ -282,7 +282,7 @@ until you confirm it there. Please send a test report afterwards either way.
       start?
 - [ ] Does **Stop** end the test at once, and closing Cinder too? Do the fans calm down and the usage drop?
 - [ ] Does the result look right (score, highest temperature, clock, "Held back")?
-- [ ] Graphics test: a second window opens and draws a moving coloured pattern. Is the graphics card's usage about a
+- [ ] Graphics test: a second window opens and draws a moving colored pattern. Is the graphics card's usage about a
       third at Light, two thirds at Medium and near 100% at Heavy and Extreme? Closing that window should end the test
       as "Stopped early" with "You closed the test window.", not as a fault.
 - [ ] Let the PC sleep during a test: after waking, is the test over ("Stopped early", because the PC slept)?
@@ -443,7 +443,7 @@ The **Games** page, **Sessions** tab, and each game's own view.
       the launcher?
 - [ ] End Cinder from Task Manager (or `kill` on Linux) while the game runs, then start it again: is the session
       there, marked cut short, missing a minute at most?
-- [ ] A game Cinder doesn't recognise: on the Sessions tab, **Show running programs**, add the game's program.
+- [ ] A game Cinder doesn't recognize: on the Sessions tab, **Show running programs**, add the game's program.
       Does it get a session the next time you play?
 - [ ] Hide a game in the library: does it stop getting sessions? Delete one session, then **Clear this game's
       history**: do they go, and only they?

@@ -533,7 +533,7 @@ fn screen_px_linux() -> Vec2 {
     vec2(2560.0, 1440.0)
 }
 
-/// One overlay line: a coloured label and its readings (value, raised unit), a bare text line, or the graph.
+/// One overlay line: a colored label and its readings (value, raised unit), a bare text line, or the graph.
 /// `small` lines are custom text (CPU power, total power, sensors), which MangoHud draws in its small font.
 struct Line {
     label: String,
@@ -855,7 +855,7 @@ fn place(o: &Overlay, area: Rect, size: Vec2, margin: f32, offset: Vec2) -> Pos2
     pos2(x, y) + offset
 }
 
-/// A dusk landscape, so the background opacity and colours read as they would over a game.
+/// A dusk landscape, so the background opacity and colors read as they would over a game.
 fn scene(p: &Painter, r: Rect) {
     let horizon = r.top() + r.height() * 0.62;
     let mut mesh = Mesh::default();

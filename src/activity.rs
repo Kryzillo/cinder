@@ -1,4 +1,4 @@
-//! What the PC is busy with, for labelling a throttling event: one of Cinder's own stress tests or drive benchmarks,
+//! What the PC is busy with, for labeling a throttling event: one of Cinder's own stress tests or drive benchmarks,
 //! or a game. The first two also keep each other out: only one heavy job runs at a time.
 
 use std::sync::Mutex;

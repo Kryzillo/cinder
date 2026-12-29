@@ -34,7 +34,7 @@ TESTING.md.
    ([Processor tuning](TESTING.md#processor-tuning))
 6. **A stress test stops at its temperature limit**, and ends when the PC slept.
    ([Stress tests](TESTING.md#stress-tests))
-7. **Formatting a USB stick** on Linux and on a real Windows PC, with the second password prompt cancelled and with an
+7. **Formatting a USB stick** on Linux and on a real Windows PC, with the second password prompt canceled and with an
    attempt to close Cinder in the middle. ([Formatting a drive](TESTING.md#formatting-a-drive))
 8. **An update between two versions that both have the updater**, on Linux and on a real Windows PC. From a pre-release
    to Beta 0.20.0 it worked on the Windows and Ubuntu test VMs; a real Windows PC is still to do. Try it again on both
@@ -69,7 +69,7 @@ way.
   uninstalled once for every release.
 - `cargo +1.95 check --locked --all-targets`: Cargo.toml names Rust 1.95 as the oldest version that works, and nobody
   has built with exactly that one yet.
-- The licence list has to be current (see "Third-party licences" below); CI stops if it isn't.
+- The license list has to be current (see "Third-party licenses" below); CI stops if it isn't.
 - Before publishing a draft release, look at its **pre-release** mark on GitHub: v1.0.0 must not have it, or Cinder
   never offers it to anyone; a `-pre.N` version must have it, or the update check in Beta 0.19.2 fails. CI sets the mark
   from the tag; check it anyway.
@@ -121,7 +121,7 @@ publish a bad file with matching checksums, and Cinder would accept it.
   notifications and the taskbar, so another one would leave those behind on people's PCs. Flathub wants an ID that
   matches an account you control; a Flatpak gets its own ID when it is made. The ID is written in `src/settings.rs` and
   `packaging/windows/cinder.iss`, and a test checks that the two match.
-- **Third-party licences.** `THIRD-PARTY-LICENSES.txt` is in every download. `python3 tools/licenses.py` makes it. Run it
+- **Third-party licenses.** `THIRD-PARTY-LICENSES.txt` is in every download. `python3 tools/licenses.py` makes it. Run it
   again after any change to `Cargo.lock` or to the features in `Cargo.toml`; CI checks that it is current.
 
 ## Linux app stores

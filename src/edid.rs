@@ -18,7 +18,7 @@ pub struct Edid {
     pub v_range: Option<(u16, u16)>,
     pub max_pclk_mhz: Option<u32>,
     pub version: (u8, u8),
-    /// EDID 1.4 digital input: bits per colour and the interface it names.
+    /// EDID 1.4 digital input: bits per color and the interface it names.
     pub bpc: Option<u8>,
     pub interface: Option<&'static str>,
     pub hdr: Option<Hdr>,

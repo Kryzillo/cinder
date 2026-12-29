@@ -10,7 +10,7 @@ use crate::widgets::*;
 use egui::{Align, Align2, Color32, Layout, RichText, Ui, WidgetInfo, pos2, vec2};
 use egui_phosphor::regular as icon;
 
-/// A line: its label, value, the value's colour, hover text (also read out), and the red (i)'s text.
+/// A line: its label, value, the value's color, hover text (also read out), and the red (i)'s text.
 type Line = (String, String, Color32, Option<&'static str>, Option<String>);
 
 const HDD_TEMP: &str = "Not read: asking a spinning hard drive for its temperature can keep it from spinning down.";

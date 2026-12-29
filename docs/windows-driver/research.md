@@ -32,7 +32,7 @@ Source keys (all fetched this session):
   - H2 2027: production drivers need HLK + WHCP (all partners). New accounts get no attestation by default; access requires describing the test scenario and a WHCP migration plan. New partners begin moving non-PnP software drivers (antivirus, minifilters, system utilities).
   - H1 2028: existing partners must finish that move.
   - Applies to new submissions; installed drivers are not revoked.
-  - Client behaviour "to be announced"; enforcement will be introduced gradually.
+  - Client behavior "to be announced"; enforcement will be introduced gradually.
   - Continued retail shipping of attestation drivers can lead to loss of attestation access.
   - Addresses OEMs/IHVs/ISVs only; nothing on individuals, open source, HLK cost or VM testing.
 - **November 2025:** WHCP and attestation submissions are checked with `InfVerif /h /rulever 25h2` (post dated 2025-10-14). [confirmed: techcommunity.microsoft.com/t5/hardware-dev-center/driver-isolation-ruleset-changes-for-whcp-and-attestation/ba-p/4461580]
@@ -58,7 +58,7 @@ Source keys (all fetched this session):
 
 ### 4. Blocklist and Defender
 
-- **Blocklist:** on by default since the Windows 11 2022 update; also enforced with HVCI, Smart App Control or S mode; updated quarterly plus monthly servicing; criteria are kernel EoP vulnerabilities, malware/malware-signing certificates, and non-malicious behaviour that circumvents the security model; anyone can submit a driver. [confirmed: learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/design/microsoft-recommended-driver-block-rules, 2026-10-08]
+- **Blocklist:** on by default since the Windows 11 2022 update; also enforced with HVCI, Smart App Control or S mode; updated quarterly plus monthly servicing; criteria are kernel EoP vulnerabilities, malware/malware-signing certificates, and non-malicious behavior that circumvents the security model; anyone can submit a driver. [confirmed: learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/design/microsoft-recommended-driver-block-rules, 2026-10-08]
 - **WinRing0:** flagged as `VulnerableDriver:WinNT/Winring0`, CVE-2020-14979, "This detection is valid". [confirmed: support.microsoft.com/en-us/windows/security/threat-malware-protection/microsoft-defender-antivirus-alert-vulnerabledriver-winnt-winring0] The CVE record: any local user, even low integrity, can read/write arbitrary memory and reach SYSTEM by mapping `\Device\PhysicalMemory`. [confirmed: cveawg.mitre.org/api/cve/CVE-2020-14979] MSR/port exposure and the exact ACL defect are [memory].
 - **Requirements:**
   - No arbitrary MSR read/write, port I/O, kernel/physical/device memory access or process termination; WHCP requires new submissions to comply; each MSR index and port must be constrained to an expected value or range in the driver. [confirmed: learn.microsoft.com/en-us/windows-hardware/drivers/driversecurity/driver-security-dev-best-practices]
@@ -87,12 +87,12 @@ Source keys (all fetched this session):
 - **Rust and signing:** attestation signs binaries, so Rust is possible [memory]. WHCP's Static Tools Logo test needs a CodeQL-derived DVL; instructions are `--language=cpp` only. [confirmed: learn.microsoft.com/en-us/windows-hardware/drivers/devtest/static-tools-and-codeql, 2026-06-05] C with KMDF is the safer choice; keep Rust in the service.
 - **GitHub Actions:** `windows-2025` image 20261213 lists VS 2022 17.14, the WDK Visual Studio extension/component 10.0.26100.16, LLVM 20.1.8 and Rust; no standalone WDK kit is listed. [confirmed: raw.githubusercontent.com/actions/runner-images/main/images/windows/Windows2025-Readme.md] A CI driver build is plausible but untested.
 
-Not checked: CA prices other than Certum and SSL.com, the HLK test list for software drivers, the third-party driver's signing route, and any free open-source signing programme's driver policy.
+Not checked: CA prices other than Certum and SSL.com, the HLK test list for software drivers, the third-party driver's signing route, and any free open-source signing program's driver policy.
 
 ### Do not rely on yet
 
 - Whether Microsoft will approve a private individual or one-person sole proprietorship for the Hardware Developer Program. One accepted CA markets EV to individuals with no business entity and claims Partner Center access, but that is a vendor claim and conflicts with the same CA's guide; Microsoft's page describes organizations only.
-- Whether retail Windows will block attestation-signed drivers, and when. Microsoft says client behaviour is still being defined.
+- Whether retail Windows will block attestation-signed drivers, and when. Microsoft says client behavior is still being defined.
 - Whether the April 2026 Windows Driver Policy in enforcement mode trusts attestation signatures. Microsoft's wording names only WHCP-certified drivers and the allow list; the only contrary evidence is three forum posts.
 - That the Hardware Developer Program has no registration fee (no source found either way).
 - EV certificate prices other than Certum (EUR 359) and the SSL.com sole-proprietor tier (USD 359 for one year); the 460-day CA/B Forum cap was seen only in search snippets.
@@ -104,7 +104,7 @@ Not checked: CA prices other than Certum and SSL.com, the HLK test list for soft
 - That a Rust-built .sys passes attestation signing (memory) or can pass WHCP's Static Tools Logo test (no Rust guidance published).
 - That the GitHub-hosted Windows runner can build a kernel driver as shipped: only the Visual Studio WDK extension/component is listed, not a standalone kit, and its LLVM is newer than the version the Rust driver crates recommend.
 - The signing route (attestation or WHCP) of the existing third-party scriptable driver, whether it is HVCI compatible, and whether its maintainer will move to WHCP.
-- That no foundation or service signs third-party open-source kernel drivers, and that the free open-source signing programme excludes drivers (negative from two searches only).
+- That no foundation or service signs third-party open-source kernel drivers, and that the free open-source signing program excludes drivers (negative from two searches only).
 - The existence and current name of a standalone HVCI readiness script (memory only).
 - The SYSTEM-only SDDL constant name for the device object (not checked this session).
 - Which countries the sole-proprietor EV product is sold in, and whether its key-storage options satisfy Microsoft's requirements (the CA itself warns some tokens may not).
@@ -112,7 +112,7 @@ Not checked: CA prices other than Certum and SSL.com, the HLK test list for soft
 ### Open questions
 
 - Will Microsoft's business questionnaire approve an individual holding a sole-proprietor EV certificate, with no registered company? This is now the deciding question, since at least one accepted CA says it will issue EV to individuals.
-- Will retail Windows clients block attestation-signed drivers, and when? The 2026-12-18 post says client behaviour is still being defined.
+- Will retail Windows clients block attestation-signed drivers, and when? The 2026-12-18 post says client behavior is still being defined.
 - Does the April 2026 Windows Driver Policy in enforcement mode officially trust attestation-signed drivers? Microsoft's pages name only WHCP-certified drivers and the allow list.
 - From H2 2027, will a new account be granted attestation access for a free hobbyist utility, given the request must include a plan to move production drivers to WHCP?
 - Which HLK tests apply to a primitive driver under 'Software Devices', and can they be run on virtual machines without a dedicated lab? Microsoft says classification guidance will be published before the transition.
@@ -124,7 +124,7 @@ Not checked: CA prices other than Certum and SSL.com, the HLK test list for soft
 # Existing hardware-access drivers and user-mode sources
 
 ### 0. Bottom line
-Keep a user-mode baseline (EMI, GPU vendor APIs, ACPI zones) and make PawnIO the optional driver tier. An own driver remains the worst option for a hobbyist, but two reasons given earlier were overstated: EV certificates are not strictly organisation-only, and nothing found says attestation-signed drivers stop loading in 2026.
+Keep a user-mode baseline (EMI, GPU vendor APIs, ACPI zones) and make PawnIO the optional driver tier. An own driver remains the worst option for a hobbyist, but two reasons given earlier were overstated: EV certificates are not strictly organization-only, and nothing found says attestation-signed drivers stop loading in 2026.
 
 ### 1. WinRing0
 - **What:** released 2007, development ended 2010; gives user mode I/O port, MSR and PCI access. [confirmed: https://gamersnexus.net/features/insecure-code-vs-entire-rgb-industry-winring-0-driver-ft-wendell-level1-techs]
@@ -135,8 +135,8 @@ Keep a user-mode baseline (EMI, GPU vendor APIs, ACPI zones) and make PawnIO the
 
 ### 2. PawnIO
 - **What:** a scriptable kernel driver running Pawn modules, published by one individual. Editions: Official (signed), Unrestricted, open source, custom-licensed. [confirmed: https://pawnio.eu/]
-- **Licences:**
-  - Driver source: GPL-2.0-or-later with an exception for programs that talk to it only through the device IOCTL interface. The exception excludes the Pawn interface, so modules must be licence-compatible; LGPL 2.1 recommended. [confirmed: https://github.com/namazso/PawnIO]
+- **Licenses:**
+  - Driver source: GPL-2.0-or-later with an exception for programs that talk to it only through the device IOCTL interface. The exception excludes the Pawn interface, so modules must be license-compatible; LGPL 2.1 recommended. [confirmed: https://github.com/namazso/PawnIO]
   - Official binaries: proprietary; "redistribution of installer is allowed", though the wiki recommends sending users to pawnio.eu. PawnIOLib source is LGPL 2.1. [confirmed: https://github.com/namazso/PawnIO.Modules/wiki/Using-PawnIO-Modules]
   - Modules: LGPL-2.1-or-later. [confirmed: https://raw.githubusercontent.com/namazso/PawnIO.Modules/main/IntelMSR.p]
   - An MIT app using the IOCTL/PawnIOLib route is covered; exact LGPL duties for embedded module blobs were not checked.
@@ -181,9 +181,9 @@ Keep a user-mode baseline (EMI, GPU vendor APIs, ACPI zones) and make PawnIO the
 |---|---|---|---|
 | Security | You own every kernel bug | Admin-only, public source; some broad modules; one maintainer | No kernel surface |
 | Cost | EV certificate (about $359/yr sole-proprietor offer [confirmed: https://www.ssl.com/products/software-integrity/code-signing/ev-sole-proprietor/]) plus HLK work | Zero | Zero |
-| Signing | EV plus Hardware Developer Program registration written for organisations; attestation "for testing purposes only" [confirmed: https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings; https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/hardware-program-register] | None; own modules need upstream signature | None |
+| Signing | EV plus Hardware Developer Program registration written for organizations; attestation "for testing purposes only" [confirmed: https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings; https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/hardware-program-register] | None; own modules need upstream signature | None |
 | Coverage | Anything | MSR, SMU, Super I/O, EC, SMBus, tuning writes | Package power, GPU, ACPI zones |
-| Licence vs MIT | Free | IOCTL exception; LGPL blobs | None |
+| License vs MIT | Free | IOCTL exception; LGPL blobs | None |
 | Maintenance | Policy changes, blocklists, anti-cheat | Track releases; no API stability | Lowest |
 
 Not checked: PawnIO's signing route, the blocklist XML, and whether attestation-signed drivers load under the enforced 2026 policy.
@@ -195,13 +195,13 @@ Not checked: PawnIO's signing route, the blocklist XML, and whether attestation-
 - PawnIO loading with Memory Integrity (HVCI) on. Only user reports in the issue tracker; no maintainer or Microsoft statement. Test on a real machine before relying on it.
 - Whether WinRing0x64.sys is in the kernel vulnerable-driver blocklist, and that PawnIO is not. The blocklist XML was not inspected.
 - EMI exposing RAPL package power on AMD CPUs, from which Windows 11 version, under which counter names, and without elevation. Only the Windows 11 Intel case has a (secondary) source.
-- MSAcpi_ThermalZoneTemperature semantics beyond the unit: elevation requirement, desktop behaviour, and equivalence with the 'Thermal Zone Information' counter.
+- MSAcpi_ThermalZoneTemperature semantics beyond the unit: elevation requirement, desktop behavior, and equivalence with the 'Thermal Zone Information' counter.
 - PawnIO installer command-line flags (-install -silent, -uninstall -silent). Documented only by third-party packagers; one third-party FAQ claims the author wants explicit user installs.
-- Whether an individual without a company can complete Hardware Developer Program registration using a sole-proprietor EV certificate. The CA page is a vendor claim; Microsoft's page assumes an organisation.
+- Whether an individual without a company can complete Hardware Developer Program registration using a sole-proprietor EV certificate. The CA page is a vendor claim; Microsoft's page assumes an organization.
 - Whether the 'for testing purposes only' attestation wording is new in 2026 or older. Archive fetch was blocked.
-- Exact LGPL obligations for an MIT app that embeds signed PawnIO module blobs. Licence text not checked.
-- Fan Control's install prompt and no-driver fallback behaviour; LibreHardwareMonitor's handling of install, uninstall and driver absence. Neither was read from a primary page.
-- LibreHardwareMonitor's HAWK / BlackSharp.Driver: signer, licence, exposed surface. Only the README mention exists.
+- Exact LGPL obligations for an MIT app that embeds signed PawnIO module blobs. License text not checked.
+- Fan Control's install prompt and no-driver fallback behavior; LibreHardwareMonitor's handling of install, uninstall and driver absence. Neither was read from a primary page.
+- LibreHardwareMonitor's HAWK / BlackSharp.Driver: signer, license, exposed surface. Only the README mention exists.
 - WinRing0 1.2.0 being cross-signed and lacking a device ACL; real-world ransomware use of RTCore64 and ThrottleStop drivers; CVE-2018-8060. All memory or snippet only.
 - Intel Power Gadget's October 2023 end date (search snippet only). HWiNFO, Intel XTU, PresentMon, Gigabyte and MSI WMI were not researched.
 - OpenRGB shipping PawnIO support in a release. The merge request read is a proof of concept with unknown merge status.
@@ -280,7 +280,7 @@ Every amd.com page timed out again (SDK page, bulletins, product pages). "snippe
 - CORRECTION, Raphael: RSMUDOC only assumes the PPT/TDC/EDC IDs carry over. ZenStates-Core has Zen 4 RSMU fast limit (PPT) 0x56, TDC 0x57, EDC 0x58, scalar 0x5B, Tctl max 0x59, OC 0x5D/0x5E/0x5F/0x60, VID 0x61, boost limit get/set 0x6E/0x70 [confirmed: ZSC]. Sending 0x53-0x55 on Raphael runs something else.
 - Curve Optimizer IDs now found: Zen 4 RSMU set core 0x6, set all 0x7, get 0xD5, Curve Shaper 0xA6/0x84; MP1 0x35/0x36 on Zen 3 and Zen 4 [confirmed: ZSC]. Zen 5 file not read. ZSC is GPL-3.0; do not copy code into an MIT project.
 - Persistence: README says settings can be overwritten by power management and must be re-applied, suggests a Task Scheduler task, targets mobile [confirmed: RADJ]. "Lost at reboot" is [memory].
-- AMD-sanctioned route: Ryzen Master Monitoring SDK 3.0.1.4971, file dated 02/12/2026, GetCPUParameters at most once per second [snippet: amd.com developer page]. Licence unread. Bulletins: SB-9004 (CVE-2024-21945/21946), SB-9020 published 2026-08-11 (CVE-2025-54512 installer DLL hijack, CVE-2026-0465 driver use-after-free); snippets give SDK fixes 3.0.1.4732 and 3.1.1.5478, the latter newer than the SDK the page lists [snippet: amd.com bulletins, conflict unresolved].
+- AMD-sanctioned route: Ryzen Master Monitoring SDK 3.0.1.4971, file dated 02/12/2026, GetCPUParameters at most once per second [snippet: amd.com developer page]. License unread. Bulletins: SB-9004 (CVE-2024-21945/21946), SB-9020 published 2026-08-11 (CVE-2025-54512 installer DLL hijack, CVE-2026-0465 driver use-after-free); snippets give SDK fixes 3.0.1.4732 and 3.1.1.5478, the latter newer than the SDK the page lists [snippet: amd.com bulletins, conflict unresolved].
 - OUTDATED in the original: HSMP is no longer EPYC-only. Kernel docs list Family 1Ah models 80h-8Fh and E0h-E3h client parts using a "Ryzen Master SMC" message set (HSMP_CLIENT_*) and telemetry table version 5, with field units in the AMD public PPR [confirmed: HSMPDOC]. The header lists IDs for metrics table (4-6), per-core/all-core PSM margin (7/8, get 0x1B), PPT limits, TDC 0x0A, EDC 0x0B, Tjmax 0x0C, OC 0x0E-0x12 [confirmed: HSMPH]. It does not cover Zen through Zen 5 desktop (1Ah M40-4F is not listed).
 
 ### 5. X3D and thermal limits
@@ -291,7 +291,7 @@ Every amd.com page timed out again (SDK page, bulletins, product pages). "snippe
 ### 6. Allowlist
 MSR read-only: 0xC0010299-9B (only if CPUID 8000_0007 EDX[14]); 0xC0010293, 0xC0010063, 0xC0010061, 0xC0010064-6B; 0xC00000E7/E8; 0xC0010015 (return bit 25 only); 0xC00102B0-B5 (only if CPPC flag).
 
-SMN read-only, fixed per family/model in the driver: 0x59800; CCD ranges from section 1 (none on 1Ah M20/50/60/70/80/90); optional AM4-only 0x5A008-0x5A014, labelled uncalibrated.
+SMN read-only, fixed per family/model in the driver: 0x59800; CCD ranges from section 1 (none on 1Ah M20/50/60/70/80/90); optional AM4-only 0x5A008-0x5A014, labeled uncalibrated.
 
 Do not copy PawnIO's module: SMN read address is unfiltered, family 17h-1Ah with no model check, writes allowed to HWCR, PStateDef, PMGT_MISC, CSTATE_CONFIG, CPPC enable/req/status, LS/IC/DC_CFG, EVNTSEL0/PERFCTR0; it has no SMN write ioctl [confirmed: PAWN].
 
@@ -310,7 +310,7 @@ Tuning writes by rising risk: (1) HWCR[25] masked, all cores, low; (2) EPP via W
 - All SMU command IDs for Granite Ridge (Zen 5) and anything newer; Zen5Settings.cs was not read. Zen 4 IDs rest on one GPL-3.0 project, Zen 2/3 IDs on one community doc that is internally inconsistent.
 - PM table field offsets for every version except the four per-core indices LHM uses for 0x620205/0x621202; the 0x60/0x64 offsets in ryzen_smu's smu.h.
 - That SMU-applied limits are lost at reboot; the RyzenAdj README only says power management may overwrite them.
-- Ryzen Master Monitoring SDK: version, date (02/12/2026 read as US-format 12 February 2026, unconfirmed), supported CPUs, licence and redistribution terms, and whether the listed 3.0.1.4971 build contains the CVE-2026-0465 driver fix that snippets attribute to SDK 3.1.1.5478.
+- Ryzen Master Monitoring SDK: version, date (02/12/2026 read as US-format 12 February 2026, unconfirmed), supported CPUs, license and redistribution terms, and whether the listed 3.0.1.4971 build contains the CVE-2026-0465 driver fix that snippets attribute to SDK 3.1.1.5478.
 - AMD bulletin details for SB-9004 and SB-9020 (fixed versions, dates) are snippet-level only.
 - Tjmax values for 7800X3D (89 C) and 5800X3D (90 C) come from secondary sites; 9800X3D 95 C is a snippet of AMD's page. No per-model Tjmax table should ship from these.
 - X3D Curve Optimizer history (5800X3D AGESA version, 7000X3D limits) is forum or press level.
@@ -323,7 +323,7 @@ Tuning writes by rising risk: (1) HWCR[25] masked, all cores, low; (2) EPP via W
 - Zen 4 PPT/TDC/EDC RSMU IDs differ between sources: ryzen_smu's doc assumes 0x53-0x55 carry over from Matisse, ZenStates-Core uses 0x56-0x58. Which is right per SMU version, and what do 0x53-0x55 do on Raphael?
 - What are the Zen 5 (Granite Ridge, 1Ah M44) RSMU/MP1 IDs for PPT/TDC/EDC, Curve Optimizer and Curve Shaper? Zen5Settings.cs in ZenStates-Core was not read.
 - The kernel now documents a 'Ryzen Master SMC' client message set for Family 1Ah models 80h-8Fh and E0h-E3h with telemetry table version 5 described in a public PPR. Which products are these, and does AMD publish an equivalent for 1Ah M40-4F or 19h M61?
-- Does the Ryzen Master Monitoring SDK licence allow an MIT project to redistribute it or its driver, and is the SDK build on the developer page patched for CVE-2026-0465?
+- Does the Ryzen Master Monitoring SDK license allow an MIT project to redistribute it or its driver, and is the SDK build on the developer page patched for CVE-2026-0465?
 - Does MSR 0xC0010293 carry a 9th VID bit on SVI3 parts, and where is it on family 1Ah PStateDef?
 - Which Windows kernel components and firmware paths use the 0x60/0x64 SMN pair, and is there any kernel-visible way to serialize against them?
 - Is there any documented throttle or PROCHOT indicator on client Zen through Zen 5, or only Tctl against a per-model limit and the PM-table limit?
@@ -416,7 +416,7 @@ Not checked: the current Intel SDM Vol 4 (only an old mirror); nothing tested on
 - TCC offset field width on Meteor Lake / Arrow Lake: intel_tcc says 7 bits, turbostat says 6. Do not write the offset until resolved.
 - Digital readout width (7 vs 8 bits) on Meteor/Arrow Lake: intel_tcc default 8, turbostat 7.
 - Which allowlisted MSRs the Windows hypervisor blocks or filters under VBS/HVCI (Microsoft names none), including whether 0x610 writes succeed.
-- MSR 0x150: that it is undocumented, and its exact lock/mitigation behaviour; Intel's SA-00289 does not name it.
+- MSR 0x150: that it is undocumented, and its exact lock/mitigation behavior; Intel's SA-00289 does not name it.
 - Typical RAPL energy unit (61 uJ) on recent client parts and whether PKG_POWER_INFO min/max/window fields are zero there: memory only.
 - 0x601 meaning (IccMax) on models where Linux does not treat it as PL4: memory only.
 - 0x650 as E-core ratio limits, and K-series/lock rules for turbo ratio writes: memory only.
@@ -535,19 +535,19 @@ M5 https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/irp-mj-clea
 - The March 2025 date for Defender's WinRing0 detection and the list of tools that migrated to PawnIO (seen only in search summaries).
 - All board-vendor prevalence statements.
 - The claim that Nuvoton temperature sources are a 5-bit selector (label tables confirmed, field width not checked).
-- Whether a Windows kernel driver or service can interoperate with the Global\Access_ISABUS.HTP.Method mutex in practice, and which third-party tools honour it in 2026 (only LibreHardwareMonitor and PawnIO module comments confirmed).
-- Any way for a third-party Windows driver to serialise against firmware AML or SMM access to the Super I/O, or to call the ASUS WMBD methods; PawnIO's comment says the ASUS vendor driver holds a kernel mutex user mode cannot acquire.
-- Firmware behaviour on the actual test boards across S3, hibernate and Modern Standby (Linux nct6683 notes the BIOS may switch fans back to automatic on resume).
+- Whether a Windows kernel driver or service can interoperate with the Global\Access_ISABUS.HTP.Method mutex in practice, and which third-party tools honor it in 2026 (only LibreHardwareMonitor and PawnIO module comments confirmed).
+- Any way for a third-party Windows driver to serialize against firmware AML or SMM access to the Super I/O, or to call the ASUS WMBD methods; PawnIO's comment says the ASUS vendor driver holds a kernel mutex user mode cannot acquire.
+- Firmware behavior on the actual test boards across S3, hibernate and Modern Standby (Linux nct6683 notes the BIOS may switch fans back to automatic on resume).
 
 ### Open questions
 
-- Can a kernel driver safely open and wait on the named mutant \BaseNamedObjects\Access_ISABUS.HTP.Method, or should only the user-mode service take it around each batch, and which current tools (HWiNFO, AIDA64, vendor utilities) honour it?
+- Can a kernel driver safely open and wait on the named mutant \BaseNamedObjects\Access_ISABUS.HTP.Method, or should only the user-mode service take it around each batch, and which current tools (HWiNFO, AIDA64, vendor utilities) honor it?
 - Is there any supported Windows mechanism for a third-party driver to take a firmware AML mutex or the ACPI global lock, or to evaluate the ASUS WMBD RSIO/WSIO/RHWM/WHWM methods, so ASUS boards could be supported without racing the firmware?
 - Given that NCT6701D (0xD806) and NCT6799D (0xD802) differ only in the revision byte and NCT6687D and NCT6687D-R share 0xD592, what exact identification rule should the driver use: ID plus revision plus NCT668x customer ID at 0x602, with board-name matching kept out of the kernel?
 - For NCT668x, should the driver implement the full Linux configuration-phase handshake (0xCF8 polling, retry up to 3 times) internally and expose only 'set manual duty' and 'return to automatic', and is that in scope for a first release without an MSI test board?
 - Which ITE control-register table is correct for IT8613E and IT8622E, Linux's or LibreHardwareMonitor's?
 - Do the two physical test boards reset fan mode or duty in firmware on S3 resume, hibernate and Modern Standby, and does their AML or SMM touch the bank register or HWM index port at runtime?
-- Does zeroing the low nibble of the Nuvoton fan mode register (LibreHardwareMonitor behaviour) change tolerance behaviour when the original mode is restored, and is bit 7 of that register safe to clear on NCT6798/6799?
+- Does zeroing the low nibble of the Nuvoton fan mode register (LibreHardwareMonitor behavior) change tolerance behavior when the original mode is restored, and is bit 7 of that register safe to clear on NCT6798/6799?
 - What are the real signing and HVCI properties of PawnIO's official build and of HAWK, and does HAWK constrain its MSR, port, PCI and physical-memory IOCTLs?
 - Can a stalled fan be distinguished from an unpopulated header on any supported chip, for example through NCT668x fan status registers 0x17C-0x17F?
 - Does the out-of-tree it87 Gigabyte SMI/MMIO path have any Windows-usable equivalent, or must newer Gigabyte boards stay read-only?

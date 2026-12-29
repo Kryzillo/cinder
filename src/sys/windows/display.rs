@@ -41,7 +41,7 @@ pub fn displays_with_vrr(safe: bool) -> Vec<Monitor> {
                 None => s.blind = Some("NVIDIA's driver library (nvapi64.dll) didn't load"),
                 Some(nv) => match nv.display_id(&gdi) {
                     Some(id) => s.nvidia(nv.vrr(id), nv.caps(id)),
-                    None => s.blind = Some("NVIDIA's driver didn't recognise this display"),
+                    None => s.blind = Some("NVIDIA's driver didn't recognize this display"),
                 },
             },
             Some(Gpu::Amd) => match amd.get_or_insert_with(crate::sys::adlx::freesync) {
@@ -108,7 +108,7 @@ fn monitor(p: &DISPLAYCONFIG_PATH_INFO, modes: &[DISPLAYCONFIG_MODE_INFO]) -> Mo
         os_name: if named { from_wide(&name.monitorFriendlyDeviceName) } else { String::new() },
         edid: edid_key(&path).and_then(|k| edid(&k)).and_then(|b| crate::edid::parse(&b)),
         mode,
-        // advancedColorEnabled, but not when it only means colour management on an SDR screen (wideColorEnforced, 24H2)
+        // advancedColorEnabled, but not when it only means color management on an SDR screen (wideColorEnforced, 24H2)
         hdr_on: colored.then_some(flags & 2 != 0 && flags & 4 == 0),
         bpc: Some(color.bitsPerColorChannel).filter(|b| colored && *b > 0),
         encoding: if colored { encoding(color.colorEncoding) } else { None },

@@ -204,7 +204,7 @@ its place.
   zero.
 - Readings taken during an event are measured, and its averages cover only the seconds the part was held back.
   **Performance lost** is an estimate (the clock under load against the
-  30 seconds before) and is labelled as one.
+  30 seconds before) and is labeled as one.
 - The page shows what each part reports right now, throttled time per day for the last 30 days, and a list of events
   you can filter by part, by temperature limits or all limits, and by date. Open an event for its readings and a
   graph of temperature and clock around it. **Clear history** asks first.
@@ -238,12 +238,12 @@ its place.
   save the processor settings under a name, load one into the editor, then Apply.
 - After Apply, Cinder reads every setting back and says which ones the firmware locked or ignored.
 - **Before and after**: the minute before a change against the minute after: temperature, top clock, power and usage.
-  It starts once the change has been applied; a failed or cancelled Apply shows none.
+  It starts once the change has been applied; a failed or canceled Apply shows none.
 - **Profiles compared**: the newest full-load stress test of each profile, with score per watt and the difference
   from Stock, between tests of the same length only. **Benchmark this profile** runs a 60-second test, after the
   usual warning, with the Stress test page's safety limits.
 - Windows: the Tuning page now always shows, with a Processor tab. Boost on or off and a maximum clock (separate for
-  P-cores and E-cores) are set on the active power plan, for mains and battery, without administrator rights.
+  P-cores and E-cores) are set on the active power plan, for plugged in and battery, without administrator rights.
   Cinder notes the plan's own values first and puts them back when a setting returns to Stock, and when Cinder is
   uninstalled. Power limits, core voltage and limit reasons stay unavailable on Windows (they need a kernel driver),
   and the tab says so. Windows also marks P-cores and E-cores now.
@@ -403,7 +403,7 @@ its place.
 - **Library**: the games installed on this PC, read from the launchers' own files: Steam on Linux and Windows
   (every library folder, on every drive), Epic Games, GOG Galaxy and the Xbox app on Windows, Heroic and Legendary
   on Linux. Tools, add-ons and other software are left out, and an install two launchers know is listed once.
-  A game installed twice, in two folders, stays two entries, each labelled with its launcher and drive.
+  A game installed twice, in two folders, stays two entries, each labeled with its launcher and drive.
   - Tiles with the game's cover where the launcher keeps one on the PC (Steam, and Xbox games with a PNG logo);
     the others get a tile with the name. Search, sort, and filter by launcher or drive.
   - **Add game** for anything else: type its folder or program file, or pick a program that is running, and add
@@ -468,10 +468,10 @@ its place.
 
 **Fixed since pre-release 3**
 
-- Linux: cancelling the password prompt after **Apply** no longer brings up a second one (seen on Ubuntu 22.04). Cinder
+- Linux: canceling the password prompt after **Apply** no longer brings up a second one (seen on Ubuntu 22.04). Cinder
   says that the settings are saved but not applied yet.
 - Linux, after an update from Beta 0.19 and before **Set up…**: the Processor tab no longer calls your own limits the
-  motherboard's after you chose **Stock settings** and cancelled the password prompt.
+  motherboard's after you chose **Stock settings** and canceled the password prompt.
 
 **Changed since pre-release 2**
 
@@ -624,7 +624,7 @@ graphics cards, or Windows with a real graphics card.
 
 - Windows: a **Game overlay**. Design it on the new Game overlay page with a live preview, as on Linux: which lines and
   readings it shows and in what order, any sensor Cinder reads, where it sits, vertical or horizontal, text size,
-  background, rounded corners, text outline and colours. Turn it on at the top of the page; Alt+Shift+F9 hides and
+  background, rounded corners, text outline and colors. Turn it on at the top of the page; Alt+Shift+F9 hides and
   shows it while you play. Cinder draws it in a window above the game and puts nothing inside the game, so:
   - it shows over games in borderless or windowed mode, not over a game in exclusive fullscreen;
   - it has no FPS or frame-time lines (the Linux overlay keeps them);
@@ -643,7 +643,7 @@ card, AMD processor or NVIDIA card.
   reports.
 - Intel Arc on Linux: the temperature now shows with the i915 driver, and power, voltage and the power limit with the xe
   driver.
-- Processor tuning on Linux: on processors with favoured cores that clock higher than the rest, applying a tune no longer
+- Processor tuning on Linux: on processors with favored cores that clock higher than the rest, applying a tune no longer
   holds those cores down to the first core's speed.
 - AMD processors on Linux: Tuning → Processor now has a Core boost switch, and says that power limits are set in the BIOS
   instead of showing a switch that couldn't work.
@@ -748,16 +748,16 @@ card, AMD processor or NVIDIA card.
 
 ## 3.0.0-beta.14
 
-- Linux: Cinder draws its own title bar, in its own light or dark colours, as part of the page header, with no app
+- Linux: Cinder draws its own title bar, in its own light or dark colors, as part of the page header, with no app
   icon in it. Minimize, Maximize and Close sit at the right end of the header; drag the top of the window to move
   it, double-click there to maximize, and drag an edge or corner to resize. KDE's own title bar is gone, and with
   it the window's shadow and the right-click window menu (Alt+F3 still opens that menu on KDE). Windows keeps its
   own title bar. So far only seen in screenshots, not yet on a real desktop.
-- New logo: a pulse in ember colours on a dark purple tile, in the sidebar and as the app's icon.
+- New logo: a pulse in ember colors on a dark purple tile, in the sidebar and as the app's icon.
 - Overview: Cooling, Disk and Network are separate cards. Disk lists every drive with its read and write speed and
   its temperature (drive temperatures moved here from Temperatures). Network shows the busiest connection: Wi-Fi or
   Ethernet, its link speed, the adapter's name and download and upload speed. The Power card's graph is drawn in
-  Total power's colour from the Performance page.
+  Total power's color from the Performance page.
 - Spinning hard drives show no temperature, so Cinder never keeps them from spinning down (asking for it can restart
   their spin-down timer). On Linux, NVMe drives report theirs; SATA drives only when the `drivetemp` module is
   loaded. Windows now reads drive temperatures too, so a drive past its own warning temperature turns red there as
@@ -768,9 +768,9 @@ card, AMD processor or NVIDIA card.
   on the box ("2.5 Gb/s"). On Linux, Wi-Fi shows its current rate. On Windows, the Network page now shows link speed
   and the router's address, and tells Wi-Fi from wired by what Windows says rather than by the adapter's name.
 - New Display page, and a Displays box on the System page: each connected monitor's name, maker, size, native
-  resolution, refresh range, variable refresh (FreeSync, HDMI VRR), HDR and colour support, read from the
+  resolution, refresh range, variable refresh (FreeSync, HDMI VRR), HDR and color support, read from the
   description the monitor sends (its EDID); and how it's running now: port, current mode, HDR on or off, plus scale
-  and variable refresh on KDE Plasma, and bits per colour and colour format on Windows. Linux reads the kernel's
+  and variable refresh on KDE Plasma, and bits per color and color format on Windows. Linux reads the kernel's
   files and, on KDE Plasma, what the desktop says; Cinder never opens the graphics card itself. Monitor serial
   numbers are never shown, copied or put in reports. Copy system info and test reports list the monitors too. Not
   yet looked at with real monitors in the running app; please tell me if yours looks wrong.
@@ -814,7 +814,7 @@ card, AMD processor or NVIDIA card.
 
 - Disabled buttons are readable again. In beta.10 their label faded almost to nothing: Save bug report before you
   type, "Waiting for your password…", Apply while a tune is being applied, and "Testing…". They now show a dimmed
-  label with no coloured fill.
+  label with no colored fill.
 - Overview: a long fan name is cut short with "…" so its speed always shows, and the cooling columns no longer move
   when a fan reaches 100%.
 - KDE Plasma (Wayland): with Cinder set to Light or Dark, the title bar always uses Breeze Light or Breeze Dark, so it
@@ -823,19 +823,19 @@ card, AMD processor or NVIDIA card.
 
 ## 3.0.0-beta.10
 
-- No more violet: buttons, switches and sliders are black or white (the opposite of the window), highlights are grey,
-  and the logo is grey. The processor stays blue; the graphics card wears its maker's colour: red for AMD, green for
+- No more violet: buttons, switches and sliders are black or white (the opposite of the window), highlights are gray,
+  and the logo is gray. The processor stays blue; the graphics card wears its maker's color: red for AMD, green for
   NVIDIA, teal for Intel (Intel's own blue would look like the processor's).
 - Overview: memory and swap, with a 3-minute chart, moved up beside temperatures and power; cooling moved down beside
   disk and network, with the fans in columns.
 - Sidebar: the page you're on and the one under the pointer get a slightly bigger bubble.
-- KDE Plasma (Wayland): the title bar follows Cinder's Light or Dark setting. It used to stay in the desktop's colours.
-- Button and option labels use their intended colours: white on red for warnings, grey for quieter buttons and
-  unselected options until you point at them. They were always drawn in the plain text colour.
+- KDE Plasma (Wayland): the title bar follows Cinder's Light or Dark setting. It used to stay in the desktop's colors.
+- Button and option labels use their intended colors: white on red for warnings, gray for quieter buttons and
+  unselected options until you point at them. They were always drawn in the plain text color.
 
 ## 3.0.0-beta.9
 
-- New look: a violet accent, the Geist typeface, fewer text sizes, a darker dark mode and brighter chart colours.
+- New look: a violet accent, the Geist typeface, fewer text sizes, a darker dark mode and brighter chart colors.
 - Light mode, and a System setting that follows the desktop's light or dark choice (Settings → Appearance).
 - Overview: Processor and Graphics come first, then temperatures, cooling and a smaller power card, then memory,
   disk and network together at the bottom. A temperature turns red only while that part is thermal throttling, with an (i)
@@ -843,7 +843,7 @@ card, AMD processor or NVIDIA card.
 - New Network page: a speed test with Cloudflare's speed test server (only when you start it; six connections at
   once, up to about 800 MB on a gigabit line), live traffic, and each adapter's address, router and link speed
   (Wi-Fi signal on Linux).
-- Settings sits at the bottom of the sidebar. The selected page is no longer drawn in colour, and focus rings only
+- Settings sits at the bottom of the sidebar. The selected page is no longer drawn in color, and focus rings only
   appear when you move around with the keyboard, not after a click.
 - Settings → Report a bug: describe the problem and Cinder saves it with a test report on your Desktop, or fills in
   a GitHub issue for you to check and submit. About links to GitHub, the releases and the issues.

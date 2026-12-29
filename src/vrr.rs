@@ -242,7 +242,7 @@ impl Step {
         Step { state, label: label.into(), why: why.into() }
     }
 
-    fn labelled(state: State, label: &str, why: impl Into<String>) -> Step {
+    fn labeled(state: State, label: &str, why: impl Into<String>) -> Step {
         Step { state, label: label.into(), why: why.into() }
     }
 }
@@ -488,7 +488,7 @@ pub fn diagnose(m: &Monitor, fps: &Fps) -> Diagnosis {
         Step::new(State::Unknown, format!("Its EDID has a {lo}–{hi} Hz refresh range that isn't marked as continuous. Some graphics drivers accept that on DisplayPort, and the driver's answer is missing: {blind}."))
     } else {
         why.push((Why::Display, format!("The monitor doesn't report variable refresh support: its EDID lists no FreeSync, HDMI VRR, Adaptive-Sync or continuous refresh range. {OSD_HINT}")));
-        Step::labelled(State::No, "Not listed", "Its EDID lists no FreeSync, HDMI VRR, Adaptive-Sync or continuous refresh range.")
+        Step::labeled(State::No, "Not listed", "Its EDID lists no FreeSync, HDMI VRR, Adaptive-Sync or continuous refresh range.")
     };
 
     let gpu = match (s.source, s.offered) {
@@ -530,7 +530,7 @@ pub fn diagnose(m: &Monitor, fps: &Fps) -> Diagnosis {
     } else if s.capable == Some(false) || (s.capable.is_none() && s.kwin == Some(false)) {
         no(Why::Link, rejected(e, m.port, s))
     } else if s.mode_ok == Some(false) {
-        no(Why::Mode, "NVIDIA's driver reports that the display settings applied now (resolution, refresh rate or colour format) rule it out.".into())
+        no(Why::Mode, "NVIDIA's driver reports that the display settings applied now (resolution, refresh rate or color format) rule it out.".into())
     } else if let (true, Some(r), Some(g)) = (mode_out, refresh, range.as_ref()) {
         no(Why::Mode, format!("The selected mode's {} Hz is outside the monitor's {} variable refresh range, and Linux's graphics drivers only vary a mode whose own rate is inside it. Pick a refresh rate inside the range.", hz(r), span(g.lo, g.hi)))
     } else if s.capable == Some(true) || s.kwin == Some(true) {
@@ -556,11 +556,11 @@ pub fn diagnose(m: &Monitor, fps: &Fps) -> Diagnosis {
     let setting = match s.setting {
         Some(Setting::Off) => {
             why.push((Why::Off, format!("It's switched off in {whose}.")));
-            Step::labelled(State::No, "Off", format!("Off in {whose}."))
+            Step::labeled(State::No, "Off", format!("Off in {whose}."))
         }
-        Some(Setting::On) => Step::labelled(State::Yes, "On", format!("On in {whose}.")),
-        Some(Setting::Auto) => Step::labelled(State::Yes, "Automatic", format!("Automatic in {whose}: KWin turns it on for full-screen apps only.")),
-        None if s.engaged == Some(true) => Step::labelled(State::Yes, "On", format!("Its setting isn't readable here, but {} right now, so it must be on.", if active { "it's engaged" } else { "the desktop is asking for it" })),
+        Some(Setting::On) => Step::labeled(State::Yes, "On", format!("On in {whose}.")),
+        Some(Setting::Auto) => Step::labeled(State::Yes, "Automatic", format!("Automatic in {whose}: KWin turns it on for full-screen apps only.")),
+        None if s.engaged == Some(true) => Step::labeled(State::Yes, "On", format!("Its setting isn't readable here, but {} right now, so it must be on.", if active { "it's engaged" } else { "the desktop is asking for it" })),
         None => Step::new(State::Unknown, setting_unknown(s)),
     };
     let windows = s.windows_setting.map(|on| format!("Windows' own \"Variable refresh rate\" graphics setting is {}. It adds variable refresh to full-screen DirectX 11 games that lack it; the driver's switch above is the main one.", if on { "on" } else { "off" }));
@@ -574,7 +574,7 @@ pub fn diagnose(m: &Monitor, fps: &Fps) -> Diagnosis {
         (Some(true), _) if !active => Step::new(State::No, "The desktop is asking for variable refresh on this output (the kernel's VRR_ENABLED reads 1), but the graphics driver can't vary the rate on this output or mode: Connection above says why."),
         (Some(true), _) => Step::new(State::Yes, "The compositor is requesting variable refresh on this output right now (the kernel's VRR_ENABLED reads 1). That's a request to the driver: nothing reports whether the panel's rate is really varying."),
         (Some(false), _) => Step::new(State::No, "The compositor isn't requesting variable refresh on this output right now (the kernel's VRR_ENABLED reads 0)."),
-        (None, _) => Step::labelled(State::Unknown, "Can't be verified", format!("Can't be verified on this system: {blind}.")),
+        (None, _) => Step::labeled(State::Unknown, "Can't be verified", format!("Can't be verified on this system: {blind}.")),
     };
 
     let verdict = if active {
@@ -638,13 +638,13 @@ pub fn diagnose(m: &Monitor, fps: &Fps) -> Diagnosis {
     };
     let lfc = match &range {
         None => Step::new(State::Unknown, "No variable refresh range is reported, so it can't be worked out."),
-        Some(g) if top >= LFC_RATIO * g.lo => Step::labelled(State::Yes, "Supported by the range", format!("The top of the range{at} ({} Hz) is at least twice the bottom ({} Hz), which is what AMD's driver needs to repeat frames below the range; other drivers may differ. {lfc_now}", hz(top), hz(g.lo))),
+        Some(g) if top >= LFC_RATIO * g.lo => Step::labeled(State::Yes, "Supported by the range", format!("The top of the range{at} ({} Hz) is at least twice the bottom ({} Hz), which is what AMD's driver needs to repeat frames below the range; other drivers may differ. {lfc_now}", hz(top), hz(g.lo))),
         Some(g) => {
             // the range would do, in a faster mode
             let faster = g.hi >= LFC_RATIO * g.lo;
             let more = if faster { format!(" A refresh rate of {} Hz or more allows it.", hz(LFC_RATIO * g.lo)) } else { String::new() };
             let top = (top * 1000.0).round() / 1000.0; // all the decimals there are: 119.998 Hz isn't 120 here
-            Step::labelled(State::No, if faster { "Not at this refresh rate" } else { "Not with this range" }, format!("The top of the range{at} ({} Hz) is less than twice the bottom ({} Hz), so AMD's driver leaves it off, and below {} FPS variable refresh stops working.{more}", top, hz(g.lo), hz(g.lo)))
+            Step::labeled(State::No, if faster { "Not at this refresh rate" } else { "Not with this range" }, format!("The top of the range{at} ({} Hz) is less than twice the bottom ({} Hz), so AMD's driver leaves it off, and below {} FPS variable refresh stops working.{more}", top, hz(g.lo), hz(g.lo)))
         }
     };
 

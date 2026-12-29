@@ -67,10 +67,10 @@ cards' "No fan speeds: see Settings" were not.
 - **Total power and AMD's built-in graphics.** Graphics that the processor's own name mentions are taken to be part
   of the processor, so their power is not added a second time. This goes by name only, and no Windows PC with AMD
   built-in graphics has been looked at. Built-in graphics the name doesn't mention (a desktop Ryzen 7000's) are not
-  recognised, and where AMD's driver reports their power the total counts it beside the processor's
+  recognized, and where AMD's driver reports their power the total counts it beside the processor's
   (`sampler::apu_graphics`, `shortcut:`).
 - **"Hottest core"** is the hottest of the cores' own readings. On AMD, which has a sensor for each core complex
-  die instead, it is the hottest die's and is labelled "hottest die". A PC that has only the whole processor's
+  die instead, it is the hottest die's and is labeled "hottest die". A PC that has only the whole processor's
   temperature has no such figure: the row is empty, where earlier versions showed a copy of the processor's. A
   processor stress test stops on the hotter of this figure and the whole processor's reading
   (`Sample::cpu_hottest`), which is the value it stopped on before. On Windows the label goes by the processor's
@@ -99,7 +99,7 @@ cards' "No fan speeds: see Settings" were not.
 - **Fixed model lists** for the detailed limit reasons and for the requested voltage (`tune::PERF_LIMIT_MODELS`,
   `tune::VOLTAGE_MODELS`, both `shortcut:`). A model that is not on them shows less; `support.md` has the lists.
 - **The voltage is a request, in an encoding the references could not confirm from a primary source.** It is the
-  field every monitoring tool reads (1/8192 V per step). It is labelled "Requested voltage", and values outside 0.2
+  field every monitoring tool reads (1/8192 V per step). It is labeled "Requested voltage", and values outside 0.2
   to 2 V are dropped. It is not what a voltmeter would show.
 - **Two more decodings rest on Intel's manual as remembered, not on the reference notes**: the bit layout of the
   limit-reasons register (0x64F), and which bits of the package's thermal status (0x1B1) count as "held back by
@@ -316,7 +316,7 @@ None is fully met, because nothing on Windows has read a real register.
 | 1 | A secure, optional kernel driver | Partly. PawnIO is signed, optional and installed by the user. Cinder's service takes no input, keeps its files where only administrators can write, and limits who may do what to it. Unit-tested; the open concerns are below. |
 | 2 | CPU temperature on Windows | Partly. Written for Intel family 6 and AMD families 17h, 19h and 1Ah; simulated hardware only. |
 | 3 | CPU power | Partly, on the same footing. From the processor's energy counter only; nothing is worked out from usage or clock. |
-| 4 | CPU voltage and clocks where reliable | Partly. Intel's requested voltage, labelled "Requested voltage". AMD's is not shown, on purpose. |
+| 4 | CPU voltage and clocks where reliable | Partly. Intel's requested voltage, labeled "Requested voltage". AMD's is not shown, on purpose. |
 | 5 | Motherboard and case fan RPM | Partly. Thirteen chips, opt-in, experimental, never run on a board. A read that fails is "no reading", never 0. |
 | 6 | Supported CPU tuning on Windows | Not met through the driver, by design: boost and maximum clock through the power plan as before, the power limits shown and not set. The app and the documents say so. |
 | 7 | Better AMD and Intel compatibility | Partly. Families Cinder doesn't know get a sentence; nothing is called supported that was not at least written and unit-tested. |

@@ -22,7 +22,7 @@ pub fn decode(path: &Path) -> Option<egui::ColorImage> {
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
-/// Whether this is a PNG whose palette isn't whole colours of 3 bytes: png 0.18.1 panics on one, which closes Cinder.
+/// Whether this is a PNG whose palette isn't whole colors of 3 bytes: png 0.18.1 panics on one, which closes Cinder.
 /// shortcut: only for that panic, drop it once a png release has image-png's fix #682.
 fn torn_palette(b: &[u8]) -> bool {
     let mut rest = b.strip_prefix(b"\x89PNG\r\n\x1a\n").unwrap_or_default();
@@ -64,7 +64,7 @@ mod tests {
         put(&tmp.join("text.png"), "not a picture");
         put(&tmp.join("cut.jpg"), &jpeg[..40]);
         put(&tmp.join("icon.ico"), [0u8, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 22, 0, 0, 0]);
-        // a palette that isn't whole colours (4 bytes): the png crate panics on it, which would close Cinder. The same
+        // a palette that isn't whole colors (4 bytes): the png crate panics on it, which would close Cinder. The same
         // 1×1 picture with a whole one decodes
         let indexed = |palette: &[u8]| [&[137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 3, 0, 0, 0, 40, 203, 52, 187], palette, &[0, 0, 0, 13, 73, 68, 65, 84, 120, 1, 1, 2, 0, 253, 255, 0, 0, 0, 2, 0, 1, 126, 5, 13, 210, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]].concat();
         put(&tmp.join("torn.png"), indexed(&[0, 0, 0, 4, 80, 76, 84, 69, 255, 0, 0, 7, 244, 194, 61, 40]));

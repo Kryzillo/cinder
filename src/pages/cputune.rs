@@ -134,7 +134,7 @@ pub fn power_range(tdp_w: Option<i64>, saved: [Option<i64>; 2]) -> (i64, i64) {
     (lo, hi)
 }
 
-/// A short name for the processor part of a tune, for labelling stress-test results: "Stock", the saved profile it
+/// A short name for the processor part of a tune, for labeling stress-test results: "Stock", the saved profile it
 /// matches, or its settings in a few words.
 pub fn cpu_label(saved: &Cfg, presets: &[Preset]) -> String {
     let cpu = tune::cpu_only(saved);
@@ -656,7 +656,7 @@ fn clock_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: 
             });
             ui.add_space(10.0);
         }
-        note(ui, if cs.open_top { "These go on the Windows power plan in use now, on mains and on battery. After switching plans in Windows, apply again. Voltage (undervolting) is set in the BIOS." } else { "Voltage (undervolting) is set in the BIOS." });
+        note(ui, if cs.open_top { "These go on the Windows power plan in use now, plugged in and on battery. After switching plans in Windows, apply again. Voltage (undervolting) is set in the BIOS." } else { "Voltage (undervolting) is set in the BIOS." });
     });
 }
 
@@ -1019,7 +1019,7 @@ mod tests {
     #[test]
     fn profiles_line_up_against_stock() {
         let mut recs = demo_records();
-        // an older Daily run, a single-thread run, a graphics run, one stopped early, one unlabelled, one with no score
+        // an older Daily run, a single-thread run, a graphics run, one stopped early, one unlabeled, one with no score
         recs.insert(0, stress::Record { at: 1, score: Some(1.0), ..recs[1].clone() });
         recs.push(stress::Record { single: true, at: 1_800_000_000, ..recs[1].clone() });
         recs.push(stress::Record { kind: stress::Kind::Gpu, label: "Daily".into(), at: 1_800_000_001, score: Some(9.0), ..Default::default() });
@@ -1071,7 +1071,7 @@ mod tests {
         let presets = [Preset { name: "Daily".into(), cfg: daily.clone() }];
         ui.applying(&stock, &daily, &presets);
         assert!(ui.cmp.is_none());
-        // the apply failed or was cancelled: the old settings stayed, so there's nothing to compare, now or later
+        // the apply failed or was canceled: the old settings stayed, so there's nothing to compare, now or later
         ui.applied(&data, false);
         ui.applied(&data, true);
         assert!(ui.cmp.is_none());
@@ -1211,7 +1211,7 @@ mod tests {
         let cs = data.cpu.clone().unwrap();
         let stock = stock_of(&data, &cs);
         assert_eq!((stock.turbo, stock.pl1_uw, stock.pl2_uw), (None, None, None));
-        // Stock settings saved but not applied (the password prompt was cancelled): the old tune is still in force
+        // Stock settings saved but not applied (the password prompt was canceled): the old tune is still in force
         let saved = std::mem::replace(&mut data.tune_saved, Ok(Cfg::new()));
         assert_eq!(stock_of(&data, &cs).pl1_uw, None);
         // no service, so nothing applied a tune: what's live is the firmware's

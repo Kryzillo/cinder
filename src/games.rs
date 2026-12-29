@@ -939,7 +939,7 @@ pub(crate) mod tests {
         assert_eq!(by("/games/Example Racing 4/dlc/tool"), Some("dlc"), "the longest folder wins");
         assert_eq!(by("/games/Example Quest II/quest"), None, "a hidden game is ignored");
         assert!(lib.knows(Path::new("/games/Example Quest II/quest")));
-        // whole folder names: a neighbour whose name starts the same is another folder
+        // whole folder names: a neighbor whose name starts the same is another folder
         assert_eq!((by("/games/Example Racing 42/racing"), by("/usr/bin/editor")), (None, None));
         // the folder itself (a program's working folder), with or without a separator at the end
         assert_eq!((by("/games/Example Racing 4"), by("/games/Example Racing 4/"), by("/games//Example Racing 4/./bin/x")), (Some("racing"), Some("racing"), Some("racing")));
@@ -1231,7 +1231,7 @@ pub(crate) mod tests {
         let id = lib.insert("", solo, None).unwrap();
         assert_eq!(lib.get(&id).map(|g| g.name.as_str()), Some("example-solo"), "named after the program");
         assert_eq!(lib.by_path(&home.join("example-solo")).map(|g| g.id.clone()), Some(id));
-        assert_eq!(lib.by_path(&home.join("tools/example-tool")), None, "its neighbours are not the game");
+        assert_eq!(lib.by_path(&home.join("tools/example-tool")), None, "its neighbors are not the game");
         // an AppImage is a whole program in one file: the ones beside it are other programs, whatever the folder
         for folder in ["Applications", "Emulators"] {
             let [one, two] = ["example-one.AppImage", "example-two.appimage"].map(|file| home.join(folder).join(file));
@@ -1546,7 +1546,7 @@ pub(crate) mod tests {
             assert_eq!(image::guess_format(&bytes).unwrap(), format);
             let img = image::load_from_memory(&bytes).unwrap().to_rgb8();
             assert_eq!(img.dimensions(), (8, 8), "{format:?}");
-            // JPEG rounds colours a little
+            // JPEG rounds colors a little
             let p = img.get_pixel(4, 4).0;
             assert!(p[0].abs_diff(200) < 12 && p[1].abs_diff(40) < 12 && p[2].abs_diff(40) < 12, "{format:?}: {p:?}");
         }

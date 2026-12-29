@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 const MARK: &str = "# Written by Cinder";
 const OLD_MARK: &str = "# Written by HW Stats"; // files written before the rename
 
-/// MangoHud's anchors on a 3×3 grid; it has no centre position.
+/// MangoHud's anchors on a 3×3 grid; it has no center position.
 pub const POSITIONS: [&str; 9] = ["top-left", "top-center", "top-right", "middle-left", "", "middle-right", "bottom-left", "bottom-center", "bottom-right"];
 
 /// Every line the overlay can show, top to bottom by default: id and the name the app gives it.

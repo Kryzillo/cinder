@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The same scene as the OpenGL version's, kept in step with it: one triangle over the picture, and for every
-/// pixel `steps` rounds of folding and turning a point, coloured by where it went and blended with the last
+/// pixel `steps` rounds of folding and turning a point, colored by where it went and blended with the last
 /// pass's picture.
 const SHADER: &str = "
 struct Params {

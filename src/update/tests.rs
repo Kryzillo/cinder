@@ -358,7 +358,7 @@ fn an_interrupted_download_leaves_nothing() {
     // Cancel
     let stop = AtomicBool::new(false);
     let r = download(&Fake::default().body(URL, bytes.clone()), &a, &stop, |_| stop.store(true, Relaxed));
-    assert_eq!(r.unwrap_err(), CANCELLED);
+    assert_eq!(r.unwrap_err(), CANCELED);
     // the file vanished, a redirect leads elsewhere, or never ends
     assert!(get(&Fake::default().on(URL, || Ok(reply(404, &[], vec![]))), &a).unwrap_err().contains("no longer"));
     let net = Fake::default().on(URL, || Ok(reply(302, &[("location", "https://example.com/x")], vec![])));
@@ -652,7 +652,7 @@ mod linux {
         until("being checked", &|| d.join("waiting").exists());
         u.cancel();
         fs::remove_file(d.join("hold")).unwrap();
-        until("cancelled", &|| !matches!(u.view().stage, Stage::Downloading(_)));
+        until("canceled", &|| !matches!(u.view().stage, Stage::Downloading(_)));
         assert_eq!(u.view().stage, Stage::Available);
         assert!(u.0.staged.lock().unwrap().is_none() && !stage.exists());
         // and it doesn't spoil the next try

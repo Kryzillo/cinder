@@ -449,7 +449,7 @@ pub(crate) mod tests {
             line("i3", "RogueApp", "item-rogue", &rogue, true),
             line("i4", "GoneApp", "item-gone", &gone, true),
             line("i5", "EditorApp", "item-editor", &editor, true),
-            line("i6", "UncataloguedApp", "item-unknown", &rogue, true),
+            line("i6", "UncatalogedApp", "item-unknown", &rogue, true),
             line("i3", "RogueApp", "item-rogue", &rogue, false),
             r#"{"installationId":"i1","complete":fal"#.to_string(),
         ];

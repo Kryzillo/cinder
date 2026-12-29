@@ -292,7 +292,7 @@ fn what(r: &Record) -> String {
     s
 }
 
-/// The throttling indicator: its colour, icon and words. Not being told is its own state, never "not throttling".
+/// The throttling indicator: its color, icon and words. Not being told is its own state, never "not throttling".
 fn throttle_now(thr: Throttle, part: &str) -> (Color32, &'static str, String) {
     match thr {
         Throttle { can: 0, .. } => (pal().text3, icon::INFO, format!("Throttling can't be told: this PC doesn't report what holds the {part} back.")),
@@ -319,7 +319,7 @@ enum Axis {
     Watts,
 }
 
-/// One line of a live graph: its name, colour and reading.
+/// One line of a live graph: its name, color and reading.
 type Line = (&'static str, Color32, usize);
 /// How a graph writes a value out.
 type Text = Box<dyn Fn(f32) -> String>;
@@ -418,7 +418,7 @@ fn cores_card(ui: &mut Ui, data: &Shared, r: &Record) {
         let cell = Rect::from_min_size(pos2(rect.left() + (i % n_cols) as f32 * cell_w, rect.top() + (i / n_cols) as f32 * 38.0), vec2(cell_w - 12.0, 38.0));
         let name = format!("{}{i}", ["", "P", "E"].get(c.kind as usize).copied().unwrap_or(""));
         let mine = tied == Some(i as u32);
-        // the test's own thread is named in the card's title; here it's also marked, in more than colour
+        // the test's own thread is named in the card's title; here it's also marked, in more than color
         p.text(pos2(cell.left(), cell.top() + 12.0), Align2::LEFT_CENTER, if mine { format!("{name} {}", icon::PLAY) } else { name }, regular(SMALL), if mine { pal().text } else { pal().text3 });
         p.text(pos2(cell.right(), cell.top() + 12.0), Align2::RIGHT_CENTER, num(c.mhz / 1000.0, 2), medium(BODY), pal().text);
         meter(p, Rect::from_min_size(pos2(cell.left(), cell.top() + 25.0), vec2(cell.width(), 4.0)), c.mhz / top, pal().cpu);
@@ -518,7 +518,7 @@ fn live_view(app: &mut App, ui: &mut Ui, data: &Shared, live: &Live, f: bool) {
     let (temps, clocks, power): (Vec<Line>, [Line; 2], [Line; 1]) = if cpu {
         (vec![("Processor", pal().cpu, m::CPU_TEMP), (if data.info.cpu_dies { "Hottest die" } else { "Hottest core" }, pal().aqua, m::CPU_HOT)], [("Average", pal().cpu, m::CPU_MHZ), ("Fastest core", pal().aqua, m::CPU_MHZ_MAX)], [("Processor", pal().cpu, m::CPU_W)])
     } else {
-        // a third colour for the memory's line, whichever two the card's maker already has
+        // a third color for the memory's line, whichever two the card's maker already has
         let third = if gpu_partner() == pal().yellow { pal().magenta } else { pal().yellow };
         (vec![("Hotspot", gpu_color(), m::GPU_HOT), ("Chip", gpu_partner(), m::GPU_EDGE), ("Memory", third, m::GPU_MEMT)], [("Core", gpu_color(), m::GPU_SCLK), ("Memory", gpu_partner(), m::GPU_MCLK)], [("Graphics card", gpu_color(), m::GPU_W)])
     };
@@ -537,7 +537,7 @@ fn live_view(app: &mut App, ui: &mut Ui, data: &Shared, live: &Live, f: bool) {
 
 // ---------------------------------------------------------------- results
 
-/// How a test ended, as a mark: colour, icon and label (never colour alone).
+/// How a test ended, as a mark: color, icon and label (never color alone).
 fn end_mark(end: End) -> (Color32, &'static str, &'static str) {
     match end {
         End::Done => (pal().good, icon::CHECK_CIRCLE, "Completed"),
@@ -684,7 +684,7 @@ fn past_card(app: &mut App, ui: &mut Ui, records: &[Record], kind: Kind, f: bool
             let y = rect.center().y;
             cell(p, 0, y, if when.is_empty() { "—" } else { &when }, regular(BODY), pal().text2);
             cell(p, 1, y, &what(r), regular(BODY), pal().text);
-            // the mark's icon in its colour, the words in plain text beside it
+            // the mark's icon in its color, the words in plain text beside it
             p.text(pos2(x(2), y), Align2::LEFT_CENTER, ic, regular(15.0), color);
             crate::widgets::cell(p, x(2) + 22.0, x(3) - x(2) - 32.0, y, label, regular(BODY), pal().text);
             cell(p, 3, y, &score, medium(BODY), pal().text);
@@ -1155,7 +1155,7 @@ mod tests {
         let marks = [End::Done, End::Stopped, End::Safety, End::Failed].map(end_mark);
         for (i, a) in marks.iter().enumerate() {
             for b in &marks[i + 1..] {
-                assert!(a.1 != b.1 && a.2 != b.2, "{} and {} must differ in icon and words, not only colour", a.2, b.2);
+                assert!(a.1 != b.1 && a.2 != b.2, "{} and {} must differ in icon and words, not only color", a.2, b.2);
             }
         }
     }

@@ -5,7 +5,7 @@
 //! little after the test's length, so it never loads the card with nothing watching.
 //!
 //! The drawing is done from eframe's `logic` hook, with the window's own OpenGL or Direct3D device, rather than
-//! from a paint callback: that hook also runs while the window is covered or minimised, when the desktop stops
+//! from a paint callback: that hook also runs while the window is covered or minimized, when the desktop stops
 //! asking for frames, so the card stays loaded whether or not anyone can see the picture.
 
 #[cfg(windows)]
@@ -120,7 +120,7 @@ fn plan(duty: f32, away: Duration, shown: bool) -> (Duration, Duration) {
         // to one refresh, and the turn is made long enough for that to be 3% of it.
         (away.mul_f32(32.0).clamp(SLICE, LONGEST), Duration::ZERO)
     } else {
-        // hidden or minimised: a turn comes only every 100 to 250 ms and nothing is shown, so nothing waits behind
+        // hidden or minimized: a turn comes only every 100 to 250 ms and nothing is shown, so nothing waits behind
         // a queue long enough to last until the next one
         (SLICE, away.mul_f32(1.25).min(Duration::from_millis(400)))
     }
@@ -261,7 +261,7 @@ impl Tester {
         if software(&name) && !allow_software {
             return Err(format!("This PC is drawing with a software renderer ({name}), so the test would load the processor, not the graphics card. Check that the graphics driver is installed."));
         }
-        // Cinder's fonts and its dark colours: the window is mostly the picture
+        // Cinder's fonts and its dark colors: the window is mostly the picture
         crate::theme::install(&cc.egui_ctx);
         cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
         say(Line::Ready(name.clone()));
@@ -452,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn software_renderers_are_recognised() {
+    fn software_renderers_are_recognized() {
         for soft in ["llvmpipe (LLVM 20.1.8, 256 bits)", "softpipe", "Mesa swrast", "Google SwiftShader", "GDI Generic Software Rasterizer", "Microsoft Basic Render Driver"] {
             assert!(software(soft), "{soft}");
         }

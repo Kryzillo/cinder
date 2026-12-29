@@ -13,7 +13,7 @@ fn mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1e6)
 }
 
-/// The one line that says where things stand: mark, colour, words.
+/// The one line that says where things stand: mark, color, words.
 fn status(v: &View) -> (&'static str, Color32, String) {
     let new = v.found.as_ref().map_or(String::new(), |r| r.version.to_string());
     match &v.stage {

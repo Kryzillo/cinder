@@ -601,7 +601,7 @@ fn dialog(state: &mut SessionsUi, ui: &Ui, data: &mut Shared, acts: &mut Vec<Act
         ui.add(egui::Label::new(RichText::new(format!("{body} This can't be undone.{going}")).font(regular(BODY)).color(pal().text2)).wrap());
         ui.add_space(18.0);
         let mut done = None;
-        // Min, not Center: a centred row fills the height the dialog had last time, so it could never shrink
+        // Min, not Center: a centered row fills the height the dialog had last time, so it could never shrink
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             if button(ui, None, yes, Kind::Danger).clicked() {
                 done = Some(true);
@@ -786,7 +786,7 @@ fn now_card(state: &mut SessionsUi, ui: &mut Ui, data: &Shared, env: &Env, acts:
 /// For a game that runs without a session: the running programs no library game claims, to add one to the library.
 fn add_card(state: &mut SessionsUi, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
     card(ui, |ui| {
-        card_title(ui, icon::PLUS, "A game that isn't recognised", "");
+        card_title(ui, icon::PLUS, "A game that isn't recognized", "");
         ui.add(egui::Label::new(RichText::new("Cinder knows a game by where its program is installed. If a game is running now and isn't under Playing now, add its program to the library: its sessions start the next time it's seen.").font(regular(BODY)).color(pal().text2)).wrap());
         if !state.adding {
             if button(ui, None, "Show running programs", Kind::Secondary).clicked() {
@@ -1136,7 +1136,7 @@ fn graph_cards(ui: &mut Ui, a: &Session, a_graphs: &Graphs, b: Option<(&Session,
     let draw = |ui: &mut Ui, (title, unit, readings): &Graph| {
         let mut series = Vec::new();
         for (i, (key, name)) in readings.iter().enumerate() {
-            // the processor keeps its colour whichever place it has in the graph
+            // the processor keeps its color whichever place it has in the graph
             let color = if name.starts_with("Processor") { pal().cpu } else if i == 0 { colors[0] } else { colors[(i + 1).min(3)] };
             series.push(Series { name: if db.is_some() { format!("{name}, first") } else { name.to_string() }, color, dashed: false, pts: points(da, key) });
             if let Some((_, d)) = db {
@@ -1499,7 +1499,7 @@ mod tests {
             assert!(has(&t, "Game sessions aren't being recorded. Turn on Settings → Game sessions") && has(&t, "No sessions recorded.") && has(&t, "only while Cinder is running"), "{width}: {t:?}");
             // closing Cinder writes the running game down as it stands; only a crash or a kill loses its last minute
             assert!(has(&t, "when Cinder is closed is kept up to that moment") && has(&t, "the last minute at most is lost") && !has(&t, "kept up to its last minute"), "{width}: {t:?}");
-            assert!(!has(&t, "Playing now") && !has(&t, "isn't recognised") && !has(&t, "0 FPS"), "{width}: {t:?}");
+            assert!(!has(&t, "Playing now") && !has(&t, "isn't recognized") && !has(&t, "0 FPS"), "{width}: {t:?}");
             // …and nothing about frame rates, whatever the counter last said: the card would say sessions are recorded
             for why in [FpsWhy::Denied, FpsWhy::Ran, FpsWhy::Waiting, FpsWhy::Failed(1450)] {
                 let t = tab(&mut state, &mut data, &env(false, why));
@@ -1553,8 +1553,8 @@ mod tests {
             assert!(has(&tab(&mut state, &mut data, &env(true, FpsWhy::Ran)), "No sessions match these filters."));
             (state.range, state.cut_short) = (0, false);
 
-            // a game that isn't recognised: the running programs, once asked for
-            assert!(has(&t, "A game that isn't recognised") && has(&t, "Show running programs"));
+            // a game that isn't recognized: the running programs, once asked for
+            assert!(has(&t, "A game that isn't recognized") && has(&t, "Show running programs"));
             state.adding = true;
             let t = tab(&mut state, &mut data, &env(true, FpsWhy::Ran));
             assert!(has(&t, "No programs to show yet"), "{width}: {t:?}");

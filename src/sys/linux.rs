@@ -59,7 +59,7 @@ fn hwmons() -> Vec<PathBuf> {
     v
 }
 
-fn labelled(hw: &Path, kind: &str, labels: &[&str]) -> Option<PathBuf> {
+fn labeled(hw: &Path, kind: &str, labels: &[&str]) -> Option<PathBuf> {
     labels.iter().find_map(|l| by_label(hw, kind, l))
 }
 
@@ -583,7 +583,7 @@ impl Sampler {
             })
             .collect();
         // Tdie before Tctl: early Ryzen X chips add an offset to Tctl
-        let pkg_temp = cpu_hw.as_ref().and_then(|hw| labelled(hw, "temp", &["Package id 0", "Tdie", "Tctl"]));
+        let pkg_temp = cpu_hw.as_ref().and_then(|hw| labeled(hw, "temp", &["Package id 0", "Tdie", "Tctl"]));
         // coretemp reports TjMax as temp*_crit; Ryzen's drivers don't. Desktop Ryzens hold at 95 °C under load,
         // laptop and handheld ones run to 100-105 °C by design.
         // shortcut: 95 also for the Zen 3 parts that stop at 90, and 100 for laptop parts that stop at 95; read the
@@ -1158,7 +1158,7 @@ fn pretty(label: &str) -> String {
     if nice.to_lowercase().starts_with(&label.to_lowercase()) || nice.contains('(') { nice.to_string() } else { format!("{nice} · {label}") }
 }
 
-/// Unlabelled inputs: "fan2" becomes "Fan 2", "in5" becomes "Voltage 5".
+/// Unlabeled inputs: "fan2" becomes "Fan 2", "in5" becomes "Voltage 5".
 fn generic(kind: &str, n: &str) -> String {
     let name = match kind {
         "temp" => "Temperature",
@@ -1786,7 +1786,7 @@ thread_local!(pub static ASKED: std::cell::Cell<u32> = const { std::cell::Cell::
 
 /// The desktop's light/dark preference from the desktop portal, None until known. Asked on a thread: every 10 s
 /// while the portal answers, once a minute while it doesn't. The first ask waits up to 300 ms, so the window
-/// normally opens in the right colours without a slow portal holding it up.
+/// normally opens in the right colors without a slow portal holding it up.
 pub fn desktop_light() -> Option<bool> {
     use std::sync::atomic::Ordering::Relaxed;
     #[cfg(test)]
@@ -1803,7 +1803,7 @@ pub fn desktop_light() -> Option<bool> {
     if let Some(first) = ask {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            // a failed ask keeps the last answer, so a portal hiccup doesn't flip the colours
+            // a failed ask keeps the last answer, so a portal hiccup doesn't flip the colors
             if let Some(light) = read_scheme() {
                 SCHEME.store(if light { 2 } else { 1 }, Relaxed);
                 *NEXT_ASK.lock().unwrap() = Some(Instant::now() + std::time::Duration::from_secs(10));

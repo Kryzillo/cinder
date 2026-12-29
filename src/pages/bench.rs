@@ -28,7 +28,7 @@ const NOT_MOUNTED: &str = "Cinder found no filesystem on this drive that it can 
 const SPANNED: &str = "This filesystem spans several drives. A benchmark on it measures the set, not this drive alone, and Cinder can't check it against one drive's counters, so every figure would be marked “not verified”.";
 /// How long the dialog's Start stays unarmed: longer than a double-click on the button that opened it.
 const ARM_S: f64 = 0.6;
-/// How many past runs can be compared at once: one colour and letter each.
+/// How many past runs can be compared at once: one color and letter each.
 const COMPARE: usize = 4;
 
 /// The tab's own state: what's picked for the next run, and what's open below.
@@ -225,7 +225,7 @@ fn differences(runs: &[&Record]) -> Vec<&'static str> {
 
 // ---------------------------------------------------------------- small parts
 
-/// An icon in `color` and a sentence beside it: the icon and the words carry the meaning, the colour only helps.
+/// An icon in `color` and a sentence beside it: the icon and the words carry the meaning, the color only helps.
 fn said(ui: &mut Ui, ic: &str, color: Color32, text: &str, ink: Color32) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -442,7 +442,7 @@ fn confirm_dialog(app: &mut App, ui: &mut Ui) {
         para(ui, "The file is removed when the benchmark ends, when you stop it, or when Cinder closes. Other programs that use this drive will be slower meanwhile, and the figures are only the drive's own if they leave it alone.");
         ui.add_space(18.0);
         let mut done = None;
-        // Min, not Center: a centred row fills the height the dialog had last time, so it could never shrink
+        // Min, not Center: a centered row fills the height the dialog had last time, so it could never shrink
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             // disabled, it can't take focus or clicks, so neither Enter nor a double-click presses it early
             if ui.add_enabled_ui(wait == 0.0, |ui| button(ui, None, "Start benchmark", Button::Primary)).inner.clicked() {
@@ -558,7 +558,7 @@ fn rows(r: &Record, f: bool) -> Vec<(&'static str, String)> {
 fn result_card(app: &mut App, ui: &mut Ui, r: &Record, f: bool) {
     card(ui, |ui| {
         card_title(ui, icon::LIST_CHECKS, "Benchmark result", "");
-        // never colour alone: an icon and the words
+        // never color alone: an icon and the words
         let (color, ic, label, text) = if r.error.is_empty() { (pal().good, icon::CHECK_CIRCLE, "Completed", "Every test ran through.".to_string()) } else { (pal().crit, icon::WARNING_CIRCLE, "Ended by an error", format!("{}. The tests before it are kept.", r.error.trim_end_matches('.'))) };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -597,7 +597,7 @@ fn result_card(app: &mut App, ui: &mut Ui, r: &Record, f: bool) {
     });
 }
 
-/// The colour and letter each compared run goes by.
+/// The color and letter each compared run goes by.
 fn mark(i: usize) -> (Color32, char) {
     ([pal().cpu, pal().yellow, pal().magenta, pal().aqua][i % COMPARE], (b'A' + (i % COMPARE) as u8) as char)
 }
@@ -766,7 +766,7 @@ fn clear_dialog(app: &mut App, ui: &mut Ui, n: usize) {
         ui.add(egui::Label::new(RichText::new(format!("Forgets {which} on this PC. This can't be undone.")).font(regular(BODY)).color(pal().text2)).wrap());
         ui.add_space(18.0);
         let mut done = None;
-        // Min, not Center: a centred row fills the height the dialog had last time, so it could never shrink
+        // Min, not Center: a centered row fills the height the dialog had last time, so it could never shrink
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             if button(ui, None, "Clear results", Button::Danger).clicked() {
                 done = Some(true);
@@ -851,7 +851,7 @@ mod tests {
         ctx.run_ui(input(), |ui| show(app, ui, data)).textures_delta.clear();
         let mut out = ctx.run_ui(input(), |ui| show(app, ui, data));
         out.textures_delta.clear();
-        // cards and dialogs, by their corners (a dialog fades in, so its colour isn't the palette's yet)
+        // cards and dialogs, by their corners (a dialog fades in, so its color isn't the palette's yet)
         let corners = |n: u8| egui::CornerRadius::same(n);
         let boxes: Vec<Rect> = out.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some(r) } else { None }).filter(|r| r.corner_radius == corners(RADIUS) || r.corner_radius == corners(16)).map(|r| r.rect).collect();
         let texts: Vec<_> = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t) } else { None }).filter(|t| !t.galley.text().trim().is_empty()).collect();
@@ -1183,7 +1183,7 @@ mod tests {
             assert_eq!(marks, [format!("{} 3,236 MB/s", icon::WARNING)], "{text}");
             has(&text, &[&format!("{} 2026-12-11 19:02", icon::WARNING)], "past runs");
             assert!(!text.contains(&format!("{} 2026-12-18 21:14", icon::WARNING)), "{text}");
-            // each run has its letter beside its bars, not only a colour
+            // each run has its letter beside its bars, not only a color
             assert!(text.lines().filter(|l| *l == "A").count() >= 9 && text.lines().filter(|l| *l == "B").count() >= 9, "{text}");
             // with the run an error ended: the tests it never reached say so
             let at: Vec<u64> = app.bench.view().records.iter().map(|r| r.at).collect();
@@ -1276,8 +1276,8 @@ mod tests {
     }
 
     #[test]
-    fn every_colour_comes_from_the_palette() {
-        // light and dark are the palette's to decide: nothing here may paint a colour of its own
+    fn every_color_comes_from_the_palette() {
+        // light and dark are the palette's to decide: nothing here may paint a color of its own
         // (git may give the file Windows line endings there)
         let code = include_str!("bench.rs").replace('\r', "");
         let code = code.split("#[cfg(test)]\nmod tests").next().unwrap();
