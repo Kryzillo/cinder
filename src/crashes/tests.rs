@@ -338,10 +338,15 @@ fn what_came_before_is_looked_for_in_the_right_place() {
     // where Windows says when it went down, that is what counts
     let b = before(&Event { down: Some((now - 3630) * 1000), ..stop.clone() }, &d);
     assert_eq!((b.loose, b.lines.len()), (false, 11));
+    // (it can be long out of date, as on a real blue screen: Cinder's own later minutes are nearer)
+    let b = before(&Event { down: Some((now - 6000) * 1000), ..stop.clone() }, &d);
+    assert_eq!((b.until, b.loose, b.lines.len(), b.lines.last().unwrap().t), (now - 3600, false, 10, now - 3660));
     // Cinder had been closed before: its last minutes say nothing about this
     put((0..5).map(|i| min(now - 7200 + i * 60, i == 4)).collect());
     let b = before(&stop, &d);
     assert!(b.closed && b.lines.is_empty());
+    let b = before(&Event { down: Some((now - 7200) * 1000), ..stop.clone() }, &d);
+    assert!(b.closed && b.lines.is_empty() && b.until == now - 6960);
     let _ = std::fs::remove_dir_all(&d);
 }
 

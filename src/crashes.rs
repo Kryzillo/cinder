@@ -122,7 +122,8 @@ pub struct Event {
     pub at: u64,
     pub last: u64,
     pub count: u32,
-    /// A restart's: when the PC went down, where something says so. The log's own entry is from the start after it.
+    /// A restart's: when the system last noted that it was running, where it did. The log's own entry is from the start
+    /// after it.
     pub down: Option<u64>,
     /// A restart's: which entries it was put together from, so that the same ones aren't taken for another restart.
     pub from: Vec<(String, u64)>,
@@ -248,7 +249,16 @@ pub const BEFORE_S: u64 = 600;
 
 /// What the sensor log in `dir` holds from the ten minutes before `e`. Reads files: never on the window's thread.
 pub fn before(e: &Event, dir: &std::path::Path) -> Before {
-    let end = e.down.unwrap_or(e.last) / 1000;
+    let mut end = e.down.unwrap_or(e.last) / 1000;
+    if e.kind.restart() && e.down.is_some() {
+        // Windows' time is when it last noted that it was running, which can be over half an hour early: whole minutes
+        // that Cinder saved after it, before the start that logged this, are nearer
+        match crate::trail::read(dir, end, e.last / 1000).iter().rfind(|l| l.t + 60 <= e.last / 1000) {
+            Some(l) if l.closed => return Before { until: l.t, closed: true, ..Default::default() },
+            Some(l) => end = end.max(l.t + 60),
+            None => {}
+        }
+    }
     if !e.kind.restart() || e.down.is_some() {
         return Before { lines: crate::trail::read(dir, end.saturating_sub(BEFORE_S + 59), end), until: end, ..Default::default() };
     }

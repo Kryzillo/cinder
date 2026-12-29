@@ -278,7 +278,7 @@ fn crash_lines(crashes: &crate::crashes::Crashes) -> String {
         r += &format!("  {} · {:?} · {}{}{}\n", utc(e.last / 1000), e.severity, e.title, if e.code.is_empty() { String::new() } else { format!(" [{}]", e.code) }, if e.count > 1 { format!(" · {} times since {}", e.count, utc(e.at / 1000)) } else { String::new() });
         r += &format!("    {}, confidence {}: {}\n", e.part.name(), e.confidence.name().to_lowercase(), e.why);
         let module = Some(&e.module).filter(|m| !m.is_empty()).map(|m| if crate::crashes::known_module(m) { m.as_str() } else { "<name>" });
-        let down = e.down.map(|d| utc(d / 1000));
+        let down = e.down.map(|d| format!("after {}", utc(d / 1000)));
         let program = (!e.program.is_empty()).then_some("<name>");
         for (name, value) in [("The PC went down", down.as_deref()), ("Program", program), ("In the file", module)].into_iter().filter_map(|(n, v)| Some((n, v?))).chain(e.facts.iter().map(|f| (f.0.as_str(), f.1.as_str()))) {
             r += &format!("    {name}: {value}\n");

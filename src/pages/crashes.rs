@@ -273,8 +273,11 @@ fn detail(state: &CrashUi, ui: &mut Ui, e: &Event, data: &Shared, f: bool, trail
     if e.count > 1 {
         rows = vec![("How often", format!("{} times", e.count)), ("First", when(e.at / 1000, offset)), ("Last", when(e.last / 1000, offset))];
     }
+    let before = read_before(state, e, ui.ctx());
     if let Some(down) = e.down {
-        rows.push(("The PC went down", when(down / 1000, offset)));
+        // the system's last note, or Cinder's own later minutes
+        let alive = before.as_ref().map_or(0, |b| b.until).max(down / 1000);
+        rows.push(("The PC went down", format!("After {}", when(alive, offset))));
     }
     rows.extend([("Code", s(&e.code)), ("Program", s(&e.program)), ("In the file", s(&e.module))].into_iter().filter(|r| !r.1.is_empty()));
     rows.extend(e.facts.iter().map(|x| (x.0.as_str(), s(&x.1))));
@@ -285,7 +288,7 @@ fn detail(state: &CrashUi, ui: &mut Ui, e: &Event, data: &Shared, f: bool, trail
     ui.add_space(14.0);
     ui.label(RichText::new("What Cinder recorded before this").font(semibold(BODY)).color(pal().text));
     ui.add_space(4.0);
-    let Some(b) = read_before(state, e, ui.ctx()) else {
+    let Some(b) = before else {
         para(ui, "Reading the sensor log…");
         return ui.add_space(12.0);
     };
