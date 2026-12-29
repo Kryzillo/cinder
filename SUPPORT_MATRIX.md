@@ -344,7 +344,8 @@ A reading its own list calls wrong or a guess is left out.
 These have code paths but have never been run on the real thing:
 
 - **NVIDIA graphics cards** on Linux and Windows (NVML: temperature, power, clocks, fan, usage, VRAM, limit
-  reasons). Only a stand-in library was used.
+  reasons). Only a stand-in library was used here. A tester with a GeForce RTX 4060 on Windows reported that the card's
+  power is missing; not looked into yet.
 - **NVIDIA tuning (alpha)** on Linux and Windows (beta.18, off by default): power limit, core and memory clock offsets
   and the fan curve, through NVML. No NVIDIA card has run it yet. Its limits, and the calls that set power, clocks and
   fans, are checked by unit tests against a stand-in for the driver.
