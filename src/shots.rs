@@ -524,6 +524,17 @@ fn feature_shots() {
     shared.lock().unwrap().crashes = Default::default();
     h.state_mut().health_ui.section = Default::default();
 
+    // Health, Performance: two games with a finding, a steady one and one that is too new; as Windows and as Linux records them
+    crate::pages::perfhealth::demo(h.state_mut(), &mut shared.lock().unwrap(), true);
+    h.set_size(vec2(1320.0, 3400.0));
+    shoot(&mut h, "health-performance");
+    h.state_mut().settings.appearance = 1;
+    crate::pages::perfhealth::demo(h.state_mut(), &mut shared.lock().unwrap(), false);
+    h.set_size(vec2(760.0, 4000.0));
+    shoot(&mut h, "health-performance-light-narrow");
+    h.state_mut().settings.appearance = 2;
+    h.state_mut().health_ui.section = Default::default();
+
     // Drives, Benchmark: each state of the tab
     use crate::bench::Demo as Bench;
     for (phase, name, height) in [(Bench::Idle, "bench-idle", 1300.0), (Bench::Confirm, "bench-confirm", 1300.0), (Bench::Running, "bench-running", 1300.0), (Bench::Finished, "bench-finished", 2400.0), (Bench::Compare, "bench-compare", 2100.0)] {

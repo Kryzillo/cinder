@@ -13,7 +13,7 @@
 //!   3. after the lock is released: `write(due)`, which hands the files to a writer thread and returns at once.
 
 use crate::games::Library;
-use crate::sampler::{Control, GAP_S, Info, Sample, m};
+use crate::sampler::{Control, GAP_S, Info, Sample, m, why};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -66,6 +66,15 @@ const GPU_METRICS: usize = 10;
 pub const CORE: &str = "core_use";
 /// Frames a second over each sample.
 pub const FPS: &str = "fps";
+
+/// Under load, for the comparison between sessions (degrade.rs): from how much use on a part counts as loaded (%). The
+/// processor by its busiest core or as a whole, since a game rarely fills every core.
+const LOADED: [f32; 3] = [70.0, 50.0, 70.0];
+/// The case fans' names in `Session::loaded`, by header.
+pub const FANS: [&str; m::N - m::FAN1] = ["fan1", "fan2", "fan3", "fan4", "fan5", "fan6", "fan7", "fan8"];
+/// The share of the loaded time (%) each part was held back by heat and by its power limit, where it says so itself.
+pub const HEAT: [&str; 2] = ["cpu_heat", "gpu_heat"];
+pub const POWER: [&str; 2] = ["cpu_power", "gpu_power"];
 
 /// Every name a reading is filed under: `METRICS`' in order, then `CORE` and `FPS`.
 fn keys() -> impl Iterator<Item = &'static str> {
@@ -274,6 +283,22 @@ pub struct Session {
     pub retuned: bool,
     /// The screens' modes when the session opened ("3840×2160 @ 144 Hz"); empty when not known.
     pub display: String,
+    /// Averages of the time each part was loaded only (`LOADED`), so menus and loading screens don't move them: by the
+    /// reading's name, and `FANS`, `HEAT` and `POWER`. The graphics card's readings and the frame rate count while the
+    /// card is loaded, the others while the processor is. Empty in sessions of a Cinder before 0.21 pre-release 3.
+    pub loaded: BTreeMap<String, f32>,
+    /// Seconds the processor and the graphics card were loaded.
+    pub loaded_s: [f32; 2],
+    /// The game's drive while the game ran: its kind (`Disk::kind`), and for reads and writes the operations and the
+    /// average time one took (ms), where the system times them.
+    pub drive_kind: String,
+    pub disk_ops: [u64; 2],
+    pub disk_ms: [Option<f32>; 2],
+    /// The share of the session the PC ran from its battery (0 to 1); `None` where nothing says (a desktop).
+    pub battery: Option<f32>,
+    /// The user said the game's own settings changed after this session: later ones aren't compared with it or with
+    /// earlier ones.
+    pub new_settings_after: bool,
 }
 
 impl Session {
@@ -313,6 +338,10 @@ pub struct Live {
     in_step: u32,
     /// Samples behind each of `s.cores`' averages.
     core_n: Vec<u32>,
+    /// What `Session::loaded`, `disk_ops` with `disk_ms` (operations, and ms they took in all) and `battery` are made of.
+    loaded: BTreeMap<&'static str, Stat>,
+    disk_acc: [(f64, f64); 2],
+    battery: Stat,
     last_t: Option<f64>,
     thermal_ms0: Option<u64>,
     /// The drive the game is on: `Disk::name` from the detector, then its key once found in `Info::disks`.
@@ -335,7 +364,7 @@ pub struct Live {
 impl Live {
     fn new(p: &Playing, labels: &[String; 2], tune_ids: [u64; 2], id: u64) -> Self {
         let s = Session { id, game: p.id.clone(), name: p.name.clone(), exe: p.exe.clone(), start: p.start, end: p.seen.max(p.start), when: p.when, labels: labels.clone(), tune_ids, ..Default::default() };
-        Live { s, detail: Detail { id, step: 1, ..Default::default() }, gpu_key: String::new(), points: 0, acc: vec![(0.0, 0); keys().count()], in_step: 0, core_n: Vec::new(), last_t: None, thermal_ms0: None, drive: None, drive_key: None, disk_last: [None; 2], frames_new: (0, 0.0), early: Some(p.start), seen: true, gone: false, sure: None }
+        Live { s, detail: Detail { id, step: 1, ..Default::default() }, gpu_key: String::new(), points: 0, acc: vec![(0.0, 0); keys().count()], in_step: 0, core_n: Vec::new(), loaded: BTreeMap::new(), disk_acc: Default::default(), battery: Stat::default(), last_t: None, thermal_ms0: None, drive: None, drive_key: None, disk_last: [None; 2], frames_new: (0, 0.0), early: Some(p.start), seen: true, gone: false, sure: None }
     }
 
     fn frames(&mut self, ms: &[f32]) {
@@ -362,9 +391,16 @@ impl Live {
         let fps = if frames > 0 && took > 0.0 { frames as f32 * 1000.0 / took } else { f32::NAN };
         let busiest = s.cores.iter().map(|c| c.usage).filter(|u| u.is_finite()).fold(f32::NAN, f32::max);
         let values = METRICS.iter().enumerate().map(|(n, (_, i))| if other && n < GPU_METRICS { f32::NAN } else { s.v[*i] }).chain([busiest, fps]);
+        let on = [busiest >= LOADED[0] || s.v[m::CPU_USE] >= LOADED[1], !other && s.v[m::GPU_USE] >= LOADED[2]];
+        for (secs, on) in self.s.loaded_s.iter_mut().zip(on) {
+            *secs += if on { dt } else { 0.0 };
+        }
         for (i, (key, v)) in keys().zip(values).enumerate() {
             if !v.is_finite() {
                 continue;
+            }
+            if on[(i < GPU_METRICS || key == FPS) as usize] {
+                self.loaded.entry(key).or_default().add(v);
             }
             match self.s.stats.get_mut(key) {
                 Some(stat) => stat.add(v),
@@ -380,6 +416,18 @@ impl Live {
             *n += 1;
             let avg = avg.get_or_insert(core.usage);
             *avg += (core.usage - *avg) / *n as f32;
+        }
+        for (key, rpm) in FANS.iter().zip(&s.v[m::FAN1..]).filter(|(_, rpm)| on[0] && rpm.is_finite()) {
+            self.loaded.entry(key).or_default().add(*rpm);
+        }
+        // the processor's own word only: a thermal zone of the PC says nothing while it limits nothing, so there is no share of it
+        for (part, thr) in [if s.cpu_limit.is_none() { s.cpu_thr } else { Default::default() }, s.gpu_thr].into_iter().enumerate().filter(|(part, _)| on[*part]) {
+            for (key, bit) in [(HEAT[part], why::THERMAL), (POWER[part], why::POWER)].into_iter().filter(|(_, bit)| thr.can & bit != 0) {
+                self.loaded.entry(key).or_default().add(if thr.now & bit != 0 { 100.0 } else { 0.0 });
+            }
+        }
+        if let Some(on) = s.on_battery {
+            self.battery.add(on as u8 as f32);
         }
         // `can == 0`: this PC doesn't say what holds the part back, so the session says exactly that, not "none"
         for (held, thr) in self.s.held.iter_mut().zip([s.cpu_held().0, if other { Default::default() } else { s.gpu_thr }]) {
@@ -397,7 +445,7 @@ impl Live {
             let from = *self.thermal_ms0.get_or_insert(now);
             self.s.thermal_s = Some(now.saturating_sub(from) as f32 / 1000.0);
         }
-        self.disk(s, info);
+        self.disk(s, info, dt);
         self.in_step += 1;
         if self.in_step >= self.detail.step.max(1) {
             self.point();
@@ -406,7 +454,7 @@ impl Live {
 
     /// The game's drive, by its key once found (drives can come and go, and their places in the list with them):
     /// what its since-boot counters moved by since the last sample.
-    fn disk(&mut self, s: &Sample, info: &Info) {
+    fn disk(&mut self, s: &Sample, info: &Info, dt: f32) {
         let at = match (&self.drive_key, &self.drive) {
             (Some(key), _) => info.disks.iter().position(|d| &d.key == key),
             (None, Some(name)) => info.disks.iter().position(|d| &d.name == name),
@@ -414,7 +462,14 @@ impl Live {
         };
         let Some((disk, stat)) = at.and_then(|i| Some((info.disks.get(i)?, s.disk_stat.get(i)?))) else { return };
         if self.drive_key.is_none() {
-            (self.drive_key, self.s.drive) = (Some(disk.key.clone()), disk.model.clone());
+            (self.drive_key, self.s.drive, self.s.drive_kind) = (Some(disk.key.clone()), disk.model.clone(), disk.kind.into());
+        }
+        for ((ops, ms), (iops, each)) in self.disk_acc.iter_mut().zip([(stat.r_iops, stat.r_ms), (stat.w_iops, stat.w_ms)]) {
+            // (no time where none ran, or where the system doesn't time them)
+            if iops.is_finite() && each.is_finite() {
+                let n = (iops * dt) as f64;
+                (*ops, *ms) = (*ops + n, *ms + n * each as f64);
+            }
         }
         for ((total, last), now) in [&mut self.s.read_bytes, &mut self.s.write_bytes].into_iter().zip(&mut self.disk_last).zip([stat.read_bytes, stat.write_bytes]) {
             if let Some(now) = now {
@@ -459,7 +514,14 @@ impl Live {
 
     /// The summary as it is filed, with the frame-rate figures so far.
     fn summary(&self) -> Session {
-        Session { fps: self.detail.frames.stats(), ..self.s.clone() }
+        Session {
+            fps: self.detail.frames.stats(),
+            loaded: self.loaded.iter().map(|(key, s)| (key.to_string(), s.avg)).collect(),
+            disk_ops: self.disk_acc.map(|a| a.0 as u64),
+            disk_ms: self.disk_acc.map(|(n, ms)| (n >= 1.0).then(|| (ms / n) as f32)),
+            battery: (self.battery.n > 0).then_some(self.battery.avg),
+            ..self.s.clone()
+        }
     }
 }
 
@@ -835,6 +897,8 @@ pub struct Recorder {
     pub list: Vec<Session>,
     /// What went wrong reading the saved sessions, for the page.
     pub load_error: Option<String>,
+    /// Goes up whenever `list` changes, so what is worked out from it (degrade.rs) is worked out once.
+    pub rev: u64,
     /// The graphs of the session that closed last. Until the writer is done, its file on disk is the journal's copy
     /// of up to a minute ago, so the page goes by these.
     pub last: Option<Arc<Detail>>,
@@ -924,6 +988,11 @@ fn tidy(mut s: Session) -> Option<Session> {
         held.of = Some(held.of).filter(|v| ok(*v)).unwrap_or_default();
     }
     s.thermal_s = s.thermal_s.filter(|v| ok(*v));
+    short(&mut s.drive_kind);
+    s.loaded.retain(|key, v| ok(*v) && keys().chain(FANS).chain(HEAT).chain(POWER).any(|k| k == key));
+    s.loaded_s = s.loaded_s.map(|v| if ok(v) { v } else { 0.0 });
+    s.disk_ms = s.disk_ms.map(|v| v.filter(|v| ok(*v)));
+    s.battery = s.battery.filter(|v| (0.0..=1.0).contains(v));
     Some(s)
 }
 
@@ -1019,6 +1088,7 @@ impl Recorder {
         let over = self.list.len().saturating_sub(KEEP);
         self.remove.extend(self.list.drain(..over).map(|s| s.id));
         self.dirty_list |= over > 0;
+        self.rev += 1;
     }
 
     /// Why the last save failed, if it did.
@@ -1034,12 +1104,29 @@ impl Recorder {
     /// Forgets finished sessions, here and (with the next sample) on disk: one by its id, a game's, or all of them.
     /// A session in progress stays.
     pub fn forget(&mut self, which: impl Fn(&Session) -> bool) {
-        let (gone, kept): (Vec<Session>, Vec<Session>) = std::mem::take(&mut self.list).into_iter().partition(which);
-        self.remove.extend(gone.iter().map(|s| s.id));
-        (self.list, self.dirty_list) = (kept, true);
+        let mut kept: Vec<Session> = Vec::new();
+        for s in std::mem::take(&mut self.list) {
+            if !which(&s) {
+                kept.push(s);
+                continue;
+            }
+            // what the user said about the game's settings outlives the session it was noted on
+            if let Some(before) = kept.iter_mut().rev().find(|k| s.new_settings_after && k.game == s.game) {
+                before.new_settings_after = true;
+            }
+            self.remove.push(s.id);
+        }
+        (self.list, self.dirty_list, self.rev) = (kept, true, self.rev + 1);
         // where nothing can be saved this run, the notice that says so stays
         if self.list.is_empty() && self.store.is_some() {
             self.load_error = None;
+        }
+    }
+
+    /// The user says the game's own settings changed after this session (or, with `on` off, takes that back).
+    pub fn new_settings_after(&mut self, id: u64, on: bool) {
+        if let Some(s) = self.list.iter_mut().find(|s| s.id == id && s.new_settings_after != on) {
+            (s.new_settings_after, self.dirty_list, self.rev) = (on, true, self.rev + 1);
         }
     }
 
@@ -1290,7 +1377,7 @@ pub fn demo(data: &mut crate::sampler::Shared) -> Vec<Detail> {
 /// Returns each one's graphs (the page shows them from memory: nothing is saved or read).
 #[cfg(test)]
 pub fn demo_on(data: &mut crate::sampler::Shared, windows: bool) -> Vec<Detail> {
-    use crate::sampler::{Throttle, why};
+    use crate::sampler::Throttle;
     let (now, today) = (crate::tune::unix_now(), crate::sys::local_time());
     let day = crate::history::day_number(today[0], today[1], today[2]);
     let hw = |driver: &str, kernel: &str| Hw { cpu: "Example Core i7-12700K".into(), gpu: "Example Radeon RX 7900 XTX".into(), driver: driver.into(), vbios: "113-EXAMPLE-001".into(), board: "Example Z690 Board".into(), bios: "F22".into(), os: "ExampleOS 3.7".into(), kernel: kernel.into() };
@@ -1376,7 +1463,7 @@ pub fn demo_on(data: &mut crate::sampler::Shared, windows: bool) -> Vec<Detail> 
 mod tests {
     use super::*;
     use crate::games::Game;
-    use crate::sampler::{Core, Disk, DiskStat, Throttle, why};
+    use crate::sampler::{Core, Disk, DiskStat, Throttle};
 
     fn close(a: f32, b: f32, pct: f32) -> bool {
         (a - b).abs() <= b.abs() * pct / 100.0
@@ -1722,6 +1809,62 @@ mod tests {
         assert_eq!(r.list[0].fps.map(|f| f.frames), Some(500));
         // nothing is saved by a recorder that was never given files
         assert!(r.due().is_none());
+    }
+
+    #[test]
+    fn a_session_keeps_the_loaded_time_apart() {
+        let info = Info { gpu_key: "a".into(), disks: vec![Disk { name: "sda".into(), key: "k".into(), model: "Example SSD".into(), kind: "SATA SSD", ..Default::default() }], ..Default::default() };
+        let mut r = Recorder::default();
+        r.pass(scan(&[playing("a", 1000, 1015)]), &Default::default(), TUNE);
+        r.pass(Pass { facts: vec![Facts { id: "a".into(), display: String::new(), drive: Some("sda".into()) }], ..Default::default() }, &Default::default(), TUNE);
+        // ten seconds in a menu, ten in the game, ten of a game that only loads the processor
+        for i in 0..30u32 {
+            let mut s = sample(i as f64);
+            let (gpu, core) = [(20.0, 10.0), (98.0, 40.0), (40.0, 95.0)][i as usize / 10];
+            (s.v[m::GPU_USE], s.v[m::GPU_SCLK], s.v[m::CPU_USE], s.v[m::CPU_MHZ], s.v[m::FAN1 + 1]) = (gpu, 1000.0 + gpu, 20.0, 4000.0 + core, 800.0 + core);
+            s.cores = vec![Core { usage: core, ..Default::default() }];
+            s.gpu_thr = Throttle { can: why::THERMAL | why::POWER, now: if i % 2 == 0 { why::POWER } else { 0 } };
+            s.on_battery = Some(i < 15);
+            s.disk_stat = vec![DiskStat { r_iops: 100.0, r_ms: if i < 15 { 1.0 } else { 3.0 }, ..Default::default() }];
+            r.feed(&s, &info);
+        }
+        r.pass(scan(&[playing("a", 1000, 1040)]), &Default::default(), TUNE);
+        r.pass(scan(&[]), &Default::default(), TUNE);
+        let s = &r.list[0];
+        assert_eq!(s.loaded_s, [10.0, 10.0]);
+        let of = |key: &str| s.loaded.get(key).copied();
+        assert_eq!((of("gpu_clock"), of("cpu_clock"), of("fan2"), of("fan1")), (Some(1098.0), Some(4095.0), Some(895.0), None), "each part's own loaded time only: {:?}", s.loaded);
+        // held back by heat never, by the power limit half the time; the processor says nothing, which is not 0
+        assert_eq!((of("gpu_heat"), of("gpu_power"), of("cpu_heat")), (Some(0.0), Some(50.0), None));
+        // (the first sample has no time before it: 14 seconds at 1 ms, 15 at 3 ms)
+        assert!(s.disk_ops == [2900, 0] && close(s.disk_ms[0].unwrap(), 59.0 / 29.0, 0.1) && s.disk_ms[1].is_none(), "{:?} {:?}", s.disk_ops, s.disk_ms);
+        assert!(close(s.battery.unwrap(), 0.5, 0.1) && s.drive_kind == "SATA SSD", "{:?}", s.battery);
+        // it survives the file, and a file from before has none of it
+        let saved = serde_json::to_vec(&Saved { version: VERSION, sessions: &r.list }).unwrap();
+        assert_eq!(parse(&saved).unwrap(), (r.list.clone(), 0));
+        let old = parse(br#"{"version":1,"sessions":[{"id":1,"game":"a","start":5}]}"#).unwrap().0.remove(0);
+        assert!(old.loaded.is_empty() && old.loaded_s == [0.0; 2] && old.battery.is_none() && !old.new_settings_after);
+        // figures a hand-edited file made up are dropped
+        let bad = parse(br#"{"version":1,"sessions":[{"id":1,"game":"a","start":5,"loaded":{"gpu_clock":-4,"nonsense":5,"fan3":700},"loaded_s":[-1,20],"disk_ms":[-3,2],"battery":7}]}"#).unwrap().0.remove(0);
+        assert_eq!((bad.loaded, bad.loaded_s, bad.disk_ms, bad.battery), (BTreeMap::from([("fan3".to_string(), 700.0)]), [0.0, 20.0], [None, Some(2.0)], None));
+    }
+
+    #[test]
+    fn the_settings_mark_outlives_its_session() {
+        let one = |id: u64, game: &str| Session { id, game: game.into(), start: id, ..Default::default() };
+        let mut r = Recorder { list: vec![one(1, "a"), one(2, "b"), one(3, "a"), one(4, "a")], ..Default::default() };
+        r.new_settings_after(3, true);
+        let marked = |r: &Recorder| r.list.iter().filter(|s| s.new_settings_after).map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!((marked(&r), r.dirty_list), (vec![3], true));
+        r.forget(|s| s.id == 3);
+        assert_eq!(marked(&r), [1], "the game's session before it carries the mark on, not another game's");
+        let rev = r.rev;
+        r.new_settings_after(1, false);
+        assert!(marked(&r).is_empty() && r.rev > rev);
+        // nothing older is left to part from
+        r.new_settings_after(1, true);
+        r.forget(|s| s.id == 1);
+        assert!(marked(&r).is_empty() && r.list.len() == 2);
     }
 
     #[test]

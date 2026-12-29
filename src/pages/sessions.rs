@@ -268,7 +268,7 @@ pub fn fps_missing(why: FpsWhy) -> String {
 
 /// Whether two sessions ran on the same processor settings (`part` 0) or graphics settings (1), whatever their names;
 /// `None` when that can't be told: one is of an older Cinder, which filed only the name.
-fn same_tune(a: &Session, b: &Session, part: usize) -> Option<bool> {
+pub fn same_tune(a: &Session, b: &Session, part: usize) -> Option<bool> {
     let known = a.tune_ids[part] != 0 && b.tune_ids[part] != 0;
     // (stock is the one name that always stood for the same settings)
     if known { Some(a.tune_ids[part] == b.tune_ids[part]) } else { (a.labels[part] == "Stock" && b.labels[part] == "Stock").then_some(true) }
