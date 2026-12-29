@@ -32,8 +32,8 @@ permission as the FPS counter.
   every page, and for overlay lines added from then on. Until now only Tuning on Linux could do that.
 - System → Motherboard: the sensor chip, what Cinder reads from it, whether that was tested with a real board, and
   where the names come from.
-- Linux: ITE, Nuvoton NCT668x and ASUS embedded controller chips count as the motherboard's. Their fans now reach
-  Overview and can be renamed. Fan speeds are still only set on NCT67xx chips, and the page says so.
+- Linux: ITE, Nuvoton NCT668x and ASUS embedded controller chips count as the motherboard's. Their fans can be
+  renamed, and those of ITE and NCT668x chips now reach Overview. Fan speeds are still only set on NCT67xx chips, and the page says so.
 - Windows: the hardware service also reads the sensor chip's voltages. The motherboard switch stays experimental and
   off by default, and still no chip has been read on a real board there.
 - The memory's "Voltage" is now "Configured voltage": it is what the memory is set to, not a measurement.

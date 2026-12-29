@@ -624,9 +624,10 @@ impl Sampler {
         let dmi = |f: &str| rd(sys(&format!("/sys/class/dmi/id/{f}"))).unwrap_or_default();
         let kernel = rd(sys("/proc/sys/kernel/osrelease")).unwrap_or_else(|| "unknown".into());
         let board_found = boards::Found::new(&dmi("board_vendor"), &dmi("board_name"), chips.iter().map(|c| c.1.as_str()), &kernel);
-        // the chip whose fans can be set comes first, then any other of the board's that measures some
+        // the chip whose fans can be set comes first, then any other of the board's that measures some. Not ASUS's embedded
+        // controller: it sits beside the case-fan chip, and Linux loads its driver by itself but that chip's only after Setup
         let has_fans = |h: &Path| (1..=8).any(|n| h.join(format!("fan{n}_input")).exists());
-        let fan_chip = chips.iter().find(|(h, n)| n.starts_with("nct67") && has_fans(h)).or_else(|| chips.iter().find(|(h, n)| boards::chip_of(n).is_some() && has_fans(h)));
+        let fan_chip = chips.iter().find(|(h, n)| n.starts_with("nct67") && has_fans(h)).or_else(|| chips.iter().find(|(h, n)| n != "asusec" && boards::chip_of(n).is_some() && has_fans(h)));
         let fan_hw = fan_chip.map(|c| c.0.clone());
         let fans: Vec<u8> = (1..=8).filter(|n| fan_hw.as_ref().is_some_and(|h| h.join(format!("fan{n}_input")).exists())).collect();
         let blocks = block_names(&sys("/sys/block"));
@@ -702,7 +703,7 @@ impl Sampler {
         let settable = fan_chip.is_some_and(|c| c.1.starts_with("nct67"));
         let fan_ctl: Vec<u8> = fans.iter().copied().filter(|_| settable).filter(|n| fan_hw.as_ref().is_some_and(|h| h.join(format!("pwm{n}")).exists())).collect();
         if fans.is_empty() {
-            gap(&[Reading::CaseFans, Reading::FanControl], "Linux shows no motherboard sensor chip with fan inputs. Cinder's setup loads the driver for Nuvoton NCT67xx chips; other chips need theirs loaded (it87, nct6683 or asus-ec-sensors).");
+            gap(&[Reading::CaseFans, Reading::FanControl], "Linux shows no motherboard chip that runs case fans. Cinder's setup loads the driver for Nuvoton NCT67xx chips; other chips need theirs loaded (it87 or nct6683).");
         } else if !settable {
             gap(&[Reading::FanControl], &format!("Cinder sets case fans on Nuvoton NCT67xx chips only. It just reads this board's chip ({}).", fan_chip.and_then(|c| boards::chip_of(&c.1)).map_or("unknown", |c| c.name)));
         } else if fan_ctl.is_empty() {
@@ -1076,8 +1077,9 @@ impl Sampler {
                     continue;
                 }
                 let raw = rd(h.join(format!("{stem}_label")));
-                // the nct6775 driver labels a temperature with the source it is set to: one label twice is one sensor
-                if kind == "temp" && known.is_some_and(|c| c.driver == "nct6775") && let Some(l) = &raw {
+                // the nct6775 driver labels a temperature with the source it is set to: one label twice is one sensor,
+                // but for "Virtual_TEMP", which three sources share
+                if kind == "temp" && known.is_some_and(|c| c.driver == "nct6775") && let Some(l) = raw.as_ref().filter(|l| *l != "Virtual_TEMP") {
                     if fed.contains(l) {
                         continue;
                     }
@@ -2092,7 +2094,7 @@ mod tests {
     #[test]
     fn a_chip_cinder_only_reads_shows_its_fans_and_says_why_they_cant_be_set() {
         use super::{Gap, Reading::*};
-        for (name, chip) in [("it8689", "ITE IT8689E"), ("nct6687", "Nuvoton NCT6687D"), ("asusec", "ASUS embedded controller")] {
+        for (name, chip) in [("it8689", "ITE IT8689E"), ("nct6687", "Nuvoton NCT6687D")] {
             let f = Fake::new("read-only-chip");
             f.put("sys/class/hwmon/hwmon2/name", name);
             f.put("sys/class/hwmon/hwmon2/fan2_input", "700");
@@ -2101,6 +2103,46 @@ mod tests {
             assert_eq!((info.fan_headers.as_slice(), info.fan_ctl.len(), info.gap(BoardTemps), info.gap(CaseFans)), (&[2][..], 0, &Gap::None, &Gap::None));
             assert!(matches!(info.gap(FanControl), Gap::Unsupported(why) if why.contains(chip) && why.contains("NCT67xx chips only")), "{:?}", info.gaps);
         }
+    }
+
+    #[test]
+    fn asus_embedded_controller_alone_is_not_taken_for_the_case_fan_chip() {
+        use super::{Gap, Reading::*};
+        let f = Fake::new("asusec-first"); // before Setup: only the controller's driver is loaded
+        for (file, text) in [("name", "asusec"), ("fan1_label", "CPU_Opt"), ("fan1_input", "800")] {
+            f.put(&format!("sys/class/hwmon/hwmon1/{file}"), text);
+        }
+        let look = || {
+            let (s, info) = super::Sampler::new(None, true);
+            let keys: Vec<String> = s.sensors().iter().filter_map(|x| x.board.as_ref()?.fan.clone()).collect();
+            (info, keys)
+        };
+        let (info, keys) = look();
+        assert!(info.fan_headers.is_empty() && info.fan_ctl.is_empty());
+        for r in [CaseFans, FanControl] {
+            assert!(matches!(info.gap(r), Gap::Unsupported(why) if why.contains("Cinder's setup loads the driver")), "{:?}", info.gaps);
+        }
+        assert_eq!(keys, ["asusec/1"]);
+        // after Setup the case-fan chip has the plain keys, and a name given to CPU_Opt stays its own
+        for (file, text) in [("name", "nct6798"), ("fan1_input", "900"), ("pwm1", "128")] {
+            f.put(&format!("sys/class/hwmon/hwmon2/{file}"), text);
+        }
+        let (info, keys) = look();
+        assert_eq!((info.fan_headers.as_slice(), info.fan_ctl.as_slice(), keys), (&[1][..], &[1][..], vec!["asusec/1".to_string(), "1".into()]));
+    }
+
+    #[test]
+    fn two_virtual_temperatures_of_a_nuvoton_chip_are_two_rows() {
+        let f = Fake::new("virtual-temps");
+        f.put("sys/class/hwmon/hwmon2/name", "nct6798");
+        for (n, label) in [(1, "SYSTIN"), (2, "Virtual_TEMP"), (3, "Virtual_TEMP"), (4, "SYSTIN")] {
+            f.put(&format!("sys/class/hwmon/hwmon2/temp{n}_label"), label);
+            f.put(&format!("sys/class/hwmon/hwmon2/temp{n}_input"), &format!("{n}0000"));
+        }
+        let (mut s, _) = super::Sampler::new(None, true);
+        let mut list = s.sensors();
+        s.refresh_sensors(&mut list);
+        assert_eq!(list.iter().map(|x| x.value).collect::<Vec<_>>(), [10.0, 20.0, 30.0], "SYSTIN twice is one sensor");
     }
 
     #[test]
