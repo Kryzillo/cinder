@@ -192,9 +192,10 @@ fn page(state: &mut HistoryUi, ui: &mut Ui, data: &mut Shared, f: bool) -> bool 
     }
     now_card(ui, data);
     ui.add_space(GAP);
+    tabs(ui, "history-part", &mut state.part, &[(icon::STACK, "All parts"), (icon::CPU, PARTS[0]), (icon::GRAPHICS_CARD, PARTS[1])]);
+    ui.add_space(12.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(12.0, 8.0);
-        segmented(ui, "history-part", &mut state.part, &["All parts", PARTS[0], PARTS[1]]);
         segmented(ui, "history-kind", &mut state.kind, &["Temperature limits", "All limits"]);
         segmented(ui, "history-range", &mut state.range, &RANGES.map(|r| r.0));
     });

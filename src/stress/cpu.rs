@@ -10,9 +10,10 @@ pub const UNIT: &str = "blocks";
 
 /// What this test can't do, shown on the page.
 pub const LIMITS: &[&str] = &[
-    "It's a steady full load, not a torture test: plain integer and floating-point maths without AVX2 or AVX-512, so tools like Prime95 or Linpack draw more power and run hotter.",
+    "It's a steady full load, not a torture test: plain integer and floating-point math without AVX2 or AVX-512, so tools like Prime95 or Linpack draw more power and run hotter.",
     "It barely touches memory, so it won't find faulty RAM.",
     "A wrong answer proves the processor isn't stable at its current settings. Passing doesn't prove that an overclock or undervolt is stable.",
+    "Some processors run at their own temperature limit under full load by design: that alone is no fault.",
     "The score only compares runs of this test in this version of Cinder. The test runs at low priority to keep the PC usable, so other busy programs lower it.",
     #[cfg(not(windows))]
     "The PC must stay awake for the whole test: Cinder doesn't keep it from going to sleep, and ends the test if it does. Turn automatic sleep off before you leave a long test alone.",
