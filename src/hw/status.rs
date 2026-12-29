@@ -78,6 +78,9 @@ pub struct Status {
     /// The chip's temperature inputs under the chip's own names ("SYSTIN"), in °C. They are board sensors: none of
     /// them is the processor's own temperature.
     pub board_temps: Vec<(String, f32)>,
+    /// The chip's voltage inputs by number, as Linux counts them, in V. What the chip halves inside itself is doubled
+    /// again; a divider on the board isn't undone (`boards::BOARDS` has those). Empty from a service before 0.21.0-pre.3.
+    pub board_volts: Vec<(u8, f32)>,
 }
 
 impl Status {
@@ -106,5 +109,7 @@ mod tests {
         assert!(text.contains(r#""fans":[900.0,null]"#) && text.contains(r#""cpu_w":null"#), "{text}");
         let back: Status = serde_json::from_str(&text.replacen('{', r#"{"from_a_newer_service":1,"#, 1)).unwrap();
         assert_eq!(back, s);
+        // a service from before voltages were read is still this layout
+        assert!(text.contains(r#","board_volts":[]"#) && serde_json::from_str::<Status>(&text.replace(r#","board_volts":[]"#, "")).unwrap() == s);
     }
 }

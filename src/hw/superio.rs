@@ -1,5 +1,5 @@
-//! The motherboard's sensor chip (Nuvoton NCT679x, ITE IT86xx) over byte ports, read only: fan speeds and board
-//! temperatures.
+//! The motherboard's sensor chip (Nuvoton NCT679x, ITE IT86xx) over byte ports, read only: fan speeds, board
+//! temperatures and voltages.
 //!
 //! None of this ran on a real board before it shipped, so it keeps to what the Linux drivers and
 //! LibreHardwareMonitor both do, and does less than either: one chip, at the 0x2E/0x2F configuration ports only
@@ -49,8 +49,14 @@ const NCT_TEMP: [&str; 6] = ["SYSTIN", "CPUTIN", "AUXTIN0", "AUXTIN1", "AUXTIN2"
 /// ITE: each fan input's count (low byte, high byte) and the register and bit that say the input is in use.
 const ITE_FAN: [(u8, u8, u8, u8); 6] = [(0x0D, 0x18, 0x13, 4), (0x0E, 0x19, 0x13, 5), (0x0F, 0x1A, 0x13, 6), (0x80, 0x81, 0x0C, 4), (0x82, 0x83, 0x0C, 5), (0x4C, 0x4D, 0x0C, 2)];
 
-/// What one pass read: `Status::fans` and `Status::board_temps`.
-type Readings = (Vec<Option<f32>>, Vec<(String, f32)>);
+/// Nuvoton: voltage inputs 0 to 14 are bytes from 0x80 of bank 4 on, in steps of 8 mV, and the chip halves some of
+/// its own supplies before measuring them (Linux's scale_in tables): which inputs, one bit each. The NCT6798D and
+/// NCT6799D halve three more.
+const NCT_HALVED: u16 = 1 << 2 | 1 << 3 | 1 << 7 | 1 << 8;
+const NCT_HALVED_98: u16 = NCT_HALVED | 1 << 9 | 1 << 10 | 1 << 11;
+
+/// What one pass read: `Status::fans`, `Status::board_temps` and `Status::board_volts`.
+type Readings = (Vec<Option<f32>>, Vec<(String, f32)>, Vec<(u8, f32)>);
 
 /// A sensor chip found at the 0x2E/0x2F configuration ports.
 #[derive(Debug)]
@@ -225,10 +231,16 @@ fn ite_rpm(count: u16) -> Option<f32> {
 }
 
 /// A temperature register: whole degrees, signed. An input with nothing connected reads zero, below zero or near
-/// the top, so only 1 to 125 °C is a reading.
+/// the top, so only 1 to 124 °C is a reading.
 fn celsius(byte: u8) -> Option<f32> {
     let c = byte as i8;
-    (1..=125).contains(&c).then_some(f32::from(c))
+    (1..125).contains(&c).then_some(f32::from(c))
+}
+
+/// A voltage register: `step` mV for each count, doubled where the chip halves the supply. Zero is an input that isn't in use,
+/// all ones is what ports nobody answers at give or a supply above what the input can measure: no reading either way.
+fn volts(byte: u8, step: f32, halved: bool) -> Option<f32> {
+    (!matches!(byte, 0 | 0xFF)).then(|| f32::from(byte) * step * if halved { 2.0 } else { 1.0 } / 1000.0)
 }
 
 impl Chip {
@@ -248,7 +260,7 @@ impl Chip {
         format!("{} was found and gives no readings (registers 0x58, 0x00, 0x06 read {id}, {start}, {bank})", self.name)
     }
 
-    /// One pass: fills `out.fans` and `out.board_temps`. Both are left empty when the chip doesn't answer as
+    /// One pass: fills `out.fans`, `out.board_temps` and `out.board_volts`. All are left empty when the chip doesn't answer as
     /// itself, so that nothing from an earlier pass stands in for this one.
     ///
     /// The caller can count on it: a pass that was read has one entry in `fans` for each of the chip's inputs, so
@@ -259,10 +271,10 @@ impl Chip {
     pub fn read(&self, ports: &mut impl Ports, out: &mut Status) {
         out.fans.clear();
         out.board_temps.clear();
+        out.board_volts.clear();
         let got = if self.ite { self.ite(ports) } else { self.nuvoton(ports) };
-        if let Some((fans, temps)) = got {
-            out.fans = fans;
-            out.board_temps = temps;
+        if let Some(got) = got {
+            (out.fans, out.board_temps, out.board_volts) = got;
         }
     }
 
@@ -271,6 +283,7 @@ impl Chip {
     pub fn no_reading(&self, out: &mut Status) {
         out.fans = vec![None; self.fans];
         out.board_temps.clear();
+        out.board_volts.clear();
     }
 
     /// A monitoring register of the bank that is selected. On an ITE chip (`echo`) the register-number port is read
@@ -320,8 +333,13 @@ impl Chip {
             (rpm != 0xFFFF).then_some(f32::from(rpm))
         });
         let fans = fans.collect();
-        let temps = (0x90..).zip(NCT_TEMP).filter_map(|(r, name)| Some((name.to_string(), celsius(self.banked(ports, 4, r).ok()?)?)));
-        Ok(Some((fans, temps.collect())))
+        let temps = (0x90..).zip(NCT_TEMP).filter_map(|(r, name)| Some((name.to_string(), celsius(self.banked(ports, 4, r).ok()?)?))).collect();
+        // The clock battery is only measured while its own switch is on (bank 0, register 0x5D, bit 0). The firmware
+        // sets that one; with it off the register holds an old value.
+        let battery = self.banked(ports, 0, 0x5D).is_ok_and(|v| v & 0x01 != 0);
+        let halved = if matches!(self.name, "Nuvoton NCT6798D" | "Nuvoton NCT6799D") { NCT_HALVED_98 } else { NCT_HALVED };
+        let volts = (0u8..15).filter(|&n| n != 8 || battery).filter_map(|n| Some((n, volts(self.banked(ports, 4, 0x80 + n).ok()?, 8.0, halved >> n & 1 != 0)?)));
+        Ok(Some((fans, temps, volts.collect())))
     }
 
     fn ite(&self, ports: &mut impl Ports) -> Option<Readings> {
@@ -358,8 +376,24 @@ impl Chip {
                 return None;
             }
             Some((format!("Temperature {}", n + 1), celsius(self.reg(ports, 0x29 + n).ok()?)?))
+        }).collect();
+        // Register 0x50 has a bit for each of inputs 0 to 7. With none set, voltages aren't measured at all: Linux
+        // then switches them on, Cinder reads none. 8 is the clock battery and always inside the chip, as is 9 on the
+        // IT8689E (the IT8686E's needs a configuration register to tell, so it is left out). 10 to 12 are the pins
+        // of temperatures 4 to 6, which register 0x77 can also set to a voltage (1).
+        // 7 is the chip's own standby supply on every one of these that Linux knows, which isn't the IT8688E.
+        let on = self.reg(ports, 0x50).unwrap_or(0);
+        let volts = (0u8..13).filter(|_| on != 0).filter_map(|n| {
+            let (reg, used) = match n {
+                0..=7 => (0x20 + n, on >> n & 1 != 0),
+                8 => (0x28, true),
+                9 => (0x2F, self.name == "ITE IT8689E"),
+                _ => (0x2C + n - 10, pins.is_some_and(|p| p >> (2 * (n - 10)) & 0x03 == 1)),
+            };
+            let halved = matches!(n, 8 | 9) || n == 7 && self.name != "ITE IT8688E";
+            used.then(|| self.reg(ports, reg).ok()).flatten().and_then(|v| Some((n, volts(v, 12.0, halved)?)))
         });
-        Ok(Some((fans, temps.collect())))
+        Ok(Some((fans, temps, volts.collect())))
     }
 }
 
@@ -564,8 +598,9 @@ mod tests {
             (0x4C4, 0xFF), (0x4C5, 0xFF), // fan 3: all ones
             (0x4CC, 0x1F), (0x4CD, 0xFF), // where fan 7 is not
             (0x4CE, 0x02), (0x4CF, 0x58), // fan 7: 0x0258 = 600 RPM
-            (0x490, 34), (0x491, 41), (0x492, 0x80), (0x493, 0), (0x494, 126), (0x495, 125),
-            (0x0C0, 0x99), (0x0C1, 0x99), (0x090, 77), // the same registers in bank 0
+            (0x490, 34), (0x491, 41), (0x492, 0x80), (0x493, 0), (0x494, 126), (0x495, 124),
+            (0x480, 67), (0x481, 126), (0x483, 206), (0x484, 126), (0x488, 199), (0x489, 67), (0x48A, 84), (0x48E, 0xFF), (0x05D, 0x01),
+            (0x0C0, 0x99), (0x0C1, 0x99), (0x090, 77), (0x081, 77), (0x45D, 0x00), // the same registers in another bank
         ]);
         s
     }
@@ -583,6 +618,7 @@ mod tests {
             (0x4C, 0xA3), (0x4D, 0x02), // fan 6: a believable count on an input that isn't in use
             (0x77, 0b10_01_11),
             (0x29, 30), (0x2A, 45), (0x2B, 0), (0x2C, 50), (0x2D, 60), (0x2E, 38),
+            (0x50, 0xBF), (0x20, 100), (0x21, 168), (0x26, 90), (0x27, 138), (0x28, 127), (0x2F, 137), // input 6 isn't switched on
         ]);
         s
     }
@@ -613,8 +649,8 @@ mod tests {
                         || before == Some((INDEX, 0x28, true)) && !s.ite && s.lock & 0x10 != 0 && v == s.lock & !0x10
                 }
                 // ITE: the registers that are read; never 1 to 3, where reading clears the alarms.
-                p if p == number && s.ite => matches!(v, 0x00 | 0x06 | 0x0C..=0x0F | 0x13 | 0x18..=0x1A | 0x29..=0x2E | 0x4C | 0x4D | 0x58 | 0x77 | 0x80..=0x83),
-                p if p == number => matches!(v, 0x4E | 0x4F | 0x90..=0x95 | 0xC0..=0xCB | 0xCE | 0xCF),
+                p if p == number && s.ite => matches!(v, 0x00 | 0x06 | 0x0C..=0x0F | 0x13 | 0x18..=0x1A | 0x29..=0x2E | 0x20..=0x28 | 0x2F | 0x50 | 0x4C | 0x4D | 0x58 | 0x77 | 0x80..=0x83),
+                p if p == number => matches!(v, 0x4E | 0x4F | 0x5D | 0x80..=0x8E | 0x90..=0x95 | 0xC0..=0xCB | 0xCE | 0xCF),
                 // Nuvoton's bank and nothing else.
                 p if p == value => !s.ite && before == Some((number, 0x4E, true)) && matches!(v, 0x80 | 0x00 | 0x04),
                 _ => false,
@@ -667,8 +703,54 @@ mod tests {
         let (_, out) = pass(&mut s).unwrap();
         assert_eq!(out.fans, [Some(1200.0), Some(0.0), None, Some(0.0), Some(0.0), Some(0.0), Some(600.0)]);
         // AUXTIN0 reads -128, AUXTIN1 0 and AUXTIN2 126: nothing is connected there.
-        assert_eq!(out.board_temps, temps(&[("SYSTIN", 34.0), ("CPUTIN", 41.0), ("AUXTIN3", 125.0)]));
+        assert_eq!(out.board_temps, temps(&[("SYSTIN", 34.0), ("CPUTIN", 41.0), ("AUXTIN3", 124.0)]));
         assert_eq!(s.bank, 0);
+    }
+
+    /// Whole millivolts, so that the comparison isn't about rounding.
+    fn millivolts(out: &Status) -> Vec<(u8, i32)> {
+        out.board_volts.iter().map(|v| (v.0, (v.1 * 1000.0).round() as i32)).collect()
+    }
+
+    #[test]
+    fn nuvoton_voltages_are_doubled_where_that_chip_halves_them_and_only_there() {
+        // 8 mV a count. Inputs 3 and 8 are doubled on every one of these chips, 9 and 10 on the NCT6798D and NCT6799D.
+        // The rest reads zero, and input 14 all ones: not there. (The numbers are this test's own.)
+        for (id, nine, ten) in [(0xD42B, 1072, 1344), (0xD802, 1072, 1344), (0xD423, 536, 672), (0xC803, 536, 672)] {
+            let mut s = nuvoton_board().with_id(id);
+            let (name, out) = pass(&mut s).unwrap();
+            assert_eq!(millivolts(&out), [(0, 536), (1, 1008), (3, 3296), (4, 1008), (8, 3184), (9, nine), (10, ten)], "{name}");
+            only_allowed_writes(&s);
+        }
+        // the battery's switch is off, or can't be read: its register holds an old value
+        let mut s = nuvoton_board();
+        s.hw.insert(0x05D, 0xFE);
+        assert!(!pass(&mut s).unwrap().1.board_volts.iter().any(|v| v.0 == 8));
+        // a chip that stops answering takes its voltages with it
+        let chip = detect(&mut s).unwrap();
+        let mut out = Status { board_volts: vec![(4, 1.0)], ..Status::default() };
+        chip.read(&mut s.locked(0x10), &mut out);
+        assert!(out.board_volts.is_empty());
+    }
+
+    #[test]
+    fn ite_voltages_are_only_those_the_chip_says_it_measures() {
+        // 12 mV a count, twice that inside the chip. Input 6's bit is clear; input 11's pin is set to a voltage.
+        let mut s = ite_board();
+        assert_eq!(millivolts(&pass(&mut s).unwrap().1), [(0, 1200), (1, 2016), (7, 1656), (8, 3048), (11, 720)]);
+        only_allowed_writes(&s);
+        let mut s = ite_board().with_id(0x8689);
+        assert_eq!(millivolts(&pass(&mut s).unwrap().1), [(0, 1200), (1, 2016), (7, 3312), (8, 3048), (9, 3288), (11, 720)]);
+        let mut s = ite_board().with_id(0x8686);
+        assert_eq!(millivolts(&pass(&mut s).unwrap().1), [(0, 1200), (1, 2016), (7, 3312), (8, 3048), (11, 720)]);
+        // the same pin set to a temperature is that, never both
+        s.hw.insert(0x77, 0b10_10_11);
+        let (_, out) = pass(&mut s).unwrap();
+        assert!(out.board_temps.iter().any(|t| t.0 == "Temperature 5") && !out.board_volts.iter().any(|v| v.0 == 11));
+        // measuring switched off: no voltage, and it stays off
+        s.hw.insert(0x50, 0);
+        assert!(pass(&mut s).unwrap().1.board_volts.is_empty() && s.hw[&0x50] == 0);
+        only_allowed_writes(&s);
     }
 
     #[test]
@@ -695,7 +777,7 @@ mod tests {
         let mut s = Sim { bank_moved_to: Some(0), ..nuvoton_board() };
         let (_, out) = pass(&mut s).unwrap();
         assert_eq!(out.fans, [Some(1200.0), Some(0.0), None, Some(0.0), Some(0.0), Some(0.0), Some(600.0)]);
-        assert_eq!(out.board_temps, temps(&[("SYSTIN", 34.0), ("CPUTIN", 41.0), ("AUXTIN3", 125.0)]));
+        assert_eq!(out.board_temps, temps(&[("SYSTIN", 34.0), ("CPUTIN", 41.0), ("AUXTIN3", 124.0)]));
         only_allowed_writes(&s);
     }
 
@@ -738,7 +820,7 @@ mod tests {
     #[test]
     fn fan_counts_temperatures_and_addresses_decode_as_the_references_say() {
         assert_eq!([0x0000, 0x003F, 0x0040, 0xFFFE, 0xFFFF].map(ite_rpm), [None, None, Some(1_350_000.0 / 128.0), Some(1_350_000.0 / 131_068.0), Some(0.0)]);
-        assert_eq!([0u8, 1, 125, 126, 127, 0x80, 0xFF].map(celsius), [None, Some(1.0), Some(125.0), None, None, None, None]);
+        assert_eq!([0u8, 1, 125, 126, 127, 0x80, 0xFF].map(celsius), [None, Some(1.0), None, None, None, None, None]);
         assert_eq!((base(0x0290, 0x0290, false), base(0x0A40, 0x0A40, true)), (Some(0x0290), Some(0x0A40)));
         // Nuvoton may give its register-number port; no other odd address is taken, and never from an ITE chip.
         assert_eq!((base(0x0295, 0x0295, false), base(0x0295, 0x0295, true), base(0x0297, 0x0297, false)), (Some(0x0290), None, None));
@@ -879,7 +961,7 @@ mod tests {
         // allowed: found again, the lock opened, and this same pass has the readings
         assert_eq!(read_or_find(&mut chip, &mut s, true, &mut out), Some(Ok(())));
         assert_eq!((out.fans.len(), out.fans[0], out.fans[6], s.cfg[&(0xFF, 0x28)]), (7, Some(1200.0), Some(600.0), 0x00));
-        assert_eq!(out.board_temps, temps(&[("SYSTIN", 34.0), ("CPUTIN", 41.0), ("AUXTIN3", 125.0)]));
+        assert_eq!(out.board_temps, temps(&[("SYSTIN", 34.0), ("CPUTIN", 41.0), ("AUXTIN3", 124.0)]));
         assert!(!s.open && s.bank == 0);
         only_allowed_writes(&s);
         // a search that finds no chip Cinder knows says so, leaves the pass empty and keeps the chip for the next try
@@ -1060,6 +1142,7 @@ mod tests {
                     assert!(fan.is_none() || fan == right, "{fail:?}: {fan:?} for {right:?}");
                 }
                 assert!(out.board_temps.iter().all(|t| right.board_temps.contains(t)), "{fail:?}: {:?}", out.board_temps);
+                assert!(out.board_volts.iter().all(|v| right.board_volts.contains(v)), "{fail:?}: {:?}", out.board_volts);
             }
         }
     }
