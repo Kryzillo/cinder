@@ -10,7 +10,7 @@ use crate::sessions::{FANS, FPS, HEAT, POWER};
 use crate::theme::*;
 use crate::widgets::*;
 use egui::accesskit::Role;
-use egui::{Align2, Color32, FontId, Label, Rect, RichText, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align, Align2, Color32, FontId, Label, Layout, Rect, RichText, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
 use egui_phosphor::regular as icon;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -306,25 +306,28 @@ fn page(state: &mut PerfUi, ui: &mut Ui, data: &Shared, env: &Env, limits: &mut 
         }
         fold(ui, limits_open, "What counts as a change", |ui| {
             para(ui, "The median of the newest 3 sessions, and each of them, has to be past these, and the change bigger than your earlier sessions differ among themselves.");
-            for (i, (title, what, range)) in [("Performance drop", "Frame rates and clocks this far below earlier sessions", DROP), ("Temperature rise", "Temperatures this far above earlier sessions at similar power", RISE)].into_iter().enumerate() {
-                divider(ui);
-                let mut v = (limits[i] as i64).clamp(range.0, range.1);
-                setting(ui, title, what, |ui| {
-                    let text = if i == 0 { format!("{v}%") } else { degrees(v as f32, env.fahrenheit) };
-                    ui.add_sized([60.0, 20.0], Label::new(RichText::new(text).font(medium(BODY)).color(pal().text)));
-                    ui.add_space(8.0);
-                    ui.allocate_ui(vec2(200.0, 28.0), |ui| {
-                        let r = slider(ui, &mut v, range, 1, None, title);
-                        if r.changed() {
-                            limits[i] = v as u32;
-                        }
-                        // saved once it's let go of, not at every step on the way
-                        if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                            acts.push(Act::Save);
-                        }
+            // (no height of its own: a centered row fills what it is given. And as narrow as in Settings)
+            ui.allocate_ui_with_layout(vec2(ui.available_width().min(720.0), 0.0), Layout::top_down(Align::Min), |ui| {
+                for (i, (title, what, range)) in [("Performance drop", "Frame rates and clocks this far below earlier sessions", DROP), ("Temperature rise", "Temperatures this far above earlier sessions at similar power", RISE)].into_iter().enumerate() {
+                    divider(ui);
+                    let mut v = (limits[i] as i64).clamp(range.0, range.1);
+                    setting(ui, title, what, |ui| {
+                        let text = if i == 0 { format!("{v}%") } else { degrees(v as f32, env.fahrenheit) };
+                        ui.add_sized([60.0, 20.0], Label::new(RichText::new(text).font(medium(BODY)).color(pal().text)));
+                        ui.add_space(8.0);
+                        ui.allocate_ui(vec2(200.0, 28.0), |ui| {
+                            let r = slider(ui, &mut v, range, 1, None, title);
+                            if r.changed() {
+                                limits[i] = v as u32;
+                            }
+                            // saved once it's let go of, not at every step on the way
+                            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                                acts.push(Act::Save);
+                            }
+                        });
                     });
-                });
-            }
+                }
+            });
         });
     });
     for g in all {
@@ -531,6 +534,8 @@ mod tests {
             // no two texts on top of each other
             assert!(texts[..i].iter().all(|(_, o)| !o.shrink(1.0).intersects(r.shrink(1.0))), "{width}: {text:?} at {r:?} is drawn over another text");
         }
+        // (the first card holds the thresholds, whose rows must not stretch)
+        assert!(cards[0].height() < 500.0, "{width}: {:?}", cards[0]);
         texts.into_iter().map(|t| t.0).collect()
     }
 
@@ -557,6 +562,7 @@ mod tests {
         // on Linux: no frame rates, and it says so
         demo_data(&mut state, &mut data, false);
         let t = draw(624.0, &mut state, &data, &Env { linux: true, ..ENV });
+        assert!(has(&t, "Performance drop") && has(&t, "Temperature rise"), "{t:?}");
         assert!(has(&t, "Frame rates aren't recorded on Linux") && has(&t, "% lower clock in this game") && has(&t, "The clocks under load are where they were.") && !has(&t, "FPS"), "{t:?}");
     }
 
