@@ -65,6 +65,15 @@ pub fn gateway() -> Option<IpAddr> {
     gateway_of(&rd(sys("/proc/net/route"))?)
 }
 
+/// What it means that there is no ping socket: only a refusal, or a kernel without them, holds for every target. Without
+/// IPv6 there is no way to that one address, and too many open files pass.
+fn no_socket(errno: Option<i32>) -> Ping {
+    match errno {
+        Some(libc::EACCES | libc::EPERM | libc::EPROTONOSUPPORT) => Ping::Denied,
+        _ => Ping::NoRoute,
+    }
+}
+
 /// One ping, through the kernel's own ping sockets: no root, but the system decides which groups may
 /// (net.ipv4.ping_group_range).
 pub fn ping(ip: IpAddr, timeout: Duration) -> Ping {
@@ -74,7 +83,7 @@ pub fn ping(ip: IpAddr, timeout: Duration) -> Ping {
     let sock = unsafe {
         let fd = libc::socket(family, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, proto);
         if fd < 0 {
-            return Ping::Denied;
+            return no_socket(std::io::Error::last_os_error().raw_os_error());
         }
         UdpSocket::from(OwnedFd::from_raw_fd(fd))
     };
@@ -268,6 +277,12 @@ mod tests {
         f.put("run/systemd/resolve/resolv.conf", "nameserver 192.0.2.1\nnameserver 2001:db8::1%2\nnameserver junk\nnameserver\n");
         assert_eq!(dns(), ["192.0.2.1", "2001:db8::1%2"]);
         assert_eq!([band(518_000_000, 1), band(2412, 6), band(6135, 6), band(36, 0)].map(|b| b.unwrap_or_default()), ["5 GHz", "2.4 GHz", "6 GHz", ""]);
+    }
+
+    #[test]
+    fn only_a_refusal_turns_pings_off() {
+        assert_eq!([libc::EACCES, libc::EPERM, libc::EPROTONOSUPPORT].map(|e| no_socket(Some(e))), [Ping::Denied; 3]);
+        assert_eq!([libc::EAFNOSUPPORT, libc::EMFILE, libc::ENFILE].map(|e| no_socket(Some(e))), [Ping::NoRoute; 3]);
     }
 
     /// This PC's own figures, by hand: `--ignored --nocapture this_pcs_network`. Prints no address and no name.

@@ -172,6 +172,19 @@ pub enum Kind {
     Drive(usize),
 }
 
+impl Kind {
+    /// Whether one session's reading is as far from what it `was` as `compare` asks for.
+    fn reached(self, was: f32, v: f32, l: Limits) -> bool {
+        match self {
+            Kind::Fps | Kind::Low1 | Kind::Low01 | Kind::GpuClock | Kind::CpuClock => v <= was * (1.0 - l.drop_pct / 100.0),
+            Kind::Hotter(_) => v >= was + l.rise_c,
+            Kind::Fan => v >= was * (1.0 + FAN_PCT / 100.0),
+            Kind::Held(_) => v >= was + HEAT_POINTS,
+            Kind::Drive(_) => v >= was * (1.0 + DRIVE_PCT / 100.0),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
     pub kind: Kind,
@@ -231,7 +244,7 @@ impl Report {
 pub struct Few {
     pub have: usize,
     pub short: usize,
-    /// Played with another tune, screen mode, part or power source than the newest, or retuned on the way.
+    /// Played with another (or an unknown) tune, screen mode, part or power source than the newest, or retuned on the way.
     pub other: usize,
     /// Recorded by an older Cinder without readings under load, or never loaded long enough.
     pub bare: usize,
@@ -316,10 +329,14 @@ fn judge(all: &[&Session], l: Limits) -> Game {
     if let Some(d) = (BASE_MIN..=at).rev().find(|d| usable[*d].hw.driver != usable[d - 1].hw.driver) {
         let still = compare(before(d), recent, l);
         let first = compare(before(d), &usable[d..d + RECENT], l);
-        if still.found.iter().any(|f| first.has(f.kind)) {
+        let mut shared = still.found.iter().filter(|f| first.has(f.kind)).peekable();
+        if shared.peek().is_some() {
             let names = (usable[d - 1].hw.driver.clone(), usable[d].hw.driver.clone());
+            // (nor is it named when the last session before it was already past the limit)
+            let whole = whole_fps(before(d)) || whole_fps(recent);
+            let already = shared.any(|f| still.row(f.key).zip(before(d).iter().rev().map(|s| value(s, f.key, whole)).find(|v| v.is_finite())).is_some_and(|(r, v)| f.kind.reached(r.was, v, l)));
             // (a driver that went unread for a while isn't an update)
-            report = Report { driver: Some(names).filter(|(a, b)| !a.is_empty() && !b.is_empty()), ..still };
+            report = Report { driver: Some(names).filter(|(a, b)| !already && !a.is_empty() && !b.is_empty()), ..still };
             from = d;
         }
     }
@@ -415,13 +432,17 @@ fn explain(r: &mut Report, before: &[&Session], recent: &[&Session]) {
     if let Some((from, to)) = &r.driver {
         add(format!("The graphics driver changed from {from} to {to} right before this began."), "Look for a newer graphics driver, or go back to the earlier one, and see if the figures return.");
     }
+    let fell = |key: &str| row(key).and_then(Change::pct).is_some_and(|p| p < -SIMILAR);
+    // (five points too: a limit just below what the card managed leaves it nearly as busy)
+    let idler = |key: &str| fell(key) || row(key).is_some_and(|u| u.now <= u.was - 5.0);
     const NAMES: [&str; 2] = ["processor", "graphics card"];
     for part in [1, 0] {
         let hotter = r.has(Kind::Hotter(part));
         if hotter || r.has(Kind::Held(part)) {
             add(format!("The {} is {}.", NAMES[part], if hotter { "hotter" } else { "held back by heat more often" }), "Clean the fans, filters and heatsinks, make sure air can get in and out, and check the fan curves. A warmer room does this too.");
         }
-        if row(["cpu_w", "gpu_w"][part]).is_some_and(|w| w.pct().is_some_and(|p| p < -SIMILAR)) || row(POWER[part]).is_some_and(|p| p.now - p.was >= HEAT_POINTS) {
+        // (a part with less to do draws less by itself)
+        if (fell(["cpu_w", "gpu_w"][part]) && !idler(["cpu_use", "gpu_use"][part])) || row(POWER[part]).is_some_and(|p| p.now - p.was >= HEAT_POINTS) {
             add(format!("The {} draws less power, or its power limit holds it back more often.", NAMES[part]), "Check the power limit, the system's power mode and, on a laptop, that its own charger is plugged in.");
         }
     }
@@ -434,7 +455,8 @@ fn explain(r: &mut Report, before: &[&Session], recent: &[&Session]) {
     if r.has(Kind::Drive(0)) || r.has(Kind::Drive(1)) {
         add("The game's drive takes longer to answer.".into(), "See how the drive is doing under Drives and memory on this page, and whether another program or a nearly full drive keeps it busy.");
     }
-    if row("cpu_use").zip(row("gpu_use")).is_some_and(|(c, g)| c.pct().is_some_and(|p| p >= FAN_PCT) && g.now <= g.was - 5.0) {
+    let busier = row("cpu_use").zip(row("gpu_use")).is_some_and(|(c, g)| c.pct().is_some_and(|p| p >= FAN_PCT) && g.now <= g.was - 5.0);
+    if busier {
         add("The processor is busier while the graphics card has less to do.".into(), "Look for a program working in the background on the Processes page or in the system's task manager.");
     }
     let more = |key: &str| row(key).and_then(Change::pct).is_some_and(|p| p.abs() >= SIMILAR);
@@ -461,6 +483,8 @@ fn explain(r: &mut Report, before: &[&Session], recent: &[&Session]) {
     let close = r.found.iter().filter_map(|x| row(x.key)).all(|c| (c.now - c.was).abs() < c.noise * 1.5);
     (r.confidence, r.why) = if close {
         (Confidence::Low, "Your earlier sessions of this game differ nearly as much among themselves, so this can be chance. A few more sessions will show.".into())
+    } else if fps && agree == 1 && idler("gpu_use") && !busier {
+        (Confidence::Low, "The frame rate fell and the graphics card had less to do. A frame limit, V-Sync or another change of the game's settings looks the same.".into())
     } else if fps && agree == 1 && (still || more("vram")) {
         (Confidence::Low, "The frame rate fell while the hardware ran as before, as far as Cinder recorded it. A change of the game's settings, an update of the game or another part of it looks the same.".into())
     } else if r.base_n < 5 && agree == 1 {
@@ -712,6 +736,13 @@ pub mod tests {
         list[6..].iter_mut().for_each(|s| s.hw.driver = "example 2.0".into());
         let r = report(&list);
         assert!(r.slower() && r.driver.is_none() && !r.factors.iter().any(|f| f.what.contains("driver")));
+        // nor is one that came when the game was already slower
+        for (from, named) in [(8, false), (9, false), (10, true)] {
+            let mut list = history(3, 13, true, from, Shift { fps: 0.75, ..SAME });
+            list[10..].iter_mut().for_each(|s| s.hw.driver = "example 2.0".into());
+            let r = report(&list);
+            assert!(r.slower() && r.driver.is_some() == named && r.factors.iter().any(|f| f.what.contains("driver")) == named, "slower from {from}: {:?}", r.driver);
+        }
         // hotter, held back by heat, lower clocks and fewer frames: many readings agree
         let list = history(4, 13, true, 10, Shift { fps: 0.8, clock: 0.82, temp: 15.0, heat: 40.0, ..SAME });
         let r = report(&list);
@@ -742,6 +773,28 @@ pub mod tests {
         assert!(report(&list).has(Kind::Drive(0)));
         list[10..].iter_mut().for_each(|s| s.drive = "Example HDD 4TB".into());
         assert!(report(&list).found.is_empty());
+    }
+
+    /// Simulated: V-Sync or a frame limit switched on for the last three sessions. The card has less to do and draws less.
+    #[test]
+    fn a_frame_limit_is_not_taken_for_a_power_limit() {
+        let limited = |gpu_use: f32, cpu_use: f32| {
+            let mut list = history(3, 13, true, 10, Shift { fps: 0.72, power: 0.75, ..SAME });
+            list.iter_mut().for_each(|s| _ = s.loaded.insert("cpu_use".into(), 38.0));
+            list[10..].iter_mut().for_each(|s| s.loaded.extend([("gpu_use".to_string(), gpu_use), ("cpu_use".to_string(), cpu_use)]));
+            report(&list)
+        };
+        let power = |r: &Report| r.factors.iter().any(|f| f.what.contains("draws less power"));
+        for gpu_use in [77.0, 88.0] {
+            let r = limited(gpu_use, 38.0);
+            assert!(r.slower() && r.confidence == Confidence::Low && r.why.contains("frame limit") && !power(&r), "{gpu_use}: {:?} {} {:?}", r.confidence, r.why, r.factors);
+        }
+        // as busy as before on less power: the power limit is worth a look
+        let r = limited(97.0, 38.0);
+        assert!(r.confidence == Confidence::Medium && power(&r), "{:?} {} {:?}", r.confidence, r.why, r.factors);
+        // something else keeps the processor busy: that is no frame limit
+        let r = limited(77.0, 60.0);
+        assert!(r.confidence == Confidence::Medium && !power(&r) && r.factors.iter().any(|f| f.what.contains("processor is busier")), "{:?} {} {:?}", r.confidence, r.why, r.factors);
     }
 
     #[test]
