@@ -311,8 +311,18 @@ It is one PC: it says nothing about other Intel models, about AMD, or about any 
 | Self-test with the service running | Passed; processor temperature, hottest core and power had readings, and the service line read "Running. Processor: Intel thermal and energy registers." |
 | The motherboard chip | Left switched off on purpose: a laptop has an embedded controller, not one of the chips Cinder reads. |
 
-Not done on the laptop: looking at the window (it was run over a remote shell), sleep and wake, a heavy load up to
-the temperature limit, Memory Integrity on, removal.
+**Full load and sleep**, the same day. All 24 threads were loaded for 75 s by 22 busy programs of high priority.
+
+| Step | What happened |
+|---|---|
+| Full load, GitHub's build of `29bd8ee` | **Two defects.** The busy programs kept the service off the processor. It wrote one more status, with a package power of 819.3 W where Windows' meter read 72 W, and after 30 s its own watchdog ended it as stuck (Windows logged "the timeout period expired"). The temperature (95 °C) and "held back by heat" in that status were right. |
+| The cause | The time between two passes was counted from each pass's start, but the energy counter is read after the cores' temperatures, each of which waits for its own core. With the service starved, about 10 s of energy was divided by 1 s. The watchdog cannot tell a starved loop from a stuck one. |
+| The fixes (`fe542d1`) | Power is counted between the two reads of the counter, and a read that itself took over 20 ms gives no figure. The service runs at high priority, ahead of ordinary programs. A test replays the laptop's case. |
+| Full load again, a build of `fe542d1` made on the Linux build machine | The service stayed up; its status was 2 to 7 s old when looked at (1 to 2 s when idle). Package power fell from 95 to 67 W as the laptop throttled; Windows' meter read within 3.1 W of it in all 15 samples that had a figure. Two samples had no power figure (a slow read, left out as designed). Package 94 to 96 °C against a limit of 100 °C, and "held back by heat" in every sample under load, none before or after. Requested core voltages 0.93 to 1.04 V. |
+| Sleep (Modern Standby, the only kind this laptop has) for about two minutes, woken by a timer | The same service process was running afterwards, with no error, no restart and a fresh status each second. The first status after waking was not seen. |
+
+Still not done on the laptop: looking at the window (it was run over a remote shell), Memory Integrity on, removal,
+a load at ordinary priority that reaches full power, and hibernation.
 
 One thing this run showed that the design did not know: Windows itself offers the package's power on this laptop
 through its energy meter counters, without any driver.

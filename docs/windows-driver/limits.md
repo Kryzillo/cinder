@@ -40,6 +40,11 @@ cards' "No fan speeds: see Settings" were not.
 - **Power takes two passes.** The first reading of the energy counter gives no power. A stretch under 0.2 s or over
   5 s between two reads gives none either, and so does a result of 1000 W or more (`intel::Energy::watts`, used
   for AMD as well). Power is rounded to 0.1 W.
+- **Under very heavy load a second can have no power figure.** When other programs keep the service off the
+  processor, a read of the energy counter that took over 20 ms is left out, because it can't be placed in time, and
+  the status file can be a few seconds old. Seen on a laptop with every thread loaded by high-priority programs:
+  2 samples in 17 had no figure. Programs of real-time priority can still starve the service, and its watchdog
+  would then end it as stuck.
 - **Sleep.** The 5 s rule is there so that no power is worked out across a sleep. It relies on the service's clock
   counting the time asleep. Whether it does on Windows was not verified. If it does not, a counter that started
   over during the sleep is caught only by the 1000 W line.
@@ -341,7 +346,7 @@ None is fully met, because nothing on Windows has read a real register.
    administrator is approving a file the standard user controls. NVIDIA tuning's set-up has worked this way since
    before this version. Signing the releases would let the prompt name the publisher; it would not close this
    without also installing Cinder where only administrators can write.
-3. **A SYSTEM service exists while Cinder is open.** It is more code running with full rights. It takes no input
+3. **A SYSTEM service exists while Cinder is open, and it runs at high priority.** It is more code running with full rights, and it goes ahead of ordinary programs (a pass is a few milliseconds a second; without that, heavy load starved it on a real laptop). It takes no input
    from users and listens to nothing, and it keeps one of SYSTEM's privileges. A mistake in it is still a mistake
    made as SYSTEM.
 4. **A normal user's program can do these things to the service. None of them gains rights.**
