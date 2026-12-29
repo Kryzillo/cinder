@@ -675,7 +675,7 @@ mod window {
 
     fn harness(net: &Fake) -> Harness<'static, App> {
         let net = net.clone();
-        let mut h = Harness::builder().with_size(egui::vec2(1320.0, 3000.0)).build_eframe(move |cc| {
+        let mut h = Harness::builder().with_size(egui::vec2(1320.0, 4000.0)).build_eframe(move |cc| {
             let mut app = App::build(&cc.egui_ctx, false, None);
             app.update = Updater::with(Box::new(net));
             app.setup_needed = false;
