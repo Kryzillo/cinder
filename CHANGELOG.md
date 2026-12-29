@@ -3,6 +3,35 @@
 Version numbers: before 1.0.0 the releases are called **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before 0.19.0 were numbered 3.0.0-beta.N.
 
+## Beta 0.21.0 pre-release 2
+
+A pre-release (`0.21.0-pre.2`), not published yet.
+
+**Epic Games on Windows: the rebuilt launcher, and covers**
+
+- Games installed with the rebuilt Epic Games launcher (the one that installs under your own account) are now in the
+  library, so they get a tile and can get game sessions like any other game in it. That launcher no longer writes
+  the files Cinder read, so until now none of its games were found. The launcher as it was before is still read, and a
+  game both know is listed once, under the same id as before, so its sessions stay with it.
+  The rebuilt launcher's files were looked at on one real PC with one game installed; Cinder itself hasn't run
+  there yet. What its list looks like after a game is removed or moved hasn't been seen.
+- Epic Games games now have covers. A cover the rebuilt launcher keeps on the PC is read from there. Any other is
+  downloaded from Epic's server (`epicgames.com`) once each time Cinder starts, after the library is read: never on
+  a rescan, at most 60 per start, and kept in `%LOCALAPPDATA%\Cinder\covers`, which uninstalling Cinder deletes.
+  The tiles show them as they arrive, without a restart.
+- **This is a second thing Cinder connects to by itself**, next to the update check. Epic's server sees your public
+  IP address, which covers are asked for, and that the program asking is Cinder. **Settings → Updates → Download
+  Epic Games covers** switches it off; it is on to begin with, also for settings saved by an older version. Off,
+  covers already downloaded still show and the other games show their names. Cinder only asks `https` addresses on
+  `epicgames.com`, follows no redirect, and keeps only what is a picture. The README's Privacy section has the
+  details.
+- Not yet run on a real PC: the download itself, which was tested against a stand-in for Epic's server only. For the
+  launcher as it was before, the addresses of the covers come from a catalog file whose format is taken from other
+  projects' descriptions and hasn't been checked against a real file: if it differs, those games keep showing their
+  names.
+- If the settings file is damaged and Cinder starts over, covers aren't downloaded until you turn the switch on
+  again, like the update check.
+
 ## Beta 0.21.0 pre-release 1
 
 A pre-release (`0.21.0-pre.1`). Cinder's updater never offers pre-releases, so this one has to be downloaded by hand.

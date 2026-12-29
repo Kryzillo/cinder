@@ -5,9 +5,10 @@ last hour, keeps a history of thermal throttling, of what your drives did and of
 health of your drives and memory, lets you design your own in-game overlay, can tune your graphics card, processor
 and case fans, and has stress tests for the processor and graphics card and a benchmark for drives.
 
-It is a native program written in Rust. It uses less than 200 MB of RAM, needs no account, and makes one
-connection by itself: it asks GitHub once per start whether a newer version is out, which you can switch off (see
-[Privacy](#privacy)).
+It is a native program written in Rust. It uses less than 200 MB of RAM, needs no account, and connects to two
+places by itself, each with a switch to turn it off: it asks GitHub once per start whether a newer version is out,
+and on Windows it fetches the covers of your installed Epic Games games that aren't on the PC from Epic's server
+(`epicgames.com`), once per start (see [Privacy](#privacy)).
 
 **Status: beta.** Much of it has only run on a few PCs. [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md) lists what has
 actually been tested, and [TESTING.md](TESTING.md) says how to try it and report problems.
@@ -43,7 +44,7 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 | Memory errors | Only with error-correcting (ECC) memory; not yet tested on a PC that has it | Tested on a VM only, with no errors to count: only with ECC memory, and only errors the memory corrected |
 | Drive benchmark | Yes, on a temporary file | Tested on a VM only |
 | Drive activity history | Yes; per program for your own programs only | Tested on a VM only; per program it counts all reading and writing, not only drives |
-| Game library | Steam; Heroic and Legendary too, not yet tested on real installs | Tested on a VM only, with made-up Steam and Epic Games installs; GOG Galaxy and the Xbox app not yet tested |
+| Game library | Steam; Heroic and Legendary too, not yet tested on real installs | Tested on a VM only, with made-up Steam and Epic Games installs; the reader for the rebuilt Epic Games launcher is written from one real PC's files and has not yet run on one; GOG Galaxy and the Xbox app not yet tested |
 | Game sessions | Yes, without frame rates; not yet tested with a real game | Tested on a VM only, with a stand-in for a game; frame rates after the one-time FPS permission, not yet tested with a real game |
 
 **Experimental** means it has worked on one tester's card; for the motherboard's sensor chip on Windows it means
@@ -167,11 +168,14 @@ against simulated hardware only.
 **Library**: the games installed on this PC, in one place.
 
 - Read from the launchers' own files on this PC: Steam on Linux and Windows (every library folder, on every
-  drive), Epic Games, GOG Galaxy and the Xbox app on Windows, Heroic and Legendary on Linux. Tools, add-ons and
-  other software are left out, and an install two launchers know is listed once. The same game installed twice,
+  drive), Epic Games (the launcher as it has been for years, and the rebuilt one that installs per user), GOG
+  Galaxy and the Xbox app on Windows, Heroic and Legendary on Linux. Tools, add-ons and other software are left out, and an install two launchers know is listed once. The same game installed twice,
   in two folders, stays two entries, each labelled with its launcher and drive.
-- A tile for each game, with its cover where the launcher keeps one on the PC (Steam, and Xbox games with a PNG
-  logo) and its name where not. Search, sort, and filter by launcher or drive. Time played and last played come
+- A tile for each game, with its cover where the launcher keeps one on the PC (Steam, Xbox games with a PNG
+  logo, and the rebuilt Epic Games launcher) and its name where not. An Epic Games cover that isn't on the PC is
+  downloaded from Epic's server when Cinder next starts, never on a rescan, and kept in
+  `%LOCALAPPDATA%\Cinder\covers`; **Settings → Updates → Download Epic Games covers** switches that off (see
+  [Privacy](#privacy)). Search, sort, and filter by launcher or drive. Time played and last played come
   from the sessions Cinder recorded.
 - **Add game** for a game no launcher lists: type its folder or program file, or pick a program that is running,
   and add it as a new game or as part of one in the library. An AppImage, or a program in a folder many programs
@@ -467,6 +471,8 @@ All changes are a draft until you click **Apply**.
   if there is one (**Settings → Updates** has the switch). **Check for updates** there looks again. Nothing is
   downloaded until you click **Download and install**, and nothing changes until you then click **Restart and
   update**. See [Updating](#updating).
+- **Download Epic Games covers** (Windows, on the same card): whether Cinder fetches the covers of your installed
+  Epic Games games that aren't on the PC, once each time it starts. On to begin with.
 - **Report a bug**, **Create test report** and **Open GitHub issue**: see [Privacy](#privacy).
 - **Safe mode** is for when Cinder won't start or draws wrongly: it draws without the graphics card and doesn't
   load the graphics drivers' libraries or the system's fonts. On Windows, graphics card tuning and some readings are
@@ -500,7 +506,7 @@ All changes are a draft until you click **Apply**.
     boot option it added.
   - A Linux copy you never installed has no Uninstall button. Quit Cinder and run `./cinder --uninstall` in its folder,
     which removes the background service and the boot option if you set them up. Then delete the folder.
-  - On Windows use Settings → Apps. That also puts back the processor settings and an AMD graphics card that Cinder
+  - On Windows use Settings → Apps. That also deletes the covers Cinder downloaded, and puts back the processor settings and an AMD graphics card that Cinder
     tuned. If you set up NVIDIA tuning, Windows asks for permission to remove its background task: say yes, or the task
     stays on the PC. The same goes for the hardware service, with a prompt of its own. PawnIO is never removed by
     Cinder: remove it from Windows' list of apps if you want it gone.
@@ -553,7 +559,7 @@ card picked in Settings.
 
 ## Privacy
 
-Cinder makes one connection by itself, and you can switch it off:
+Cinder connects to two places by itself, and you can switch each of them off:
 
 - **The update check** asks GitHub (`api.github.com`) for the list of Cinder's releases, once each time Cinder starts
   and when you click **Check for updates**. If GitHub can't be reached at the start, Cinder tries up to three more
@@ -561,6 +567,19 @@ Cinder makes one connection by itself, and you can switch it off:
   nothing about your PC, not even your version, is sent. Turn it off with **Settings → Updates → Check when Cinder
   starts**. If your settings file is damaged and Cinder has to start over, the check stays off until you turn it on
   again.
+- **Epic Games covers** (Windows only): once each time Cinder starts, after it has read the game library, it fetches
+  the cover of each installed Epic Games game whose picture isn't on the PC yet, from Epic's picture server (a host
+  under `epicgames.com`; `cdn1.epicgames.com` on the one PC looked at). The addresses come from the Epic Games
+  launcher's own files. Cinder only ever asks an `https` address on `epicgames.com` or a host under it, follows no
+  redirect, and keeps an answer only if it is a picture of at most 8 MB. Epic's server sees your public IP address,
+  which covers are asked for (so which of your Epic games lack one), and that the program asking is Cinder. Nothing
+  is sent besides the request, and nothing is fetched on a rescan or for a game installed later until the next
+  start. At most 60 covers are fetched per start; if the server can't be reached, Cinder tries twice more in the
+  next few minutes. The pictures are kept in `%LOCALAPPDATA%\Cinder\covers`, and uninstalling Cinder deletes
+  them. Turn it off with **Settings → Updates → Download Epic Games covers**: the covers already downloaded still
+  show, and the other games show their names. A cover the rebuilt Epic Games launcher already keeps on the PC is
+  read from there, with no connection. If your settings file is damaged and Cinder has to start over, this stays
+  off too until you turn it on again.
 
 Two more happen only when you click for them:
 
@@ -683,7 +702,8 @@ minus that start with a symbolizer (a tool that turns addresses into function na
 - `src/storage.rs`: the drive activity history: per-minute lines in monthly files, slow periods, and reading a
   range back. `src/procio.rs`: what each program read and wrote.
 - `src/games.rs`: the game library, scanned on a thread of its own, with one file per launcher in `src/games/`
-  (`steam.rs`, `epic.rs`, `gog.rs`, `xbox.rs`, `heroic.rs`) and `art.rs` for covers.
+  (`steam.rs`, `epic.rs`, `gog.rs`, `xbox.rs`, `heroic.rs`), `art.rs` for covers as pixels and `covers.rs` for the
+  Epic Games covers that are downloaded.
 - `src/sessions.rs`: game sessions: which library game is running, and the recorder that keeps its readings.
   `src/sys/linux/gameprocs.rs` and `src/sys/windows/gameprocs.rs`: the running programs.
 - `src/helper.rs`: the Linux background service (`cinder.service`, runs as root) that applies tunes and drives

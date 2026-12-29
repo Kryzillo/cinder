@@ -419,6 +419,11 @@ The **Games** page, **Library** tab. It only reads the launchers' files.
 - [ ] Linux: add two games that are AppImages in the same folder. Is each one its own entry with its own sessions?
       (An AppImage you added with pre-release 1 has to be removed and added again first.)
 - [ ] Steam games should show their covers, most others a tile with the name. A wrong cover is worth a report.
+- [ ] Windows, with Epic Games games installed: are they listed, whichever Epic Games launcher you have (the rebuilt
+      one installs under your own account)? Do their covers show, at the latest after Cinder was started once with
+      the PC online (leave the Games page open for a minute)? Which launcher you have, and whether the covers came,
+      is worth a line. With **Settings → Updates → Download Epic Games covers** off, the covers already there should
+      stay and no new one should come.
 
 ### Game sessions
 
@@ -533,8 +538,8 @@ backed up to OneDrive or another cloud service, that service will copy the repor
 ## Uninstall
 
 - **Windows:** Settings, then Apps, then Installed apps, then Cinder, then Uninstall. An AMD card that Cinder tuned goes
-  back to AMD's default settings by itself, and Windows' power plan gets its earlier values back. The logs and crash
-  reports are deleted, so if something went wrong, save a bug report first. Your settings and what Cinder recorded stay
+  back to AMD's default settings by itself, and Windows' power plan gets its earlier values back. The logs, crash
+  reports and downloaded game covers are deleted, so if something went wrong, save a bug report first. Your settings and what Cinder recorded stay
   in `%APPDATA%\Cinder`; delete that folder too if you want everything gone.
   - If you turned on NVIDIA tuning, the uninstaller asks Windows' permission to remove its background task; it's
     simplest to turn NVIDIA tuning off in Cinder's Settings first. If another Windows account set that task up, the
@@ -550,7 +555,8 @@ backed up to OneDrive or another cloud service, that service will copy the repor
   - The portable version: if you tuned something, click **Stock settings**, then **Apply** on that tab of the Tuning
     page. Turn off NVIDIA tuning and **Open at login**, click **Remove** on the Hardware sensors card if you set the
     hardware service up, quit Cinder (Ctrl+Q) and delete its folder. Your settings stay
-    in `%APPDATA%\Cinder` and the logs in `%LOCALAPPDATA%\Cinder`; delete those folders too if you want everything gone.
+    in `%APPDATA%\Cinder` and the logs and downloaded game covers in `%LOCALAPPDATA%\Cinder`; delete those folders
+    too if you want everything gone.
 - **Linux:** In Cinder, go to **Settings**, then **Troubleshooting**, then **Uninstall**. If you set up the
   background service, it asks for your password to remove that too. Your settings and what Cinder recorded stay in
   `~/.config/cinder` and the logs in `~/.local/state/cinder`; delete those folders too if you want everything gone.

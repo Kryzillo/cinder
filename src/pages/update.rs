@@ -150,7 +150,21 @@ fn body(app: &mut App, ui: &mut Ui, v: &View) {
             app.sync_settings();
         }
     });
+    // the one other thing Cinder asks the internet for by itself. Only Windows has an Epic Games launcher to read
+    if cfg!(windows) {
+        divider(ui);
+        let mut on = app.settings.epic_covers;
+        row(ui, "Download Epic Games covers", COVERS, |ui: &mut Ui| {
+            if toggle(ui, &mut on, "Download Epic Games covers when Cinder starts").changed() {
+                app.settings.epic_covers = on;
+                app.sync_settings();
+            }
+        });
+    }
 }
+
+/// What the covers switch says: what is fetched and when, and what the other side learns.
+const COVERS: &str = "Once each time Cinder starts, fetches the covers of your installed Epic Games games that aren't on this PC yet, from Epic's server (epicgames.com). Epic's server sees your public IP address and which covers are asked for. Off, those games show their names, and covers already downloaded stay.";
 
 /// A made-up release at one stage, for pictures and tests.
 #[cfg(test)]

@@ -283,6 +283,29 @@ fn only_githubs_hosts_serve_downloads() {
     }
 }
 
+#[test]
+fn a_small_answer_is_all_of_it_or_nothing() {
+    let cover = "https://cdn1.epicgames.com/item/example/cover.png";
+    let net = Fake::default().body(cover, vec![7; 100]);
+    assert_eq!(small(&net, cover, 100), Ok(vec![7; 100]));
+    assert_eq!(small(&net, cover, 99), Err(false), "larger than a cover may be: none of it is kept");
+    // a redirect is no answer, and it is followed nowhere
+    let moved = Fake::default().on(cover, || Ok(reply(302, &[("location", "https://example.net/cover.png")], Vec::new())));
+    assert_eq!((small(&moved, cover, 100), moved.asked()), (Err(false), vec![cover.to_string()]));
+    for (status, offline) in [(404, false), (500, false)] {
+        assert_eq!(small(&Fake::default().on(cover, move || Ok(reply(status, &[], b"no".to_vec()))), cover, 100), Err(offline), "{status}");
+    }
+    // nobody reached is told apart: that is worth another try later
+    for offline in [true, false] {
+        assert_eq!(small(&Fake::default().on(cover, move || Err(Fail { offline, text: "no".into() })), cover, 100), Err(offline));
+    }
+    let dropped = Fake::default().on(cover, || Ok(reply(200, &[], Vec::new())).map(|mut r| {
+        r.body = Box::new(Drops(vec![7; 10].into(), 56));
+        r
+    }));
+    assert_eq!(small(&dropped, cover, 100), Err(false), "a connection that dropped halfway gives no half cover");
+}
+
 const URL: &str = "https://github.com/Kryzillo/cinder/releases/download/v0.21.0/Cinder.bin";
 const SUMS: &str = "https://github.com/Kryzillo/cinder/releases/download/v0.21.0/SHA256SUMS.txt";
 const STORE: &str = "https://release-assets.githubusercontent.com/file?sig=1";

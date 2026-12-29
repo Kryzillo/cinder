@@ -718,6 +718,21 @@ fn the_history_and_recording_card_has_every_switch() {
 }
 
 #[test]
+fn the_updates_card_has_a_switch_for_each_thing_cinder_asks_the_internet_for_by_itself() {
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, false, None);
+    app.settings = settings::Settings::default();
+    let drawn = crate::pages::tests::texts(&ctx, &mut app, show);
+    assert!(drawn.iter().any(|t| t == "Check when Cinder starts"), "{drawn:?}");
+    // Epic Games is only read on Windows: elsewhere there is nothing to switch
+    assert_eq!(drawn.iter().any(|t| t == "Download Epic Games covers"), cfg!(windows), "{drawn:?}");
+    // it says when, from where, and what the other side learns
+    if let Some(said) = drawn.iter().find(|t| t.contains("Epic's server")) {
+        assert!(said.contains("Once each time Cinder starts") && said.contains("epicgames.com") && said.contains("IP address") && said.contains("which covers"), "{said}");
+    }
+}
+
+#[test]
 fn the_hardware_service_has_words_and_one_action_for_every_state() {
     use crate::hw::{setup::state, status::LAYOUT};
     let ours = env!("CARGO_PKG_VERSION");

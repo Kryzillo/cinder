@@ -1,5 +1,5 @@
 //! The Games page's Library tab: the games found on this PC (`App::lib`) as a grid of tiles, with their covers where
-//! the launcher keeps one on this PC, and the controls to add, rename, hide, and tie a program to a game or untie
+//! the launcher keeps one on this PC or Cinder downloaded one (Epic Games), and the controls to add, rename, hide, and tie a program to a game or untie
 //! it. Clicking a game opens its history: `app.games.open` is set to its id.
 //!
 //! The window only ever copies the library (when it changed) and paints: scanning, checking a typed path and
@@ -108,6 +108,8 @@ struct View {
     status: Vec<Status>,
     scanned: bool,
     scanning: bool,
+    /// Covers are being downloaded (games/covers.rs).
+    fetching: bool,
     load_error: Option<String>,
     /// The names more than one entry goes by: those tiles say where each one is.
     twins: HashSet<String>,
@@ -397,15 +399,15 @@ fn page(state: &mut LibraryUi, ui: &mut Ui, lib: &Lib, history: &dyn Fn(&str) ->
             for g in &l.games {
                 *names.entry(games::name_key(&g.name)).or_default() += 1;
             }
-            state.view = View { rev: Some(l.rev), games: l.games.clone(), status: l.status.clone(), scanned: l.scanned, scanning: l.scanning, load_error: l.load_error.clone(), twins: names.into_iter().filter(|(_, n)| *n > 1).map(|(name, _)| name).collect() };
-            // a cover that wasn't there may be there now
+            state.view = View { rev: Some(l.rev), games: l.games.clone(), status: l.status.clone(), scanned: l.scanned, scanning: l.scanning, fetching: l.fetching, load_error: l.load_error.clone(), twins: names.into_iter().filter(|(_, n)| *n > 1).map(|(name, _)| name).collect() };
+            // a cover that wasn't there may be there now: a download counts as a change for this
             state.covers.slots.retain(|_, c| !matches!(c, Cover::Failed));
         }
         l.save_error()
     };
     state.covers.collect(ui.ctx());
-    if state.view.scanning {
-        // the scan's end comes from its thread, which can't wake the window
+    if state.view.scanning || state.view.fetching {
+        // the scan's end, and each cover that was downloaded, comes from its thread, which can't wake the window
         ui.ctx().request_repaint_after(Duration::from_millis(200));
     }
     add_dialog(state, ui, lib, seen, &mut out);

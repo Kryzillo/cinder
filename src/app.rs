@@ -478,6 +478,8 @@ impl App {
         c.games_record.store(s.games_record, Relaxed);
         c.games_fps.store(s.games_fps, Relaxed);
         c.health_alerts.store(s.health_alerts, Relaxed);
+        // off stops a download that is going on, too
+        crate::games::lock(&c.lib).download = s.epic_covers;
     }
 
     /// Windows: hand the game overlay's window the layout, the temperature unit and whether it's on.
@@ -1762,6 +1764,10 @@ mod tests {
         assert_eq!(read(&c), (0, false, false, false, false), "nothing is kept before a window says so");
         App::sync_recording(&Settings { storage_days: 365, storage_procs: false, games_fps: false, ..Default::default() }, &c);
         assert_eq!(read(&c), (365, false, true, false, true));
+        // covers are only downloaded once a window says so, and no longer when it says otherwise
+        assert!(crate::games::lock(&c.lib).download, "the settings a new user has");
+        App::sync_recording(&Settings { epic_covers: false, ..Default::default() }, &c);
+        assert!(!crate::games::lock(&c.lib).download);
         // and a window hands them over as it is built, before it could start a thread that reads them
         let app = App::build(&egui::Context::default(), false, None);
         let s = &app.settings;

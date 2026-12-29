@@ -207,8 +207,12 @@ impl Net for Curl {
         c.args(["-q", "-sS", "-i", "--suppress-connect-headers", "--globoff", "--proto", "=https", "--connect-timeout", "10", "--max-time", "1800"]);
         // a connection that stalls gives up instead of hanging
         c.args(["--speed-limit", "500", "--speed-time", "30", "-A", "Cinder"]);
+        // only a release's file takes long: a list of releases or a game's cover is small
+        if !github_file(url) {
+            c.args(["--max-time", "30"]);
+        }
         if url.starts_with("https://api.github.com/") {
-            c.args(["--max-time", "30", "-H", "Accept: application/vnd.github+json"]);
+            c.args(["-H", "Accept: application/vnd.github+json"]);
         }
         let mut child = c.arg(url).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => "Updating needs curl, which isn't installed on this PC.".to_string(),
@@ -303,6 +307,22 @@ fn read_all(body: Box<dyn Read + Send>, most: u64) -> Result<Vec<u8>, Fail> {
     let mut out = Vec::new();
     body.take(most + 1).read_to_end(&mut out).map_err(read_fail)?;
     if out.len() as u64 > most { Err(UNREADABLE.to_string().into()) } else { Ok(out) }
+}
+
+/// What `url` answers with, if that is no more than `most` bytes. One GET: a redirect is no answer, so nothing is
+/// followed anywhere. Err(true) when the server wasn't reached or didn't answer in time.
+fn small(net: &dyn Net, url: &str, most: u64) -> Result<Vec<u8>, bool> {
+    let r = net.get(url).map_err(|e| e.offline)?;
+    if r.status != 200 {
+        return Err(false);
+    }
+    read_all(r.body, most).map_err(|e| e.offline)
+}
+
+/// A game's cover from Epic's server, for the game library (games/covers.rs, which decides what may be asked for and
+/// when): the same curl as an update, so https only and certificates checked. Never more than a cover's size.
+pub fn cover(url: &str) -> Result<Vec<u8>, bool> {
+    small(&Curl, url, crate::games::art::MAX_FILE)
 }
 
 /// What a status other than 200 means.

@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 pub mod art;
+pub mod covers;
 mod epic;
 mod gog;
 mod heroic;
@@ -59,7 +60,8 @@ pub struct Game {
     /// The program the launcher starts, where the launcher says which.
     pub exe: Option<PathBuf>,
     pub steam_app: Option<u32>,
-    /// A cover image on this PC (Steam's library cache, an Xbox game's logo), if there is one.
+    /// A cover image on this PC (Steam's library cache, an Xbox game's logo, an Epic game's from its launcher), if there
+    /// is one, or the file in Cinder's own folder an Epic game's cover is downloaded to (covers.rs), there yet or not.
     pub art: Option<PathBuf>,
     pub hidden: bool,
     pub manual: bool,
@@ -89,6 +91,10 @@ pub struct Env {
     pub config: PathBuf,
     /// Windows' %ProgramData%.
     pub program_data: PathBuf,
+    /// Windows' %LOCALAPPDATA%: the rebuilt Epic Games launcher keeps its files there.
+    pub local_data: PathBuf,
+    /// Cinder's own folder for the covers it downloads (covers.rs).
+    pub covers: PathBuf,
     /// Whether what has no folder to point elsewhere is read too: Windows' registry and its list of drives.
     pub system: bool,
 }
@@ -100,13 +106,14 @@ impl Env {
         let home = crate::settings::home();
         let config = dirs::config_dir().filter(|_| real).unwrap_or_else(|| home.join(".config"));
         let program_data = std::env::var_os("ProgramData").filter(|_| real).map_or_else(|| home.join("ProgramData"), PathBuf::from);
-        Env { home, config, program_data, system: real }
+        let local_data = std::env::var_os("LOCALAPPDATA").filter(|_| real).map_or_else(|| home.join("AppData").join("Local"), PathBuf::from);
+        Env { home, config, program_data, local_data, covers: covers::dir(), system: real }
     }
 
     /// A made-up PC under `home`.
     #[cfg(test)]
     pub fn fake(home: &Path) -> Self {
-        Env { home: home.into(), config: home.join(".config"), program_data: home.join("ProgramData"), system: false }
+        Env { home: home.into(), config: home.join(".config"), program_data: home.join("ProgramData"), local_data: home.join("AppData").join("Local"), covers: home.join("covers"), system: false }
     }
 }
 
@@ -128,6 +135,8 @@ pub struct Scan {
     pub state: State,
     /// The files and folders whose date changes when a game is installed or removed.
     pub watch: Vec<PathBuf>,
+    /// The covers its games have that aren't on this PC: where each is, and the file a game's `art` already names.
+    pub covers: Vec<covers::Want>,
 }
 
 pub struct Launcher {
@@ -402,6 +411,11 @@ pub struct Library {
     /// The first scan has ended: until then an empty list means "still looking", not "no games".
     pub scanned: bool,
     pub scanning: bool,
+    /// Settings → Download Epic Games covers: the start's scan may ask Epic's server for the covers that aren't on
+    /// this PC (covers.rs). Off until the window says otherwise.
+    pub download: bool,
+    /// Covers are being downloaded: the page looks again as each one lands.
+    pub fetching: bool,
     /// Goes up whenever anything above changes: the page copies the list only when it moved.
     pub rev: u64,
     /// Why the saved additions couldn't be read, when they couldn't.
@@ -749,13 +763,15 @@ fn read_small(path: &Path, max: u64) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-/// Every launcher's games with their folders resolved, each launcher's state, and the files to watch.
-fn scan_all(env: &Env) -> (Vec<Game>, Vec<Status>, Vec<PathBuf>) {
-    let (mut found, mut status, mut watch) = (Vec::new(), Vec::new(), Vec::new());
+/// Every launcher's games with their folders resolved, each launcher's state, the files to watch, and the covers
+/// that aren't on this PC.
+fn scan_all(env: &Env) -> (Vec<Game>, Vec<Status>, Vec<PathBuf>, Vec<covers::Want>) {
+    let (mut found, mut status, mut watch, mut wanted) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for l in launchers() {
         let scan = (l.scan)(env);
         status.push(Status { name: l.name, state: scan.state, found: scan.games.len() });
         watch.extend(scan.watch);
+        wanted.extend(scan.covers);
         for mut g in scan.games {
             let written = std::mem::take(&mut g.dir);
             g.dir = canonical(&written);
@@ -763,7 +779,7 @@ fn scan_all(env: &Env) -> (Vec<Game>, Vec<Status>, Vec<PathBuf>) {
             found.push(g);
         }
     }
-    (found, status, watch)
+    (found, status, watch, wanted)
 }
 
 /// The dates and sizes of the watched files: it changes when a game is installed or removed.
@@ -776,12 +792,13 @@ fn fingerprint(watch: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
 const LOOK: Duration = Duration::from_secs(60);
 
 /// Starts the worker: it reads games.json, scans, and then scans again whenever a launcher's files changed or it
-/// is asked to.
+/// is asked to. The first scan's missing covers are downloaded, if the setting allows it: once per start.
 pub fn spawn(lib: Lib) {
-    spawn_with(lib, Env::real(), crate::settings::games_path(), LOOK);
+    spawn_with(lib, Env::real(), crate::settings::games_path(), LOOK, Some(Box::new(crate::update::cover)));
 }
 
-fn spawn_with(lib: Lib, env: Env, path: PathBuf, every: Duration) {
+/// `get`: what downloads a cover; none in tests, which never go online.
+fn spawn_with(lib: Lib, env: Env, path: PathBuf, every: Duration, mut get: Option<covers::Get>) {
     let work = move || {
         let (overlay, load_error, path) = load(path);
         {
@@ -800,7 +817,7 @@ fn spawn_with(lib: Lib, env: Env, path: PathBuf, every: Duration) {
                     let mut l = lock(&lib);
                     (l.scanning, l.rev) = (true, l.rev + 1);
                 }
-                let (found, status, files) = scan_all(&env);
+                let (found, status, files, wanted) = scan_all(&env);
                 let mounts = mount_points(&std::fs::read_to_string("/proc/self/mounts").unwrap_or_default());
                 // a file that changed while the scan read it shows at the next look
                 print = if files == watch { now } else { look(&files) };
@@ -808,6 +825,11 @@ fn spawn_with(lib: Lib, env: Env, path: PathBuf, every: Duration) {
                 let mut l = lock(&lib);
                 (l.found, l.status, l.mounts, l.scanned, l.scanning) = (found, status, mounts, true, false);
                 l.rebuild();
+                // the start's scan only: a rescan, or a game installed later, asks nobody
+                if let Some(get) = get.take().filter(|_| l.download) {
+                    drop(l);
+                    covers::spawn(lib.clone(), wanted, get, covers::WAITS);
+                }
             }
             // a `refresh` between the take above and here leaves its wake-up for this park
             std::thread::park_timeout(every);
@@ -891,7 +913,7 @@ pub(crate) mod tests {
     /// For the live checks (live.rs): the real worker over the launchers' own files under `home`, which it only
     /// reads, with the user's choices saved where a test's go. Back once the first scan is in.
     pub fn live_spawn(lib: &Lib, home: &Path) {
-        spawn_with(lib.clone(), Env::fake(home), crate::settings::games_path(), LOOK);
+        spawn_with(lib.clone(), Env::fake(home), crate::settings::games_path(), LOOK, None);
         wait(lib, "the first scan of the real library", |l| l.scanned);
     }
 
@@ -1250,7 +1272,7 @@ pub(crate) mod tests {
         put(&home.join("Games/Example Rogue/rogue"), "");
         put(&home.join("Apps/example-launcher/launcher"), "");
         let lib = Lib::default();
-        spawn_with(lib.clone(), env(), file.clone(), LOOK);
+        spawn_with(lib.clone(), env(), file.clone(), LOOK, None);
         wait(&lib, "the first scan", |l| l.scanned && !l.scanning);
         {
             // one guard at a time: a second `lock` in the same expression would wait on the first for ever
@@ -1284,7 +1306,7 @@ pub(crate) mod tests {
 
         // a restart reads it back; a rescan keeps it
         let again = Lib::default();
-        spawn_with(again.clone(), env(), file.clone(), LOOK);
+        spawn_with(again.clone(), env(), file.clone(), LOOK, None);
         wait(&again, "the scan after a restart", |l| l.scanned && !l.scanning);
         let rev = {
             let mut l = lock(&again);
@@ -1350,7 +1372,7 @@ pub(crate) mod tests {
         put(&client.join("steamapps").join("libraryfolders.vdf"), "\"libraryfolders\"\n{\n}\n");
         steam::tests::install(&client, 1234560, "Example Game", "Example Game");
         let lib = Lib::default();
-        spawn_with(lib.clone(), Env::fake(&home), root.join("games.json"), LOOK);
+        spawn_with(lib.clone(), Env::fake(&home), root.join("games.json"), LOOK, None);
         wait(&lib, "the first scan", |l| l.scanned && !l.scanning);
         assert_eq!(lock(&lib).games.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Example Game"]);
         // (file dates are coarse: give the folder's a moment to differ)
@@ -1367,6 +1389,56 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_starts_scan_downloads_missing_covers_and_a_rescan_none() {
+        let root = scratch("download");
+        let env = Env::fake(&root.join("home"));
+        // (Epic Games is only read on Windows: elsewhere no scan wants a cover, and nobody is asked)
+        let want = epic::tests::rebuilt_with_a_game(&env, &root.join("Epic Games").join("ExampleQuest"));
+        let asked: Arc<Mutex<Vec<String>>> = Default::default();
+        let get = |asked: &Arc<Mutex<Vec<String>>>| -> Option<covers::Get> {
+            let asked = asked.clone();
+            Some(Box::new(move |url: &str| {
+                asked.lock().unwrap().push(url.to_string());
+                Ok(covers::tests::picture())
+            }))
+        };
+        // the switch off: nothing is asked for, at the start or later
+        let off = Lib::default();
+        spawn_with(off.clone(), Env::fake(&root.join("home")), root.join("off.json"), LOOK, get(&asked));
+        wait(&off, "the first scan", |l| l.scanned && !l.scanning);
+        lock(&off).download = true;
+        lock(&off).rescan();
+        wait(&off, "the rescan", |l| l.scanned && !l.scanning);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(asked.lock().unwrap().is_empty() && !want.file.exists(), "switched on after the start: the next start's");
+        // the switch on
+        let lib = Lib::default();
+        lock(&lib).download = true;
+        spawn_with(lib.clone(), env, root.join("games.json"), LOOK, get(&asked));
+        wait(&lib, "the first scan", |l| l.scanned && !l.scanning);
+        if cfg!(windows) {
+            let before = lock(&lib).rev;
+            for _ in 0..1000 {
+                if want.file.exists() && !lock(&lib).fetching {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(*asked.lock().unwrap(), std::slice::from_ref(&want.url));
+            let l = lock(&lib);
+            assert_eq!(l.games.iter().map(|g| (g.name.as_str(), g.art.clone())).collect::<Vec<_>>(), [("Example Quest", Some(want.file.clone()))], "the tile asked for this file all along");
+            assert!(l.rev >= before && art::decode(&want.file).is_some());
+        }
+        // a rescan asks nobody, whether the cover is there or not
+        let _ = fs::remove_file(&want.file);
+        lock(&lib).rescan();
+        wait(&lib, "the rescan", |l| l.scanned && !l.scanning);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(asked.lock().unwrap().len(), cfg!(windows) as usize);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_game_installed_while_nobody_asks_is_found() {
         let root = scratch("unasked");
         let home = root.join("home").join("alex");
@@ -1374,7 +1446,7 @@ pub(crate) mod tests {
         fs::create_dir_all(&home).unwrap();
         let lib = Lib::default();
         // no launcher at all when Cinder starts, and from here on nothing asks for a scan: no page is open
-        spawn_with(lib.clone(), Env::fake(&home), root.join("games.json"), Duration::from_millis(20));
+        spawn_with(lib.clone(), Env::fake(&home), root.join("games.json"), Duration::from_millis(20), None);
         wait(&lib, "the first scan", |l| l.scanned && !l.scanning);
         assert!(lock(&lib).games.is_empty());
         let names = |l: &Library| l.games.iter().map(|g| g.name.clone()).collect::<Vec<_>>();
@@ -1489,7 +1561,7 @@ pub(crate) mod tests {
         let home = PathBuf::from(std::env::var_os("CINDER_LIVE_HOME").expect("set CINDER_LIVE_HOME to the home folder to read"));
         let env = Env::fake(&home);
         let started = std::time::Instant::now();
-        let (found, status, watch) = scan_all(&env);
+        let (found, status, watch, _) = scan_all(&env);
         println!("scan took {:.0} ms, watching {} files", started.elapsed().as_secs_f64() * 1000.0, watch.len());
         for s in &status {
             println!("{}: {} ({} games)", s.name, match &s.state { State::NotInstalled => "not installed", State::Found => "found", State::Failed(_) => "couldn't be read" }, s.found);

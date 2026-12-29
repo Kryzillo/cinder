@@ -268,6 +268,9 @@ pub struct Settings {
     pub keybinds: crate::keybinds::Saved,
     /// Ask GitHub for a newer Cinder once when it starts.
     pub update_check: bool,
+    /// Windows: once when Cinder starts, the Epic Games covers that aren't on this PC are downloaded from Epic's server
+    /// (games/covers.rs).
+    pub epic_covers: bool,
     /// Linux: `overlay` started over with damaged settings, so games may still have the layout that was lost. Their files
     /// are left alone until the user applies one.
     pub overlay_lost: bool,
@@ -303,6 +306,7 @@ impl Default for Settings {
             health_alerts: true,
             keybinds: Default::default(),
             update_check: true,
+            epic_covers: true,
             overlay_lost: false,
             unsaved: false,
         }
@@ -346,15 +350,16 @@ impl Settings {
         };
         crate::diag::log(&format!("settings.json couldn't be read ({why})"));
         let aside = path.with_extension("bad.json");
-        // nothing is recorded and GitHub isn't asked: any of it may have been switched off, and that is worse to undo than
-        // to turn on again. Off deletes nothing; at the usual 90 days, this start would delete what was kept for longer
-        let mut s = Settings { storage_days: 0, storage_procs: false, games_record: false, update_check: false, overlay_lost: true, ..Default::default() };
+        // nothing is recorded and neither GitHub nor Epic's server is asked: any of it may have been switched off, and that
+        // is worse to undo than to turn on again. Off deletes nothing; at the usual 90 days, this start would delete what
+        // was kept for longer
+        let mut s = Settings { storage_days: 0, storage_procs: false, games_record: false, update_check: false, epic_covers: false, overlay_lost: true, ..Default::default() };
         // saved at once, or the next start would find no file and use the usual ones. Copied, not moved: if that fails,
         // the next start finds the damaged file again
         let replaced = damaged && set_aside(path, &aside, fs::copy) && save_atomic(path, &serde_json::to_vec_pretty(&s).unwrap_or_default()).is_ok();
         s.unsaved = !replaced;
         let kept = if replaced { format!("Your presets, names, switches and overlay layout start over. The old file was kept as {}.", aside.display()) } else { format!("The old file is left as it is ({}), and no setting is saved until Cinder is restarted.", path.display()) };
-        (s, Some(format!("Your settings couldn't be read ({why}), so Cinder started with the ones it comes with. {kept} Drive activity and game sessions aren't recorded, and Cinder doesn't look for updates by itself, until you turn them on again in Settings. What was recorded before is still there.")))
+        (s, Some(format!("Your settings couldn't be read ({why}), so Cinder started with the ones it comes with. {kept} Drive activity and game sessions aren't recorded, and Cinder doesn't look for updates or download game covers by itself, until you turn them on again in Settings. What was recorded before is still there.")))
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -443,8 +448,12 @@ fn settings_from_before_a_setting_existed_get_its_default() {
     // a limit a file already holds stays, also where it was an older default
     assert_eq!(serde_json::from_str::<Settings>(r#"{"alert_cpu_c": 95.0}"#).unwrap().alert_cpu_c, 95.0);
     assert_eq!((old.storage_days, old.storage_procs, old.games_record, old.games_fps, old.health_alerts), (90, true, true, true, true));
+    // the two things Cinder asks the internet for by itself are on until they are switched off, in a file from before
+    // the second one existed too
+    assert_eq!((old.update_check, old.epic_covers, Settings::default().epic_covers), (true, true, true));
+    assert!(!serde_json::from_str::<Settings>(r#"{"epic_covers": false}"#).unwrap().epic_covers);
     // and what the user chose survives a save and a load
-    let chosen = Settings { storage_days: 0, games_record: false, health_alerts: false, ..Default::default() };
+    let chosen = Settings { storage_days: 0, games_record: false, health_alerts: false, epic_covers: false, ..Default::default() };
     let back: Settings = serde_json::from_slice(&serde_json::to_vec(&chosen).unwrap()).unwrap();
     assert!(back == chosen);
 }
@@ -473,7 +482,7 @@ fn damaged_settings_are_kept_and_said() {
         assert!(fs::read(&aside).unwrap() == bad);
         // nothing that may have been switched off is on, nor is what was recorded cut down to the usual 90 days; the rest
         // is as new, and can be saved
-        assert!(s == Settings { storage_days: 0, storage_procs: false, games_record: false, update_check: false, overlay_lost: true, ..Default::default() });
+        assert!(s == Settings { storage_days: 0, storage_procs: false, games_record: false, update_check: false, epic_covers: false, overlay_lost: true, ..Default::default() });
         assert!(said.contains("Drive activity and game sessions aren't recorded"), "{said}");
         // nor at the start after that, if the user changed nothing
         let (again, said) = Settings::load_from(&path);
@@ -482,7 +491,7 @@ fn damaged_settings_are_kept_and_said() {
     // one that can't be opened may be fine: it stays, and nothing is saved over it. So does one that can't be set aside
     let stays = |path: &Path| {
         let (s, said) = Settings::load_from(path);
-        assert!(s.unsaved && s.overlay_lost && s.save().is_err() && (s.storage_days, s.games_record, s.update_check) == (0, false, false) && said.is_some_and(|t| t.contains("left as it is") && !t.contains("bad.json")));
+        assert!(s.unsaved && s.overlay_lost && s.save().is_err() && (s.storage_days, s.games_record, s.update_check, s.epic_covers) == (0, false, false, false) && said.is_some_and(|t| t.contains("left as it is") && !t.contains("bad.json")));
     };
     fs::remove_file(&path).unwrap();
     fs::create_dir_all(&path).unwrap();

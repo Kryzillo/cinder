@@ -1,7 +1,7 @@
 # Support matrix
 
 Only combinations Cinder has actually been run on are listed as tested. Everything else is untested, even when
-the code is written for it. Last updated for **Beta 0.21.0 pre-release 1**. (The betas before 0.19.0 were numbered
+the code is written for it. Last updated for **Beta 0.21.0 pre-release 2**. (The betas before 0.19.0 were numbered
 3.0.0-beta.N.)
 
 Builds: x86-64 only. Linux binaries need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35, RHEL/Alma/Rocky
@@ -92,7 +92,8 @@ SATA disk, no NVMe drive and no graphics card. **On the VM** below means that, a
 | Drive activity | Each drive's `stat` file in `/sys/block`: bytes, operations, response time, busy time and queue. Tested: three NVMe drives, equal to the kernel's own counters over the same seconds, live and in the saved file. | Windows' PhysicalDisk performance counters, and its disk counters for the byte totals. On the VM: every figure reported for its one disk, and the totals equal to the saved file's. Not tested: a real drive, more than one drive, a spinning drive. |
 | Drive activity per program | `/proc/<pid>/io`: bytes that reached a drive, for your own programs only. Not by drive. Tested: read on the PC, where the program behind a known load was listed and saved. | Windows' per-program I/O counters: everything a program reads and writes (files, network and devices). Not by drive. On the VM: the program doing a copy was named. |
 | Game library: Steam | The client's library folder list, each game's record, its index of what is a game, and the covers it cached; the system package's, Flatpak's and Snap's folders. Tested: a read-only scan of the PC's own Steam (16 games), equal to a separate reading of Steam's files. Flatpak, Snap and older file formats: made-up data only. | The same files, found through Steam's registry entry. On the VM: a made-up library and registry entry (2 games listed, a tool and a Proton entry left out). Not tested: a real Steam install, covers. |
-| Game library: Epic Games, GOG Galaxy, Xbox app | Not read on Linux (see Heroic and Legendary). | Epic's install records, GOG's registry entries and each game's own info file, the Xbox app's games folder on each drive. On the VM: a made-up Epic install record (1 game listed); GOG Galaxy and the Xbox app only as "Not found on this PC". Not tested: a real install of any of the three. |
+| Game library: Epic Games, GOG Galaxy, Xbox app | Not read on Linux (see Heroic and Legendary). | Epic's install records (the old launcher's manifests, and the rebuilt launcher's list of installs and its catalog), GOG's registry entries and each game's own info file, the Xbox app's games folder on each drive. On the VM: a made-up Epic install record of the old launcher (1 game listed); GOG Galaxy and the Xbox app only as "Not found on this PC". The rebuilt Epic Games launcher (0.139): its files were looked at on one real PC with one game installed, and the reader was written to them and tested with made-up copies of that shape; Cinder itself has not yet run on that PC. Not tested: a real install read by Cinder for any of the three; an Epic game removed or moved in the rebuilt launcher. |
+| Game library: Epic Games covers | Not read on Linux. | The rebuilt launcher's own copy of a cover where it has one (file naming checked for one game on the one real PC). Any other cover is downloaded from Epic's server once per start, behind a switch. Made-up data and a stand-in for the server only: the download has not yet run on a real PC or against Epic's server. The old launcher's cover catalog (`catcache.bin`) is read as other projects describe it and has not been checked against a real file; if it differs, those games show their names. |
 | Game library: Heroic, Legendary | Legendary's and Heroic's lists of installed Epic and GOG games; Heroic's Amazon games aren't read. Made-up data only: the PC has neither. | Not read. |
 | Game library: others | Not read: Lutris, Bottles, itch, and Amazon games or games added by hand in Heroic. Add them with Add game. | Not read: Heroic, Legendary, the EA app, Ubisoft Connect, Battle.net, Rockstar Games, Riot, Amazon Games, itch. Add them with Add game. |
 | Game sessions | The user's running programs from `/proc`, matched to the library by Steam's launch line or by where the program is installed; Windows games under Wine or Proton by the path they were started with. Tested: the program list read on the PC, and a stand-in program started the way Steam starts a game, detected from start to end. A real game, and any Proton game: made-up `/proc` only. | The running programs of your account with their paths, matched by where the program is installed. On the VM: a made-up game (a console program) detected from start to end, cut short by a killed Cinder, switched off in Settings. Not tested: a real game, one that starts through a launcher or an anti-cheat program. |
@@ -396,8 +397,11 @@ These have code paths but have never been run on the real thing:
 - Drive activity per program is never by drive: neither system says which drive a program used. Linux gives the
   figures for your own programs only; Windows counts all of a program's reading and writing, network included.
 - Game library: only the launchers listed above are read. Steam's non-Steam shortcuts aren't read and Steam's own play
-  time isn't taken over: time played is what Cinder recorded. Covers exist only for Steam games and Xbox games with a
-  PNG logo. Two launchers' entries are joined only when they are the same folder: the same game installed twice, by
+  time isn't taken over: time played is what Cinder recorded. Covers exist only for Steam games, Xbox games with a
+  PNG logo and Epic Games games. An Epic Games cover that isn't on the PC comes at the next start of Cinder with the
+  PC online, at most 60 per start, and not at all with its switch off; one the server refuses is asked for again at
+  every start. With the old Epic Games launcher, covers depend on a catalog file whose format hasn't been checked
+  against a real one. Two launchers' entries are joined only when they are the same folder: the same game installed twice, by
   two launchers in two folders, stays two entries, each labelled with its launcher and drive, with its own sessions
   (joining by name would also join different games that share one). Removing a game you added doesn't ask first; its
   sessions stay in the list. A launcher installed while Cinder runs is found by itself within about a minute where its

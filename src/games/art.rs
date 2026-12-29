@@ -3,7 +3,7 @@
 use std::path::Path;
 
 /// A cover is a few hundred KB; a file far larger is not one.
-const MAX_FILE: u64 = 8 << 20;
+pub const MAX_FILE: u64 = 8 << 20;
 /// Twice a tile's size on screen, so a cover stays sharp on a high-DPI display.
 const MAX_W: u32 = 300;
 const MAX_H: u32 = 450;
