@@ -548,11 +548,13 @@ const JUDGE_N: u32 = 10;
 /// A target's notifications from its last minute or so. Title and text.
 fn latency_alerts(bell: &mut Bell, cfg: &Cfg, who: &str, s: &Stats, now: f64) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    if !cfg.on || !cfg.alerts || s.sent < JUDGE_N {
+    // (four fifths of the minute's answers: some rounds don't count, and soon after a start or a wake-up there are few)
+    if !cfg.on || !cfg.alerts || s.sent < JUDGE_N.max((JUDGE_S / cfg.every_s as f64 * 0.8) as u32) {
         return out;
     }
     let loss = s.loss_pct();
-    if bell.level(who, Kind::Loss, loss >= cfg.loss, loss < cfg.loss * 0.5, now, cfg.again_s) {
+    // (a single lost answer is no news, however few there were)
+    if bell.level(who, Kind::Loss, loss >= cfg.loss && s.lost >= 2, loss < cfg.loss * 0.5, now, cfg.again_s) {
         out.push(("Network answers are getting lost".into(), format!("{who}: {:.0}% of the last {} got no answer.", loss, s.sent)));
     }
     if bell.level(who, Kind::Slow, s.avg > cfg.ms, s.avg < cfg.ms * 0.8, now, cfg.again_s) {
@@ -1449,6 +1451,11 @@ mod tests {
         assert_eq!(ring(&cfg(true), "a.example", s(0, 20.0), 3700.0) + ring(&cfg(true), "a.example", s(9, 20.0), 3710.0), 0);
         assert_eq!(ring(&cfg(true), "a.example", s(9, 20.0), 4201.0), 1);
         assert_eq!(ring(&cfg(true), "Router", s(9, 300.0), 9000.0), 1, "slow answers are another kind; the loss never passed");
+        // soon after a start or a wake-up there is no minute of answers yet, and one lost answer alone is never news
+        let mut bell = Bell::default();
+        let mut ring = |every_s, sent, lost, avg| latency_alerts(&mut bell, &Cfg { every_s, ..cfg(true) }, "Router", &Stats { sent, ..s(lost, avg) }, 0.0).len();
+        assert_eq!([ring(1, 47, 20, 300.0), ring(2, 10, 1, 20.0), ring(2, 23, 20, 300.0), ring(5, 10, 1, 20.0), ring(10, 10, 1, 20.0)], [0; 5]);
+        assert_eq!([ring(10, 10, 2, 20.0), ring(1, 48, 0, 300.0)], [1, 1]);
         // a cable that is loose for an hour
         let mut bell = Bell::default();
         let n = (0..3600).filter(|t| link_alert(&mut bell, &cfg(true), "eth0", &What::Down, *t as f64).is_some()).count();

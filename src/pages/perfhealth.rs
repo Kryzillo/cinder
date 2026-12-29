@@ -213,7 +213,7 @@ fn sentence(r: &Report, x: &Found, f: bool) -> String {
 /// Why a game can't be compared yet.
 fn few_text(x: &Few, marked: bool) -> String {
     let mut out = format!("{} of {NEED} comparable sessions{}", x.have, if marked { " since its settings changed" } else { "" });
-    let left: Vec<String> = [(x.short, "under 10 minutes"), (x.other, "with another tune, screen mode, part or power source"), (x.bare, "without readings under load")].iter().filter(|(n, _)| *n > 0).map(|(n, why)| format!("{n} {why}")).collect();
+    let left: Vec<String> = [(x.short, "under 10 minutes"), (x.other, "with another or an unknown tune, screen mode, part or power source"), (x.bare, "without readings under load")].iter().filter(|(n, _)| *n > 0).map(|(n, why)| format!("{n} {why}")).collect();
     if !left.is_empty() {
         out += &format!(". Not counted: {}", left.join(", "));
     }
@@ -608,5 +608,7 @@ mod tests {
         assert_eq!([shown("cpu_clock", 4650.0, false), shown("fan2", 1200.0, false), shown(DISK[0], 0.4, false), shown("gpu_hot", 50.0, true)], ["4.65 GHz", "1,200 RPM", "0.40 ms", "122 °F"]);
         assert_eq!((label("fan2"), degrees(5.0, true)), ("Case fan 2".into(), "9 °F".into()));
         assert_eq!(few_text(&Few { have: 2, short: 3, other: 0, bare: 1 }, false), "2 of 6 comparable sessions. Not counted: 3 under 10 minutes, 1 without readings under load");
+        // (an older Cinder's sessions on a laptop don't say what powered it)
+        assert_eq!(few_text(&Few { have: 3, other: 20, ..Default::default() }, false), "3 of 6 comparable sessions. Not counted: 20 with another or an unknown tune, screen mode, part or power source");
     }
 }

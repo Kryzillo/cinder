@@ -142,7 +142,7 @@ fn counts(c: &Cfg, hidden: bool, wanted: bool) -> bool {
 }
 
 #[cfg(windows)]
-pub use win::{screen_px, spawn};
+pub use win::{ENDING, screen_px, spawn};
 
 #[cfg(windows)]
 mod win {
@@ -164,8 +164,8 @@ mod win {
         if w > 0 && h > 0 { Vec2::new(w as f32, h as f32) } else { Vec2::new(1920.0, 1080.0) }
     }
 
-    /// Windows is signing out or shutting down: no new frame counter.
-    static ENDING: AtomicBool = AtomicBool::new(false);
+    /// Windows is signing out or shutting down: no new frame counter, and no new listening for the Network page.
+    pub static ENDING: AtomicBool = AtomicBool::new(false);
 
     /// The overlay window's messages. A sign-out ends Cinder without closing it, and the frame counter would run on
     /// until the PC restarts: the next sign-in looks for one of another name.
@@ -198,6 +198,9 @@ mod win {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
+        // the Network page's list, looked at once more before Windows ends the process
+        let known = crate::sys::net::Source::default().look(true).known;
+        assert_eq!(known, crate::netprocs::Known::Counts(windows_sys::Win32::Foundation::ERROR_SHUTDOWN_IN_PROGRESS));
     }
 
     /// Starts the overlay's thread. It owns the window; `cfg` tells it what to show, and its keybind hides and

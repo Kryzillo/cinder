@@ -9,7 +9,7 @@ use std::net::IpAddr;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_HOST_UNREACHABLE, ERROR_NETWORK_UNREACHABLE, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_HOST_UNREACHABLE, ERROR_NETWORK_UNREACHABLE, ERROR_SHUTDOWN_IN_PROGRESS, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::NetworkManagement::IpHelper::*;
 use windows_sys::Win32::NetworkManagement::WiFi::*;
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, SOCKADDR_IN6};
@@ -267,7 +267,9 @@ impl Source {
         if self.trace.as_ref().is_some_and(|t| t.as_ref().is_ok_and(|t| t.ended())) {
             self.trace = None;
         }
-        let trace = self.trace.get_or_insert_with(|| fps::Trace::listen(&TCPIP));
+        // (not while Windows signs out: the trace would outlive Cinder)
+        let ending = crate::hud::ENDING.load(std::sync::atomic::Ordering::Relaxed);
+        let trace = self.trace.get_or_insert_with(|| if ending { Err(ERROR_SHUTDOWN_IN_PROGRESS) } else { fps::Trace::listen(&TCPIP) });
         let known = match trace {
             Ok(_) => Known::Bytes,
             Err(e) => Known::Counts(*e),
