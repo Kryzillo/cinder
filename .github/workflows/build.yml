@@ -1,6 +1,7 @@
 # Builds, tests and packages Cinder on Linux and Windows. Third-party actions are pinned to commits (the Linux
 # package includes a helper testers install as root); Dependabot proposes updates. A tag like v0.19.0 also makes a draft release
-# with the installers attached (it stays a draft until you publish it on GitHub).
+# with the installers attached (it stays a draft until you publish it on GitHub). Its title and text come from
+# docs/release-notes/<version>.md: a tag without that file, or with one that isn't in the format, makes no release.
 # Once published, Cinder's updater (src/update.rs) offers it to everyone, with the release's text as "What's new", unless
 # it's marked as a pre-release or its tag isn't a plain vX.Y.Z. It tells the files apart by the words in their names
 # (linux/setup/windows-portable, x86_64/x64) and needs SHA256SUMS.txt or GitHub's own checksum. The .pdb is for reading
@@ -34,6 +35,11 @@ jobs:
         run: |
           ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           [ "$GITHUB_REF_NAME" = "v$ver" ] || { echo "The tag is $GITHUB_REF_NAME, but Cargo.toml says $ver"; exit 1; }
+      - name: Release notes
+        run: |
+          python3 tools/release_notes.py self-test
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ] || [ -e "docs/release-notes/$ver.md" ]; then python3 tools/release_notes.py check; fi
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
@@ -111,16 +117,21 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: The notes name exactly these files
+        run: python3 tools/release_notes.py check --assets dist
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
         # a tag with a hyphen (v1.1.0-pre.1) is a pre-release: were it the newest full one, Beta 0.19.2's update check would
         # fail on its tag
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --prerelease=${{ contains(github.ref_name, '-') }} --title "Cinder $GITHUB_REF_NAME" --notes "What changed: https://github.com/Kryzillo/cinder/blob/main/CHANGELOG.md"
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --prerelease=${{ contains(github.ref_name, '-') }} --title "$(python3 tools/release_notes.py title)" --notes-file "docs/release-notes/${GITHUB_REF_NAME#v}.md"

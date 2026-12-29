@@ -1,7 +1,7 @@
 # Windows hardware access: known limits
 
 For Cinder Beta 0.21.0 pre-release 1, written 2026-12-28 against the code of that day; section 3 brought up to
-pre-release 3 on 2026-12-29. Where the code changes afterwards, this list has to be checked against it again.
+Beta 0.21.0 itself on 2026-12-29. Where the code changes afterwards, this list has to be checked against it again.
 
 Three kinds of limit are collected here: what the code itself marks as a known limit (its `shortcut:` comments), what
 the reference notes behind the code could not confirm or found two sources disagreeing on, and what follows from how

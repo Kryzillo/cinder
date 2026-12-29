@@ -3,10 +3,10 @@
 Version numbers: before 1.0.0 the releases are called **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before 0.19.0 were numbered 3.0.0-beta.N.
 
-## Beta 0.21.0 pre-release 3
+## Beta 0.21.0
 
-A pre-release (`0.21.0-pre.3`), not published yet. Cinder's updater never offers pre-releases, so this one has to be
-downloaded by hand.
+Released 2026-12-29, after two pre-releases (`0.21.0-pre.1` and `0.21.0-pre.2`). This entry is what changed since the
+second one; coming from Beta 0.20.0, the two entries below are new too.
 
 Five new parts: named motherboard readings, a list of crashes and errors, battery diagnostics, performance over time
 for each game, and network diagnostics. Each has run in part on one Linux PC and one Windows laptop, and much of it
@@ -14,7 +14,7 @@ only with made-up readings; [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md) says exactly 
 or administrator rights, except what each program moves over the network on Windows: that needs the same one-time
 permission as the FPS counter.
 
-- Linux: the background service didn't change, so there is no new **Set up…**.
+- Linux: the background service didn't change since pre-release 1. Coming from Beta 0.20.0, click **Set up…** once.
 - Windows: if you use the hardware service, click **Update…** in Settings → Hardware sensors to get the motherboard's
   voltages. Until then the older service keeps giving what it gave before.
 

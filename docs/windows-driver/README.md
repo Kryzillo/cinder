@@ -47,7 +47,7 @@ Against Beta 0.20.0 (`git diff --name-status`), without the documents.
 | `src/hw/service.rs` | The Windows service: one pass a second, the status file, the log, when it stops, and the watchdog that ends a loop that stands still. |
 | `src/hw/setup.rs` | What is installed, the states, set-up and removal behind Windows' permission prompt, and their sentences. |
 | `src/hw/status.rs` | The status file's fields and layout number. |
-| `src/hw/boards.rs` | Since pre-release 3, used on both systems: the record of sensor chips and boards, and what each input is called. |
+| `src/hw/boards.rs` | Since Beta 0.21.0 itself, used on both systems: the record of sensor chips and boards, and what each input is called. |
 
 **New: other**
 

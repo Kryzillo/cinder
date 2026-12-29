@@ -1,7 +1,7 @@
 # Windows hardware access: what is supported
 
 For Cinder Beta 0.21.0 pre-release 1, written 2026-12-28 from the code; section 3, the sensor chip rows of section 4
-and the rows it touches in section 5 brought up to pre-release 3 on 2026-12-29. Each part names the file and the list
+and the rows it touches in section 5 brought up to Beta 0.21.0 itself on 2026-12-29. Each part names the file and the list
 in it that it was taken from, so that it can be checked.
 
 **Of the Windows readings below, only the Intel processor's have run on real hardware, and on one PC**: one Intel laptop (Core i7-12800HX; `testing.md`, "Results").
@@ -165,7 +165,7 @@ been sent by then.
   a temperature input. Only 1 to 124 °C counts as a reading: an input with nothing connected reads outside that.
   CPUTIN is a sensor of the board near the processor's socket. It is shown under that name, as the board's, and
   never as the processor's temperature.
-- **Voltages** (since pre-release 3), in volts at the chip's pin, one byte an input. A byte of 0 (an input that isn't
+- **Voltages** (since Beta 0.21.0 itself), in volts at the chip's pin, one byte an input. A byte of 0 (an input that isn't
   in use) and one of all ones are no reading. What the chip halves inside itself is doubled again; a divider on the
   board is undone in the app, and only for boards in its record (`src/hw/boards.rs`).
   - Nuvoton: inputs 0 to 14, bank 4, registers 0x80 to 0x8E, 8 mV a count. Doubled: inputs 2, 3, 7 and 8, and on the
@@ -223,7 +223,7 @@ Nuvoton chip that was found gives no fan readings: at most every 10 s, and at mo
 
 To the chip's monitoring ports (its address + 5 and + 6), every second:
 
-6. **Register numbers** of the registers that are read (to address + 5). Voltages added more of these in pre-release 3,
+6. **Register numbers** of the registers that are read (to address + 5). Voltages added more of these in Beta 0.21.0 itself,
    and no other kind of write, port or bank.
 7. **The bank** (Nuvoton only): register 0x4E is written before every register read, with 0x80, 0 or 4, and set
    back to 0 after each pass. ITE chips are never written a bank; Cinder checks that the bank is 0 before and after
@@ -262,7 +262,7 @@ a processor model or chip.
 | AMD 17h, 19h, 1Ah, models in the die table | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
 | AMD 17h, 19h, 1Ah, other models | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware (processor temperature and power only) |
 | AMD before family 17h, Hygon | unit-tested against simulated hardware, not run on real hardware (whatever the kernel's drivers give) | not supported |
-| Nuvoton NCT6798D, the test PC's | Fan speeds, temperatures and voltages: run on real hardware, pre-release 3 included (`testing.md`, "Results") | unit-tested against simulated hardware, not run on real hardware |
+| Nuvoton NCT6798D, the test PC's | Fan speeds, temperatures and voltages: run on real hardware, Beta 0.21.0 itself included (`testing.md`, "Results") | unit-tested against simulated hardware, not run on real hardware |
 | Nuvoton NCT6791D | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
 | Nuvoton NCT6792D | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
 | Nuvoton NCT6793D | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
@@ -278,7 +278,7 @@ a processor model or chip.
 | Any other sensor chip | Sensors rows where the kernel has a driver for it; fans on Overview too for the chips in SUPPORT_MATRIX.md's table: unit-tested against simulated hardware, not run on real hardware | not supported |
 
 On Linux Cinder knows more chips than these. The whole record, with each chip's driver and the boards whose voltages
-have names, is in [SUPPORT_MATRIX.md](../../SUPPORT_MATRIX.md), "Beta 0.21.0 pre-release 3's new parts". Fans can only
+have names, is in [SUPPORT_MATRIX.md](../../SUPPORT_MATRIX.md), "Beta 0.21.0's new parts". Fans can only
 be set on the chips the kernel's `nct6775` driver shows under a name that starts with `nct67`.
 
 ## 5. Windows and Linux after this work

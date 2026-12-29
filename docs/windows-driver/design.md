@@ -18,7 +18,7 @@ On Windows, with PawnIO installed and Cinder's hardware service set up (both opt
   firmware's lock (Intel, shown, not changed), what is holding the processor back (Intel), and the voltage each
   core requests (Intel, labeled as requested). On AMD the service also reads each core complex die's temperature;
   the app shows the hottest of them as "hottest die" and does not list them one by one.
-- Motherboard (opt-in, experimental): fan speeds, the sensor chip's board temperatures and, since pre-release 3, its
+- Motherboard (opt-in, experimental): fan speeds, the sensor chip's board temperatures and, since Beta 0.21.0 itself, its
   voltages, on the Nuvoton and ITE chips listed in `support.md`.
 
 Without the driver or the service Cinder runs as before, and each page says which of the two is missing instead of

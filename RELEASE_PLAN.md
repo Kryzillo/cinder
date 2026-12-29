@@ -1,12 +1,12 @@
 # Release plan
 
-Where Cinder stands for a public release, and what's left. The newest version is Beta 0.20.0 (2026-12-28). 1.0.0 follows
+Where Cinder stands for a public release, and what's left. The newest version is Beta 0.21.0 (2026-12-29). 1.0.0 follows
 once the hardware checks below are done, all but number 8, which needs 1.0.0 itself. Cinder's updater never offers a
 pre-release, so those have to be downloaded by hand.
 
 Beta 0.21.0 pre-release 1 adds hardware readings on Windows (processor temperature and power, case fan speeds) through
 the PawnIO driver and a hardware service of Cinder's own. Only its Intel processor readings have run on real hardware,
-on one laptop; see check 13 and [docs/windows-driver](docs/windows-driver/README.md). Pre-release 3 adds named
+on one laptop; see check 13 and [docs/windows-driver](docs/windows-driver/README.md). Beta 0.21.0 itself adds named
 motherboard readings, crashes and errors, battery, performance over time and network diagnostics; see check 14.
 
 ## Before 1.0.0
@@ -57,7 +57,7 @@ TESTING.md.
     processor readings shows a wrong figure; the motherboard chip is read by writing a few bytes to it, which is why it
     stays experimental and off by default until boards have been tried. ([Hardware
     sensors](TESTING.md#hardware-sensors-windows), [docs/windows-driver/testing.md](docs/windows-driver/testing.md))
-14. **Pre-release 3's new parts**: the new pages in Cinder's own window on a real PC; a laptop charging and on
+14. **Beta 0.21.0's new parts**: the new pages in Cinder's own window on a real PC; a laptop charging and on
     battery; a connected Wi-Fi, a pulled cable and a sleep; a crash of a real PC and what is shown before it; one
     real game over six sessions or more on Windows; voltage names beside the firmware's page on any listed board. None
     of these has been seen yet, except in a Windows virtual machine (the pages, a blue screen, a pulled cable). ([Crashes and errors](TESTING.md#crashes-and-errors), [Performance over
@@ -70,6 +70,7 @@ way.
 
 ### Building and publishing
 
+- Every release needs its notes first: [docs/release-notes](docs/release-notes/README.md) has the format and the steps.
 - The setup program, its uninstaller and the packaging script changed in pre-release 2. Builds made by hand were tried on
   the test PCs (SUPPORT_MATRIX.md). The setup program GitHub makes has to be installed, updated over an older version and
   uninstalled once for every release.
@@ -157,7 +158,7 @@ publish a bad file with matching checksums, and Cinder would accept it.
   Intel laptop so far. Left to do: a second processor socket, AMD core voltage, and what
   [docs/windows-driver/limits.md](docs/windows-driver/limits.md) lists under "Recommended next steps".
 - **Fan speeds.** In since the same pre-release for 13 Nuvoton and ITE sensor chips, experimental and off by default;
-  the chips' voltages since pre-release 3.
+  the chips' voltages since Beta 0.21.0 itself.
 - **Fan control.** Not started. It comes only after the sensor chips have been read on real boards, and needs a safe
   fallback for when the service stops.
 - **Graphics tuning.** AMD (through ADLX) and NVIDIA (through NVML and a background task) are in, see SUPPORT_MATRIX.md

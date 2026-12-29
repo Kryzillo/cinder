@@ -79,7 +79,7 @@ pub struct Status {
     /// them is the processor's own temperature.
     pub board_temps: Vec<(String, f32)>,
     /// The chip's voltage inputs by number, as Linux counts them, in V. What the chip halves inside itself is doubled
-    /// again; a divider on the board isn't undone (`boards::BOARDS` has those). Empty from a service before 0.21.0-pre.3.
+    /// again; a divider on the board isn't undone (`boards::BOARDS` has those). Empty from a service before 0.21.0.
     pub board_volts: Vec<(u8, f32)>,
 }
 

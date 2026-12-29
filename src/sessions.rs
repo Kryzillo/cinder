@@ -285,7 +285,7 @@ pub struct Session {
     pub display: String,
     /// Averages of the time each part was loaded only (`LOADED`), so menus and loading screens don't move them: by the
     /// reading's name, and `FANS`, `HEAT` and `POWER`. The graphics card's readings and the frame rate count while the
-    /// card is loaded, the others while the processor is. Empty in sessions of a Cinder before 0.21 pre-release 3.
+    /// card is loaded, the others while the processor is. Empty in sessions of a Cinder before 0.21.0.
     pub loaded: BTreeMap<String, f32>,
     /// Seconds the processor and the graphics card were loaded.
     pub loaded_s: [f32; 2],

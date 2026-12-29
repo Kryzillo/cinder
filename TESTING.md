@@ -160,7 +160,7 @@ full checks for each kind of PC. The short version:
       match the firmware's page, and the voltages that have a name? Do the fans behave as always? If anything is odd,
       switch it off, restart the PC and send a report.
 - [ ] **After a sleep**: are the readings back, with no absurd power figure?
-- [ ] **After updating Cinder from pre-release 1 or 2**: do the readings go on before you click **Update…**, does the
+- [ ] **After updating Cinder from 0.21.0 pre-release 1 or 2**: do the readings go on before you click **Update…**, does the
       Sensors page say that the older service doesn't read voltages, and are they there afterwards?
 - [ ] **Remove**: is the service gone from Windows' Services list and `C:\Program Files\Cinder\Hardware` deleted,
       with PawnIO still installed?
@@ -781,7 +781,7 @@ rm -rf "$T"
   again except `format_loop_device`; `live_network` ran too.
   `live_gpu_load_runs_and_stops` ran inside a hidden desktop session of its own, so nothing showed on the
   real screen. Results are in SUPPORT_MATRIX.md.
-- Beta 0.21.0 pre-release 3: all automatic tests passed on Linux (931 for Cinder, 64 for its background service). On a
+- Beta 0.21.0: all automatic tests passed on Linux (931 for Cinder, 64 for its background service). On a
   real Windows 11 laptop: 834 of 834. Of the checks above, the new ones for the motherboard ran on the SteamOS PC,
   the ones for the battery on the laptop, and those for the logs, the sensor log and the network on both; results are
   in SUPPORT_MATRIX.md. On Linux no battery check found a battery to read.

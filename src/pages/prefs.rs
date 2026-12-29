@@ -358,7 +358,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
 const HW_ABOUT: &str = "Windows only gives the processor's temperature and power, and the fan speeds, to a kernel driver. \
     Cinder uses PawnIO for that, a signed driver you install yourself from pawnio.eu, and a small background service of its own that reads the sensors, sets no fan speed, power limit or voltage, and runs while Cinder is open. \
     Nothing is installed or set up until you click a button here. \
-    These readings are new in this pre-release and have been run on one Intel laptop so far. \
+    These readings are new and have been run on one Intel laptop so far. \
     Before updating or removing PawnIO, close Cinder: its service keeps PawnIO open until about 15 seconds after Cinder closes.";
 const HW_BOARD: &str = "Also read the motherboard's sensor chip (fan speeds, temperatures, voltages)";
 const HW_BOARD_WARNING: &str = "It hasn't been run on real boards yet. Don't use it alongside the board maker's own fan software, which talks to the same chip. It sets no fan speed. On Nuvoton chips it opens the lock on the sensor registers when the firmware closed it, as other monitoring tools do.";

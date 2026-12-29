@@ -741,7 +741,7 @@ itself copies `%APPDATA%` to the company's server and to other PCs.)
   from other drives, and its page says so. Deleting it starts the drives' histories over.
 - `benchmark-running`: only while a benchmark's temporary file exists, or one was left behind; it names that file.
 
-Since Beta 0.21.0 pre-release 3 also:
+Since Beta 0.21.0 also:
 
 - `crash-history.json`: at most 500 crashes and errors from the system's logs. It holds the file names of programs that
   crashed and of the files they crashed in, never a folder, a command line, an account or a serial number.
@@ -777,7 +777,8 @@ run by name:
 Linux builds need only a C toolchain (`build-essential`): graphics and windowing libraries are loaded at run time.
 Packages: `packaging/package-linux.sh` and `packaging/windows/package.ps1` (needs Inno Setup 6 or newer).
 CI builds and tests both platforms on every push to `main` and every pull request, and checks that the Linux programs
-need no newer glibc than 2.34. A `v*` tag makes a draft release; it must match the version in `Cargo.toml`.
+need no newer glibc than 2.34. A `v*` tag makes a draft release; it must match the version in `Cargo.toml`, and
+[docs/release-notes](docs/release-notes/README.md) has to have that version's notes.
 A tag with a hyphen, such as `v1.1.0-pre.1`, is marked as a pre-release.
 
 After a change to `Cargo.lock` or to the features in `Cargo.toml`, run `python3 tools/licenses.py` and commit

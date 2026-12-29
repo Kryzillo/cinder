@@ -1,6 +1,6 @@
 # Hardware sensors on Windows: setting up, updating and removing
 
-For Cinder Beta 0.21.0, up to pre-release 3. This page is for people who use Cinder on Windows.
+For Cinder Beta 0.21.0. This page is for people who use Cinder on Windows.
 
 Windows does not let an ordinary program read the processor's temperature and power, or the speeds of the case fans.
 It gives them only to a kernel driver. From this version on Cinder can read them through one, if you want it to:
@@ -82,7 +82,7 @@ it opens the lock on the sensor registers when the firmware closed it, as other 
 - Once the service is set up, the switch shows what the service does. There is one service for the whole PC, so
   the switch is the same for every Windows account, and changing it on one changes it for all.
 - With it on, fan speeds show on Overview, Performance and Sensors, and the board's temperatures and voltages on the
-  Sensors page under "Motherboard" with the chip's name. Voltages need the service of pre-release 3 or newer: click
+  Sensors page under "Motherboard" with the chip's name. Voltages need the service of Beta 0.21.0 itself, not of its pre-releases: click
   **Update…** if you set it up before. +12V, +5V and memory have a name only on boards in Cinder's list; elsewhere they
   are "Voltage N", as measured at the chip's pin. A fan gets its row once it has been seen turning.
 
