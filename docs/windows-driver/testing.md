@@ -321,8 +321,18 @@ It is one PC: it says nothing about other Intel models, about AMD, or about any 
 | Full load again, a build of `fe542d1` made on the Linux build machine | The service stayed up; its status was 2 to 7 s old when looked at (1 to 2 s when idle). Package power fell from 95 to 67 W as the laptop throttled; Windows' meter read within 3.1 W of it in all 15 samples that had a figure. Two samples had no power figure (a slow read, left out as designed). Package 94 to 96 °C against a limit of 100 °C, and "held back by heat" in every sample under load, none before or after. Requested core voltages 0.93 to 1.04 V. |
 | Sleep (Modern Standby, the only kind this laptop has) for about two minutes, woken by a timer | The same service process was running afterwards, with no error, no restart and a fresh status each second. The first status after waking was not seen. |
 
-Still not done on the laptop: looking at the window (it was run over a remote shell), Memory Integrity on, removal,
-a load at ordinary priority that reaches full power, and hibernation.
+**The installer and the window**, the same day, with GitHub's build of `aacea2a` and then a build of the fix below.
+
+| Step | What happened |
+|---|---|
+| GitHub's installer run over an installed Cinder Beta 0.20.0 | It closed the open window and installed; one entry in Windows' list of programs, version 0.21.0-pre.1. |
+| The window, in safe mode (which this laptop was in) | The cards said "See Settings", and Settings said "Cinder doesn't start the service in safe mode". As designed. |
+| "Try normal mode" | **A defect, and not a new one**: Cinder crashed at start inside Intel's Vulkan driver (igvk64.dll 30.0.101.1994, access violation), as Beta 0.20.0 had on this laptop, which is why it was in safe mode. |
+| The fix | On Windows Cinder passes over Intel's Vulkan driver when it chooses what to draw with; every other choice is as before. |
+| Normal mode with the fix | Started, drawing with "Intel(R) UHD Graphics (Dx12, IntegratedGpu)". The app started the service by itself, with no prompt. Overview showed the processor's temperature and power, Sensors listed them, and Tuning → Processor listed each core's temperature and requested voltage, the limit ("limit 100 °C · 41 °C to spare") and "Held back by: Nothing right now". |
+
+Still not done on the laptop: Memory Integrity on, a load at ordinary priority that reaches full power, and
+hibernation.
 
 One thing this run showed that the design did not know: Windows itself offers the package's power on this laptop
 through its energy meter counters, without any driver.

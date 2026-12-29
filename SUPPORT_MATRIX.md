@@ -110,11 +110,11 @@ run.
 
 | Reading on Windows | On which hardware | State |
 |---|---|---|
-| Processor temperature, each core's temperature, the processor's temperature limit | Intel family 6 (Core and its relatives) that gives its limit | Written, not yet run on real hardware; testers wanted |
-| Processor power | Intel family 6, except six Atom models | Written, not yet run on real hardware; testers wanted |
-| The processor's power limits (PL1, PL2, each switched on or off, time window, locked), shown and not changed | The same | Written, not yet run on real hardware; testers wanted |
-| What is holding the processor back | Intel family 6 with a package sensor: heat or a power limit. Skylake to Arrow Lake desktop and laptop models: also the regulator's current | Written, not yet run on real hardware; testers wanted |
-| Voltage each core requests (not a measured voltage) | Intel Sandy Bridge to Broadwell, and Skylake to Arrow Lake desktop and laptop models | Written, not yet run on real hardware; testers wanted |
+| Processor temperature, each core's temperature, the processor's temperature limit | Intel family 6 (Core and its relatives) that gives its limit | Run on one laptop (Core i7-12800HX); written and not run for other models; testers wanted |
+| Processor power | Intel family 6, except six Atom models | Run on one laptop (Core i7-12800HX); written and not run for other models; testers wanted |
+| The processor's power limits (PL1, PL2, each switched on or off, time window, locked), shown and not changed | The same | Run on one laptop (Core i7-12800HX); written and not run for other models; testers wanted |
+| What is holding the processor back | Intel family 6 with a package sensor: heat or a power limit. Skylake to Arrow Lake desktop and laptop models: also the regulator's current | Run on one laptop (Core i7-12800HX); written and not run for other models; testers wanted |
+| Voltage each core requests (not a measured voltage) | Intel Sandy Bridge to Broadwell, and Skylake to Arrow Lake desktop and laptop models | Run on one laptop (Core i7-12800HX); written and not run for other models; testers wanted |
 | Processor temperature | AMD families 17h, 19h and 1Ah (Ryzen, Threadripper, EPYC from Zen to Zen 5) | Written, not yet run on real hardware; testers wanted |
 | Core complex die temperatures, read by the service; the app shows only the hottest of them, as "hottest die" | The AMD models listed in support.md | Written, not yet run on real hardware; testers wanted |
 | Processor power | AMD processors of those families that report energy counters | Written, not yet run on real hardware; testers wanted |

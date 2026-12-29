@@ -13,11 +13,13 @@ installs by itself: **PawnIO**, a signed driver you install yourself from [pawni
 background service of Cinder's own, set up with one click and one permission prompt. Without them Cinder works as
 before.
 
-**None of this has run on a real Windows PC yet.** No Windows PC with real sensors could be reached, so every
-Windows hardware reading is written from public documentation and other programs' source and checked against
-simulated hardware only. Testers are wanted: [docs/windows-driver/install.md](docs/windows-driver/install.md) says
-how to set it up and remove it, [docs/windows-driver/testing.md](docs/windows-driver/testing.md) what to check and
-what to send back, and [docs/windows-driver/limits.md](docs/windows-driver/limits.md) what is known not to work.
+**It has run on one real Windows PC, an Intel laptop** (Core i7-12800HX): temperatures, power, the power limits
+and "held back by heat" read there, and the power agreed with Windows' own meter. No AMD processor, no other Intel
+model, no motherboard sensor chip and no fan has run it: for those, every reading is written from public
+documentation and other programs' source and checked against simulated hardware only. Testers are wanted:
+[docs/windows-driver/install.md](docs/windows-driver/install.md) says how to set it up and remove it,
+[docs/windows-driver/testing.md](docs/windows-driver/testing.md) what to check, what to send back and what was run,
+and [docs/windows-driver/limits.md](docs/windows-driver/limits.md) what is known not to work.
 
 It also fixes problems found in the Linux code while the two systems were compared.
 
@@ -71,8 +73,10 @@ It also fixes problems found in the Linux code while the two systems were compar
   rows; total power is the processor's plus the graphics card's; a processor stress test can stop for heat; the
   processor temperature alert and the overlay's processor temperature and power lines work; game sessions record
   the processor's temperature and power.
-- Windows: Tuning → Processor shows the power limits as set by the firmware. Cinder doesn't change them on Windows:
+- Windows: Tuning → Processor shows the processor's power limits. Cinder doesn't change them on Windows:
   set them in the BIOS.
+- Windows, fixed: Cinder crashed at every start on a laptop with Intel graphics and an older Intel driver (inside
+  Intel's Vulkan driver), and then ran in safe mode. It now draws with Direct3D 12 on Intel graphics.
 - Windows: a firmware thermal zone that is limiting has a line of its own and is no longer worded as the
   processor's, once the service reads the processor's own reasons.
 - Windows: the average clock is now the average of the cores' own clocks, as on Linux. This is the one figure

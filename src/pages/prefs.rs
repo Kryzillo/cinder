@@ -354,7 +354,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
 const HW_ABOUT: &str = "Windows only gives the processor's temperature and power, and the fan speeds, to a kernel driver. \
     Cinder uses PawnIO for that, a signed driver you install yourself from pawnio.eu, and a small background service of its own that reads the sensors, sets no fan speed, power limit or voltage, and runs while Cinder is open. \
     Nothing is installed or set up until you click a button here. \
-    These readings are new in this pre-release and haven't been run on real hardware yet. \
+    These readings are new in this pre-release and have been run on one Intel laptop so far. \
     Before updating or removing PawnIO, close Cinder: its service keeps PawnIO open until about 15 seconds after Cinder closes.";
 const HW_BOARD: &str = "Also read the motherboard's sensor chip (fan speeds, board temperatures)";
 const HW_BOARD_WARNING: &str = "It hasn't been run on real boards yet. Don't use it alongside the board maker's own fan software, which talks to the same chip. It sets no fan speed. On Nuvoton chips it opens the lock on the sensor registers when the firmware closed it, as other monitoring tools do.";
@@ -797,7 +797,7 @@ fn the_hardware_sensors_card_offers_only_what_the_state_allows() {
         assert!(has(d, "Hardware sensors") && has(d, "a signed driver you install yourself from pawnio.eu") && has(d, "sets no fan speed, power limit or voltage"), "{d:?}");
         // no more than is true: nothing here ran on real hardware, the service does write one lock bit on Nuvoton
         // chips (so no "only reads"), and PawnIO can't be updated under an open Cinder
-        assert!(has(d, "haven't been run on real hardware yet") && has(d, "Before updating or removing PawnIO, close Cinder") && !has(d, "only reads"), "{d:?}");
+        assert!(has(d, "have been run on one Intel laptop so far") && has(d, "Before updating or removing PawnIO, close Cinder") && !has(d, "only reads"), "{d:?}");
         assert!(has(d, HW_BOARD) && has(d, "experimental") && has(d, "It hasn't been run on real boards yet.") && has(d, "it opens the lock on the sensor registers"), "{d:?}");
         assert!(has(d, state), "{state}: {d:?}");
         for button in ["Get PawnIO…", "Set up…", "Update…", "Remove"] {

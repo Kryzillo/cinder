@@ -283,6 +283,25 @@ fn run(safe: Option<&'static str>) -> eframe::Result {
     run
 }
 
+/// Which of the adapters Windows lists Cinder draws with, as wgpu itself would choose (the first of the kind the
+/// power preference asks for, then the next kind), with one exception: Intel's Vulkan driver is passed over. It
+/// crashed Cinder at every start on a 12th-generation laptop (igvk64.dll 30.0.101.1994, an access violation inside
+/// the driver), where the same graphics chip's Direct3D 12 adapter draws fine.
+/// `infos`: each adapter's vendor, backend and kind; `fits`: whether an adapter can draw to the window.
+#[cfg(windows)]
+fn pick_adapter(infos: &[(u32, eframe::wgpu::Backend, eframe::wgpu::DeviceType)], fast_first: bool, fits: impl Fn(usize) -> bool) -> Option<usize> {
+    use eframe::wgpu;
+    use wgpu::DeviceType::*;
+    let rank = |kind: wgpu::DeviceType| match (kind, fast_first) {
+        (IntegratedGpu, false) | (DiscreteGpu, true) => 0,
+        (IntegratedGpu, true) | (DiscreteGpu, false) => 1,
+        (Cpu, _) => 3,
+        _ => 2,
+    };
+    let intel_vulkan = |i: &usize| infos[*i].0 == 0x8086 && infos[*i].1 == wgpu::Backend::Vulkan;
+    (0..infos.len()).filter(|i| !intel_vulkan(i)).filter(|i| fits(*i)).min_by_key(|i| rank(infos[*i].2))
+}
+
 /// Direct3D 12 on the power-saving GPU (a monitor shouldn't keep a laptop's fast GPU awake); safe mode draws with
 /// WARP, Windows' software renderer.
 #[cfg(windows)]
@@ -293,11 +312,42 @@ fn wgpu_options(safe: bool) -> eframe::egui_wgpu::WgpuConfiguration {
     if wgpu::PowerPreference::from_env().is_none() {
         setup.power_preference = wgpu::PowerPreference::LowPower;
     }
-    if safe {
-        setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters: &[wgpu::Adapter], _surface: Option<&wgpu::Surface<'_>>| {
-            let soft = adapters.iter().find(|a| a.get_info().device_type == wgpu::DeviceType::Cpu);
-            soft.or(adapters.first()).cloned().ok_or_else(|| "no graphics adapter".to_string())
-        }));
-    }
+    let fast_first = setup.power_preference == wgpu::PowerPreference::HighPerformance;
+    setup.native_adapter_selector = Some(std::sync::Arc::new(move |adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
+        let picked = if safe {
+            adapters.iter().find(|a| a.get_info().device_type == wgpu::DeviceType::Cpu)
+        } else {
+            let infos: Vec<(u32, wgpu::Backend, wgpu::DeviceType)> = adapters.iter().map(|a| (a.get_info().vendor, a.get_info().backend, a.get_info().device_type)).collect();
+            // (an adapter that is left out is not asked about the window either: asking is a call into its driver)
+            pick_adapter(&infos, fast_first, |i| surface.is_none_or(|s| adapters[i].is_surface_supported(s))).map(|i| &adapters[i])
+        };
+        picked.or(adapters.first()).cloned().ok_or_else(|| "no graphics adapter".to_string())
+    }));
     WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(setup), ..Default::default() }
+}
+
+#[cfg(all(test, windows))]
+mod adapter_tests {
+    use super::pick_adapter;
+    use eframe::wgpu::{Backend::*, DeviceType::*};
+
+    #[test]
+    fn intels_vulkan_driver_is_passed_over_and_every_other_choice_is_wgpus() {
+        let (intel, amd, nvidia, microsoft) = (0x8086, 0x1002, 0x10de, 0x1414);
+        // the laptop that crashed: Intel graphics under Vulkan and Direct3D 12, and Windows' software renderer
+        let laptop = [(intel, Vulkan, IntegratedGpu), (intel, Dx12, IntegratedGpu), (microsoft, Dx12, Cpu)];
+        assert_eq!(pick_adapter(&laptop, false, |_| true), Some(1));
+        // only its Vulkan adapter: the software renderer rather than the driver that crashes
+        assert_eq!(pick_adapter(&[laptop[0], laptop[2]], false, |_| true), Some(1));
+        // other makers keep the first adapter of the kind asked for, Vulkan included
+        let desktop = [(nvidia, Vulkan, DiscreteGpu), (amd, Vulkan, IntegratedGpu), (nvidia, Dx12, DiscreteGpu), (amd, Dx12, IntegratedGpu)];
+        assert_eq!((pick_adapter(&desktop, false, |_| true), pick_adapter(&desktop, true, |_| true)), (Some(1), Some(0)));
+        // a laptop with Intel graphics and a second card: the power-saving one, by Direct3D 12
+        let two = [(intel, Vulkan, IntegratedGpu), (nvidia, Vulkan, DiscreteGpu), (intel, Dx12, IntegratedGpu), (nvidia, Dx12, DiscreteGpu)];
+        assert_eq!((pick_adapter(&two, false, |_| true), pick_adapter(&two, true, |_| true)), (Some(2), Some(1)));
+        // one that can't draw to the window is left out, and Intel's Vulkan adapter isn't even asked
+        assert_eq!(pick_adapter(&desktop, false, |i| i != 1), Some(3));
+        assert_eq!(pick_adapter(&laptop, false, |i| { assert_ne!(i, 0); true }), Some(1));
+        assert_eq!(pick_adapter(&[], false, |_| true), None);
+    }
 }
