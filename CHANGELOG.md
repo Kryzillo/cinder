@@ -5,7 +5,7 @@ counts changes made between releases. The betas before 0.19.0 were numbered 3.0.
 
 ## Beta 0.21.0 pre-release 2
 
-A pre-release (`0.21.0-pre.2`), not published yet.
+A pre-release (`0.21.0-pre.2`). Cinder's updater never offers pre-releases, so this one has to be downloaded by hand.
 
 **Epic Games on Windows: the rebuilt launcher, and covers**
 
