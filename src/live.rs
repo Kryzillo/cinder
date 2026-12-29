@@ -525,7 +525,7 @@ fn the_support_report_names_nothing() {
         let found = search(&String::from_utf8_lossy(&std::fs::read(f).unwrap()));
         // the stores that are there to hold games' and programs' names, and drives by their key; none goes in a report
         let names_things = rel == "games.json" || rel.starts_with("game-sessions") || rel.starts_with("sessions/") || rel.starts_with("storage/");
-        let keyed = names_things || ["drive-health.json", "benchmark-results.json", "drive-salt"].contains(&rel.as_str());
+        let keyed = names_things || ["drive-health.json", "battery-health.json", "benchmark-results.json", "drive-salt"].contains(&rel.as_str());
         println!("kept: {} ({} bytes): {found:?}", if rel.starts_with("sessions/") { "sessions/<a session>".to_string() } else { rel.clone() }, std::fs::metadata(f).map_or(0, |m| m.len()));
         assert!(found[0] == 0 && found[2] == 0, "{rel} holds a drive's identifier or the home folder");
         assert!(keyed || found[1] == 0, "{rel} holds a drive's key");

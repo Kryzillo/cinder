@@ -500,6 +500,16 @@ fn feature_shots() {
     shoot(&mut h, "health-light-narrow");
     h.state_mut().settings.appearance = 2;
 
+    // Health, Battery: a worn battery in use, then with one that says little and one that couldn't be read
+    crate::pages::battery::demo(h.state_mut(), &mut shared.lock().unwrap(), false);
+    h.set_size(vec2(1320.0, 1500.0));
+    shoot(&mut h, "health-battery");
+    h.state_mut().settings.appearance = 1;
+    crate::pages::battery::demo(h.state_mut(), &mut shared.lock().unwrap(), true);
+    h.set_size(vec2(760.0, 3600.0));
+    shoot(&mut h, "health-battery-two-light-narrow");
+    h.state_mut().settings.appearance = 2;
+
     // Drives, Benchmark: each state of the tab
     use crate::bench::Demo as Bench;
     for (phase, name, height) in [(Bench::Idle, "bench-idle", 1300.0), (Bench::Confirm, "bench-confirm", 1300.0), (Bench::Running, "bench-running", 1300.0), (Bench::Finished, "bench-finished", 2400.0), (Bench::Compare, "bench-compare", 2100.0)] {

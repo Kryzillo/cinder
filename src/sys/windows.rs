@@ -699,6 +699,8 @@ pub struct Sampler {
     /// Metric index behind each entry of `sensors()`.
     sensor_idx: Vec<usize>,
     last: [f32; m::N],
+    /// Whether the PC ran from its battery when that was last looked at (on `Sample::t`'s clock).
+    power: (f64, Option<bool>),
     /// When the network cards' counters were last read, and what they were.
     prev_net: Option<(Instant, HashMap<u64, [u64; 2]>)>,
     /// P-core (1), E-core (2) or neither (0) for each logical processor, from Windows' efficiency classes.
@@ -850,6 +852,7 @@ impl Sampler {
             others: found,
             sensor_idx: Vec::new(),
             last: [f32::NAN; m::N],
+            power: (f64::NEG_INFINITY, None),
             prev_net: None,
             kinds: crate::powerplan::kinds(),
             hw,
@@ -1040,6 +1043,10 @@ impl Sampler {
             v[m::TOTAL_W] = parts.iter().map(|p| p.1).sum();
         }
         s.power_parts = parts;
+        if s.t - self.power.0 >= 5.0 {
+            self.power = (s.t, battery::on_battery());
+        }
+        s.on_battery = self.power.1;
         self.last = s.v;
         add_seen(&mut self.sensor_idx, &s.v);
         s
@@ -1344,13 +1351,12 @@ fn drive_temp(h: HANDLE) -> (f32, Option<f32>) {
     (now.unwrap_or(f32::NAN), warn)
 }
 
-/// Each disk's device node by its drive number (\\.\PhysicalDriveN), from the disk interfaces SetupAPI lists.
-fn disk_nodes() -> HashMap<u32, u32> {
+/// Every device interface of a kind that is there now, as SetupAPI lists them: its path and its device node.
+fn interfaces(kind: &windows_sys::core::GUID) -> Vec<(String, u32)> {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
-    use windows_sys::Win32::System::Ioctl::{GUID_DEVINTERFACE_DISK, IOCTL_STORAGE_GET_DEVICE_NUMBER};
-    let mut out = HashMap::new();
+    let mut out = Vec::new();
     // SAFETY: a plain query; the list is destroyed below
-    let set = unsafe { SetupDiGetClassDevsW(&GUID_DEVINTERFACE_DISK, null(), null_mut(), DIGCF_PRESENT | DIGCF_DEVICEINTERFACE) };
+    let set = unsafe { SetupDiGetClassDevsW(kind, null(), null_mut(), DIGCF_PRESENT | DIGCF_DEVICEINTERFACE) };
     if set == -1 {
         return out;
     }
@@ -1359,7 +1365,7 @@ fn disk_nodes() -> HashMap<u32, u32> {
         let mut itf: SP_DEVICE_INTERFACE_DATA = unsafe { std::mem::zeroed() };
         itf.cbSize = size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
         // SAFETY: the list and interface struct above
-        if unsafe { SetupDiEnumDeviceInterfaces(set, null(), &GUID_DEVINTERFACE_DISK, i, &mut itf) } == 0 {
+        if unsafe { SetupDiEnumDeviceInterfaces(set, null(), kind, i, &mut itf) } == 0 {
             break;
         }
         // SP_DEVICE_INTERFACE_DETAIL_DATA_W: its size, then the interface's path from byte 4
@@ -1373,19 +1379,22 @@ fn disk_nodes() -> HashMap<u32, u32> {
             continue;
         }
         // SAFETY: the same buffer read as UTF-16, from the path on
-        let path = from_wide(unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u16>().add(2), buf.len() * 2 - 2) });
-        // STORAGE_DEVICE_NUMBER: DeviceType, then DeviceNumber
-        let number = open_device(&path, |h| {
-            let mut b = [0u8; 12];
-            ioctl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, &[], &mut b).then(|| u32::from_le_bytes([b[4], b[5], b[6], b[7]]))
-        });
-        if let Some(Some(n)) = number {
-            out.insert(n, dev.DevInst);
-        }
+        out.push((from_wide(unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u16>().add(2), buf.len() * 2 - 2) }), dev.DevInst));
     }
     // SAFETY: our own list, destroyed once
     unsafe { SetupDiDestroyDeviceInfoList(set) };
     out
+}
+
+/// Each disk's device node by its drive number (\\.\PhysicalDriveN).
+fn disk_nodes() -> HashMap<u32, u32> {
+    use windows_sys::Win32::System::Ioctl::{GUID_DEVINTERFACE_DISK, IOCTL_STORAGE_GET_DEVICE_NUMBER};
+    // STORAGE_DEVICE_NUMBER: DeviceType, then DeviceNumber
+    let number = |h: HANDLE| {
+        let mut b = [0u8; 12];
+        ioctl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, &[], &mut b).then(|| u32::from_le_bytes([b[4], b[5], b[6], b[7]]))
+    };
+    interfaces(&GUID_DEVINTERFACE_DISK).into_iter().filter_map(|(path, node)| Some((open_device(&path, number)??, node))).collect()
 }
 
 /// One of a PCI device's link properties (DEVPKEY_PciDevice_*: 9 speed now, 10 width now, 11 max speed, 12 max width;

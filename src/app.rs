@@ -674,6 +674,7 @@ impl App {
             crate::sessions::write(due);
         }
         crate::sessions::flush();
+        crate::battery::closing();
         let library = crate::games::lock(&self.lib).closing();
         for writer in [history, library, self.bench.closing()].into_iter().flatten() {
             crate::sessions::wait(|| writer.is_finished(), std::time::Duration::from_secs(3));
@@ -808,7 +809,7 @@ impl App {
             renderer: self.renderer.clone(),
             safe: self.safe.map(String::from),
             description,
-            counts: diag::counts(&data.health, self.bench.view().records.len()),
+            counts: diag::counts(&data.health, self.bench.view().records.len()) + &crate::battery::report(&data.batteries).iter().map(|l| format!("  {l}\n")).collect::<String>(),
         };
         self.spawn_job(ctx, "Creating test report…", move || {
             let text = input.description.clone();

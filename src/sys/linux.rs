@@ -513,8 +513,10 @@ pub struct Sampler {
     gpu_link: String,
     fan_hw: Option<PathBuf>,
     fans: Vec<u8>,
-    /// Some laptops have two and drain one after the other.
+    /// Some laptops have two and drain one after the other. Listed again with `power`: one can be taken out.
     batteries: Vec<PathBuf>,
+    /// Whether the PC ran from its battery when that was last looked at (on `Sample::t`'s clock).
+    power: (f64, Option<bool>),
     disks: Vec<(String, Option<PathBuf>)>,
     /// Each drive's name and key as found, and for how many looks in a row /sys/block has held others (`drives_look`).
     disk_ids: Vec<(String, String)>,
@@ -619,9 +621,6 @@ impl Sampler {
         let throttle_notes = [cpu_note, gpu.as_ref().map_or_else(|| "No graphics card found.".into(), Gpu::throttle_note)];
         let fan_hw = chips.iter().find(|(_, n)| n.starts_with("nct67")).map(|c| c.0.clone());
         let fans: Vec<u8> = (1..=8).filter(|n| fan_hw.as_ref().is_some_and(|h| h.join(format!("fan{n}_input")).exists())).collect();
-        let batteries = fs::read_dir(sys("/sys/class/power_supply")).into_iter().flatten().flatten().map(|e| e.path())
-            .filter(|p| rd(p.join("type")).as_deref() == Some("Battery") && rd(p.join("scope")).as_deref() != Some("Device"))
-            .collect();
         let blocks = block_names(&sys("/sys/block"));
         let disk_temp = |b: &str| -> Option<PathBuf> {
             // not a spinning hard drive's: reading it (drivetemp) can restart some drives' spin-down timer, every 10th pass
@@ -768,7 +767,8 @@ impl Sampler {
             gpu_link: String::new(),
             fan_hw,
             fans,
-            batteries,
+            batteries: Vec::new(),
+            power: (f64::NEG_INFINITY, None),
             disks,
             links,
             disk_links: Vec::new(),
@@ -991,6 +991,11 @@ impl Sampler {
             parts.push(("GPU".to_string(), v[m::GPU_W]));
         }
         parts.retain(|p| p.1.is_finite());
+        if s.t - self.power.0 >= 5.0 {
+            self.power = (s.t, battery::on_battery());
+            self.batteries = battery::dirs();
+        }
+        s.on_battery = self.power.1;
         let bat = self.batteries.iter().map(|b| battery_w(b)).filter(|w| w.is_finite()).reduce(|a, b| a + b).unwrap_or(f32::NAN);
         let sum: f32 = parts.iter().map(|p| p.1).sum();
         if bat.is_finite() {
@@ -2299,6 +2304,91 @@ mod tests {
         bat(0, "Charging", "30000000");
         bat(1, "Full", "0");
         assert!(again(&mut s, None).v[super::m::TOTAL_W].is_nan());
+    }
+
+    /// Simulated trees only: no Linux laptop was at hand.
+    #[test]
+    fn a_battery_is_read_from_each_kind_of_driver() {
+        use crate::battery::{Status, calculated, reported};
+        let f = Fake::new("battery-kinds");
+        let put = |name: &str, files: &[(&str, &str)]| files.iter().for_each(|(file, text)| f.put(&format!("sys/class/power_supply/{name}/{file}"), text));
+        assert!(super::battery::batteries().is_empty() && super::battery::on_battery().is_none(), "a desktop");
+        // counts energy, and says nearly everything
+        put("BAT0", &[("type", "Battery"), ("present", "1"), ("status", "Discharging"), ("capacity", "62"), ("energy_full_design", "90000000"), ("energy_full", "74700000"), ("energy_now", "46300000"), ("voltage_now", "15420000"), ("power_now", "18600000"), ("cycle_count", "212"), ("temp", "314"), ("time_to_empty_now", "8000"), ("manufacturer", "Example Maker"), ("model_name", "EX-90"), ("serial_number", "TEST0001")]);
+        // counts current, signs it, and says neither its charge in % nor how long it lasts
+        put("BAT1", &[("type", "Battery"), ("status", "Discharging"), ("charge_full_design", "4000000"), ("charge_full", "3000000"), ("charge_now", "1500000"), ("voltage_now", "12000000"), ("current_now", "-1000000"), ("cycle_count", "0"), ("temp", "0")]);
+        // an empty bay, a UPS and a mouse
+        put("BAT2", &[("type", "Battery"), ("present", "0")]);
+        put("ups", &[("type", "UPS"), ("status", "Discharging"), ("capacity", "50"), ("online", "1")]);
+        put("hidpp_battery_0", &[("type", "Battery"), ("scope", "Device"), ("status", "Discharging"), ("capacity", "50")]);
+        let all = super::battery::batteries();
+        assert_eq!(all.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["BAT0", "BAT1"]);
+        let r = &all[0];
+        assert_eq!((r.unit, r.design, r.full, r.now, r.pct, r.volts), ("Wh", Some(90.0), Some(74.7), Some(46.3), Some(reported(62.0)), Some(15.42)));
+        assert_eq!((r.watts, r.status, r.left_s, r.cycles, r.maker.as_str(), r.model.as_str()), (Some(reported(18.6)), Status::Discharging, Some(reported(8000.0)), Some(212), "Example Maker", "EX-90"));
+        assert!((r.temp_c.unwrap() - 31.4).abs() < 0.01 && (r.wear().unwrap() - 17.0).abs() < 0.01 && !format!("{all:?}").contains("TEST0001"));
+        let r = &all[1];
+        assert_eq!((r.unit, r.design, r.wear(), r.pct, r.watts, r.left_s, r.cycles, r.temp_c), ("Ah", Some(4.0), Some(25.0), Some(calculated(50.0)), Some(calculated(12.0)), Some(calculated(5400.0)), None, None));
+        assert!(r.key.len() == 16 && r.key != all[0].key);
+        // swapped for another of the same make: another key. Two that can't be told apart are told apart by their order
+        put("BAT0", &[("serial_number", "TEST0002")]);
+        assert_ne!(super::battery::batteries()[0].key, all[0].key);
+        for name in ["BAT0", "BAT1"] {
+            f.gone(&format!("sys/class/power_supply/{name}"));
+            put(name, &[("type", "Battery"), ("status", "Full"), ("capacity", "100")]);
+        }
+        let twins = super::battery::batteries();
+        assert_eq!(twins[1].key, format!("{}#2", twins[0].key));
+        // junk, impossible figures and a charge past 100: not reported, never shown
+        f.gone("sys/class/power_supply/BAT1");
+        put("BAT0", &[("status", "?"), ("capacity", "4000000000"), ("energy_full_design", "0"), ("energy_full", "-5"), ("energy_now", "nonsense"), ("voltage_now", "99999999999999"), ("power_now", "inf"), ("cycle_count", "-1"), ("temp", "99999"), ("model_name", "Example\u{7}")]);
+        let r = &super::battery::batteries()[0];
+        assert_eq!((r.design, r.full, r.now, r.pct, r.volts, r.watts, r.left_s, r.cycles, r.temp_c, r.wear()), (None, None, None, None, None, None, None, None, None, None));
+        // listed and nothing readable: said, and it gets no history
+        assert!(r.gap.words().is_some_and(|w| w.0 == "Couldn't be read") && r.key.is_empty());
+        // taken out
+        f.gone("sys/class/power_supply/BAT0");
+        assert!(super::battery::batteries().is_empty());
+    }
+
+    #[test]
+    fn on_battery_goes_by_the_charger_then_by_the_batteries() {
+        let f = Fake::new("on-battery");
+        let put = |name: &str, file: &str, text: &str| f.put(&format!("sys/class/power_supply/{name}/{file}"), text);
+        let on = super::battery::on_battery;
+        put("AC", "type", "Mains");
+        put("AC", "online", "1");
+        assert_eq!(on(), None, "a desktop that lists its mains");
+        put("BAT0", "type", "Battery");
+        put("BAT0", "status", "Discharging");
+        assert_eq!(on(), Some(false), "plugged in, with a charger too weak for the load");
+        put("AC", "online", "0");
+        assert_eq!(on(), Some(true));
+        // the status is a moment behind the plug
+        put("BAT0", "status", "Full");
+        assert_eq!(on(), Some(true));
+        // on a USB-C charger
+        put("ucsi-source-psy-1", "type", "USB");
+        put("ucsi-source-psy-1", "online", "1");
+        assert_eq!(on(), Some(false));
+        // only the USB-C ports are listed, and the charger is in another socket
+        f.gone("sys/class/power_supply/AC");
+        put("ucsi-source-psy-1", "online", "0");
+        assert_eq!(on(), Some(false));
+        put("BAT0", "status", "Charging");
+        assert_eq!(on(), Some(false));
+        put("BAT0", "status", "Discharging");
+        assert_eq!(on(), Some(true));
+        // two batteries, one after the other
+        put("BAT1", "type", "Battery");
+        put("BAT1", "status", "Not charging");
+        assert_eq!(on(), Some(true));
+        f.gone("sys/class/power_supply/BAT0");
+        put("BAT1", "status", "Unknown");
+        assert_eq!(on(), None, "nothing says");
+        // and it is in the sample
+        put("BAT1", "status", "Discharging");
+        assert_eq!(two_samples(|| ()).2.on_battery, Some(true));
     }
 
     #[test]

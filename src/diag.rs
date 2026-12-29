@@ -324,7 +324,7 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     }
     r += "\n";
     r += &format!("Kept on this PC, in counts only:\n{counts}{}", storage_counts(&settings::storage_dir()));
-    r += "  (not in this report: the drive activity history, the game library and the game sessions; drives are not identified in drive-health.json and benchmark-results.json)\n\n";
+    r += "  (not in this report: the drive activity history, the battery history, the game library and the game sessions; drives are not identified in drive-health.json and benchmark-results.json)\n\n";
     r += "Missing:\n";
     for why in &info.missing {
         r += &format!("  {why}\n");
