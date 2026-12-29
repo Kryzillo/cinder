@@ -812,3 +812,65 @@ fn the_hardware_found_again_keeps_the_clock_and_the_session() {
     println!("saved: {secs} s, {} samples; started {} s after the stand-in, ended {} s before it did", s.samples, s.start - t0, ended_unix - s.end);
     assert!(s.samples.abs_diff(secs + 1) <= 3, "a sample a second from start to end: {} in {secs} s", s.samples);
 }
+
+/// What the Performance part of the Health page says about this PC's own saved sessions and drive activity, read and
+/// never written (`Recorder::load` could set a damaged file aside, so the list is parsed here). A session saved before
+/// readings under load were kept gets them from its own graphs, for this test only. Prints counts and verdicts.
+#[test]
+#[ignore = "reads this PC's real sessions and drive activity"]
+fn performance_over_time_on_real_sessions() {
+    use crate::degrade::{DriveOutcome, Limits, Outcome, drive_days, games, judge_drive};
+    use crate::sessions::{Session, read_detail};
+    let dir = home().join(".config/cinder");
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("game-sessions.json")).expect("saved sessions")).unwrap();
+    let mut list: Vec<Session> = v["sessions"].as_array().unwrap().iter().map(|s| serde_json::from_value(s.clone()).expect("a session")).collect();
+    let say = |what: &str, list: &[Session]| {
+        for (n, g) in games(list, Limits::new(10, 8)).iter().enumerate() {
+            match &g.outcome {
+                Outcome::NotEnough(few) => println!("{what}: game {n}: not enough: {few:?}"),
+                Outcome::Judged(r) => {
+                    println!("{what}: game {n}: {} before; slower: {}; found: {:?}; driver named: {}; {:?}", r.base_n, r.slower(), r.found, r.driver.is_some(), r.confidence);
+                    r.rows.iter().for_each(|c| println!("    {}: {:.2} -> {:.2} ({:?} %)", c.key, c.was, c.now, c.pct().map(f32::round)));
+                }
+            }
+        }
+    };
+    println!("{} sessions, {} with readings under load", list.len(), list.iter().filter(|s| !s.loaded.is_empty()).count());
+    say("as saved", &list);
+    for s in list.iter_mut().filter(|s| s.loaded.is_empty()) {
+        let Ok(d) = read_detail(&dir.join("sessions"), s.id) else { continue };
+        let each = s.secs() as f32 / d.traces.values().map(Vec::len).max().unwrap_or(1).max(1) as f32;
+        for (part, by, from) in [(0, "core_use", 70.0), (1, "gpu_use", 70.0)] {
+            let Some(use_of) = d.traces.get(by) else { continue };
+            let on: Vec<bool> = use_of.iter().map(|v| v.is_some_and(|v| v >= from)).collect();
+            s.loaded_s[part] = on.iter().filter(|on| **on).count() as f32 * each;
+            for (key, row) in d.traces.iter().filter(|(k, _)| (k.starts_with("gpu") || *k == "vram") == (part == 1)) {
+                let vals: Vec<f32> = row.iter().zip(&on).filter(|(_, on)| **on).filter_map(|(v, _)| *v).collect();
+                if !vals.is_empty() {
+                    s.loaded.insert(key.clone(), vals.iter().sum::<f32>() / vals.len() as f32);
+                }
+            }
+        }
+    }
+    say("with the graphs' readings", &list);
+    // how much sessions of one game differ, whatever they ran on: the scatter the rules have to live with
+    let mut by_game: BTreeMap<&str, Vec<&Session>> = BTreeMap::new();
+    list.iter().filter(|s| s.loaded_s[1] >= 300.0 && s.secs() >= 600).for_each(|s| by_game.entry(&s.game).or_default().push(s));
+    for (n, all) in by_game.values().filter(|a| a.len() >= 3).enumerate() {
+        for key in ["gpu_clock", "gpu_w", "gpu_hot", "gpu_use", "cpu_clock", "cpu_temp"] {
+            let v: Vec<f32> = all.iter().filter_map(|s| s.loaded.get(key).copied()).collect();
+            let mean = v.iter().sum::<f32>() / v.len() as f32;
+            let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / (v.len() as f32 - 1.0)).sqrt();
+            println!("group {n}: {key}: {} sessions, average {mean:.0}, standard deviation {sd:.1} ({:.1}%)", v.len(), sd / mean * 100.0);
+        }
+    }
+    let (now, t0) = (crate::tune::unix_now() as i64, Instant::now());
+    let recs = storage::load(&dir.join("storage"), now - 60 * 86400, now + 1).unwrap().recs;
+    for (n, d) in drive_days(&recs, now).values().enumerate() {
+        match judge_drive(d) {
+            DriveOutcome::NotEnough(have) => println!("drive {n} ({}): not enough busy days {have:?}", d.kind),
+            DriveOutcome::Judged(c) => println!("drive {n} ({}): {:?}", d.kind, c.iter().flatten().map(|(c, slow)| (c.key, c.was, c.now, *slow)).collect::<Vec<_>>()),
+        }
+    }
+    println!("{} lines of drive activity in {:.0} ms", recs.len(), t0.elapsed().as_secs_f64() * 1000.0);
+}
