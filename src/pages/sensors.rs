@@ -268,7 +268,8 @@ pub fn demo(app: &mut App, data: &mut Shared) {
     }
     data.info.board_found = found;
     data.info.board = "ASUS TUF GAMING Z690-PLUS WIFI D4".into();
-    app.settings.fan_names.insert("2".into(), "Example pump".into());
+    // (all of them: another test may just have saved one where this app read its settings)
+    app.settings.fan_names = [("2".to_string(), "Example pump".to_string())].into();
 }
 
 #[test]

@@ -89,8 +89,11 @@ jobs:
         shell: pwsh
         # GitHub's machines have it installed, so the self-test alone wouldn't notice; a friend's PC may not
         run: |
-          $bin = [IO.File]::ReadAllText("$PWD\target\release\cinder.exe", [Text.Encoding]::Latin1)
-          if ($bin -match '(?i)vcruntime\d+\.dll|msvcp\d+\.dll') { throw "cinder.exe imports $($Matches[0]); check .cargo/config.toml" }
+          $dumpbin = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $needs = (& $dumpbin /nologo /dependents target\release\cinder.exe) -match '\.dll' | ForEach-Object Trim
+          $needs
+          if ($needs -notcontains 'KERNEL32.dll') { throw "couldn't read what cinder.exe imports" }
+          if ($bad = $needs -match '^(vcruntime|msvcp)\d') { throw "cinder.exe imports $bad; check .cargo/config.toml" }
       - name: Self-test
         shell: pwsh
         # cinder.exe is a windowed program, so wait for it explicitly and read its report file
