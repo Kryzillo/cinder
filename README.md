@@ -56,8 +56,8 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 since that has not run on a real board at all. **Alpha** means it has not run on a real card yet. Both stay off until
 you turn them on in Settings. **Written, not yet run on real hardware** means the code is there and is checked against
 simulated hardware only. Testers are wanted; [docs/windows-driver/testing.md](docs/windows-driver/testing.md) says what
-to check. No connected Wi-Fi, pulled cable, real blue screen or real hardware error has been seen by the new parts on
-either system. **Tested on a VM only** means it has run on Windows and worked, but only in a virtual machine with one
+to check. No connected Wi-Fi or real hardware error has been seen by the new parts on either system, and a blue
+screen and a pulled cable only in a Windows virtual machine. **Tested on a VM only** means it has run on Windows and worked, but only in a virtual machine with one
 virtual SATA disk and no graphics card, without administrator rights: never on a real Windows PC, a real drive or a
 real game. None of the last six rows needs root or administrator rights, except frame rates in game sessions on
 Windows: those need the one-time FPS permission, which Windows asks an administrator to approve. On Linux, those rows

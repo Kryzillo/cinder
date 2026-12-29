@@ -57,10 +57,10 @@ TESTING.md.
     processor readings shows a wrong figure; the motherboard chip is read by writing a few bytes to it, which is why it
     stays experimental and off by default until boards have been tried. ([Hardware
     sensors](TESTING.md#hardware-sensors-windows), [docs/windows-driver/testing.md](docs/windows-driver/testing.md))
-14. **Pre-release 3's new parts**: the new pages in Cinder's own window on both systems; a laptop charging and on
-    battery; a connected Wi-Fi, a pulled cable and a sleep; one real crash or restart and what is shown before it; one
+14. **Pre-release 3's new parts**: the new pages in Cinder's own window on a real PC; a laptop charging and on
+    battery; a connected Wi-Fi, a pulled cable and a sleep; a crash of a real PC and what is shown before it; one
     real game over six sessions or more on Windows; voltage names beside the firmware's page on any listed board. None
-    of these has been seen yet. ([Crashes and errors](TESTING.md#crashes-and-errors), [Performance over
+    of these has been seen yet, except in a Windows virtual machine (the pages, a blue screen, a pulled cable). ([Crashes and errors](TESTING.md#crashes-and-errors), [Performance over
     time](TESTING.md#performance-over-time), [Laptops](TESTING.md#laptops), [Network
     diagnostics](TESTING.md#network-diagnostics), [Motherboard sensors](TESTING.md#motherboard-sensors-and-fan-names))
 

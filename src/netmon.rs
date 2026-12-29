@@ -581,7 +581,7 @@ const KEEP_DAYS: i64 = 30;
 /// How far back the page looks.
 pub const BACK_S: u64 = 7 * 86400;
 const VERSION: u64 = 1;
-/// A day's file is about 130 KB at the most; one far larger isn't added to or read.
+/// A day's file is about 170 KB at the most; one far larger isn't added to or read.
 const MAX_FILE: u64 = 2 << 20;
 
 /// One target over five minutes.

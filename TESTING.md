@@ -380,8 +380,8 @@ or a real game, so every answer from a Windows PC is useful.
 ### Crashes and errors
 
 **Health**, then **Crashes and errors**. Please don't crash your PC for this. On the two PCs it has run on, the logs
-held only program crashes and speed limits, so a real blue screen, kernel panic, hardware error or driver reset is what
-nobody has seen here yet.
+held only program crashes and speed limits. A blue screen has been seen in a virtual machine only; a kernel panic,
+hardware error or driver reset nowhere yet.
 
 - [ ] Does every log at the top say it was read, or why not? If you know of a crash or a sudden restart in the last
       30 days, is it in the list, at the right time?
@@ -470,8 +470,8 @@ don't need to test it. If you do:
 
 ### Network diagnostics
 
-The **Network** page. It has run on two wired PCs only: a connected Wi-Fi, a pulled cable, a sleep and every
-notification are still to be seen on a real PC.
+The **Network** page. It has run on two wired PCs, and a cable was pulled in a virtual machine: a connected Wi-Fi, a
+pulled cable, a sleep and every notification are still to be seen on a real PC.
 
 - [ ] **Connection details**: are the adapter, link speed, router and DNS servers right? Are the hardware address and
       the Wi-Fi name hidden until you click **Show**?
@@ -781,7 +781,7 @@ rm -rf "$T"
   again except `format_loop_device`; `live_network` ran too.
   `live_gpu_load_runs_and_stops` ran inside a hidden desktop session of its own, so nothing showed on the
   real screen. Results are in SUPPORT_MATRIX.md.
-- Beta 0.21.0 pre-release 3: all automatic tests passed on Linux (919 for Cinder, 64 for its background service). On a
-  real Windows 11 laptop: WINDOWS_COUNT. Of the checks above, the new ones for the motherboard ran on the SteamOS PC,
+- Beta 0.21.0 pre-release 3: all automatic tests passed on Linux (930 for Cinder, 64 for its background service). On a
+  real Windows 11 laptop: 847 of 847. Of the checks above, the new ones for the motherboard ran on the SteamOS PC,
   the ones for the battery on the laptop, and those for the logs, the sensor log and the network on both; results are
   in SUPPORT_MATRIX.md. On Linux no battery check found a battery to read.
