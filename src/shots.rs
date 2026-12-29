@@ -630,6 +630,9 @@ fn feature_shots_of_layouts() {
     let mut h = egui_kittest::Harness::builder().with_size(vec2(1320.0, 1500.0)).with_pixels_per_point(1.0).build_eframe(|cc| App::build(&cc.egui_ctx, false, None));
     let shared = h.state().shared.clone();
     h.state_mut().setup_needed = false;
+    // (on Windows the graphics part shows only with its experimental switches on)
+    crate::app::WIN_NVIDIA.store(true, std::sync::atomic::Ordering::Relaxed);
+    h.state_mut().settings.amd_tuning = true;
     let shoot = |h: &mut egui_kittest::Harness<App>, name: &str, w: f32, tall: f32| {
         for (appearance, mode) in [(2, "dark"), (1, "light")] {
             h.state_mut().settings.appearance = appearance;
