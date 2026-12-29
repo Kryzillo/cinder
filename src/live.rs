@@ -853,9 +853,9 @@ fn performance_over_time_on_real_sessions() {
         }
     }
     say("with the graphs' readings", &list);
-    // how much sessions of one game differ, whatever they ran on: the scatter the rules have to live with
-    let mut by_game: BTreeMap<&str, Vec<&Session>> = BTreeMap::new();
-    list.iter().filter(|s| s.loaded_s[1] >= 300.0 && s.secs() >= 600).for_each(|s| by_game.entry(&s.game).or_default().push(s));
+    // how much sessions of one game on one tune and screen mode differ: the scatter the rules have to live with
+    let mut by_game: BTreeMap<_, Vec<&Session>> = BTreeMap::new();
+    list.iter().filter(|s| s.loaded_s[1] >= 300.0 && s.secs() >= 600).for_each(|s| by_game.entry((&s.game, s.tune_ids, &s.labels, &s.display)).or_default().push(s));
     for (n, all) in by_game.values().filter(|a| a.len() >= 3).enumerate() {
         for key in ["gpu_clock", "gpu_w", "gpu_hot", "gpu_use", "cpu_clock", "cpu_temp"] {
             let v: Vec<f32> = all.iter().filter_map(|s| s.loaded.get(key).copied()).collect();

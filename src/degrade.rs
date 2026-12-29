@@ -70,8 +70,10 @@ pub struct Change {
     /// The newest three on their own.
     each: [f32; RECENT],
     /// How far the earlier ones differ among themselves: twice their spread (as a standard deviation, from the median
-    /// absolute deviation, which one odd session doesn't move).
+    /// absolute deviation, which one odd session doesn't move), and more with few of them, whose spread is a guess.
     noise: f32,
+    /// The lowest and highest earlier one, with a quarter of them left out at each end.
+    band: [f32; 2],
     /// The reading over the comparable sessions, oldest first; NaN where one has none.
     pub points: Vec<f32>,
 }
@@ -91,8 +93,12 @@ impl Change {
             return None;
         }
         let was = median(base.clone());
-        let noise = 2.0 * 1.4826 * median(base.iter().map(|v| (v - was).abs()).collect());
-        Some(Change { key, was, now: median(now.to_vec()), base_n: base.len(), each, noise, points: Vec::new() })
+        let mut order = base.clone();
+        order.sort_by(f32::total_cmp);
+        let out = base.len() / 4;
+        let band = [order[out], order[base.len() - 1 - out]];
+        let noise = 2.0 * 1.4826 * (BASE_MAX as f32 / base.len() as f32).sqrt() * median(base.iter().map(|v| (v - was).abs()).collect());
+        Some(Change { key, was, now: median(now.to_vec()), base_n: base.len(), each, noise, band, points: Vec::new() })
     }
 
     /// The change in %; None from nothing.
@@ -100,9 +106,10 @@ impl Change {
         (self.was > 0.0).then(|| (self.now / self.was - 1.0) * 100.0)
     }
 
-    /// Whether the median and each of the newest three are at or past `limit`, up or down, and by more than the noise.
+    /// Whether the median and each of the newest three are at or past `limit`, up or down, by more than the noise, and
+    /// outside what the earlier ones were: with few of them, or ones all over the place, the spread alone says too little.
     fn past(&self, limit: f32, up: bool) -> bool {
-        let over = |v: f32| if up { v >= limit } else { v <= limit };
+        let over = |v: f32| if up { v >= limit && v > self.band[1] } else { v <= limit && v < self.band[0] };
         over(self.now) && self.each.iter().all(|v| over(*v)) && (self.now - self.was).abs() > self.noise
     }
 
@@ -449,7 +456,11 @@ fn explain(r: &mut Report, before: &[&Session], recent: &[&Session]) {
     let agree = groups.iter().filter(|g| g.iter().any(|k| r.has(*k))).count();
     let fps = groups[0].iter().any(|k| r.has(*k));
     let still = ["gpu_clock", "gpu_w", "gpu_use"].iter().all(|k| row(k).is_none_or(|c| c.within(5.0)));
-    (r.confidence, r.why) = if fps && agree == 1 && (still || more("vram")) {
+    // barely more than these sessions differ anyway, in every reading it was found in
+    let close = r.found.iter().filter_map(|x| row(x.key)).all(|c| (c.now - c.was).abs() < c.noise * 1.5);
+    (r.confidence, r.why) = if close {
+        (Confidence::Low, "Your earlier sessions of this game differ nearly as much among themselves, so this can be chance. A few more sessions will show.".into())
+    } else if fps && agree == 1 && (still || more("vram")) {
         (Confidence::Low, "The frame rate fell while the hardware ran as before, as far as Cinder recorded it. A change of the game's settings, an update of the game or another part of it looks the same.".into())
     } else if r.base_n < 5 && agree == 1 {
         (Confidence::Low, format!("Only {} earlier sessions to compare with, and one kind of reading says so.", r.base_n))
@@ -553,18 +564,20 @@ pub mod sim {
         pub heat: f32,
         /// The average frame rate's scatter (one standard deviation).
         pub scatter: f32,
+        /// Times the usual scatter on the clocks, power, temperatures, fans and lows.
+        pub rough: f32,
     }
 
-    pub const SAME: Shift = Shift { fps: 1.0, clock: 1.0, power: 1.0, fan: 1.0, disk: 1.0, temp: 0.0, heat: 0.0, scatter: 0.03 };
+    pub const SAME: Shift = Shift { fps: 1.0, clock: 1.0, power: 1.0, fan: 1.0, disk: 1.0, temp: 0.0, heat: 0.0, scatter: 0.03, rough: 1.0 };
 
     /// Session `i` of an example game, a day after the one before. The scatter (one standard deviation): 3% on the
     /// average frame rate, 5% and 8% on the lows, 1% on clocks, 3% on power, 2.5 °C on all temperatures together (the
     /// room, the scenes) and 1 °C on each, 4% on fans beyond what the temperature does, 30% on the drive.
     pub fn session(r: &mut Rng, i: usize, windows: bool, x: Shift) -> Session {
         let scene = r.gauss(x.scatter);
-        let room = r.gauss(2.5) + x.temp;
+        let room = r.gauss(2.5 * x.rough) + x.temp;
         let fps = 120.0 * x.fps * (1.0 + scene);
-        let fps = FpsStats { frames: 400_000, avg: fps, low1: Some(fps * 0.7 * (1.0 + r.gauss(0.04))), low01: Some(fps * 0.5 * (1.0 + r.gauss(0.074))), p50_ms: 1000.0 / fps, ..Default::default() };
+        let fps = FpsStats { frames: 400_000, avg: fps, low1: Some(fps * 0.7 * (1.0 + r.gauss(0.04 * x.rough))), low01: Some(fps * 0.5 * (1.0 + r.gauss(0.074 * x.rough))), p50_ms: 1000.0 / fps, ..Default::default() };
         let start = 1_700_000_000 + i as u64 * 86400;
         let mut s = Session { id: start, game: "example-racing-4".into(), name: "Example Racing 4".into(), start, end: start + 1800 + (r.unit() * 5000.0) as u64, display: "3840×2160 @ 144 Hz".into(), tune_ids: [1, 2], drive: "Example SSD 2TB".into(), drive_kind: "NVMe SSD".into(), loaded_s: [1500.0; 2], fps: windows.then_some(fps), ..Default::default() };
         s.hw = Hw { cpu: "Example CPU".into(), gpu: "Example GPU".into(), driver: "example 1.0".into(), kernel: "6.17-example".into(), ..Default::default() };
@@ -573,11 +586,11 @@ pub mod sim {
             put(FPS, fps.avg * (1.0 + r.gauss(0.005)));
         }
         for (key, v, sd) in [("gpu_clock", 2500.0 * x.clock, 0.01), ("cpu_clock", 4650.0, 0.012), ("gpu_w", 300.0 * x.power, 0.03), ("cpu_w", 90.0, 0.06), ("cpu_use", 38.0, 0.08), ("vram", 11.0, 0.03), ("ram", 15.0, 0.08), ("gpu_fan", 1600.0 * x.fan * (1.0 + (room - x.temp) * 0.02), 0.04), ("fan1", 900.0 * (1.0 + room * 0.02), 0.04)] {
-            put(key, v * (1.0 + r.gauss(sd)));
+            put(key, v * (1.0 + r.gauss(sd * x.rough)));
         }
         for (key, c) in [("gpu_temp", 68.0), ("gpu_hot", 84.0), ("cpu_temp", 70.0)] {
             let own = if key == "cpu_temp" { room - x.temp } else { room };
-            put(key, c + own + r.gauss(1.0));
+            put(key, c + own + r.gauss(x.rough));
         }
         put("gpu_use", (97.0 + r.gauss(1.0)).min(100.0));
         put(HEAT[1], x.heat + r.gauss(1.5).abs());
@@ -777,22 +790,26 @@ pub mod tests {
     #[test]
     fn unchanged_histories_are_steady() {
         const SEEDS: u64 = 3000;
-        for windows in [true, false] {
-            let (mut looks, mut wrong, mut histories, mut kinds) = (0, 0, 0, BTreeMap::new());
+        // (and with three times the scatter: a game played in very different places every time)
+        for (windows, x) in [true, false].into_iter().flat_map(|w| [(w, SAME), (w, Shift { scatter: 0.09, rough: 3.0, ..SAME })]) {
+            let (mut looks, mut wrong, mut unsure, mut histories, mut kinds) = (0, 0, 0, 0, BTreeMap::new());
             for seed in 0..SEEDS {
-                let list = history(seed, 30, windows, usize::MAX, SAME);
+                let list = history(seed, 30, windows, 0, x);
                 let mut any = false;
                 for n in NEED..=list.len() {
                     let r = report(&list[..n]);
                     looks += 1;
                     wrong += !r.found.is_empty() as u32;
+                    unsure += (!r.found.is_empty() && r.confidence == Confidence::Low) as u32;
                     any |= !r.found.is_empty();
                     r.found.iter().for_each(|f| *kinds.entry(f.key).or_insert(0) += 1);
                 }
                 histories += any as u32;
             }
-            println!("windows {windows}: {wrong} of {looks} looks ({:.3}%), {histories} of {SEEDS} histories of 30 sessions ({:.2}%): {kinds:?}", wrong as f32 * 100.0 / looks as f32, histories as f32 * 100.0 / SEEDS as f32);
-            assert!((wrong as f32) < looks as f32 * 0.002 && (histories as f32) < SEEDS as f32 * 0.02);
+            println!("windows {windows}, scatter x{}: {wrong} of {looks} looks ({:.3}%; {unsure} of them with low confidence), {histories} of {SEEDS} histories of 30 sessions ({:.2}%): {kinds:?}", x.rough, wrong as f32 * 100.0 / looks as f32, histories as f32 * 100.0 / SEEDS as f32);
+            let most = if x.rough > 1.0 { (0.03, 0.45) } else { (0.001, 0.015) };
+            assert!((wrong as f32) < looks as f32 * most.0 && (histories as f32) < SEEDS as f32 * most.1);
+            assert!(unsure * 2 >= wrong, "most of them say themselves that it can be chance");
         }
     }
 
