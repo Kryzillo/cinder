@@ -345,7 +345,7 @@ Three parts, and a fourth on a PC with a battery: Drives and memory, Crashes and
 **Crashes and errors**: what the system's own logs say went wrong.
 
 - Blue screens and kernel panics, unexpected shutdowns, errors the hardware reported (processor, memory, PCIe),
-  graphics driver resets, drive and file system errors, kernel errors, speed limits set by the firmware, and programs
+  graphics driver errors, drive and file system errors, kernel errors, speed limits set by the firmware, and programs
   that crashed. The newest is first; the same thing within a day is one event with a count.
 - Each event has a category (CPU, GPU, RAM, Storage, Motherboard, PCIe, Drivers, Operating system or Unknown), a
   severity (Critical, Medium or Low), how sure the category is, and why. **A category is where to look first, not the

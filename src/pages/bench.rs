@@ -484,7 +484,7 @@ fn live_view(app: &mut App, ui: &mut Ui, l: &Live, f: bool) {
                 _ => "Finishing…".to_string(),
             };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled_ui(!l.stopping, |ui| button(ui, Some(icon::STOP), "Stop", Button::Danger)).inner.clicked() {
+                if ui.add_enabled_ui(!l.stopping, |ui| button(ui, Some(icon::STOP), "Stop benchmark", Button::Danger)).inner.clicked() {
                     bench::stop(&app.bench);
                 }
                 // (what's left of the line, cut to fit beside the button)
@@ -1073,7 +1073,7 @@ mod tests {
                     "Benchmark running",
                     "Example SSD 1TB · /home",
                     "Test 5 of 8: Random read · queue depth 1",
-                    "Stop",
+                    "Stop benchmark",
                     "Speed now",
                     "62.4",
                     "MB/s",

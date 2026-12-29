@@ -41,7 +41,7 @@ permission as the FPS counter.
 **Crashes and errors** (Health, new)
 
 - What the system's own logs hold: blue screens and kernel panics, unexpected shutdowns, errors the hardware reported
-  (processor, memory, PCIe), graphics driver resets, drive and file system errors, kernel errors, speed limits set by
+  (processor, memory, PCIe), graphics driver errors, drive and file system errors, kernel errors, speed limits set by
   the firmware, and programs that crashed (on Windows also ones that stopped responding).
 - Each has a category, a severity, how sure the category is, and why. A category is not a cause, and the page says so.
 - An event opens to its details and to what Cinder recorded in the ten minutes before it: temperatures, power, use,
@@ -80,7 +80,8 @@ permission as the FPS counter.
 - A finding shows before and now, how sure it is, what changed along with it (a driver, the BIOS, the system, heat,
   power…) and what to try. It never says that a part is failing or what the cause is.
 - It takes 6 comparable sessions of 10 minutes or more. Sessions from older versions of Cinder have no readings under
-  load: on Windows their frame rates still count, on Linux 6 new sessions are needed.
+  load. On Windows desktops their frame rates still count; on laptops, which didn't record the power source, and on
+  Linux, 6 new sessions are needed.
 - Linux has no frame rates, so there it compares clocks, temperatures, power, fans and throttling.
 - **I changed this game's settings** starts a game's comparison over; Cinder can't read a game's own settings.
 - Drive response times: the last 7 days against the weeks before.
