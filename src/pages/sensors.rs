@@ -247,7 +247,8 @@ pub fn demo(app: &mut App, data: &mut Shared) {
     let board = |chip: usize, kind: &str, n: u8, label: Option<&str>, x: f32| {
         let (c, unit) = (found.chips[chip], match kind { "temp" => "°C", "fan" => "RPM", _ => "V" });
         let mut s = Sensor { board: Some(found.tag(c, kind, n, label, chip == 0)), ..Sensor::new(&crate::sampler::board_heading(c.name), &label.map_or_else(|| format!("{kind} {n}"), Into::into), unit) };
-        for v in [x * 0.98, x * 1.02, x] {
+        // (an unconnected input gives the same impossible value every time)
+        for v in if crate::hw::boards::reading(unit, x).is_nan() { [x; 3] } else { [x * 0.98, x * 1.02, x] } {
             s.update(v);
         }
         s

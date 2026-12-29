@@ -2114,6 +2114,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_chip_of_the_record_is_read_from_a_simulated_tree() {
+        // what the System page's "Simulated readings only" stands on: each chip's name, with made-up values
+        for c in crate::hw::boards::CHIPS {
+            let f = Fake::new("each-chip");
+            for (file, text) in [("name", c.hwmon), ("temp1_input", "40000"), ("fan1_input", "900"), ("in3_input", "1000")] {
+                f.put(&format!("sys/class/hwmon/hwmon0/{file}"), text);
+            }
+            let (mut s, info) = super::Sampler::new(None, true);
+            let mut list = s.sensors();
+            s.refresh_sensors(&mut list);
+            assert_eq!(info.board_found.chips, [c]);
+            assert!(list.iter().all(|x| x.chip == crate::sampler::board_heading(c.name) && x.board.is_some()), "{}", c.name);
+            assert_eq!(list.iter().map(|x| (x.unit, x.value)).collect::<Vec<_>>(), [("RPM", 900.0), ("V", 1.0), ("°C", 40.0)], "{}", c.name);
+        }
+    }
+
     /// A graphics card of the made-up system: its device folder under `key`, which /sys/class/drm lists.
     fn add_card(f: &Fake, key: &str, driver: &str, files: &[(&str, &str)]) -> String {
         let dev = format!("sys/devices/pci0000:00/{key}");
