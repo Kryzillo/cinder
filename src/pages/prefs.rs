@@ -199,6 +199,10 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             });
         }
         divider(ui);
+        row(ui, "Sensor log", "Keeps the main readings once a minute for 7 days, so the Health page can show what the PC was doing before a crash or an error. It holds no names of games or programs. Off keeps nothing new. Cinder never sends it anywhere.", |ui| {
+            changed |= toggle(ui, &mut s.trail, "Sensor log").changed();
+        });
+        divider(ui);
         row(ui, "Health alerts", "Notify me when a drive turns critical or the memory reports new errors. The Health page keeps one reading per drive a day, and a battery's use, either way, and Cinder never sends them anywhere.", |ui| {
             changed |= toggle(ui, &mut s.health_alerts, "Health alerts").changed();
         });

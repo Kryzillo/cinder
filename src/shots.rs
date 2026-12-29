@@ -510,6 +510,20 @@ fn feature_shots() {
     shoot(&mut h, "health-battery-two-light-narrow");
     h.state_mut().settings.appearance = 2;
 
+    // Health, Crashes and errors: made-up events, then the blue screen's details with the minutes before it
+    crate::pages::crashes::demo(h.state_mut(), &mut shared.lock().unwrap(), false);
+    h.set_size(vec2(1320.0, 1000.0));
+    shoot(&mut h, "crashes");
+    crate::pages::crashes::demo(h.state_mut(), &mut shared.lock().unwrap(), true);
+    h.set_size(vec2(1320.0, 1700.0));
+    shoot(&mut h, "crashes-details");
+    h.state_mut().settings.appearance = 1;
+    h.set_size(vec2(760.0, 1800.0));
+    shoot(&mut h, "crashes-details-light-narrow");
+    h.state_mut().settings.appearance = 2;
+    shared.lock().unwrap().crashes = Default::default();
+    h.state_mut().health_ui.section = Default::default();
+
     // Drives, Benchmark: each state of the tab
     use crate::bench::Demo as Bench;
     for (phase, name, height) in [(Bench::Idle, "bench-idle", 1300.0), (Bench::Confirm, "bench-confirm", 1300.0), (Bench::Running, "bench-running", 1300.0), (Bench::Finished, "bench-finished", 2400.0), (Bench::Compare, "bench-compare", 2100.0)] {

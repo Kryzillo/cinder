@@ -659,12 +659,12 @@ impl App {
 
     /// The window has closed: what the recorders still hold in memory is written before the process ends. The minute
     /// of drive activity in the making, a throttling event that is going on, and a game that is still running (the next
-    /// start files both as cut short). And the last click in the game library or among the benchmark results.
+    /// start files both as cut short). The sensor log's last minute, too. And the last click in the game library or among the benchmark results.
     pub fn closing(&self) {
         diag::log("closing"); // a log that ends without it: Cinder crashed, or was ended with the session
-        let (storage, sessions, history) = {
+        let (storage, sessions, history, trail) = {
             let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            (g.storage.closing(), g.sessions.closing(), g.history.closing())
+            (g.storage.closing(), g.sessions.closing(), g.history.closing(), g.trail.closing())
         };
         // with the lock released, and waited for: the sampler's writer threads die with the process
         // shortcut: only a closed window gets here; a killed process or a logout that ends it loses up to five
@@ -681,6 +681,9 @@ impl App {
         }
         if let Some(due) = storage {
             crate::storage::write_and_wait(due);
+        }
+        if let Some(due) = trail {
+            crate::trail::write_and_wait(due);
         }
     }
 
@@ -809,7 +812,10 @@ impl App {
             renderer: self.renderer.clone(),
             safe: self.safe.map(String::from),
             description,
-            counts: diag::counts(&data.health, self.bench.view().records.len()) + &crate::battery::report(&data.batteries).iter().map(|l| format!("  {l}\n")).collect::<String>(),
+            counts: diag::counts(&data.health, self.bench.view().records.len()),
+            crashes: data.crashes.clone(),
+            battery: crate::battery::report(&data.batteries),
+            net: crate::netmon::report(&self.netmon),
         };
         self.spawn_job(ctx, "Creating test report…", move || {
             let text = input.description.clone();
@@ -962,10 +968,14 @@ impl App {
         let (named, lines) = (!compact && room >= sections * 30.0, room >= (sections - 1.0) * 13.0);
         let mut last = "";
         // a drive or the memory with a problem marks the Health entry, with the Health page's own mark and colour
-        let alarm = data.health.alarm().map(|v| match v {
-            crate::health::Verdict::Critical => (icon::WARNING_CIRCLE, pal().crit, "A drive or the memory reports a critical problem"),
-            _ => (icon::WARNING, pal().warn, "A drive or the memory needs attention"),
-        });
+        // (and a serious hardware error of the last day, until the page's list of them has been looked at)
+        let logged = data.crashes.alarm(crate::tune::unix_now());
+        let alarm = match data.health.alarm() {
+            Some(crate::health::Verdict::Critical) => Some((icon::WARNING_CIRCLE, pal().crit, "A drive or the memory reports a critical problem")),
+            _ if logged => Some((icon::WARNING_CIRCLE, pal().crit, "The system logged a serious hardware error in the last 24 hours")),
+            Some(_) => Some((icon::WARNING, pal().warn, "A drive or the memory needs attention")),
+            None => None,
+        };
         // a short window scrolls the list, so the pages never run under Settings, nor under the status block: what
         // is running (a stress test, a benchmark, a recording) stays in sight on every page
         // (while that leaves the list five pages high: shorter still, the block gives way as before)
@@ -1729,6 +1739,15 @@ mod tests {
         }
         data.health.drives.truncate(2);
         assert_eq!((data.health.alarm(), marks(&data, true)), (Some(crate::health::Verdict::Attention), (true, false)));
+        // a serious hardware error the system logged today marks it, until the list has been looked at; an old one never
+        let now = crate::tune::unix_now();
+        data.health = Default::default();
+        data.crashes = crate::crashes::demo(now);
+        assert_eq!(marks(&data, false), (false, true));
+        data.crashes.seen(now);
+        assert_eq!(marks(&data, false), (false, false));
+        data.crashes = crate::crashes::demo(now - 2 * 86400);
+        assert_eq!(marks(&data, false), (false, false));
     }
 
     #[test]

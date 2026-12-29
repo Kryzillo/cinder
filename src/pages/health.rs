@@ -83,9 +83,9 @@ enum Temps {
 
 /// Buttons at the right of the page's title.
 pub fn header_actions(_app: &mut App, ui: &mut Ui, data: &mut Shared) {
-    let busy = data.health.busy;
+    let busy = data.health.busy || data.crashes.busy;
     let refresh = ui.add_enabled_ui(!busy, |ui| button(ui, Some(icon::ARROWS_CLOCKWISE), if busy { "Reading…" } else { "Refresh" }, Kind::Secondary)).inner;
-    if refresh.on_hover_text("Reads every drive's and the memory's health again now. Cinder only reads what they report: it never starts a self-test, and never wakes a sleeping hard drive.").clicked() {
+    if refresh.on_hover_text("Reads every drive's and the memory's health and the system's logs again now. Cinder only reads what they report: it never starts a self-test, and never wakes a sleeping hard drive.").clicked() {
         crate::health::refresh();
     }
 }

@@ -228,6 +228,63 @@ pub struct ReportInput {
     pub description: Option<String>,
     /// What the Health page and the benchmark hold, in counts (`counts`).
     pub counts: String,
+    /// What the system's logs hold; the names of programs are left out here.
+    pub crashes: crate::crashes::Crashes,
+    /// `battery::report` and `netmon::report`: no serial number, address or network's name.
+    pub battery: Vec<String>,
+    pub net: Vec<String>,
+}
+
+/// The report's first lines: what a reader needs to know before anything else. Only what is known, and what isn't by name.
+fn summary(info: &Info, crashes: &crate::crashes::Crashes, now: u64) -> String {
+    use crate::crashes::{Kind, Severity};
+    let mut r = format!("Summary\n  This PC: {} · {} · {}\n", info.cpu_name, info.gpu_name, info.os);
+    if crashes.read_at == 0 {
+        return r + "  Crashes and errors: the system's logs haven't been read yet\n";
+    }
+    let mut kinds = std::collections::BTreeMap::<Kind, u32>::new();
+    let recent: Vec<_> = crashes.events.iter().filter(|e| now.saturating_sub(e.last / 1000) <= 30 * 86400).collect();
+    recent.iter().for_each(|e| *kinds.entry(e.kind).or_default() += e.count);
+    let list = kinds.iter().map(|(k, n)| format!("{n} {}{}", k.name(), if *n == 1 { "" } else if *k == Kind::Program { "es" } else { "s" })).collect::<Vec<_>>().join(", ");
+    r += &format!("  Crashes and errors in the last 30 days: {}\n", if list.is_empty() { "none in the logs that could be read" } else { &list });
+    if crashes.cleared > 0 {
+        r += &format!("  The list was cleared on {}: nothing from before is in it\n", utc(crashes.cleared));
+    }
+    for e in recent.iter().filter(|e| e.severity == Severity::Critical).take(5) {
+        r += &format!("  Critical, {}: {}{} ({}, confidence {})\n", utc(e.last / 1000), e.title, if e.code.is_empty() { String::new() } else { format!(" [{}]", e.code) }, e.part.name(), e.confidence.name().to_lowercase());
+    }
+    for s in &crashes.sources {
+        if let Some((state, _)) = s.gap.words() {
+            r += &format!("  Not known: {} ({})\n", s.name, state.to_lowercase());
+        }
+    }
+    r
+}
+
+/// "2026-12-29 14:03 UTC".
+fn utc(unix: u64) -> String {
+    let ((y, m, d), s) = (crate::history::date_of((unix / 86400) as i64), unix % 86400);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", s / 3600, s % 3600 / 60)
+}
+
+/// The crashes and errors as the report's text has them: a program is never named, and a module only when it is a
+/// driver's or the system's own.
+fn crash_lines(crashes: &crate::crashes::Crashes) -> String {
+    let mut r = String::from("Crashes and errors in the system's logs (a category is a guess with the reason beside it, not a cause):\n");
+    for s in &crashes.sources {
+        r += &format!("  {}: {}{}\n", s.name, s.gap.words().map_or("read".to_string(), |(state, why)| format!("{state}. {why}")), if s.full { ", the newest entries only" } else { "" });
+    }
+    for e in &crashes.events {
+        r += &format!("  {} · {:?} · {}{}{}\n", utc(e.last / 1000), e.severity, e.title, if e.code.is_empty() { String::new() } else { format!(" [{}]", e.code) }, if e.count > 1 { format!(" · {} times since {}", e.count, utc(e.at / 1000)) } else { String::new() });
+        r += &format!("    {}, confidence {}: {}\n", e.part.name(), e.confidence.name().to_lowercase(), e.why);
+        let module = Some(&e.module).filter(|m| !m.is_empty()).map(|m| if crate::crashes::known_module(m) { m.as_str() } else { "<name>" });
+        let down = e.down.map(|d| utc(d / 1000));
+        let program = (!e.program.is_empty()).then_some("<name>");
+        for (name, value) in [("The PC went down", down.as_deref()), ("Program", program), ("In the file", module)].into_iter().filter_map(|(n, v)| Some((n, v?))).chain(e.facts.iter().map(|f| (f.0.as_str(), f.1.as_str()))) {
+            r += &format!("    {name}: {value}\n");
+        }
+    }
+    r
 }
 
 /// The drives' and the memory's health and the saved benchmark runs as the report's text has them: counts only, no
@@ -302,12 +359,14 @@ fn cleaned(name: &str, b: Vec<u8>) -> Vec<u8> {
 }
 
 /// Builds Cinder-test-report-<time>.zip on the Desktop (or in the home folder; beside the log if it can't be saved
-/// there) and returns its path. Names, the home folder, e-mail and network addresses are removed from everything in it.
+/// there) and returns its path: the test report, and what the Health page saves as a diagnostic report. Everything in it
+/// goes through `scrub`.
 pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
-    let ReportInput { info, now, sensors, renderer, safe, description, counts } = input;
+    let ReportInput { info, now, sensors, renderer, safe, description, counts, crashes, battery, net } = input;
     let (_, selftest) = self_test(Some(&info.gpu_key), safe.is_some());
     let mut r = format!("{} test report, {}\n\n", crate::NAME, stamp(false));
-    r += &format!("System: {} · {}\nProcessor: {} · {}\nBoard: {} · BIOS {}\n", info.os, info.kernel, info.cpu_name, info.cpu_cores, info.board, info.bios);
+    r += &summary(&info, &crashes, crate::tune::unix_now());
+    r += &format!("\nSystem: {} · {}\nProcessor: {} · {}\nBoard: {} · BIOS {}\n", info.os, info.kernel, info.cpu_name, info.cpu_cores, info.board, info.bios);
     r += &format!("Graphics: {} ({}) · driver {} · {}\n", info.gpu_name, info.gpu_vendor, info.gpu_driver, info.gpu_ids);
     for (key, name) in &info.gpus {
         r += &format!("  card {key}: {name}{}\n", if *key == info.gpu_key { " (shown)" } else { "" });
@@ -324,8 +383,17 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     }
     r += "\n";
     r += &format!("Kept on this PC, in counts only:\n{counts}{}", storage_counts(&settings::storage_dir()));
-    r += "  (not in this report: the drive activity history, the battery history, the game library and the game sessions; drives are not identified in drive-health.json and benchmark-results.json)\n\n";
-    r += "Missing:\n";
+    r += "  (not in this report: the drive activity history, the battery history, the game library, the game sessions and the names of programs that crashed; drives are not identified in drive-health.json and benchmark-results.json)\n\n";
+    r += &crash_lines(&crashes);
+    r += "\nDrivers:\n";
+    for line in crate::sys::crashes::drivers() {
+        r += &format!("  {line}\n");
+    }
+    for (what, lines) in [("Battery", &battery), ("Network", &net)].into_iter().filter(|w| !w.1.is_empty()) {
+        r += &format!("\n{what}:\n");
+        lines.iter().for_each(|l| r += &format!("  {l}\n"));
+    }
+    r += "\nMissing:\n";
     for why in &info.missing {
         r += &format!("  {why}\n");
     }
@@ -366,6 +434,12 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
             files.push((name.into(), cleaned(name, b)));
         }
     }
+    // the sensor log's newest days: readings only
+    for p in crate::trail::files(&settings::trail_dir()).iter().rev().take(3) {
+        if let (Some(n), Ok(Some(b))) = (p.file_name(), settings::read_saved(p, 2 << 20)) {
+            files.push((n.to_string_lossy().replace("trail-", "sensor-log-"), b));
+        }
+    }
     #[cfg(windows)]
     if let Some(b) = crate::nvtask::status_path().and_then(|p| fs::read(p).ok()) {
         files.push(("nvidia-status.json".into(), cleaned("nvidia-status.json", b)));
@@ -381,7 +455,8 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// settings.json without the names the user typed (fans, overlay presets), which can be anything.
+/// settings.json without the names the user typed (fans, overlay presets), which can be anything, and without the
+/// network monitor's targets: a server someone uses says who they are.
 fn without_names(json: &[u8]) -> Vec<u8> {
     let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(json) else { return Vec::new() };
     if let Some(f) = v.get_mut("fan_names").and_then(|f| f.as_object_mut()) {
@@ -391,6 +466,9 @@ fn without_names(json: &[u8]) -> Vec<u8> {
         for p in v.get_mut(key).and_then(|p| p.as_array_mut()).into_iter().flatten().filter_map(|p| p.as_object_mut()) {
             p.insert("name".into(), "<name>".into());
         }
+    }
+    for t in v.get_mut("net_targets").and_then(|t| t.as_array_mut()).into_iter().flatten().filter_map(|t| t.as_object_mut()).filter(|t| t.get("host").is_none_or(|h| h != crate::netmon::GATEWAY)) {
+        t.insert("host".into(), "<name>".into());
     }
     let rows = v.pointer_mut("/overlay/rows").and_then(|r| r.as_array_mut());
     for s in rows.into_iter().flatten().filter_map(|r| r.get_mut("sensor")).filter_map(|s| s.as_object_mut()) {
@@ -447,7 +525,8 @@ fn write_zip(path: &Path, files: &[(String, Vec<u8>)]) -> zip::result::ZipResult
 
 // ---- personal details ----
 
-/// Removes the home folder, user and computer names, e-mail addresses and MAC addresses.
+/// Removes the home folder, user and computer names, e-mail, MAC and IP addresses, serial numbers, Wi-Fi names, account
+/// numbers (SIDs) and unique identifiers.
 pub fn scrub(text: &str) -> String {
     let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
     let host = std::env::var("COMPUTERNAME").ok().or_else(|| fs::read_to_string("/proc/sys/kernel/hostname").ok()).unwrap_or_default();
@@ -464,7 +543,7 @@ fn scrub_with(text: &str, home: &str, user: &str, host: &str, ci: bool) -> Strin
             s = replace_word(&s, &h, "~", ci);
         }
     }
-    s = mac_names(&macs(&emails(&s))); // before names: an address can contain the user name
+    s = labeled(&identifiers(&accounts(&mac_names(&macs(&emails(&s)))))); // before names: an address can contain the user name
     // the profile folder can differ from the account name (a renamed account, or "Alex Rivera")
     let profile = home.rsplit(['/', '\\']).next().unwrap_or("");
     for (word, with) in [(user, "<user>"), (profile, "<user>"), (host, "<computer>")] {
@@ -476,6 +555,95 @@ fn scrub_with(text: &str, home: &str, user: &str, host: &str, ci: bool) -> Strin
         }
     }
     s
+}
+
+/// Other accounts' folders: "/home/<user>/…", "C:\Users\<user>\…", also where the backslashes are doubled (JSON).
+fn accounts(s: &str) -> String {
+    let mut out = s.to_string();
+    for root in ["/home/", "\\Users\\", "/Users/", "\\\\Users\\\\"] {
+        let (mut done, mut rest) = (String::new(), out.as_str());
+        while let Some(i) = rest.to_ascii_lowercase().find(&root.to_ascii_lowercase()) {
+            let at = i + root.len();
+            let end = rest[at..].find(|c: char| (root == "/home/" && c.is_whitespace()) || ['/', '\\', '"', '\'', '\n', '<', '>', ':', ';', ','].contains(&c)).map_or(rest.len(), |n| at + n);
+            done += &rest[..at];
+            // (a Windows account's name can hold spaces: the end of a sentence can lose a word or two with it)
+            if end > at {
+                done += "<user>";
+            }
+            rest = &rest[end..];
+        }
+        out = done + rest;
+    }
+    out
+}
+
+/// IP addresses, UUIDs, 32-digit ids (a machine's, a boot's) and Windows' account numbers, each on its own. An address
+/// right after "version" or "driver" is a version number.
+fn identifiers(s: &str) -> String {
+    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_');
+    let hex = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_hexdigit());
+    let what = |t: &str, before: &str| -> Option<&'static str> {
+        let uuid = |t: &str| t.len() == 36 && t.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && t.split('-').all(hex);
+        if t.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("S-1-")) && t[4..].split('-').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+            Some("<sid>")
+        } else if uuid(t) || uuid(t.trim_start_matches("GPU-")) || (t.len() == 32 && hex(t)) {
+            Some("<id>")
+        } else if t.contains("::") && t.len() > 2 || t.matches(':').count() == 7 {
+            t.parse::<std::net::Ipv6Addr>().is_ok().then_some("<ip>")
+        } else {
+            let version = ["version", "driver", "v"].iter().any(|w| before.rsplit(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty()).is_some_and(|b| b.eq_ignore_ascii_case(w)));
+            // (with its port, too)
+            let host = t.split_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(t, |h| h.0);
+            (!version && host.parse::<std::net::Ipv4Addr>().is_ok()).then_some("<ip>")
+        }
+    };
+    let (mut out, mut rest) = (String::with_capacity(s.len()), s);
+    while let Some(i) = rest.find(part) {
+        let end = rest[i..].find(|c| !part(c)).map_or(rest.len(), |n| i + n);
+        // (the end of a sentence isn't part of an address)
+        let t = rest[i..end].trim_end_matches(['.', '-']);
+        let t = if t.ends_with("::") { t } else { t.trim_end_matches(':') };
+        out += &rest[..i];
+        // (letters of another alphabet beside it: a longer word)
+        match what(t, &out[out.char_indices().rev().nth(15).map_or(0, |c| c.0)..]) {
+            Some(with) if !out.ends_with(char::is_alphanumeric) => {
+                out += with;
+                out += &rest[i + t.len()..end];
+            }
+            _ => out += &rest[i..end],
+        }
+        rest = &rest[end..];
+    }
+    out + rest
+}
+
+/// What stands after "serial number:", "SSID=", "hostname:" and the like, also as JSON: nothing in its own form gives
+/// those away. A Wi-Fi's name can hold spaces: it goes to the end of the line or its quotes.
+fn labeled(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for line in s.split_inclusive('\n') {
+        let mut rest = line;
+        while let Some((at, with, whole)) = [("serial number", "<serial>", false), ("serialnumber", "<serial>", false), ("serial_number", "<serial>", false), ("serial no", "<serial>", false), ("serial", "<serial>", false), ("ssid", "<network>", true), ("hostname", "<computer>", false), ("host name", "<computer>", false), ("computer name", "<computer>", false)].iter().filter_map(|(label, with, whole)| {
+            // the label, its closing quote, ':' or '=', and the value's opening quote
+            let low = rest.to_ascii_lowercase();
+            let (i, _) = low.match_indices(label).find(|(i, _)| rest[i + label.len()..].trim_start_matches(['"', '\'', ' ', '.']).starts_with([':', '=']))?;
+            let after = i + label.len();
+            let sep = after + rest[after..].find([':', '='])? + 1;
+            Some((sep + rest[sep..].len() - rest[sep..].trim_start_matches([' ', '"', '\'', '\t']).len(), *with, *whole))
+        }).min_by_key(|f| f.0) {
+            let quote = rest[..at].chars().next_back().filter(|c| ['"', '\''].contains(c));
+            let end = rest[at..].find(|c: char| c == '\n' || c == '\r' || (if quote.is_some() { Some(c) == quote } else { !whole && (c.is_whitespace() || c == ',') })).map_or(rest.len(), |n| at + n);
+            out += &rest[..at];
+            if end > at && !rest[at..end].starts_with('<') {
+                out += with;
+            } else {
+                out += &rest[at..end];
+            }
+            rest = &rest[end..];
+        }
+        out += rest;
+    }
+    out
 }
 
 fn is_word(c: char) -> bool {
@@ -668,7 +836,57 @@ mod tests {
     }
 
     #[test]
+    fn what_identifies_a_pc_a_network_or_an_account_is_removed() {
+        // (made-up values of every kind)
+        let gone = |text: &str, want: &str| assert_eq!(scrub_with(text, "/home/alex", "alex", "alexpc", true), want, "{text}");
+        gone("at 192.168.1.20 and 10.0.0.1:8080, then 8.8.8.8.", "at <ip> and <ip>, then <ip>.");
+        gone("fe80::1c2:3d4 [2001:db8::7]:443 2001:db8:0:1:2:3:4:5, ::1", "<ip> [<ip>]:443 <ip>, <ip>");
+        gone("user S-1-5-21-1004336348-1177238915-682003330-1001 (S-1-5-18)", "user <sid> (<sid>)");
+        gone("{1e46cf9d-d0b4-4b3e-93c2-b7aaab8622b4} GPU-1e46cf9d-d0b4-4b3e-93c2-b7aaab8622b4", "{<id>} <id>");
+        gone("boot 214d59a70c6f43a6be1cbe36c9546d37 ended", "boot <id> ended");
+        gone("Serial Number: S5GXNX0T12345Z, next", "Serial Number: <serial>, next");
+        gone(r#"{"serial":"ABC 123","SSID": "Alex's Wi-Fi 5","x":1}"#, r#"{"serial":"<serial>","SSID": "<network>","x":1}"#);
+        gone("SSID=My home net\nserial=X1 ok", "SSID=<network>\nserial=<serial> ok");
+        gone("hostname: gaming-rig", "hostname: <computer>");
+        gone("D:\\Users\\Sam Doe\\x, /home/sam/y, C:\\\\Users\\\\Sam\\\\z", "D:\\Users\\<user>\\x, /home/<user>/y, C:\\\\Users\\\\<user>\\\\z");
+        // what a report is for stays: versions, times, PCI addresses, stop codes, code paths, prose
+        for keep in [
+            "chipset: Example Management Engine, version 10.1.16.8", "Graphics: Example (AMD) · driver 31.0.24.1 · 1002:744c", "10.0.26100.10248 and 2.2.0",
+            "2026-12-29T03:42:14Z 12:34:56", "0000:03:00.0: PCIe Bus Error", "0x124 (0x0000000000000000, 0xffffa30fd2c4f028)", "std::fs::read at a::b::c", "3f9c2a7e11d04b6a",
+            "its serial number is never shown", "a serial port", "S-1-x", "é1.2.3.4é",
+        ] {
+            gone(keep, keep);
+        }
+    }
+
+    #[test]
+    fn the_report_starts_with_a_summary_and_names_no_program() {
+        let now = 1_800_000_000;
+        let mut c = crate::crashes::demo(now);
+        let info = Info { cpu_name: "Example CPU".into(), gpu_name: "Example GPU".into(), os: "Example OS".into(), ..Default::default() };
+        let text = summary(&info, &c, now);
+        assert!(text.starts_with("Summary\n  This PC: Example CPU · Example GPU · Example OS\n"), "{text}");
+        assert!(text.contains("in the last 30 days: 1 blue screen, 13 hardware errors, 1 graphics driver reset, 1 program crash\n"), "{text}");
+        assert!(text.contains("Critical, 2027-01-15 06:00 UTC: Windows stopped with a blue screen [0x116] (GPU, confidence high)") && text.contains("Not known: Program crashes (needs more rights)"), "{text}");
+        let text = crash_lines(&c);
+        assert!(!text.contains("Example Game") && !text.contains("Example.dll") && text.contains("Program: <name>\n    In the file: <name>\n"), "{text}");
+        assert!(text.contains("12 times since") && text.contains("Stop code: VIDEO_TDR_FAILURE") && text.contains("Program crashes: Needs more rights."), "{text}");
+        // a driver's and the system's own files are named
+        c.events.iter_mut().filter(|e| !e.module.is_empty()).for_each(|e| e.module = "nvlddmkm.sys".into());
+        assert!(crash_lines(&c).contains("In the file: nvlddmkm.sys"));
+        c.events.iter_mut().filter(|e| e.kind == crate::crashes::Kind::Program).for_each(|e| e.count = 2);
+        assert!(summary(&info, &c, now).contains(", 2 program crashes\n"));
+        // not read, and read with nothing in it, are two things
+        assert!(summary(&info, &Default::default(), now).contains("haven't been read yet"));
+        let none = crate::crashes::Crashes { read_at: now, cleared: now - 60, ..Default::default() };
+        let text = summary(&info, &none, now);
+        assert!(text.contains("none in the logs that could be read") && text.contains("The list was cleared on 2027-01-15"), "{text}");
+    }
+
+    #[test]
     fn report_settings_lose_typed_names() {
+        let out = String::from_utf8(without_names(br#"{"net_targets":[{"host":"gateway","port":null},{"host":"work.example.com","port":443}]}"#)).unwrap();
+        assert!(!out.contains("work") && out.contains("gateway") && out.contains("443"), "{out}");
         let s = br#"{"fan_names":{"2":"Alex's AIO"},"presets":[{"name":"Alex","x":1}],"theme":"dark",
             "overlay":{"rows":[{"id":"cpu","sensor":null},{"id":"s","sensor":{"chip":"nct6798","label":"Alex's pump"}}]}}"#;
         let out = String::from_utf8(without_names(s)).unwrap();
