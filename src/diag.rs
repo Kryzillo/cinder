@@ -245,7 +245,7 @@ fn summary(info: &Info, crashes: &crate::crashes::Crashes, now: u64) -> String {
     let mut kinds = std::collections::BTreeMap::<Kind, u32>::new();
     let recent: Vec<_> = crashes.events.iter().filter(|e| now.saturating_sub(e.last / 1000) <= 30 * 86400).collect();
     recent.iter().for_each(|e| *kinds.entry(e.kind).or_default() += e.count);
-    let list = kinds.iter().map(|(k, n)| format!("{n} {}{}", k.name(), if *n == 1 { "" } else { "s" })).collect::<Vec<_>>().join(", ");
+    let list = kinds.iter().map(|(k, n)| format!("{n} {}{}", k.name(), if *n == 1 { "" } else if *k == Kind::Program { "es" } else { "s" })).collect::<Vec<_>>().join(", ");
     r += &format!("  Crashes and errors in the last 30 days: {}\n", if list.is_empty() { "none in the logs that could be read" } else { &list });
     if crashes.cleared > 0 {
         r += &format!("  The list was cleared on {}: nothing from before is in it\n", utc(crashes.cleared));
@@ -874,6 +874,8 @@ mod tests {
         // a driver's and the system's own files are named
         c.events.iter_mut().filter(|e| !e.module.is_empty()).for_each(|e| e.module = "nvlddmkm.sys".into());
         assert!(crash_lines(&c).contains("In the file: nvlddmkm.sys"));
+        c.events.iter_mut().filter(|e| e.kind == crate::crashes::Kind::Program).for_each(|e| e.count = 2);
+        assert!(summary(&info, &c, now).contains(", 2 program crashes\n"));
         // not read, and read with nothing in it, are two things
         assert!(summary(&info, &Default::default(), now).contains("haven't been read yet"));
         let none = crate::crashes::Crashes { read_at: now, cleared: now - 60, ..Default::default() };

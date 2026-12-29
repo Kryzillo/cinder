@@ -345,9 +345,9 @@ fn context(b: &Before, data: &Shared, offset: fn(i64) -> i64) -> Vec<String> {
 /// The minutes as a table: each reading's highest in that minute, and the average where the highest says little.
 fn minutes(ui: &mut Ui, lines: &[Line], f: bool, offset: fn(i64) -> i64) {
     type Col = (&'static str, &'static str, usize);
-    // (the hottest spot where the card has one)
-    let hot = if lines.iter().any(|l| l.v.contains_key("gpu_hot_c")) { "gpu_hot_c" } else { "gpu_c" };
-    let cols: [Col; 8] = [("CPU temp", "cpu_c", 1), ("CPU power", "cpu_w", 1), ("CPU use", "cpu_pct", 0), ("CPU clock", "cpu_mhz", 0), ("GPU temp", hot, 1), ("GPU power", "gpu_w", 1), ("GPU use", "gpu_pct", 0), ("RAM", "ram_gb", 1)];
+    // (the hottest spot where the card has one, called that: it runs well above the card's edge)
+    let (gpu, hot) = if lines.iter().any(|l| l.v.contains_key("gpu_hot_c")) { ("Hotspot", "gpu_hot_c") } else { ("GPU temp", "gpu_c") };
+    let cols: [Col; 8] = [("CPU temp", "cpu_c", 1), ("CPU power", "cpu_w", 1), ("CPU use", "cpu_pct", 0), ("CPU clock", "cpu_mhz", 0), (gpu, hot, 1), ("GPU power", "gpu_w", 1), ("GPU use", "gpu_pct", 0), ("RAM", "ram_gb", 1)];
     let value = |l: &Line, (_, key, i): Col| -> String {
         let Some(v) = l.v.get(key).map(|v| v[i]) else { return "—".into() };
         match key {
@@ -384,6 +384,7 @@ fn minutes(ui: &mut Ui, lines: &[Line], f: bool, offset: fn(i64) -> i64) {
 pub fn demo(app: &mut App, data: &mut Shared, open: bool) {
     let now = crate::tune::unix_now();
     data.crashes = crate::crashes::demo(now);
+    data.crashes.seen(now);
     app.health_ui.section = super::health::Section::Crashes;
     app.health_ui.crashes = demo_ui(data, open);
 }
@@ -454,7 +455,8 @@ mod tests {
                 }
                 assert!(!has(&texts, "running from its battery"));
                 // no two texts of the table run into each other
-                let mut row: Vec<&(String, Rect)> = texts.iter().filter(|t| ["Time", "CPU temp", "CPU power", "CPU use", "CPU clock", "GPU temp", "GPU power", "GPU use", "RAM"].contains(&t.0.as_str())).collect();
+                let mut row: Vec<&(String, Rect)> = texts.iter().filter(|t| ["Time", "CPU temp", "CPU power", "CPU use", "CPU clock", "Hotspot", "GPU power", "GPU use", "RAM"].contains(&t.0.as_str())).collect();
+                assert_eq!(row.len(), if open { 9 } else { 0 });
                 row.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
                 assert!(row.windows(2).all(|w| w[0].1.right() < w[1].1.left()), "{width}: {row:?}");
             }

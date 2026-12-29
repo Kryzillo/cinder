@@ -367,10 +367,9 @@ fn a_command_has_a_time_and_a_size_limit() {
 }
 
 /// This PC's own logs, read as Cinder reads them: counts and codes only, no program is named.
-#[cfg(target_os = "linux")]
 #[test]
-#[ignore = "reads this PC's journal"]
-fn live_journal() {
+#[ignore = "reads this PC's logs"]
+fn live_logs() {
     let start = Instant::now();
     let (shared, mut store) = (Mutex::new(Shared::default()), Store::default());
     pass(&shared, &mut store, crate::sys::crashes::READERS, crate::tune::unix_now);
@@ -391,4 +390,49 @@ fn live_journal() {
     }
     println!("(entries in the list, times): {kinds:#?}");
     println!("drivers: {:#?}", crate::sys::crashes::drivers());
+}
+
+/// The whole way on this PC: its logs, its sensors for a little over a minute, Cinder closing, what is shown as recorded
+/// before an event (a made-up one, now), and the report with none of this PC's names in it. Prints readings and counts.
+#[test]
+#[ignore = "reads this PC's sensors and logs for over a minute, and saves a report which it removes again"]
+fn live_sensor_log_and_report() {
+    // (tests have a home of their own in the temp folder: what an earlier run left there goes)
+    let _ = std::fs::remove_dir_all(crate::settings::trail_dir());
+    let app = crate::app::App::build(&egui::Context::default(), false, None);
+    let mut feeder = crate::sampler::Feeder::new(&app.shared, &app.ctl);
+    assert!(app.ctl.trail.load(Relaxed), "on by default");
+    pass(&app.shared, &mut Store::default(), crate::sys::crashes::READERS, crate::tune::unix_now);
+    let start = Instant::now();
+    let first = crate::tune::unix_now() / 60;
+    while crate::tune::unix_now() < (first + 1) * 60 + 5 {
+        app.ctl.seen();
+        feeder.tick(&app.shared, &app.ctl);
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    app.closing();
+    let dir = crate::settings::trail_dir();
+    let b = before(&ev(crate::tune::unix_now() * 1000, "made up"), &dir);
+    println!("{} s of samples: {}", start.elapsed().as_secs(), b.lines.iter().map(|l| serde_json::to_string(l).unwrap()).collect::<Vec<_>>().join("\n"));
+    assert!(b.lines.len() == 2 && !b.lines[0].closed && b.lines[1].closed && b.lines[0].v.contains_key("cpu_pct"));
+    let g = app.shared.lock().unwrap();
+    let input = crate::diag::ReportInput { info: g.info.clone(), now: g.now.clone(), sensors: g.sensors.clone(), renderer: "none: a live check".into(), safe: None, description: None, counts: String::new(), crashes: g.crashes.clone(), battery: crate::battery::report(&g.batteries), net: crate::netmon::report(&app.netmon) };
+    let programs: Vec<String> = g.crashes.events.iter().map(|e| e.program.clone()).filter(|p| p.len() > 4).collect();
+    drop(g);
+    let path = crate::diag::test_report(input).unwrap();
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let files: Vec<(String, String)> = (0..zip.len()).map(|i| { let (mut f, mut b) = (zip.by_index(i).unwrap(), Vec::new()); f.read_to_end(&mut b).unwrap(); (f.name().unwrap().to_string(), String::from_utf8_lossy(&b).into_owned()) }).collect();
+    drop(zip);
+    std::fs::remove_file(&path).unwrap();
+    let host = std::env::var("COMPUTERNAME").or_else(|_| std::fs::read_to_string("/proc/sys/kernel/hostname")).unwrap();
+    // (a default name is left in on purpose, see diag::scrub)
+    let host = Some(host.trim().to_string()).filter(|h| !h.eq_ignore_ascii_case("steamos"));
+    for (name, text) in &files {
+        let low = text.to_lowercase();
+        let found = programs.iter().chain(&host).filter(|w| low.contains(&w.to_lowercase())).count();
+        println!("{name}: {} bytes, {found} names of crashed programs or this PC", text.len());
+        assert_eq!(found, 0, "{name}");
+    }
+    assert!(files.iter().any(|f| f.0.starts_with("sensor-log-") && f.1.contains("\"cpu_pct\"")));
+    println!("{}", files[0].1.split("\nSystem: ").next().unwrap());
 }
