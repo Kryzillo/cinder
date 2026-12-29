@@ -324,7 +324,10 @@ pub fn tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
     let cols: &[(f32, &[usize])] = match (cs.is_some(), n) {
         (false, _) => &[(1.0, &[LIVE])],
         (_, 1) => &[(1.0, &[LIVE, POWER, CLOCK, COMPARE, LIMITS])],
+        // (without sliders the power card is a few lines, and on Windows the clocks are short too)
+        (_, 2) if !limited && (compared || cs.as_ref().is_some_and(|cs| cs.open_top)) => &[(1.0, &[LIVE, POWER, COMPARE]), (1.0, &[CLOCK, LIMITS])],
         (_, 2) => &[(1.0, &[LIVE, COMPARE, LIMITS]), (1.0, &[POWER, CLOCK])],
+        _ if beside && !limited => &[(1.0, &[LIVE, LIMITS]), (1.0, &[POWER, COMPARE]), (1.0, &[PROFILES, CLOCK])],
         _ if beside => &[(1.0, &[LIVE, COMPARE]), (1.0, &[POWER, LIMITS]), (1.0, &[PROFILES, CLOCK])],
         _ if limited => &[(1.0, &[LIVE, LIMITS]), (1.0, &[POWER, COMPARE]), (1.0, &[CLOCK])],
         _ => &[(1.0, &[LIVE, COMPARE]), (1.0, &[POWER, LIMITS]), (1.0, &[CLOCK])],
@@ -703,7 +706,7 @@ fn limits_card(ui: &mut Ui, data: &Shared, cs: &CpuState, stock: &CpuStock, setu
                 rows.push(vec![name.to_string(), watts(now), or_stock(set.map(|w| format!("{w} W"))), watts(own), format!("{lo}–{hi} W")]);
             }
         } else {
-            rows.push(vec!["Power limits".into(), "—".into(), "—".into(), "—".into(), "Firmware only".into()]);
+            rows.push(vec!["Power limits".into(), "—".into(), "—".into(), "—".into(), "BIOS only".into()]);
         }
         let kinds: &[&str] = if cs.groups.len() > 1 { &["P-core max clock", "E-core max clock"] } else { &["Max clock"] };
         for (i, g) in cs.groups.iter().enumerate().take(2) {
@@ -717,7 +720,7 @@ fn limits_card(ui: &mut Ui, data: &Shared, cs: &CpuState, stock: &CpuStock, setu
         if ui.available_width() >= 475.0 {
             table(ui, &["", "Now", "Saved", "Stock", "Can set"], &rows, 0.27);
         } else {
-            let can: Vec<String> = rows.iter_mut().filter_map(|r| r.pop().filter(|c| c != "—" && c != "Firmware only").map(|c| format!("{} {}", r[0], c.replace("On or", "on or")))).collect();
+            let can: Vec<String> = rows.iter_mut().filter_map(|r| r.pop().filter(|c| c != "—" && c != "BIOS only").map(|c| format!("{} {}", r[0], c.replace("On or", "on or")))).collect();
             table(ui, &["", "Now", "Saved", "Stock"], &rows, 0.34);
             if !can.is_empty() {
                 ui.add_space(6.0);
@@ -1196,7 +1199,8 @@ mod tests {
     fn the_cards_have_no_large_gaps_at_any_width() {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
-        for (state, compared, limited) in [("compared", true, true), ("limited", false, true), ("stock", false, false)] {
+        // with a power-limit control, on Linux without one, and on Windows, which has none and no known top clocks
+        for (state, compared, limited, control, windows) in [("compared", true, true, true, false), ("limited", false, true, true, false), ("stock", false, false, true, false), ("compared, stock power", true, false, true, false), ("no control", false, false, false, false), ("no control, compared", true, false, false, false), ("Windows", false, false, false, true), ("Windows, compared", true, false, false, true)] {
             for width in [804.0, 834.0, 1024.0, 1204.0, 1404.0, 1624.0, 2264.0] {
                 let (mut app, mut data) = (App::build(&ctx, false, None), Shared::default());
                 demo(&mut app, &mut data);
@@ -1205,6 +1209,14 @@ mod tests {
                 }
                 if !limited {
                     data.tune_saved = Ok(Cfg::new());
+                }
+                let cs = data.cpu.as_mut().unwrap();
+                if !control {
+                    (cs.pl1_uw, cs.pl2_uw, cs.tdp_w) = (None, None, None);
+                }
+                if windows {
+                    cs.open_top = true;
+                    cs.epps.clear();
                 }
                 let texts = placed(&mut app, &mut data, width);
                 let cards = crate::pages::tests::held(&ctx, &mut app, &mut data, super::super::tuning::show, width);
@@ -1221,7 +1233,7 @@ mod tests {
                 let table = cards.iter().find(|c| texts.iter().any(|t| t.0.text() == "Limits side by side" && c.contains_rect(t.1))).unwrap();
                 let cut: Vec<&str> = texts.iter().filter(|t| t.0.elided && table.contains_rect(t.1)).map(|t| t.0.text()).collect();
                 assert!(cut.is_empty(), "{state} at {width}: {cut:?}");
-                assert!(texts.iter().any(|t| t.0.text().contains("25–300 W")), "what can be set is said at {width}");
+                assert!(texts.iter().any(|t| t.0.text().contains(if control { "25–300 W" } else { "0.8–5.1 GHz" })), "{state}: what can be set is said at {width}");
             }
         }
         assert_eq!((spread(12.0, 2), spread(100.0, 3)), ((6.0, 0.0), (10.0, 70.0)));

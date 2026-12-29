@@ -935,7 +935,6 @@ impl App {
         self.sync_settings();
     }
 
-    /// `compact`: icons only, for narrow windows (labels move into tooltips).
     /// Goes to a page. Health opens on the part its mark in the sidebar is about, when that is the system's log.
     fn open(&mut self, page: Page, data: &Shared) {
         self.page = page;
@@ -945,6 +944,7 @@ impl App {
         }
     }
 
+    /// `compact`: icons only, for narrow windows (labels move into tooltips).
     fn sidebar(&mut self, ui: &mut egui::Ui, data: &Shared, compact: bool) {
         let keys = keybinds::resolve(&self.settings.keybinds);
         let page_key = |page| keys.iter().find(|k| k.0 == Action::Open(page)).and_then(|k| k.1).map(|c| c.to_string()).unwrap_or_default();
