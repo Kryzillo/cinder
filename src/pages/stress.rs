@@ -233,7 +233,10 @@ fn stops(ui: &mut Ui, plan: &mut Plan, data: &Shared, kind: Kind, f: bool) {
     card_title(ui, icon::SHIELD_CHECK, "Stop by itself at", "");
     ui.add_space(6.0);
     let blind = stress::blind(kind, &data.now);
-    for (name, idx, limit) in stress::watched(kind, &plan.stop) {
+    for (i, (name, idx, limit)) in stress::watched(kind, &plan.stop).into_iter().enumerate() {
+        if i > 0 {
+            ui.add_space(10.0); // so a hint reads as belonging to the slider above it
+        }
         let (label, now) = (format!("{name} temperature"), stress::reading(&data.now, idx));
         let asleep = data.now.asleep_temps.contains(&idx);
         if !now.is_finite() && !asleep {
@@ -761,6 +764,32 @@ mod tests {
         out.textures_delta.clear();
         let words: Vec<String> = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect();
         words.join("\n")
+    }
+
+    /// The explanation starts closed, opens and closes by mouse and keyboard, and Start only ever asks first.
+    #[test]
+    fn the_buttons_can_be_used_by_mouse_and_keyboard() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1320.0, 1300.0)).build_eframe(|cc| App::build(&cc.egui_ctx, false, None));
+        let shared = h.state().shared.clone();
+        demo(h.state_mut(), &mut shared.lock().unwrap(), Demo::Idle);
+        h.run_steps(3);
+        const ABOUT: &str = "What this test does, and what it can't";
+        assert!(h.query_by_label("What it can't do").is_none());
+        h.get_by_label(ABOUT).click();
+        h.run_steps(3);
+        assert!(h.state().stress_ui.about && h.query_by_label("What it can't do").is_some());
+        h.get_by_label(ABOUT).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(!h.state().stress_ui.about);
+        h.get_by_label("Graphics").click();
+        h.run_steps(3);
+        assert_eq!(h.state().stress_ui.tab, 1);
+        h.get_by_label("Start…").click();
+        h.run_steps(3);
+        assert!(matches!(&h.state().confirm, Some(Confirm::Stress(p)) if p.kind == Kind::Gpu) && h.state().stress.view().live.is_none());
     }
 
     #[test]
