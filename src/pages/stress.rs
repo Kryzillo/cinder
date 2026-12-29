@@ -1,7 +1,7 @@
 //! The Stress test page: set up a processor or graphics test, watch it run, and read the results.
 
 use super::overview::locked_power;
-use super::tuning::{setting_row, slider_row};
+use super::tuning::{fit_cols, setting_row, slider_row};
 use super::{cols, kv_rows};
 use crate::app::{App, Confirm};
 use crate::sampler::{Info, Reading, Shared, Throttle, m, why};
@@ -34,6 +34,8 @@ pub struct StressUi {
     pub gpu: Plan,
     /// The past result that's open (its start time) in place of the newest.
     pub open: Option<u64>,
+    /// What the test does and can't do is unfolded.
+    pub about: bool,
     /// The safety limits have been set from this PC's hardware, once it was read.
     fitted: bool,
 }
@@ -57,6 +59,7 @@ impl Default for StressUi {
             cpu: Plan { kind: Kind::Cpu, secs: 300, ..Default::default() },
             gpu: Plan { kind: Kind::Gpu, secs: 300, level: gpu::LEVELS.len() / 2, ..Default::default() },
             open: None,
+            about: false,
             fitted: false,
         }
     }
@@ -80,7 +83,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
         // and its result is what shows when it ends, not one opened before it began
         su.open = None;
     }
-    ui.add_enabled_ui(st.live.is_none(), |ui| segmented(ui, "stress-tab", &mut su.tab, &["Processor", "Graphics"]));
+    ui.add_enabled_ui(st.live.is_none(), |ui| tabs(ui, "stress-tab", &mut su.tab, &[(icon::CPU, "Processor"), (icon::GRAPHICS_CARD, "Graphics")]));
     ui.add_space(GAP);
     let kind = if su.tab == 0 { Kind::Cpu } else { Kind::Gpu };
     for e in st.notice.iter().chain(&st.error) {
@@ -114,40 +117,33 @@ fn setup(app: &mut App, ui: &mut Ui, data: &Shared, kind: Kind, f: bool) {
         Kind::Gpu if data.info.gpu_key.is_empty() => Some(("No graphics card to test", "Cinder couldn't find a graphics card it can read on this PC, so it couldn't watch one under load.")),
         _ => None,
     };
-    let right = |app: &mut App, ui: &mut Ui| match cant {
+    match cant {
         Some((title, body)) => empty(ui, title, body),
-        None => setup_card(app, ui, data, kind, f),
-    };
-    // two columns when there's room, otherwise one after the other
-    if ui.available_width() >= 900.0 {
-        ui.spacing_mut().item_spacing.x = GAP;
-        ui.columns(2, |c| {
-            about_card(&mut c[0], kind);
-            right(app, &mut c[1]);
-        });
-    } else {
-        about_card(ui, kind);
-        ui.add_space(GAP);
-        right(app, ui);
+        None => setup_cards(app, ui, data, kind, f),
     }
+    ui.add_space(GAP);
+    about_card(ui, kind, &mut app.stress_ui.about);
 }
 
-/// What the test does, and what it can't.
-fn about_card(ui: &mut Ui, kind: Kind) {
+/// What the test does, and what it can't: folded away, as it's read once.
+fn about_card(ui: &mut Ui, kind: Kind, open: &mut bool) {
     let (about, limits) = if kind == Kind::Cpu { (CPU_ABOUT, cpu::LIMITS) } else { (GPU_ABOUT, gpu::LIMITS) };
     card(ui, |ui| {
-        card_title(ui, icon::INFO, "What this test does", "");
-        ui.add(egui::Label::new(RichText::new(about).font(regular(BODY)).color(pal().text2)).wrap());
-        if !limits.is_empty() {
-            ui.add_space(4.0);
-            ui.label(RichText::new("What it can't do").font(medium(BODY)).color(pal().text));
-        }
-        for l in limits {
-            ui.horizontal_top(|ui| {
-                ui.label(RichText::new("•").font(regular(BODY)).color(pal().text3));
-                ui.add(egui::Label::new(RichText::new(*l).font(regular(BODY)).color(pal().text2)).wrap());
-            });
-        }
+        fold(ui, open, "What this test does, and what it can't", |ui| {
+            // (a line of text wider than this is hard to follow)
+            ui.set_max_width(ui.available_width().min(900.0));
+            ui.add(egui::Label::new(RichText::new(about).font(regular(BODY)).color(pal().text2)).wrap());
+            if !limits.is_empty() {
+                ui.add_space(4.0);
+                ui.label(RichText::new("What it can't do").font(medium(BODY)).color(pal().text));
+            }
+            for l in limits {
+                ui.horizontal_top(|ui| {
+                    ui.label(RichText::new("•").font(regular(BODY)).color(pal().text3));
+                    ui.add(egui::Label::new(RichText::new(*l).font(regular(BODY)).color(pal().text2)).wrap());
+                });
+            }
+        });
     });
 }
 
@@ -169,74 +165,34 @@ fn limit_hint(idx: usize, info: &Info, limit: f32, now: f32, f: bool) -> String 
     let shown = |own: f32| if info.cpu_limit_est { format!("about {} (typical for this kind of processor)", temp(own, f)) } else { temp(own, f) };
     match stress::cpu_own_limit(info).filter(|_| idx == m::CPU_HOT) {
         Some(own) if limit > own => format!("{now} Above the processor's own limit, {}, this {} the test: the processor slows itself down first.", shown(own), if info.cpu_limit_est { "may never stop" } else { "never stops" }),
-        Some(own) => format!("{now} The processor slows itself down at {}; some run there under full load by design.", shown(own)),
+        Some(own) => format!("{now} The processor slows itself down at {}.", shown(own)),
         None => now,
     }
 }
 
-fn setup_card(app: &mut App, ui: &mut Ui, data: &Shared, kind: Kind, f: bool) {
+/// An option of the test: its name, the choices under it (beside it they'd be a whole wide card away), what the choice means.
+fn option(ui: &mut Ui, label: &str, hint: &str, choices: impl FnOnce(&mut Ui)) {
+    ui.label(RichText::new(label).font(medium(BODY)).color(pal().text));
+    choices(ui);
+    if !hint.is_empty() {
+        ui.label(RichText::new(hint).font(regular(SMALL)).color(pal().text3));
+    }
+    ui.add_space(10.0);
+}
+
+/// The options, the temperatures it stops at (beside them where there's room), and Start under both.
+fn setup_cards(app: &mut App, ui: &mut Ui, data: &Shared, kind: Kind, f: bool) {
     let cpu = kind == Kind::Cpu;
     let mut plan = if cpu { app.stress_ui.cpu.clone() } else { app.stress_ui.gpu.clone() };
-    let mut go = false;
-    card(ui, |ui| {
-        card_title(ui, icon::SLIDERS_HORIZONTAL, "Set up", if cpu { &data.info.cpu_name } else { &data.info.gpu_name });
-        ui.add_space(6.0);
-        if cpu {
-            let hint = if plan.single { SINGLE_HINT } else { "One thread on every logical processor: the most heat and power this test makes." };
-            setting_row(ui, "Load", hint, |ui| {
-                let mut i = plan.single as usize;
-                if segmented(ui, "stress-load", &mut i, &["All cores", "Single core"]) {
-                    plan.single = i == 1;
-                }
-            });
-        } else {
-            plan.level = plan.level.min(gpu::LEVELS.len().saturating_sub(1));
-            let names: Vec<&str> = gpu::LEVELS.iter().map(|l| l.0).collect();
-            setting_row(ui, "Workload", gpu::LEVELS.get(plan.level).map_or("", |l| l.1), |ui| {
-                segmented(ui, "stress-level", &mut plan.level, &names);
-            });
-        }
-        setting_row(ui, "Duration", "", |ui| {
-            let mut i = DURATIONS.iter().position(|d| d.0 == plan.secs).unwrap_or(1);
-            let labels: Vec<&str> = DURATIONS.iter().map(|d| d.1).collect();
-            if segmented(ui, "stress-secs", &mut i, &labels) {
-                plan.secs = DURATIONS[i].0;
-            }
-        });
-        ui.add_space(4.0);
-        ui.label(RichText::new("Stop by itself at").font(semibold(BODY)).color(pal().text));
-        let blind = stress::blind(kind, &data.now);
-        for (name, idx, limit) in stress::watched(kind, &plan.stop) {
-            let (label, now) = (format!("{name} temperature"), stress::reading(&data.now, idx));
-            let asleep = data.now.asleep_temps.contains(&idx);
-            if !now.is_finite() && !asleep {
-                // a limit that can't be enforced is said to be so, before the test starts
-                let (state, why) = missing(idx, blind, &data.info);
-                setting_row(ui, &label, why, |ui| {
-                    ui.label(RichText::new(state).font(regular(BODY)).color(pal().text3));
-                });
-                continue;
-            }
-            let (lo, hi) = stress::limit_range(idx, &data.info);
-            let shown = |c: f32| temp_val(c, f).round() as i64;
-            let mut v = shown(limit.clamp(lo, hi));
-            let hint = if asleep { "The card is asleep. Its temperature shows once the test wakes it.".into() } else { limit_hint(idx, &data.info, limit, now, f) };
-            if slider_row(ui, &label, &mut v, (shown(lo), shown(hi)), 1, None, temp_unit(f), &hint) {
-                *plan.stop.limit_mut(idx) = (if f { (v as f32 - 32.0) / 1.8 } else { v as f32 }).clamp(lo, hi);
-            }
-        }
-        if blind {
-            let part = if cpu { "processor" } else { "graphics card" };
-            let text = format!("{} Cinder can't stop this test for heat on this PC. The {part} still protects itself by slowing down, but keep an eye on it yourself.", icon::WARNING);
-            ui.add(egui::Label::new(RichText::new(text).font(regular(BODY)).color(pal().warn)).wrap());
-        }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            go = button(ui, Some(icon::PLAY), "Start…", Button::Primary).on_hover_text("Shows what to expect first. Nothing runs until you confirm there.").clicked();
-            ui.label(RichText::new(format!("Runs for {}, then stops by itself.", stress::duration_text(plan.secs))).font(regular(SMALL)).color(pal().text3));
-        });
+    let cols: &[(f32, &[usize])] = if fit_cols(ui.available_width()) > 1 { &[(1.0, &[0]), (1.0, &[1])] } else { &[(1.0, &[0, 1])] };
+    balance(ui, "stress-cards", cols, &[], |ui, i, extra| {
+        card_taller(ui, extra, |ui| match i {
+            0 => options(ui, &mut plan, cpu, if cpu { &data.info.cpu_name } else { &data.info.gpu_name }),
+            _ => stops(ui, &mut plan, data, kind, f),
+        })
     });
+    ui.add_space(GAP);
+    let go = card(ui, |ui| start(ui, &plan, stress::blind(kind, &data.now)));
     let slot = if cpu { &mut app.stress_ui.cpu } else { &mut app.stress_ui.gpu };
     *slot = plan.clone();
     if go {
@@ -246,6 +202,75 @@ fn setup_card(app: &mut App, ui: &mut Ui, data: &Shared, kind: Kind, f: bool) {
         }
         app.confirm = Some(Confirm::Stress(plan));
     }
+}
+
+fn options(ui: &mut Ui, plan: &mut Plan, cpu: bool, part: &str) {
+    card_title(ui, icon::SLIDERS_HORIZONTAL, "Set up", part);
+    ui.add_space(6.0);
+    if cpu {
+        option(ui, "Load", if plan.single { SINGLE_HINT } else { "Every thread at once: the most heat and power this test makes." }, |ui| {
+            let mut i = plan.single as usize;
+            if segmented(ui, "stress-load", &mut i, &["All cores", "Single core"]) {
+                plan.single = i == 1;
+            }
+        });
+    } else {
+        plan.level = plan.level.min(gpu::LEVELS.len().saturating_sub(1));
+        let names: Vec<&str> = gpu::LEVELS.iter().map(|l| l.0).collect();
+        option(ui, "Workload", gpu::LEVELS.get(plan.level).map_or("", |l| l.1), |ui| {
+            segmented(ui, "stress-level", &mut plan.level, &names);
+        });
+    }
+    option(ui, "Duration", "", |ui| {
+        let mut i = DURATIONS.iter().position(|d| d.0 == plan.secs).unwrap_or(1);
+        if segmented(ui, "stress-secs", &mut i, &DURATIONS.map(|d| d.1)) {
+            plan.secs = DURATIONS[i].0;
+        }
+    });
+}
+
+fn stops(ui: &mut Ui, plan: &mut Plan, data: &Shared, kind: Kind, f: bool) {
+    card_title(ui, icon::SHIELD_CHECK, "Stop by itself at", "");
+    ui.add_space(6.0);
+    let blind = stress::blind(kind, &data.now);
+    for (name, idx, limit) in stress::watched(kind, &plan.stop) {
+        let (label, now) = (format!("{name} temperature"), stress::reading(&data.now, idx));
+        let asleep = data.now.asleep_temps.contains(&idx);
+        if !now.is_finite() && !asleep {
+            // a limit that can't be enforced is said to be so, before the test starts
+            let (state, why) = missing(idx, blind, &data.info);
+            setting_row(ui, &label, why, |ui| {
+                ui.label(RichText::new(state).font(regular(BODY)).color(pal().text3));
+            });
+            continue;
+        }
+        let (lo, hi) = stress::limit_range(idx, &data.info);
+        let shown = |c: f32| temp_val(c, f).round() as i64;
+        let mut v = shown(limit.clamp(lo, hi));
+        let hint = if asleep { "The card is asleep. Its temperature shows once the test wakes it.".into() } else { limit_hint(idx, &data.info, limit, now, f) };
+        if slider_row(ui, &label, &mut v, (shown(lo), shown(hi)), 1, None, temp_unit(f), &hint) {
+            *plan.stop.limit_mut(idx) = (if f { (v as f32 - 32.0) / 1.8 } else { v as f32 }).clamp(lo, hi);
+        }
+    }
+}
+
+/// Start, with what must be known before it. True when clicked.
+fn start(ui: &mut Ui, plan: &Plan, blind: bool) -> bool {
+    if blind {
+        let part = if plan.kind == Kind::Cpu { "processor" } else { "graphics card" };
+        let text = format!("{} Cinder can't stop this test for heat on this PC. The {part} still protects itself by slowing down, but keep an eye on it yourself.", icon::WARNING);
+        ui.add(egui::Label::new(RichText::new(text).font(regular(BODY)).color(pal().warn)).wrap());
+        ui.add_space(4.0);
+    }
+    // on Windows the test itself keeps the PC awake (`stress::stay_awake`)
+    let awake = if cfg!(windows) { "" } else { " Keep the PC awake: if it goes to sleep, the test ends." };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        let go = big_button(ui, icon::PLAY, "Start…", Button::Go).on_hover_text("Shows what to expect first. Nothing runs until you confirm there.").clicked();
+        ui.add(egui::Label::new(RichText::new(format!("Runs for {}, then stops by itself.{awake}", stress::duration_text(plan.secs))).font(regular(BODY)).color(pal().text2)).wrap());
+        go
+    })
+    .inner
 }
 
 // ---------------------------------------------------------------- while a test runs
@@ -444,15 +469,15 @@ fn live_view(app: &mut App, ui: &mut Ui, data: &Shared, live: &Live, f: bool) {
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
         meter(ui.painter(), bar, r.ran_s / r.secs.max(1) as f32, color);
         ui.horizontal(|ui| {
-            ui.set_min_height(32.0);
+            ui.set_min_height(52.0);
             let progress = match (live.starting, live.stopping) {
                 (_, true) => "Stopping…".to_string(),
                 (true, _) => "Starting the load…".to_string(),
                 _ => format!("{} left of {}", stress::mmss(r.secs as f32 - r.ran_s), stress::duration_text(r.secs)),
             };
-            ui.label(RichText::new(progress).font(medium(BODY)).color(pal().text));
+            ui.label(RichText::new(progress).font(semibold(TITLE)).color(pal().text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled_ui(!live.stopping, |ui| button(ui, Some(icon::STOP), "Stop", Button::Danger)).inner.clicked() {
+                if ui.add_enabled_ui(!live.stopping, |ui| big_button(ui, icon::STOP, "Stop", Button::Danger)).inner.clicked() {
                     stress::stop(&app.stress);
                 }
             });
@@ -750,8 +775,13 @@ mod tests {
             assert!(text.contains("Reading this PC's hardware…") && !text.contains("Start…"), "{text}");
 
             demo(&mut app, &mut data, Demo::Idle);
+            // folded: the explanation's title only, and what must be known before starting stays in sight
             let text = draw(&ctx, &mut app, &data, width);
-            for want in ["What this test does", "What it can't do", "Set up", "All cores", "10 min", "Processor temperature", "The processor slows itself down at 100 °C", "Start…", "Past results", "2 saved", "Stopped for safety", "Completed"] {
+            assert!(!text.contains("What it can't do") && !text.contains("Runs sums"), "{text}");
+            assert_eq!(text.contains("Keep the PC awake"), !cfg!(windows), "{text}");
+            app.stress_ui.about = true;
+            let text = draw(&ctx, &mut app, &data, width);
+            for want in ["What this test does", "Runs sums", "What it can't do", "Set up", "All cores", "10 min", "Processor temperature", "The processor slows itself down at 100 °C", "Start…", "Past results", "2 saved", "Stopped for safety", "Completed"] {
                 assert!(text.contains(want), "idle at {width}: no {want:?} in\n{text}");
             }
             assert!(!text.contains("test result") && !text.contains("running"), "{text}");
@@ -793,6 +823,21 @@ mod tests {
             }
             // drawing never starts anything, nor opens the warning
             assert!(app.confirm.is_none() && app.stress.status().is_none());
+        }
+    }
+
+    #[test]
+    fn the_cards_hold_their_text_at_every_width() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut app = App::build(&ctx, false, None);
+        let mut data = Shared::default();
+        for (phase, tab, about) in [(Demo::Idle, 0, false), (Demo::Idle, 0, true), (Demo::Idle, 1, true), (Demo::Running, 0, false)] {
+            for width in [624.0, 800.0, 824.0, 964.0, 1024.0, 1204.0, 1624.0, 2264.0] {
+                demo(&mut app, &mut data, phase);
+                (app.stress_ui.tab, app.stress_ui.about) = (tab, about);
+                crate::pages::tests::held(&ctx, &mut app, &mut data, |app, ui, data| show(app, ui, data), width);
+            }
         }
     }
 
@@ -1016,8 +1061,8 @@ mod tests {
     fn an_assumed_processor_limit_is_said_to_be_one() {
         let read = Info { cpu_limit_c: 95.0, ..Default::default() };
         let assumed = Info { cpu_limit_est: true, ..read.clone() };
-        assert_eq!(limit_hint(m::CPU_HOT, &read, 90.0, 60.0, false), "Now 60 °C. The processor slows itself down at 95 °C; some run there under full load by design.");
-        assert_eq!(limit_hint(m::CPU_HOT, &assumed, 90.0, 60.0, false), "Now 60 °C. The processor slows itself down at about 95 °C (typical for this kind of processor); some run there under full load by design.");
+        assert_eq!(limit_hint(m::CPU_HOT, &read, 90.0, 60.0, false), "Now 60 °C. The processor slows itself down at 95 °C.");
+        assert_eq!(limit_hint(m::CPU_HOT, &assumed, 90.0, 60.0, false), "Now 60 °C. The processor slows itself down at about 95 °C (typical for this kind of processor).");
         assert_eq!(limit_hint(m::CPU_HOT, &read, 98.0, 60.0, false), "Now 60 °C. Above the processor's own limit, 95 °C, this never stops the test: the processor slows itself down first.");
         assert_eq!(limit_hint(m::CPU_HOT, &assumed, 98.0, 60.0, false), "Now 60 °C. Above the processor's own limit, about 95 °C (typical for this kind of processor), this may never stop the test: the processor slows itself down first.");
         // the graphics card's limits have no such line

@@ -617,3 +617,74 @@ fn feature_shots() {
     w.run_steps(3);
     w.render().expect("render").save(dir.join("stress-gpu-window.png")).unwrap();
 }
+
+/// The Tuning page's three parts at every width where its columns change, and the Stress test page idle, running and
+/// with its explanation open: all from made-up fixtures. One dot per point, so a whole wide page stays readable.
+/// `SHOTS_DIR=/some/dir cargo test --release feature_shots_of_layouts -- --ignored`
+#[test]
+#[ignore]
+fn feature_shots_of_layouts() {
+    use crate::stress::Demo;
+    let dir = std::path::PathBuf::from(std::env::var("SHOTS_DIR").unwrap_or_else(|_| "shots".into()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1320.0, 1500.0)).with_pixels_per_point(1.0).build_eframe(|cc| App::build(&cc.egui_ctx, false, None));
+    let shared = h.state().shared.clone();
+    h.state_mut().setup_needed = false;
+    let shoot = |h: &mut egui_kittest::Harness<App>, name: &str, w: f32, tall: f32| {
+        for (appearance, mode) in [(2, "dark"), (1, "light")] {
+            h.state_mut().settings.appearance = appearance;
+            h.set_size(vec2(w, tall));
+            h.run_steps(4);
+            h.render().expect("render").save(dir.join(format!("{name}-{w}-{mode}.png"))).unwrap();
+        }
+    };
+    let wide = [760.0, 1100.0, 1130.0, 1320.0, 1500.0, 1920.0, 2560.0];
+    for w in wide {
+        for (nvidia, tab, name) in [(false, 0, "tuning-graphics"), (true, 0, "tuning-nvidia"), (false, 1, "tuning-processor"), (false, 2, "tuning-fans")] {
+            crate::pages::tuning::demo(h.state_mut(), &mut shared.lock().unwrap(), nvidia);
+            (h.state_mut().page, h.state_mut().tuning.tab) = (Page::Tuning, tab);
+            shoot(&mut h, name, w, if w < 900.0 { 3000.0 } else if tab == 1 { 2200.0 } else { 1500.0 });
+        }
+    }
+    // a PC where nothing has been changed yet, and an NVIDIA card's own curve
+    for w in [1100.0, 1320.0, 1920.0, 2560.0] {
+        for (nvidia, tab, name) in [(false, 1, "tuning-processor-stock"), (false, 2, "tuning-fans-stock"), (true, 0, "tuning-nvidia-curve")] {
+            crate::pages::tuning::demo(h.state_mut(), &mut shared.lock().unwrap(), nvidia);
+            let saved = if nvidia { serde_json::json!({"nv_fan_curve": [[30, 30], [45, 40], [60, 60], [70, 85], [80, 100]]}) } else { serde_json::json!({}) };
+            shared.lock().unwrap().tune_saved = Ok(serde_json::from_value(saved).unwrap());
+            h.state_mut().tuning.cpu = Default::default();
+            (h.state_mut().page, h.state_mut().tuning.tab) = (Page::Tuning, tab);
+            shoot(&mut h, name, w, if tab == 1 { 2000.0 } else { 1100.0 });
+        }
+    }
+    *shared.lock().unwrap() = Default::default();
+    for w in wide {
+        for (phase, tab, open, name) in [(Demo::Idle, 0, false, "stress-idle"), (Demo::Idle, 0, true, "stress-open"), (Demo::Idle, 1, false, "stress-graphics"), (Demo::Running, 0, false, "stress-running")] {
+            crate::pages::stress::demo(h.state_mut(), &mut shared.lock().unwrap(), phase);
+            h.state_mut().stress_ui.tab = tab;
+            h.state_mut().stress_ui.about = open;
+            shoot(&mut h, name, w, if w < 900.0 { 1900.0 } else { 1300.0 });
+        }
+    }
+    // no processor temperature at all, and a stop limit above the processor's own
+    for (blind, name) in [(false, "stress-over-limit"), (true, "stress-blind")] {
+        crate::pages::stress::demo(h.state_mut(), &mut shared.lock().unwrap(), Demo::Idle);
+        h.run_steps(2); // (the limits are fitted to the PC on the first pass)
+        h.state_mut().stress_ui.cpu.stop.cpu_c = 104.0;
+        if blind {
+            let mut data = shared.lock().unwrap();
+            (data.now.v[crate::sampler::m::CPU_TEMP], data.now.v[crate::sampler::m::CPU_HOT]) = (f32::NAN, f32::NAN);
+        }
+        shoot(&mut h, name, 1320.0, 1000.0);
+    }
+    // the part buttons of the other pages, with the most a page can have
+    *shared.lock().unwrap() = Default::default();
+    crate::pages::health::demo(h.state_mut(), &mut shared.lock().unwrap(), false);
+    shared.lock().unwrap().batteries.push(Default::default());
+    for w in [760.0, 1320.0] {
+        for (page, name) in [(Page::Games, "parts-games"), (Page::Drives, "parts-drives"), (Page::Health, "parts-health"), (Page::History, "parts-history")] {
+            h.state_mut().page = page;
+            shoot(&mut h, name, w, 520.0);
+        }
+    }
+}

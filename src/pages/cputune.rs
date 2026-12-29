@@ -3,7 +3,7 @@
 //! and settable, saved profiles, and two comparisons: the minute before a change against the minute after, and
 //! stress-test results per profile. A reading or control this PC doesn't have says so, with the reason.
 
-use super::tuning::{Tune, chip, epp_label, setting_row, slider_row, split};
+use super::tuning::{Tune, chip, epp_label, fit_cols, setting_row, slider_row};
 use crate::app::{App, Confirm};
 use crate::hw::status::Status;
 use crate::sampler::{Frame, Reading, Shared, Throttle, m, why};
@@ -296,31 +296,42 @@ pub fn tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
     }
     ui.add_space(GAP);
     let cs = data.cpu.clone();
-    // the cores card is the tall one: the comparison sits under the live readings beside it
-    let left = |ui: &mut Ui| {
-        live_card(ui, data, cs.as_ref(), setup_needed, f);
-        if cs.is_some() {
-            ui.add_space(GAP);
-            before_after_card(ui, &mut app.tuning.cpu, data, setup_needed, f);
-        }
+    let n = fit_cols(ui.available_width());
+    const LIVE: usize = 0;
+    const COMPARE: usize = 1;
+    const POWER: usize = 2;
+    const CLOCK: usize = 3;
+    const LIMITS: usize = 4;
+    let (stock, mut again) = (cs.as_ref().map(|cs| stock_of(data, cs)).unwrap_or_default(), false);
+    let can_again = super::tuning::can_apply_again(app);
+    let mut draw = |ui: &mut Ui, card: usize, extra: f32| match (card, &cs) {
+        (POWER, Some(cs)) => power_card(ui, t, cs, &stock, data, hw.as_ref(), extra),
+        (CLOCK, Some(cs)) => clock_card(ui, t, cs, &stock, data, extra),
+        (LIMITS, Some(cs)) => again = limits_card(ui, data, cs, &stock, setup_needed, can_again, extra),
+        (COMPARE, _) => before_after_card(ui, &mut app.tuning.cpu, data, setup_needed, f, extra),
+        _ => live_card(ui, data, cs.as_ref(), setup_needed, f, extra),
     };
-    split(ui, left, |ui| cores_card(ui, data, setup_needed, f));
-    ui.add_space(GAP);
-    match &cs {
-        None => {
-            let why = if cfg!(windows) { "Windows didn't answer for its power plan, so there's nothing to set here. The readings above still work." } else { "Linux doesn't offer adjustable power or clock limits for it. The readings above still work." };
-            empty(ui, "Nothing to tune on this processor", why);
-        }
-        Some(cs) => {
-            let stock = stock_of(data, cs);
-            let cell = std::cell::RefCell::new(&mut *t);
-            split(ui, |ui| power_card(ui, &mut cell.borrow_mut(), cs, &stock, data, hw.as_ref()), |ui| clock_card(ui, &mut cell.borrow_mut(), cs, &stock, data));
-            ui.add_space(GAP);
-            if limits_card(ui, data, cs, &stock, setup_needed, super::tuning::can_apply_again(app)) {
-                app.apply_tune(ui.ctx());
-            }
-        }
+    // about as tall as each other in every state (a comparison made or not, limits set or stock); `balance` does the rest
+    let cols: &[(f32, &[usize])] = match (cs.is_some(), n) {
+        (false, _) => &[(1.0, &[LIVE])],
+        (_, 1) => &[(1.0, &[LIVE, POWER, CLOCK, COMPARE, LIMITS])],
+        (_, 2) => &[(1.0, &[LIVE, POWER]), (1.0, &[CLOCK, COMPARE])],
+        _ => &[(1.0, &[LIVE, COMPARE]), (1.0, &[POWER, LIMITS]), (1.0, &[CLOCK])],
+    };
+    balance(ui, "cpu-cards", cols, &[], &mut draw);
+    if cs.is_none() {
+        ui.add_space(GAP);
+        let why = if cfg!(windows) { "Windows didn't answer for its power plan, so there's nothing to set here. The readings above still work." } else { "Linux doesn't offer adjustable power or clock limits for it. The readings above still work." };
+        empty(ui, "Nothing to tune on this processor", why);
+    } else if n == 2 {
+        ui.add_space(GAP);
+        draw(ui, LIMITS, 0.0);
     }
+    if again {
+        app.apply_tune(ui.ctx());
+    }
+    ui.add_space(GAP);
+    cores_card(ui, data, setup_needed, f);
     ui.add_space(GAP);
     // the test measures what's applied, so it's named after the saved tune and waits for unapplied edits
     let label = cpu_label(data.tune_saved.as_ref().unwrap_or(&Cfg::new()), &app.settings.cpu_presets);
@@ -367,8 +378,8 @@ fn profiles_card(ui: &mut Ui, presets: &mut Vec<Preset>, t: &mut Tune) -> Option
     })
 }
 
-fn live_card(ui: &mut Ui, data: &Shared, cs: Option<&CpuState>, setup_needed: bool, f: bool) {
-    card(ui, |ui| {
+fn live_card(ui: &mut Ui, data: &Shared, cs: Option<&CpuState>, setup_needed: bool, f: bool, extra: f32) {
+    card_taller(ui, extra, |ui| {
         card_title(ui, icon::PULSE, "Right now", "");
         ui.add_space(4.0);
         let v = &data.now.v;
@@ -457,7 +468,12 @@ fn cores_card(ui: &mut Ui, data: &Shared, setup_needed: bool, f: bool) {
             })
             .collect();
         // (a request, not a measurement: the heading says so, and the note below says whose)
-        table(ui, &["Thread", "In use", "Clock", "Temperature", "Requested voltage"], &rows, 0.26);
+        // as many tables side by side as fit, rather than one long list
+        let each = rows.len().div_ceil((((ui.available_width() + 32.0) / 470.0) as usize).clamp(1, 4));
+        let parts: Vec<&[Vec<String>]> = rows.chunks(each).collect();
+        ui.spacing_mut().item_spacing.y = 0.0;
+        side_by_side(ui, &vec![1.0; rows.len().div_ceil(each)], 32.0, |ui, i| table(ui, &["Thread", "In use", "Clock", "Temperature", "Requested V"], parts[i], 0.2));
+        ui.spacing_mut().item_spacing.y = ITEM_GAP;
         ui.add_space(6.0);
         if cores.iter().any(|c| c.mv.is_finite() && c.mv > 0.0) {
             note(ui, "Voltage: the voltage each core requests from its regulator, not a measured one.");
@@ -487,14 +503,15 @@ fn limits_read(ui: &mut Ui, st: &Status) {
     note(ui, "What the processor's power-limit register holds now, as Cinder's hardware service reads it. Other software may have changed it, and on some laptops a second copy of the limits may be the one in force. Cinder doesn't change it on Windows: set the limits in the BIOS.");
 }
 
-fn power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: &Shared, hw: Option<&Status>) {
-    card(ui, |ui| {
+fn power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: &Shared, hw: Option<&Status>, extra: f32) {
+    // with sliders shown the room left over goes between them, not under them
+    let set = t.cpu_pl1_w.is_some() || t.cpu_pl2_w.is_some();
+    card_taller(ui, if set { 0.0 } else { extra }, |ui| {
         let ty = card_title(ui, icon::LIGHTNING, "Power limits", "");
         if data.now.v[m::CPU_W].is_finite() {
             ui.painter().text(pos2(ui.max_rect().right(), ty), Align2::RIGHT_CENTER, format!("Drawing {} W", num(data.now.v[m::CPU_W], 0)), medium(BODY), pal().text2);
         }
         ui.add_space(10.0);
-        let set = t.cpu_pl1_w.is_some() || t.cpu_pl2_w.is_some();
         // no control to offer: say whose it is and why. A saved limit still shows its sliders, to take it off.
         if cs.pl1_uw.is_none() && !set {
             if let Some(st) = hw.filter(|st| st.pl1_w.is_some() || st.pl2_w.is_some()) {
@@ -542,14 +559,14 @@ fn power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: 
         }
         let (lo, hi) = power_range(cs.tdp_w, [t.cpu_pl1_w, t.cpu_pl2_w]);
         let rated = cs.tdp_w.filter(|w| (lo..=hi).contains(w));
-        ui.add_space(14.0);
+        ui.add_space(14.0 + extra / 2.0);
         let mut pl1 = t.cpu_pl1_w.or(t.cpu_pl2_w).unwrap_or(lo).clamp(lo, hi);
         let hint = cs.tdp_w.map_or("What the CPU may draw indefinitely. This processor doesn't give its rated power: check the number before applying.".to_string(), |w| format!("What the CPU may draw indefinitely. Rated {w} W."));
         if slider_row(ui, "Sustained power (PL1)", &mut pl1, (lo, hi), 5, rated, "W", &hint) {
             t.cpu_pl1_w = Some(pl1);
             t.cpu_pl2_w = Some(t.cpu_pl2_w.unwrap_or(pl1).max(pl1));
         }
-        ui.add_space(14.0);
+        ui.add_space(14.0 + extra / 2.0);
         let mut pl2 = t.cpu_pl2_w.unwrap_or(pl1).clamp(lo, hi);
         if slider_row(ui, "Boost power (PL2)", &mut pl2, (lo, hi), 5, None, "W", "Allowed in bursts of up to about a minute, then the CPU settles to PL1.") {
             t.cpu_pl2_w = Some(pl2);
@@ -562,7 +579,8 @@ fn power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: 
     });
 }
 
-fn clock_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: &Shared) {
+fn clock_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: &Shared, extra: f32) {
+    let gap = 14.0 + extra / (1 + cs.groups.len().min(2)) as f32;
     card(ui, |ui| {
         let ty = card_title(ui, icon::CPU, "Clocks", "");
         let fastest = data.now.v[m::CPU_MHZ_MAX];
@@ -589,7 +607,7 @@ fn clock_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: 
             }
             None => note(ui, &format!("{name}: {}", if cs.open_top { "this PC's Windows doesn't have the setting." } else { "this processor has no boost switch Linux can use." })),
         }
-        ui.add_space(14.0);
+        ui.add_space(gap);
         let kinds: &[&str] = if cs.groups.len() > 1 { &["P-core max clock", "E-core max clock"] } else { &["Max clock"] };
         for (i, g) in cs.groups.iter().enumerate().take(2) {
             let field = if i == 0 { &mut t.cpu_p_max } else { &mut t.cpu_e_max };
@@ -621,7 +639,7 @@ fn clock_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: 
                     *field = (v != hi).then_some(v); // the top clock is stock
                 }
             }
-            ui.add_space(14.0);
+            ui.add_space(gap);
         }
         if !cs.epps.is_empty() {
             setting_row(ui, "Energy preference", "How eagerly cores clock up. Performance is the snappiest; Power saver runs cooler and quieter.", |ui| {
@@ -644,9 +662,9 @@ fn clock_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: 
 
 /// Every limit as it is now, as saved, as the firmware left it, and the span Cinder can set. True when "Apply again" was
 /// clicked (`again`: see `tuning::apply_again`).
-fn limits_card(ui: &mut Ui, data: &Shared, cs: &CpuState, stock: &CpuStock, setup_needed: bool, again: Option<bool>) -> bool {
-    card(ui, |ui| {
-        card_title(ui, icon::SCALES, "Limits side by side", "what's in force, what's saved, the firmware's own, and what Cinder can set");
+fn limits_card(ui: &mut Ui, data: &Shared, cs: &CpuState, stock: &CpuStock, setup_needed: bool, again: Option<bool>, extra: f32) -> bool {
+    card_taller(ui, extra, |ui| {
+        card_title(ui, icon::SCALES, "Limits side by side", "");
         ui.add_space(4.0);
         let empty = Cfg::new();
         let cfg = data.tune_saved.as_ref().unwrap_or(&empty);
@@ -700,8 +718,8 @@ fn limits_card(ui: &mut Ui, data: &Shared, cs: &CpuState, stock: &CpuStock, setu
     })
 }
 
-fn before_after_card(ui: &mut Ui, st: &mut CpuUi, data: &Shared, setup_needed: bool, f: bool) {
-    card(ui, |ui| {
+fn before_after_card(ui: &mut Ui, st: &mut CpuUi, data: &Shared, setup_needed: bool, f: bool, extra: f32) {
+    card_taller(ui, extra, |ui| {
         card_title(ui, icon::ARROWS_LEFT_RIGHT, "Before and after", "");
         ui.add_space(4.0);
         let Some(c) = &mut st.cmp else {
@@ -727,7 +745,7 @@ fn before_after_card(ui: &mut Ui, st: &mut CpuUi, data: &Shared, setup_needed: b
             vec!["Power, average".into(), w(b.watts), w(after.watts), delta(b.watts, after.watts, "W")],
             vec!["Processor in use".into(), pct(b.usage), pct(after.usage), delta(b.usage, after.usage, "points")],
         ];
-        table(ui, &["", "Before", "After", "Change"], &rows, 0.36);
+        table(ui, &["", "Before", "After", "Change"], &rows, 0.38);
         ui.add_space(6.0);
         // the workload decides these numbers as much as the tune does: say so, and flag the plain case
         if (after.usage - b.usage).abs() > 15.0 {
@@ -1089,9 +1107,9 @@ mod tests {
             now += sleep;
             let end = now + 70.0;
             feed(&mut data, end, &mut now);
-            ctx.run_ui(Default::default(), |ui| before_after_card(ui, &mut st, &data, false, false)).textures_delta.clear();
+            ctx.run_ui(Default::default(), |ui| before_after_card(ui, &mut st, &data, false, false, 0.0)).textures_delta.clear();
             // the second time from the minute it kept
-            let mut out = ctx.run_ui(Default::default(), |ui| before_after_card(ui, &mut st, &data, false, false));
+            let mut out = ctx.run_ui(Default::default(), |ui| before_after_card(ui, &mut st, &data, false, false, 0.0));
             out.textures_delta.clear();
             out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).filter(|t| t.starts_with("Only ")).collect()
         };
@@ -1167,7 +1185,7 @@ mod tests {
                     demo_data(&mut data);
                     data.tune_saved = Ok(obj(json!({"cpu_turbo": false})));
                     let cs = data.cpu.as_ref().unwrap();
-                    *clicked |= limits_card(ui, &data, cs, &stock_of(&data, cs), false, again);
+                    *clicked |= limits_card(ui, &data, cs, &stock_of(&data, cs), false, again, 0.0);
                 },
                 false,
             );
@@ -1215,7 +1233,7 @@ mod tests {
             move |ui, t: &mut Tune| {
                 crate::theme::install(ui.ctx());
                 let cs = data.cpu.as_ref().unwrap();
-                clock_card(ui, t, cs, &stock_of(&data, cs), &data);
+                clock_card(ui, t, cs, &stock_of(&data, cs), &data, 0.0);
             },
             Tune { cpu_turbo: Some(false), ..Default::default() },
         );
@@ -1257,25 +1275,25 @@ mod tests {
         let setup = format!("Power: {NEEDS_SETUP}");
         let one = drawn(&mut app, |_, ui, data| {
             (data.now.cpu_locked, data.now.v[m::CPU_TEMP]) = (true, 60.0);
-            live_card(ui, data, None, true, false);
+            live_card(ui, data, None, true, false, 0.0);
         });
         assert_eq!(one, [setup.as_str()]);
         let both = drawn(&mut app, |_, ui, data| {
             data.now.cpu_locked = true;
-            live_card(ui, data, None, true, false);
+            live_card(ui, data, None, true, false, 0.0);
         });
         assert!(both.len() == 2 && both[0].starts_with("Temperature: ") && both[1] == setup, "{both:?}");
-        let none = drawn(&mut app, |_, ui, data| live_card(ui, data, None, false, false));
+        let none = drawn(&mut app, |_, ui, data| live_card(ui, data, None, false, false, 0.0));
         assert!(none.len() == 1 && none[0].starts_with("Temperature and power: "), "{none:?}");
         // set up, but stopped, or so new that it has measured nothing yet: setting it up isn't what's missing
         let stopped = drawn(&mut app, |_, ui, data| {
             data.now.cpu_locked = true;
-            live_card(ui, data, None, false, false);
+            live_card(ui, data, None, false, false, 0.0);
         });
         assert_eq!(stopped[1], format!("Power: {NOT_RUNNING}"));
         let started = drawn(&mut app, |_, ui, data| {
             (data.now.cpu_locked, data.helper) = (true, Some(json!({"errors": []})));
-            live_card(ui, data, None, false, false);
+            live_card(ui, data, None, false, false, 0.0);
         });
         assert!(started[1].ends_with("no figure for it yet."), "{started:?}");
         let mut data = Shared::default();
@@ -1303,7 +1321,7 @@ mod tests {
             let mut st = CpuUi::default();
             st.applying(&Cfg::new(), &obj(json!({"cpu_turbo": false})), &[]);
             st.applied(data, true);
-            before_after_card(ui, &mut st, data, false, false);
+            before_after_card(ui, &mut st, data, false, false, 0.0);
         }
         let mut said = |page: fn(&mut App, &mut Ui, &mut Shared)| crate::pages::tests::texts(&ctx, &mut app, page).into_iter().find(|t| t.starts_with("Only "));
         assert_eq!(said(|_, ui, data| card_after(data, ui, 29, 0.5)).as_deref(), Some("Only 14 seconds of readings from before the change."));
@@ -1321,7 +1339,7 @@ mod tests {
             move |ui, t: &mut Tune| {
                 crate::theme::install(ui.ctx());
                 let cs = data.cpu.as_ref().unwrap();
-                clock_card(ui, t, cs, &stock_of(&data, cs), &data);
+                clock_card(ui, t, cs, &stock_of(&data, cs), &data, 0.0);
             },
             Tune { cpu_p_max: Some(4700), ..Default::default() },
         );
@@ -1414,16 +1432,16 @@ mod tests {
             for setup_needed in [false, true] {
                 ctx.run_ui(Default::default(), |ui| {
                     assert_eq!(profiles_card(ui, &mut presets, &mut t), None);
-                    live_card(ui, data, data.cpu.as_ref(), setup_needed, false);
+                    live_card(ui, data, data.cpu.as_ref(), setup_needed, false, 0.0);
                     cores_card(ui, data, setup_needed, true);
                     if let Some(cs) = &data.cpu {
                         let stock = stock_of(data, cs);
-                        power_card(ui, &mut t, cs, &stock, data, None);
-                        clock_card(ui, &mut t, cs, &stock, data);
-                        assert!(!limits_card(ui, data, cs, &stock, setup_needed, Some(true)));
+                        power_card(ui, &mut t, cs, &stock, data, None, 0.0);
+                        clock_card(ui, &mut t, cs, &stock, data, 0.0);
+                        assert!(!limits_card(ui, data, cs, &stock, setup_needed, Some(true), 0.0));
                     }
-                    before_after_card(ui, &mut st, data, setup_needed, false);
-                    before_after_card(ui, &mut CpuUi::default(), data, setup_needed, true);
+                    before_after_card(ui, &mut st, data, setup_needed, false, 0.0);
+                    before_after_card(ui, &mut CpuUi::default(), data, setup_needed, true, 0.0);
                     assert!(!compare_card(ui, &demo_records(), "Daily", None, false));
                     assert!(!compare_card(ui, &[], "Stock", Some("Cinder is busy."), true));
                 })

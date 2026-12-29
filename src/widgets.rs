@@ -71,6 +71,11 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 
 /// A card that grows with its content.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    card_taller(ui, 0.0, add)
+}
+
+/// `card`, `extra` px taller than its content: to end level with a taller one beside it (`balance`).
+pub fn card_taller<R>(ui: &mut Ui, extra: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::new()
         .fill(pal().card)
         .stroke(Stroke::new(1.0, pal().border))
@@ -80,9 +85,60 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
             ui.set_min_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = ITEM_GAP;
             // ui.columns() hands out justified layouts, which would justify every paragraph
-            ui.with_layout(Layout::top_down(Align::Min), add).inner
+            let r = ui.with_layout(Layout::top_down(Align::Min), add).inner;
+            let own = ui.min_rect();
+            ui.expand_to_include_rect(own.with_max_y(own.bottom() + extra));
+            r
         })
         .inner
+}
+
+/// Draws columns side by side in the width there is, `gap` apart and sharing it by `weights`; `add` draws the column of
+/// the number it's given. Returns each one's height. (Unlike `ui.columns`: widths of choice, and no justified text.)
+pub fn side_by_side(ui: &mut Ui, weights: &[f32], gap: f32, mut add: impl FnMut(&mut Ui, usize)) -> Vec<f32> {
+    let area = ui.available_rect_before_wrap();
+    let share = (area.width() - gap * (weights.len() as f32 - 1.0)) / weights.iter().sum::<f32>();
+    let mut x = area.left();
+    let mut heights = Vec::new();
+    for (i, w) in weights.iter().enumerate() {
+        let col = Rect::from_min_size(pos2(x, area.top()), vec2(share * w, area.height()));
+        let mut child = ui.new_child(UiBuilder::new().max_rect(col).layout(Layout::top_down(Align::Min)));
+        child.set_width(col.width());
+        add(&mut child, i);
+        heights.push(child.min_rect().height());
+        x += share * w + gap;
+    }
+    ui.allocate_exact_size(vec2(area.width(), heights.iter().copied().fold(0.0, f32::max)), Sense::hover());
+    heights
+}
+
+/// Cards in columns that all end level: each column is its share of the width and the numbers of its cards, from the
+/// top. `add` draws a card that much taller than its content (`card_taller`, or a curve as much higher), so a short
+/// column leaves no hole: `stretch` says which cards take it, otherwise all of a column's share it.
+/// How tall the columns are by themselves is known from the last pass; when that changes, this one is drawn again
+/// before it's shown.
+pub fn balance(ui: &mut Ui, id: &str, cols: &[(f32, &[usize])], stretch: &[usize], mut add: impl FnMut(&mut Ui, usize, f32)) {
+    let id = Id::unique(id).with(format!("{cols:?}{stretch:?}"));
+    let old: Vec<f32> = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| vec![0.0; cols.len()]);
+    let tallest = old.iter().copied().fold(0.0, f32::max);
+    let weights: Vec<f32> = cols.iter().map(|c| c.0).collect();
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let drawn = side_by_side(ui, &weights, GAP, |ui, i| {
+        let (cards, spare) = (cols[i].1, tallest - old[i]);
+        let takes = |c: &usize| stretch.contains(c) || !cards.iter().any(|c| stretch.contains(c));
+        let each = spare / cards.iter().filter(|c| takes(c)).count().max(1) as f32;
+        for (n, c) in cards.iter().enumerate() {
+            if n > 0 {
+                ui.add_space(GAP);
+            }
+            add(ui, *c, if takes(c) { each } else { 0.0 });
+        }
+    });
+    let own: Vec<f32> = drawn.iter().zip(&old).map(|(h, o)| h - (tallest - o)).collect();
+    if own.iter().zip(&old).any(|(a, b)| (a - b).abs() > 0.5) {
+        ui.data_mut(|d| d.insert_temp(id, own));
+        ui.ctx().request_discard("cards beside each other changed height");
+    }
 }
 
 /// A card filling `rect` exactly (used for rows of equal-height cards).
@@ -653,22 +709,40 @@ pub fn segmented(ui: &mut Ui, id: &str, selected: &mut usize, options: &[&str]) 
     changed
 }
 
-/// The switch between a page's parts (graphics card, processor, case fans…): buttons of one width, big enough not to be
-/// missed, each an icon and a name. For choosing among options inside a card there is `segmented`. True when the
+/// How wide each of a page's part buttons is, from its label's width, and whether they carry their icons: all of one
+/// width (170 or what the longest needs) where the page has the room; otherwise each as wide as it needs, with what's
+/// left shared out; and in the narrowest window without icons, on all of them alike.
+fn tab_widths(labels: &[f32], icon_w: f32, room: f32) -> (Vec<f32>, bool) {
+    let n = labels.len().max(1) as f32;
+    let equal = (labels.iter().copied().fold(0.0, f32::max) + icon_w + 36.0).max(170.0);
+    if equal * n <= room {
+        return (vec![equal; labels.len()], true);
+    }
+    let own = |extra: f32| labels.iter().map(|l| l + extra).collect::<Vec<f32>>();
+    let (with, bare) = (own(icon_w + 20.0), own(20.0));
+    let icons = with.iter().sum::<f32>() <= room;
+    let need = if icons { with } else { bare };
+    let left = room - need.iter().sum::<f32>();
+    // (a page too narrow even for the names cuts them all by the same share)
+    (need.iter().map(|w| if left >= 0.0 { w + left / n } else { w * room.max(0.0) / need.iter().sum::<f32>() }).collect(), icons)
+}
+
+/// The switch between a page's parts (graphics card, processor, case fans…): buttons big enough not to be missed, each
+/// an icon and a name. For choosing among options inside a card there is `segmented`. True when the
 /// selection changed.
 pub fn tabs(ui: &mut Ui, id: &str, selected: &mut usize, options: &[(&str, &str)]) -> bool {
     const SPACE: f32 = 8.0;
     let n = options.len().max(1) as f32;
     let labels: Vec<_> = options.iter().map(|o| galley(ui.painter(), o.1, semibold(BODY), pal().text)).collect();
     let glyphs: Vec<_> = options.iter().map(|o| galley(ui.painter(), o.0, regular(19.0), pal().text)).collect();
-    let widest = labels.iter().zip(&glyphs).map(|(l, g)| l.size().x + g.size().x).fold(0.0, f32::max);
-    // room for the widest name, and at least 170: never wider than the page
-    let w = (widest + 9.0 + 36.0).max(170.0).min((ui.available_width() - SPACE * (n - 1.0)) / n);
-    let (rect, _) = ui.allocate_exact_size(vec2(w * n + SPACE * (n - 1.0), 46.0), Sense::hover());
+    let icon_w = glyphs.iter().map(|g| g.size().x).fold(0.0, f32::max) + 9.0;
+    let (widths, icons) = tab_widths(&labels.iter().map(|l| l.size().x).collect::<Vec<_>>(), icon_w, ui.available_width() - SPACE * (n - 1.0));
+    let (rect, _) = ui.allocate_exact_size(vec2(widths.iter().sum::<f32>() + SPACE * (n - 1.0), 48.0), Sense::hover());
     let (enabled, mut changed) = (ui.is_enabled(), false);
-    let fade = if enabled { 1.0 } else { 0.4 };
+    let mut left = rect.left();
     for (i, (label, glyph)) in labels.into_iter().zip(glyphs).enumerate() {
-        let tab = Rect::from_min_size(pos2(rect.left() + (w + SPACE) * i as f32, rect.top()), vec2(w, rect.height()));
+        let tab = Rect::from_min_size(pos2(left, rect.top()), vec2(widths[i], rect.height()));
+        left += widths[i] + SPACE;
         let r = ui.interact(tab, Id::unique(id).with(i), Sense::click());
         if r.clicked() && *selected != i {
             *selected = i;
@@ -678,24 +752,23 @@ pub fn tabs(ui: &mut Ui, id: &str, selected: &mut usize, options: &[(&str, &str)
         r.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, sel, options[i].1));
         let hov = r.hovered() && enabled;
         let (fill, line, ink) = match (sel, hov) {
+            // egui fades what's disabled: the accent faded would swallow its label, so an outline marks the part shown
+            _ if !enabled => (if sel { pal().raised_hi } else { Color32::TRANSPARENT }, if sel { pal().text } else { pal().border }, pal().text),
             (true, _) => (pal().accent, Color32::TRANSPARENT, pal().on_accent),
             (_, true) => (pal().raised_hi, pal().border_hi, pal().text),
             _ => (pal().raised, pal().border_hi, pal().text),
         };
         let p = ui.painter();
-        p.rect(tab, 10, fill.gamma_multiply(fade), Stroke::new(1.0, line.gamma_multiply(fade)), StrokeKind::Inside);
+        p.rect(tab, 10, fill, Stroke::new(1.0, line), StrokeKind::Inside);
         if focus_visible(&r) {
             p.rect_stroke(tab.expand(2.0), 12, Stroke::new(2.0, pal().accent_fg), StrokeKind::Outside);
         }
-        // in a narrow window the icon goes first, then the name's end
-        let icon_w = glyph.size().x + 9.0;
-        let with_icon = label.size().x + icon_w + 16.0 <= w;
-        let x = tab.center().x - (label.size().x + if with_icon { icon_w } else { 0.0 }) / 2.0;
+        let x = tab.center().x - (label.size().x + if icons { icon_w } else { 0.0 }) / 2.0;
         let p = p.with_clip_rect(tab.shrink2(vec2(6.0, 0.0)).intersect(p.clip_rect()));
-        if with_icon {
+        if icons {
             p.galley_with_override_text_color(pos2(x, tab.center().y - glyph.size().y / 2.0), glyph, ink);
         }
-        p.galley_with_override_text_color(pos2(if with_icon { x + icon_w } else { x.max(tab.left() + 6.0) }, tab.center().y - label.size().y / 2.0), label, ink);
+        p.galley_with_override_text_color(pos2(if icons { x + icon_w } else { x.max(tab.left() + 6.0) }, tab.center().y - label.size().y / 2.0), label, ink);
         if enabled {
             r.on_hover_cursor(CursorIcon::PointingHand);
         }
@@ -941,6 +1014,47 @@ mod tests {
                         assert!(ratio >= need, "{mode} {kind:?} enabled={enabled} hov={hov} down={down}: {ratio:.2}:1 < {need}:1");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn part_buttons_fit_the_page_and_carry_icons_all_or_none() {
+        // the Health page's four, about as wide as they are drawn, in the narrowest window; two and three on a wide page
+        let four = [124.0, 122.0, 83.0, 48.0];
+        for (labels, room, icons) in [(&four[..], 600.0, true), (&four[..], 500.0, false), (&four[..], 200.0, false), (&four[..], 2240.0, true), (&four[2..], 616.0, true), (&four[..3], 608.0, true)] {
+            let (w, got) = tab_widths(labels, 28.0, room);
+            assert!(got == icons && w.len() == labels.len() && w.iter().sum::<f32>() <= room + 0.1, "{room}: {w:?} {got}");
+            assert!(room < 400.0 || w.iter().zip(labels).all(|(w, l)| *w >= l + if icons { 48.0 } else { 20.0 }), "{room}: {w:?}");
+        }
+        assert_eq!(tab_widths(&four[2..], 28.0, 2240.0).0, [170.0, 170.0]);
+    }
+
+    #[test]
+    fn balanced_columns_end_level_and_stay_so() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        // (the heights three cards ask for, the stretchy ones) -> the bottoms of the two columns
+        let frame = |own: [f32; 3], stretch: &[usize]| {
+            let mut bottoms = [0.0f32; 3];
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 900.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                balance(ui, "test", &[(1.0, &[0, 1]), (2.0, &[2])], stretch, |ui, i, extra| {
+                    card_taller(ui, extra, |ui| ui.allocate_exact_size(vec2(10.0, own[i]), Sense::hover()));
+                    bottoms[i] = ui.min_rect().bottom();
+                });
+            });
+            out.textures_delta.clear();
+            bottoms
+        };
+        for own in [[100.0, 50.0, 400.0], [100.0, 300.0, 120.0], [10.0, 10.0, 10.0]] {
+            for stretch in [&[][..], &[0][..]] {
+                let first = frame(own, stretch);
+                assert!((first[1] - first[2]).abs() < 1.0, "{own:?}: {first:?}");
+                // the taller one is only as tall as it asks for, and nothing creeps from frame to frame
+                let want = (own[0] + own[1] + 4.0 * PAD + GAP).max(own[2] + 2.0 * PAD);
+                assert!((first[2] - want).abs() < 6.0, "{own:?}: {first:?}, not {want}");
+                assert_eq!((frame(own, stretch), frame(own, stretch)), (first, first));
             }
         }
     }

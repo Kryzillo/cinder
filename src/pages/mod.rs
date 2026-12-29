@@ -128,6 +128,35 @@ mod tests {
         out.shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect()
     }
 
+    /// Draws a page `width` wide and checks that every text over a card lies within its padding (give or take an axis
+    /// label's half) and that no card overlaps another or leaves the page. Returns the cards.
+    pub fn held(ctx: &egui::Context, app: &mut App, data: &mut Shared, page: fn(&mut App, &mut Ui, &mut Shared), width: f32) -> Vec<Rect> {
+        use crate::theme::{PAD, pal};
+        let mut out = None;
+        for _ in 0..2 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 6000.0))), ..Default::default() };
+            let mut o = ctx.run_ui(input, |ui| page(app, ui, data));
+            o.textures_delta.clear();
+            out = Some(o);
+        }
+        let shapes = out.unwrap().shapes;
+        let cards: Vec<Rect> = shapes.iter().filter_map(|s| if let Shape::Rect(r) = &s.shape { (r.fill == pal().card && r.rect.width() > 200.0).then_some(r.rect) } else { None }).collect();
+        assert!(!cards.is_empty());
+        for (i, c) in cards.iter().enumerate() {
+            assert!(c.left() >= -0.5 && c.right() <= width + 0.5, "{width}: {c:?} leaves the page");
+            assert!(cards[..i].iter().all(|o| !o.shrink(1.0).intersects(*c)), "{width}: {c:?} overlaps another of {cards:?}");
+        }
+        for s in &shapes {
+            if let Shape::Text(t) = &s.shape
+                && !t.galley.text().trim().is_empty()
+            {
+                let r = t.visual_bounding_rect().intersect(s.clip_rect);
+                assert!(cards.iter().filter(|c| c.contains(r.center())).all(|c| c.shrink(PAD - 6.0).contains_rect(r)), "{width}: {:?} at {r:?} is outside its card", t.galley.text());
+            }
+        }
+        cards
+    }
+
     #[test]
     fn fans_only_the_sensors_page_has_arent_called_unreported() {
         use crate::sampler::Sensor;

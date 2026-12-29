@@ -345,18 +345,20 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         // Windows: the processor's power-plan settings always, graphics only with its experimental switches
         if crate::app::gpu_tuning() {
             app.tuning.tab = app.tuning.tab.min(1);
-            segmented(ui, "tune-tab", &mut app.tuning.tab, &["Graphics", "Processor"]);
+            tabs(ui, "tune-tab", &mut app.tuning.tab, &[(icon::GRAPHICS_CARD, "Graphics"), (icon::CPU, "Processor")]);
+            ui.add_space(GAP);
         } else {
             app.tuning.tab = 1;
         }
         if app.tuning.tab == 0 && data.nv.is_none() && app.settings.amd_tuning && gpu_editor(app, data) {
             let note = "Experimental on Windows: tried on one card so far. If games crash or the screen flickers, click Stock settings, then Apply. Each time Cinder applies a tune, also when it starts, everything set on AMD Software's Tuning page is reset first.";
             ui.label(RichText::new(format!("{} {note}", icon::WARNING)).font(regular(BODY)).color(pal().warn));
+            ui.add_space(GAP);
         }
     } else {
-        segmented(ui, "tune-tab", &mut app.tuning.tab, &["Graphics", "Processor", "Case fans"]);
+        tabs(ui, "tune-tab", &mut app.tuning.tab, &[(icon::GRAPHICS_CARD, "Graphics"), (icon::CPU, "Processor"), (icon::FAN, "Case fans")]);
+        ui.add_space(GAP);
     }
-    ui.add_space(GAP);
     if let Err(e) = &data.tune_saved {
         ui.label(RichText::new(format!("{} {e}. Applying starts a new file with only what is set here; the old one is kept beside it as tune.bad.json.", icon::WARNING)).font(regular(BODY)).color(pal().warn));
         ui.add_space(8.0);
@@ -374,19 +376,19 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     rename_dialog(app, ui);
 }
 
-/// Two columns when there's room, otherwise one after the other.
-pub(super) fn split(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
-    if ui.available_width() >= 900.0 {
-        ui.spacing_mut().item_spacing.x = GAP;
-        ui.columns(2, |c| {
-            left(&mut c[0]);
-            right(&mut c[1]);
-        });
-    } else {
-        left(ui);
-        ui.add_space(GAP);
-        right(ui);
+/// How many columns of cards fit this width. Below 360 px a card's rows and curve get cramped; above about 700 a label
+/// and its value lose each other.
+pub(super) fn fit_cols(w: f32) -> usize {
+    match w {
+        w if w >= 1400.0 => 3,
+        w if w >= 800.0 => 2,
+        _ => 1,
     }
+}
+
+/// A fan curve's height for the width it has: the wider, the higher, or it gets too flat to read and drag.
+fn curve_h(ui: &Ui, least: f32) -> f32 {
+    (ui.available_width() * 0.32).clamp(least, 320.0)
 }
 
 const NO_NV: &str = "NVIDIA tuning is on, but the graphics card Cinder is showing isn't an NVIDIA card it can read. If you picked another card under Settings > Troubleshooting > Graphics card, pick the NVIDIA card there to tune it; its saved tune stays applied meanwhile. Otherwise check that NVIDIA's driver is installed, then restart Cinder.";
@@ -489,23 +491,28 @@ fn gpu_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
         ui.add_space(GAP);
     }
     show_problems(ui, data, "GPU: ", app.setup_needed);
-    presets(app, ui, data, t);
-    ui.add_space(GAP);
     let (again, mut clicked) = (can_apply_again(app), false);
-    let (f, setup_needed, drag) = (app.settings.fahrenheit, app.setup_needed, &mut app.tuning.drag);
-    let t = std::cell::RefCell::new(t);
-    split(
-        ui,
-        |ui| {
-            power_card(ui, &mut t.borrow_mut(), &st, data);
-            // Windows has no background service to guard the tune
-            if cfg!(target_os = "linux") {
-                ui.add_space(GAP);
-                clicked = guard_card(ui, &mut t.borrow_mut(), data, setup_needed, again);
-            }
-        },
-        |ui| fan_card(ui, &mut t.borrow_mut(), &st, data, f, drag),
-    );
+    let (f, setup_needed, n) = (app.settings.fahrenheit, app.setup_needed, fit_cols(ui.available_width()));
+    const PRESETS: usize = 0;
+    const POWER: usize = 1;
+    const FAN: usize = 2;
+    const GUARD: usize = 3;
+    let mut draw = |ui: &mut Ui, card: usize, extra: f32| match card {
+        PRESETS => presets(app, ui, data, t, extra),
+        POWER => power_card(ui, t, &st, data, extra),
+        FAN => fan_card(ui, t, &st, data, f, &mut app.tuning.drag, extra),
+        _ => clicked = guard_card(ui, t, data, setup_needed, again, extra),
+    };
+    // Windows has no background service to guard the tune
+    let guard = cfg!(target_os = "linux");
+    if n == 1 {
+        balance(ui, "gpu-cards", &[(1.0, if guard { &[PRESETS, POWER, FAN, GUARD] } else { &[PRESETS, POWER, FAN] })], &[], draw);
+    } else {
+        // the two short cards share a row, and the curve takes the height that the sliders beside it have
+        balance(ui, "gpu-top", if guard { &[(1.0, &[PRESETS]), (1.0, &[GUARD])] } else { &[(1.0, &[PRESETS])] }, &[], &mut draw);
+        ui.add_space(GAP);
+        balance(ui, "gpu-cards", &[(1.0, &[POWER]), (if n == 3 { 1.5 } else { 1.0 }, &[FAN])], &[], draw);
+    }
     if clicked {
         app.apply_tune(ui.ctx());
     }
@@ -557,11 +564,21 @@ fn nvidia_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune, nv: &NvSt
     if nv_task_card(app, ui, data) {
         return;
     }
-    presets(app, ui, data, t);
-    ui.add_space(GAP);
-    let (f, drag) = (app.settings.fahrenheit, &mut app.tuning.drag);
-    let t = std::cell::RefCell::new(t);
-    split(ui, |ui| nv_power_card(ui, &mut t.borrow_mut(), nv, data), |ui| nv_fan_card(ui, &mut t.borrow_mut(), nv, data, f, drag));
+    let f = app.settings.fahrenheit;
+    const PRESETS: usize = 0;
+    const POWER: usize = 1;
+    const FAN: usize = 2;
+    // the presets go under the shorter card: without a curve the fan's is a switch and a line
+    let cols: &[(f32, &[usize])] = match (fit_cols(ui.available_width()), t.nv_fan_curve.is_some()) {
+        (1, _) => &[(1.0, &[PRESETS, POWER, FAN])],
+        (_, true) => &[(1.0, &[POWER, PRESETS]), (1.0, &[FAN])],
+        (_, false) => &[(1.0, &[POWER]), (1.0, &[FAN, PRESETS])],
+    };
+    balance(ui, "nv-cards", cols, &[], |ui, card, extra| match card {
+        PRESETS => presets(app, ui, data, t, extra),
+        POWER => nv_power_card(ui, t, nv, data, extra),
+        _ => nv_fan_card(ui, t, nv, data, f, &mut app.tuning.drag, extra),
+    });
 }
 
 /// The saved NVIDIA tune is for another card (a second NVIDIA card, or the card was swapped): its values aren't
@@ -671,7 +688,7 @@ fn unavailable(ui: &mut Ui, label: &str) {
     });
 }
 
-fn nv_power_card(ui: &mut Ui, t: &mut Tune, nv: &NvState, data: &Shared) {
+fn nv_power_card(ui: &mut Ui, t: &mut Tune, nv: &NvState, data: &Shared, extra: f32) {
     card(ui, |ui| {
         card_title(ui, icon::LIGHTNING, "Power & clocks", "");
         ui.add_space(10.0);
@@ -692,7 +709,7 @@ fn nv_power_card(ui: &mut Ui, t: &mut Tune, nv: &NvState, data: &Shared) {
             ("Core clock offset", &mut t.nv_core_offset, nv.core_offset, nv.core_range, 5, core.as_str()),
             ("Memory clock offset", &mut t.nv_mem_offset, nv.mem_offset, nv.mem_range, 10, mem),
         ] {
-            ui.add_space(14.0);
+            ui.add_space(14.0 + extra / 2.0); // (before each offset)
             let Some((lo, hi)) = range else {
                 unavailable(ui, label);
                 continue;
@@ -706,8 +723,9 @@ fn nv_power_card(ui: &mut Ui, t: &mut Tune, nv: &NvState, data: &Shared) {
     });
 }
 
-fn nv_fan_card(ui: &mut Ui, t: &mut Tune, nv: &NvState, data: &Shared, f: bool, drag: &mut Option<(u8, usize)>) {
-    card(ui, |ui| {
+fn nv_fan_card(ui: &mut Ui, t: &mut Tune, nv: &NvState, data: &Shared, f: bool, drag: &mut Option<(u8, usize)>, extra: f32) {
+    let curve = nv.fan_range.is_some() && t.nv_fan_curve.is_some();
+    card_taller(ui, if curve { 0.0 } else { extra }, |ui| {
         let ty = card_title(ui, icon::FAN, "GPU fan", "");
         let r = ui.max_rect();
         ui.painter().text(pos2(r.right(), ty), Align2::RIGHT_CENTER, format!("{}%", num(data.now.v[m::GPU_FAN_PCT], 0)), medium(BODY), pal().text2);
@@ -723,7 +741,7 @@ fn nv_fan_card(ui: &mut Ui, t: &mut Tune, nv: &NvState, data: &Shared, f: bool, 
         if let Some(pts) = &mut t.nv_fan_curve {
             ui.add_space(10.0);
             let (gpu, pct) = (data.now.v[m::GPU_EDGE], data.now.v[m::GPU_FAN_PCT]);
-            let c = Curve { key: 0, temps: tune::FAN_TEMP, pcts, markers: vec![("GPU", gpu)], op: (gpu.is_finite() && pct.is_finite()).then_some((gpu, pct)), height: 250.0 };
+            let c = Curve { key: 0, temps: tune::FAN_TEMP, pcts, markers: vec![("GPU", gpu)], op: (gpu.is_finite() && pct.is_finite()).then_some((gpu, pct)), height: curve_h(ui, 250.0) + if curve { extra } else { 0.0 } };
             curve_editor(ui, pts, &c, f, drag);
             ui.add_space(4.0);
             let panic = format!("The fans go to full speed if the GPU reaches {} or its temperature can't be read.", temp(tune::FAN_PANIC_C.1, f));
@@ -732,9 +750,9 @@ fn nv_fan_card(ui: &mut Ui, t: &mut Tune, nv: &NvState, data: &Shared, f: bool, 
     });
 }
 
-fn presets(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
+fn presets(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune, extra: f32) {
     let makers = makers(data);
-    card(ui, |ui| {
+    card_taller(ui, extra, |ui| {
         card_title(ui, icon::BOOKMARKS_SIMPLE, "Presets", "GPU settings · load one, then apply");
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
@@ -853,9 +871,12 @@ fn min_clock_top(st: &State, t: &Tune, (lo, hi): (i64, i64)) -> i64 {
     t.sclk_max.or(st.sclk_max).filter(|_| max_is_clock(st)).map_or(hi, |max| hi.min(max).max(lo))
 }
 
-fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared) {
+fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, extra: f32) {
     let now = card_readings(data);
-    card(ui, |ui| {
+    // the room left over goes between the sliders, not under them
+    let sliders = [st.power_range, st.sclk_range, st.sclk_min_range, st.mclk_range, st.vo_range].iter().flatten().count();
+    let gap = 14.0 + extra / sliders.max(1) as f32;
+    card_taller(ui, if sliders == 0 { extra } else { 0.0 }, |ui| {
         card_title(ui, icon::LIGHTNING, "Power & clocks", &data.tune_card);
         ui.add_space(10.0);
         if let Some((lo, hi)) = st.power_range {
@@ -871,7 +892,7 @@ fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared) {
             if slider_row(ui, "Power limit", &mut v, (lo, hi), step, stock, unit, &hint) {
                 t.power_w = Some(v);
             }
-            ui.add_space(14.0);
+            ui.add_space(gap);
         }
         if let Some((lo, hi)) = st.sclk_range {
             // RX 9000 on Windows: an offset from the card's own maximum
@@ -886,7 +907,7 @@ fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared) {
                 }
             }
             stock_after_apply(ui, data, t.sclk_max.is_some() || offset, "sclk_max");
-            ui.add_space(14.0);
+            ui.add_space(gap);
         }
         if let Some((lo, hi)) = st.sclk_min_range {
             let hi = min_clock_top(st, t, (lo, hi));
@@ -895,7 +916,7 @@ fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared) {
                 t.sclk_min = Some(v);
             }
             stock_after_apply(ui, data, t.sclk_min.is_some(), "sclk_min");
-            ui.add_space(14.0);
+            ui.add_space(gap);
         }
         if let Some((lo, hi)) = st.mclk_range {
             let mut v = t.mclk_max.or(st.mclk_max).unwrap_or(hi).clamp(lo, hi);
@@ -907,7 +928,7 @@ fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared) {
                 t.mclk_max = Some(v);
             }
             stock_after_apply(ui, data, t.mclk_max.is_some(), "mclk_max");
-            ui.add_space(14.0);
+            ui.add_space(gap);
         }
         if let Some((lo, hi)) = st.vo_range {
             // RX 6000 and 7000 on Windows: the highest voltage itself rather than an offset
@@ -923,7 +944,7 @@ fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared) {
                 t.voltage_offset_mv = Some(v);
             }
             stock_after_apply(ui, data, t.voltage_offset_mv.is_some() || !absolute, "voltage_offset_mv");
-            ui.add_space(14.0);
+            ui.add_space(gap);
         }
         if st.profiles.is_empty() {
             return; // Windows: AMD's driver picks its own
@@ -948,9 +969,10 @@ fn power_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared) {
     });
 }
 
-fn fan_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, f: bool, drag: &mut Option<(u8, usize)>) {
+fn fan_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, f: bool, drag: &mut Option<(u8, usize)>, extra: f32) {
     let now = card_readings(data);
-    card(ui, |ui| {
+    let curve = !st.fan_curve.is_empty();
+    card_taller(ui, if curve { 0.0 } else { extra }, |ui| {
         let ty = card_title_beside(ui, icon::FAN, "GPU fan", &data.tune_card, 130.0);
         let p = ui.painter();
         let r = ui.max_rect();
@@ -959,7 +981,7 @@ fn fan_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, f: bool, drag:
         if st.fan_curve.is_empty() && st.zero_rpm.is_none() && st.fan_min_range.is_none() {
             return unavailable(ui, "Fan control"); // RX 6000 and older on Linux
         }
-        if !st.fan_curve.is_empty() {
+        if curve {
             let (temps, pcts) = (st.fan_temp_range.unwrap_or((25, 100)), st.fan_pct_range.unwrap_or((15, 100)));
             // a curve with another point count (old file, preset from another GPU) can't be applied: start from the GPU's
             let mut pts = t.fan_curve.clone().filter(|p| p.len() == st.fan_curve.len()).unwrap_or_else(|| curve_seed(&st.fan_curve, temps, pcts));
@@ -970,7 +992,7 @@ fn fan_card(ui: &mut Ui, t: &mut Tune, st: &State, data: &Shared, f: bool, drag:
                 pcts,
                 markers: vec![("Hotspot", hot)],
                 op: (hot.is_finite() && pct.is_finite()).then_some((hot, pct)),
-                height: 250.0,
+                height: curve_h(ui, 250.0) + extra,
             };
             if curve_editor(ui, &mut pts, &c, f, drag) {
                 t.fan_curve = Some(pts);
@@ -1053,33 +1075,41 @@ fn fans_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
     ui.add_space(12.0);
     show_problems(ui, data, "case fan", app.setup_needed);
     let names: Vec<String> = headers.iter().map(|&n| app.settings.fan_name(n)).collect();
-    let (drag, renaming) = (&mut app.tuning.drag, &mut app.tuning.renaming);
-    let mut each = |ui: &mut Ui, i: usize| {
-        fan_header_card(ui, t, headers[i], &names[i], data, f, drag, renaming);
-        ui.add_space(GAP);
-    };
-    if ui.available_width() >= 900.0 {
-        ui.spacing_mut().item_spacing.x = GAP;
-        ui.columns(2, |c| {
-            for i in 0..headers.len() {
-                each(&mut c[i % 2], i);
-            }
-        });
-    } else {
-        for i in 0..headers.len() {
-            each(ui, i);
+    let kinds: Vec<Option<bool>> = headers.iter().map(|n| t.fans.get(n).map(|r| matches!(r, FanRule::Curve(..)))).collect();
+    let cols = fan_cols(&kinds, fit_cols(ui.available_width()));
+    let curves: Vec<usize> = (0..kinds.len()).filter(|&i| kinds[i] == Some(true)).collect();
+    let cols: Vec<(f32, &[usize])> = cols.iter().map(|c| (1.0, c.as_slice())).collect();
+    balance(ui, "fan-cards", &cols, &curves, |ui, i, extra| fan_header_card(ui, t, headers[i], &names[i], data, f, &mut app.tuning.drag, &mut app.tuning.renaming, extra));
+}
+
+/// Which column each case fan's card goes to: in order, always to the column that is shortest so far. `kinds`: None is
+/// left to the motherboard, Some(true) has a curve, Some(false) a fixed speed. By how tall such a card is about, never
+/// by a measurement, so a card doesn't change places while its curve is dragged.
+fn fan_cols(kinds: &[Option<bool>], n: usize) -> Vec<Vec<usize>> {
+    let mut cols = vec![(0, Vec::new()); n.min(kinds.len()).max(1)];
+    for (i, kind) in kinds.iter().enumerate() {
+        // (the first of equally short ones)
+        if let Some(col) = cols.iter_mut().min_by_key(|c| c.0) {
+            col.0 += match kind {
+                None => 170,
+                Some(false) => 250,
+                Some(true) => 510,
+            };
+            col.1.push(i);
         }
     }
+    cols.into_iter().map(|c| c.1).collect()
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, f: bool, drag: &mut Option<(u8, usize)>, renaming: &mut Option<(u8, String)>) {
+fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, f: bool, drag: &mut Option<(u8, usize)>, renaming: &mut Option<(u8, String)>, extra: f32) {
+    let curve = matches!(t.fans.get(&n), Some(FanRule::Curve(..)));
     let v = &data.now.v;
     let rpm = v.get(m::FAN1 + n as usize - 1).copied().unwrap_or(f32::NAN);
     let live = data.helper.as_ref().and_then(|h| h["fans"][n.to_string()].as_i64());
     // (one with a rule from another board keeps the choice, to take the rule off again)
     let speed_only = !data.info.fan_ctl.contains(&n) && !t.fans.contains_key(&n);
-    card(ui, |ui| {
+    card_taller(ui, if curve { 0.0 } else { extra }, |ui| {
         let ty = card_title_beside(ui, icon::FAN, name, &format!("Header {n}"), 150.0);
         let r = ui.max_rect();
         let speed = match (rpm.is_finite(), live) {
@@ -1149,7 +1179,7 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
                 };
                 // the operating point sits at whichever temperature is driving the fan
                 let driver = markers.iter().map(|m| m.1).filter(|t| t.is_finite()).max_by(|a, b| tune::curve_at(pts, *a).total_cmp(&tune::curve_at(pts, *b)));
-                let c = Curve { key: n, temps: tune::FAN_TEMP, pcts: (0, 100), markers, op: driver.zip(live.map(|p| p as f32)), height: 200.0 };
+                let c = Curve { key: n, temps: tune::FAN_TEMP, pcts: (0, 100), markers, op: driver.zip(live.map(|p| p as f32)), height: curve_h(ui, 200.0) + if curve { extra } else { 0.0 } };
                 curve_editor(ui, pts, &c, f, drag);
             }
         }
@@ -1347,6 +1377,7 @@ fn curve_editor(ui: &mut Ui, pts: &mut [[i64; 2]], cv: &Curve, f: bool, drag: &m
     for row in 0..2 {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
+            ui.spacing_mut().button_padding.x = 4.0; // "100%" in a fifth of the narrowest column
             let (lr, _) = ui.allocate_exact_size(vec2(label_w, 30.0), Sense::hover());
             ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, if row == 0 { "Temperature" } else { "Fan speed" }, regular(SMALL), pal().text2);
             for i in 0..n {
@@ -1362,7 +1393,7 @@ fn curve_editor(ui: &mut Ui, pts: &mut [[i64; 2]], cv: &Curve, f: bool, drag: &m
                     (0, false) => dv.suffix("°"),
                     _ => dv.suffix("%"),
                 };
-                if ui.add_sized([cell - 6.0, 26.0], dv).on_hover_text(format!("Point {}", i + 1)).changed() {
+                if ui.add_sized([cell - 6.0, 30.0], dv).on_hover_text(format!("Point {}", i + 1)).changed() {
                     pts[i][row] = pts[i][row].clamp(lo, hi.max(lo)); // egui clamps typing and dragging, not arrow keys or screen readers
                 }
                 ui.add_space(6.0);
@@ -1374,8 +1405,8 @@ fn curve_editor(ui: &mut Ui, pts: &mut [[i64; 2]], cv: &Curve, f: bool, drag: &m
 }
 
 /// True when its "Apply again" was clicked (`again`: see `apply_again`).
-fn guard_card(ui: &mut Ui, t: &mut Tune, data: &Shared, setup_needed: bool, again: Option<bool>) -> bool {
-    card(ui, |ui| {
+fn guard_card(ui: &mut Ui, t: &mut Tune, data: &Shared, setup_needed: bool, again: Option<bool>, extra: f32) -> bool {
+    card_taller(ui, extra, |ui| {
         ui.horizontal(|ui| {
             card_title(ui, icon::SHIELD_CHECK, "Tune guard", "");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1608,9 +1639,87 @@ fn preset_dialog(app: &mut App, ui: &mut Ui, data: &Shared) {
 }
 
 
+/// Made-up graphics cards and case fans for the screenshots and the layout tests, on top of `cputune::demo`, which
+/// brings the readings: an AMD card with every control (`nvidia`: an NVIDIA card instead), and five fan headers with
+/// every kind of rule. Call with the shared data locked, then show `Page::Tuning`.
+#[cfg(test)]
+pub fn demo(app: &mut App, data: &mut Shared, nvidia: bool) {
+    super::cputune::demo(app, data);
+    let full = State {
+        id: "demo".into(), power_w: Some(330), sclk_max: Some(2650), mclk_max: Some(1300), voltage_offset_mv: Some(-60), profile: Some(1), zero_rpm: Some(true), fan_min_pwm: Some(20),
+        fan_curve: vec![[40, 22], [55, 34], [68, 48], [80, 70], [92, 100]], power_range: Some((200, 400)), power_default: Some(355), sclk_range: Some((500, 3000)), mclk_range: Some((97, 1500)), vo_range: Some((-200, 0)),
+        fan_min_range: Some((15, 100)), fan_temp_range: Some((25, 110)), fan_pct_range: Some((15, 100)), profiles: vec![(1, "3D_FULL_SCREEN".into())], ..Default::default()
+    };
+    data.info.gpu_name = "Example Graphics 9000".into();
+    data.tune_card = data.info.gpu_name.clone();
+    data.info.fan_headers = vec![1, 2, 3, 4, 5];
+    data.info.fan_ctl = data.info.fan_headers.clone();
+    for (i, x) in [(m::GPU_EDGE, 58.0), (m::GPU_HOT, 71.0), (m::GPU_W, 247.0), (m::GPU_SCLK, 2415.0), (m::GPU_FAN, 1380.0), (m::GPU_FAN_PCT, 52.0), (m::FAN1, 890.0), (m::FAN1 + 1, 1120.0), (m::FAN1 + 2, 1340.0), (m::FAN1 + 3, 760.0), (m::FAN1 + 4, 2480.0)] {
+        data.now.v[i] = x;
+    }
+    let curve = |src| FanRule::Curve(src, FAN_CURVE_DEFAULT.to_vec());
+    let mut t = Tune { power_w: Some(330), sclk_max: Some(2650), voltage_offset_mv: Some(-60), fans: [(1, curve(Src::Both)), (2, curve(Src::Cpu)), (4, FanRule::Fixed(45))].into_iter().collect(), ..Tune::from_cfg(data.tune_saved.as_ref().unwrap_or(&Cfg::new())) };
+    (data.tune, data.nv) = (Some(full), None);
+    if nvidia {
+        t = Tune { nv_power_w: Some(280), nv_core_offset: Some(90), ..t.stock_gpu([true, true]) };
+        (data.tune, data.nv) = (None, Some(NvState { pci: "0000:01:00.0".into(), id: "demo".into(), power_w: Some(280), power_range: Some((100, 400)), power_default: Some(320), core_range: Some((-200, 1000)), core_offset: Some(90), mem_range: Some((-500, 1500)), mem_offset: Some(0), fan_range: Some((30, 100)), fans: 2 }));
+    }
+    app.settings.nvidia_tuning = nvidia;
+    app.settings.fan_names = [("1", "Front intake"), ("2", "Radiator"), ("4", "Rear exhaust")].map(|(n, name)| (n.to_string(), name.to_string())).into_iter().collect();
+    app.settings.presets = vec![Preset { name: "Quiet".into(), cfg: Tune { power_w: Some(280), ..Default::default() }.to_cfg(&Cfg::new()) }];
+    data.tune_saved = Ok(t.to_cfg(&Cfg::new()));
+    if let Some(h) = &mut data.helper {
+        h["fans"] = json!({"1": 61, "2": 48, "4": 45});
+        h["gpu_c"] = json!(58);
+    }
+    (app.tuning.draft, app.tuning.base, app.tuning.tab) = (None, None, 0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn case_fans_go_to_the_shortest_column() {
+        let (board, fixed, curve) = (None, Some(false), Some(true));
+        let demo = [curve, curve, board, fixed, board];
+        assert_eq!(fan_cols(&demo, 1), [vec![0, 1, 2, 3, 4]]);
+        assert_eq!(fan_cols(&demo, 2), [vec![0, 2, 4], vec![1, 3]]);
+        assert_eq!(fan_cols(&demo, 3), [vec![0], vec![1], vec![2, 3, 4]]);
+        // never more columns than fans, and every fan in one of them
+        assert_eq!(fan_cols(&[curve], 3), [vec![0]]);
+        assert_eq!(fan_cols(&[board; 8], 3), [vec![0, 3, 6], vec![1, 4, 7], vec![2, 5]]);
+        assert_eq!([624.0, 799.0, 800.0, 1024.0, 1204.0, 1400.0, 2264.0].map(fit_cols), [1, 1, 2, 2, 2, 3, 3]);
+    }
+
+    #[test]
+    fn the_cards_hold_their_text_at_every_width_and_end_level() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut app = App::build(&ctx, false, None);
+        app.setup_needed = false;
+        let mut data = Shared::default();
+        for (nvidia, tab, curve) in [(false, 0, false), (true, 0, false), (true, 0, true), (false, 1, false), (false, 2, false)] {
+            // (the made-up settings of the demo; nothing is saved)
+            demo(&mut app, &mut data, nvidia);
+            app.tuning.tab = tab;
+            if curve {
+                data.tune_saved.as_mut().unwrap().insert("nv_fan_curve".into(), json!(FAN_CURVE_DEFAULT));
+            }
+            if tab == 2 {
+                for w in [624.0, 824.0, 964.0, 1024.0, 1204.0, 1624.0, 2264.0] {
+                    let cards = crate::pages::tests::held(&ctx, &mut app, &mut data, show, w);
+                    let bottom = cards.iter().map(|c| c.bottom()).fold(0.0, f32::max);
+                    let level = cards.iter().filter(|c| (c.bottom() - bottom).abs() < 1.5).count();
+                    assert_eq!(level, fit_cols(w), "{w}: {cards:?}");
+                }
+                continue;
+            }
+            for w in [624.0, 800.0, 824.0, 964.0, 1024.0, 1204.0, 1400.0, 1624.0, 2264.0] {
+                crate::pages::tests::held(&ctx, &mut app, &mut data, show, w);
+            }
+        }
+    }
 
     /// Some RDNA3 cards report every OD_FAN_CURVE point as 0 °C 0 % until a custom curve is set. Just drawing the
     /// GPU fan card must not turn that into a curve the next Apply saves.
@@ -1622,12 +1731,12 @@ mod tests {
         let (mut t, data) = (Tune::default(), Shared::default());
         for _ in 0..3 {
             // dropping the output with its font upload unapplied asserts in debug builds
-            ctx.run_ui(Default::default(), |ui| fan_card(ui, &mut t, &st, &data, false, &mut None)).textures_delta.clear();
+            ctx.run_ui(Default::default(), |ui| fan_card(ui, &mut t, &st, &data, false, &mut None, 0.0)).textures_delta.clear();
         }
         assert_eq!(t.fan_curve, None);
         // nor is a saved curve that doesn't fit this GPU's ranges rewritten behind the user's back
         let mut t = Tune { fan_curve: Some(vec![[0, 0]; 5]), ..Default::default() };
-        ctx.run_ui(Default::default(), |ui| fan_card(ui, &mut t, &st, &data, false, &mut None)).textures_delta.clear();
+        ctx.run_ui(Default::default(), |ui| fan_card(ui, &mut t, &st, &data, false, &mut None, 0.0)).textures_delta.clear();
         assert_eq!(t.fan_curve, Some(vec![[0, 0]; 5]));
         // the editor starts from the default curve instead, inside the GPU's ranges
         assert_eq!(curve_seed(&st.fan_curve, (25, 100), (15, 100)), FAN_CURVE_DEFAULT.to_vec());
@@ -1646,7 +1755,7 @@ mod tests {
         let drawn = |paused: bool, held: bool, again: Option<bool>| {
             let (mut t, mut data) = (Tune::default(), Shared::default());
             data.helper = Some(json!({"guard": true, "guard_paused": paused, "safe_start": held}));
-            let mut out = ctx.run_ui(Default::default(), |ui| assert!(!guard_card(ui, &mut t, &data, false, again)));
+            let mut out = ctx.run_ui(Default::default(), |ui| assert!(!guard_card(ui, &mut t, &data, false, again, 0.0)));
             out.textures_delta.clear();
             ["Apply again", HOLD_ENDS].map(|what| out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().ends_with(what))))
         };
@@ -1694,8 +1803,8 @@ mod tests {
         data.info.gpu_name = "Example Radeon RX 7900 XTX".into();
         data.tune_card = "Example Radeon RX 7600".into();
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            power_card(ui, &mut t, &State::default(), &data);
-            fan_card(ui, &mut t, &State::default(), &data, false, &mut None);
+            power_card(ui, &mut t, &State::default(), &data, 0.0);
+            fan_card(ui, &mut t, &State::default(), &data, false, &mut None, 0.0);
         });
         out.textures_delta.clear();
         let named = out.shapes.iter().filter(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == data.tune_card)).count();
@@ -1742,7 +1851,7 @@ mod tests {
         assert!(has(&drawn, "Fan control") && !has(&drawn, "Zero RPM") && has(&drawn, "Stock settings"), "{drawn:?}");
         assert_eq!(has(&drawn, "16.0 Gbps"), !cfg!(windows), "{drawn:?}");
         // a Radeon VII's HBM isn't GDDR6
-        let drawn = crate::pages::tests::texts(&ctx, &mut app, |_, ui, data| power_card(ui, &mut Tune::default(), &State { id: "100266af:1002081e".into(), mclk_range: Some((351, 1200)), mclk_max: Some(1000), ..Default::default() }, data));
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, |_, ui, data| power_card(ui, &mut Tune::default(), &State { id: "100266af:1002081e".into(), mclk_range: Some((351, 1200)), mclk_max: Some(1000), ..Default::default() }, data, 0.0));
         assert!(has(&drawn, "Max memory clock") && !has(&drawn, "Gbps"), "{drawn:?}");
         // another card's tune: only the question, no editor
         let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
@@ -2046,7 +2155,7 @@ mod tests {
             let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 700.0)).build_ui_state(
                 move |ui, t: &mut Tune| {
                     crate::theme::install(ui.ctx());
-                    power_card(ui, t, &st, &Shared::default());
+                    power_card(ui, t, &st, &Shared::default(), 0.0);
                 },
                 Tune { sclk_max: Some(max), sclk_min: Some(2600), ..Default::default() },
             );
@@ -2077,8 +2186,8 @@ mod tests {
                 move |ui, t: &mut Tune| {
                     crate::theme::install(ui.ctx());
                     match &st {
-                        Some(st) => power_card(ui, t, st, &Shared::default()),
-                        None => nv_power_card(ui, t, &nv, &Shared::default()),
+                        Some(st) => power_card(ui, t, st, &Shared::default(), 0.0),
+                        None => nv_power_card(ui, t, &nv, &Shared::default(), 0.0),
                     }
                 },
                 t.clone(),
@@ -2100,15 +2209,15 @@ mod tests {
         let what = ["Apply puts it back to stock", if cfg!(windows) { "In force: 430% · " } else { "In force: 430 W · Stock 400 W" }, "In force: -75 mV · "];
         let drawn = crate::pages::tests::texts(&ctx, &mut app, |_, ui, data| {
             let st = fill(data);
-            power_card(ui, &mut Tune::default(), &st, data);
-            fan_card(ui, &mut Tune::default(), &st, data, false, &mut None);
+            power_card(ui, &mut Tune::default(), &st, data, 0.0);
+            fan_card(ui, &mut Tune::default(), &st, data, false, &mut None, 0.0);
         });
         assert_eq!(what.map(|w| count(&drawn, w)), [2, 1, 1], "{drawn:?}");
         // nothing of it while the tune is in the editor
         let drawn = crate::pages::tests::texts(&ctx, &mut app, |_, ui, data| {
             let (st, mut t) = (fill(data), Tune::from_cfg(data.tune_saved.as_ref().unwrap()));
-            power_card(ui, &mut t, &st, data);
-            fan_card(ui, &mut t, &st, data, false, &mut None);
+            power_card(ui, &mut t, &st, data, 0.0);
+            fan_card(ui, &mut t, &st, data, false, &mut None, 0.0);
         });
         assert_eq!(what.map(|w| count(&drawn, w)), [0; 3], "{drawn:?}");
     }
@@ -2342,8 +2451,8 @@ mod tests {
         let (mut t, data) = (Tune::default(), Shared::default());
         for nv in [&full, &old] {
             ctx.run_ui(Default::default(), |ui| {
-                nv_power_card(ui, &mut t, nv, &data);
-                nv_fan_card(ui, &mut t, nv, &data, false, &mut None);
+                nv_power_card(ui, &mut t, nv, &data, 0.0);
+                nv_fan_card(ui, &mut t, nv, &data, false, &mut None, 0.0);
             })
             .textures_delta
             .clear();

@@ -44,13 +44,13 @@ pub const UNIT: &str = "passes";
 /// What this test can't do, shown on the page.
 pub const LIMITS: &[&str] = &[
     "It is one synthetic scene: a game or another test can load the card differently, and fail where this one passes.",
-    "Wrong pixels (artefacts) aren't detected: watch the test window for flicker, sparkles or blocks yourself.",
+    "Wrong pixels (artifacts) aren't detected: watch the test window for flicker, sparkles or blocks yourself.",
     "Video memory isn't filled or checked for errors.",
     "Crashes, hangs and driver resets are detected; a reset is only confirmed where the system reports one (Linux 6.14 or newer, or Windows' event log).",
     "Scores compare runs of the same level on the same PC. They don't compare between levels, with other PCs' drivers, or with other tools.",
     "It draws with OpenGL on Linux and Direct3D 12 on Windows, so scores from the two systems don't compare either.",
     "Light and Medium pause between frames on purpose, and other programs drawing at the same time take a share of the card.",
-    "Leave the test window visible for scores you want to compare: minimised or covered it gets its turn less often, and the score is lower.",
+    "Leave the test window visible for scores you want to compare: minimized or covered it gets its turn less often, and the score is lower.",
     #[cfg(not(windows))]
     "The PC must stay awake for the whole test: Cinder doesn't keep it from going to sleep, and ends the test if it does. Turn automatic sleep off before you leave a long test alone.",
     #[cfg(not(windows))]
