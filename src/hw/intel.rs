@@ -156,9 +156,6 @@ impl Energy {
         counter == Some(0) && self.last.is_none()
     }
 
-    /// W since the counter was last read, from its value now (None: no reading this pass), what one count is in
-    /// joules and the seconds since the last pass. None for the first reading, and for a stretch under 0.2 s (too
-    /// few counts to average) or over 5 s (the PC slept: what it used asleep isn't what it draws now).
     /// `watts` for a counter whose read was begun at `asked` and has just ended; `elapsed`: seconds between this
     /// pass's start and the last one's.
     pub(super) fn timed(&mut self, counter: Option<u32>, joules: f64, elapsed: f64, asked: Instant) -> Option<f32> {
@@ -176,6 +173,9 @@ impl Energy {
         self.watts(counter.filter(|_| took <= SLOW_READ), joules, span)
     }
 
+    /// W since the counter was last read, from its value now (None: no reading this pass), what one count is in
+    /// joules and the seconds since the last pass. None for the first reading, and for a stretch under 0.2 s (too
+    /// few counts to average) or over 5 s (the PC slept: what it used asleep isn't what it draws now).
     pub(super) fn watts(&mut self, counter: Option<u32>, joules: f64, elapsed: f64) -> Option<f32> {
         self.since += elapsed;
         let now = counter.filter(|c| *c != 0)?;

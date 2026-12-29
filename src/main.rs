@@ -283,7 +283,7 @@ fn run(safe: Option<&'static str>) -> eframe::Result {
     run
 }
 
-/// Which of the adapters Windows lists Cinder draws with, as wgpu itself would choose (the first of the kind the
+/// Which of the adapters Windows lists Cinder draws with, much as wgpu itself would choose (the first of the kind the
 /// power preference asks for, then the next kind), with one exception: Intel's Vulkan driver is passed over. It
 /// crashed Cinder at every start on a 12th-generation laptop (igvk64.dll 30.0.101.1994, an access violation inside
 /// the driver), where the same graphics chip's Direct3D 12 adapter draws fine.
@@ -321,6 +321,8 @@ fn wgpu_options(safe: bool) -> eframe::egui_wgpu::WgpuConfiguration {
             // (an adapter that is left out is not asked about the window either: asking is a call into its driver)
             pick_adapter(&infos, fast_first, |i| surface.is_none_or(|s| adapters[i].is_surface_supported(s))).map(|i| &adapters[i])
         };
+        // (when nothing else can draw to the window, the first adapter Windows lists is used as before, Intel's
+        // Vulkan one included)
         picked.or(adapters.first()).cloned().ok_or_else(|| "no graphics adapter".to_string())
     }));
     WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(setup), ..Default::default() }

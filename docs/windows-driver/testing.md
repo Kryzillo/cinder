@@ -286,6 +286,7 @@ in `packaging/windows/pawnio-modules.ps1`.
 | PawnIO installed again while Cinder was open | The service found it within its 10 s retry and the card went back to "Running". |
 | Trying to disable PawnIO while the service had it open | Windows refused. PawnIO can't be updated or removed until Cinder is closed (the card says so). |
 | Removal (elevated) while Cinder was open | The service and its folder were gone; the card went back to "Not set up". |
+| GitHub's installer, set-up, then Cinder's uninstaller (GitHub's build of `aacea2a`, from an administrator's session) | The uninstaller removed the service and its folder with the app; PawnIO stayed. The uninstaller's own permission prompt, which a normal session gets, was not seen. |
 
 A first run of an earlier commit on the same machine found three defects, which were fixed before the run above: a
 processor that gives nothing got no explanation, one of the chip's notes was not a sentence, and nothing told the
@@ -343,7 +344,7 @@ through its energy meter counters, without any driver.
 - The cases of section 3 (A to K), except the parts of E, F, G and J that the table above covers.
 - Clicking Yes at Windows' prompt from the window: set-up and removal were run directly from an administrator's
   session, which is the same program the prompt starts.
-- Updating from an older Cinder's service (both builds had the same version), the installer and the uninstaller.
+- Updating from an older Cinder's service (both builds had the same version).
 - The watchdog, the 2-minute limit, a busy shared lock, sleep and wake, another monitoring program at the same time.
 - The Linux changes on real hardware: the helper's fixes are unit-tested against a made-up system only, and the
   changed helper was not installed or run.
