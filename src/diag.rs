@@ -584,7 +584,7 @@ fn identifiers(s: &str) -> String {
     let hex = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_hexdigit());
     let what = |t: &str, before: &str| -> Option<&'static str> {
         let uuid = |t: &str| t.len() == 36 && t.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && t.split('-').all(hex);
-        if t.len() > 8 && t.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("S-1-")) && t[4..].split('-').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+        if t.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("S-1-")) && t[4..].split('-').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
             Some("<sid>")
         } else if uuid(t) || uuid(t.trim_start_matches("GPU-")) || (t.len() == 32 && hex(t)) {
             Some("<id>")

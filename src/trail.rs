@@ -73,10 +73,10 @@ pub struct Due {
 impl Trail {
     /// Takes in a sample. Runs under the lock the window draws under: arithmetic only.
     pub fn feed(&mut self, s: &Sample) {
-        self.feed_at(s, crate::tune::unix_now());
+        self.feed_at(s, crate::tune::unix_now(), crate::activity::heavy());
     }
 
-    fn feed_at(&mut self, s: &Sample, now: u64) {
+    fn feed_at(&mut self, s: &Sample, now: u64, test: Option<&'static str>) {
         if now / 60 != self.minute {
             self.finish(false);
             self.minute = now / 60;
@@ -93,7 +93,7 @@ impl Trail {
         (self.held[0], self.held[1]) = (self.held[0] | cpu.now, self.held[1] | s.gpu_thr.now);
         self.can |= cpu.can | s.gpu_thr.can != 0;
         self.battery = s.on_battery.or(self.battery);
-        self.test = crate::activity::heavy().or(self.test);
+        self.test = test.or(self.test);
     }
 
     /// The minute so far becomes a line.
@@ -260,10 +260,10 @@ mod tests {
         // (made-up samples)
         let mut t = Trail::default();
         for i in 0..60 {
-            t.feed_at(&Sample { gpu_thr: Throttle { can: why::POWER, now: if i == 30 { why::POWER } else { 0 } }, on_battery: Some(true), ..sample(if i == 59 { 90.0 } else { 60.0 }) }, T + i);
+            t.feed_at(&Sample { gpu_thr: Throttle { can: why::POWER, now: if i == 30 { why::POWER } else { 0 } }, on_battery: Some(true), ..sample(if i == 59 { 90.0 } else { 60.0 }) }, T + i, None);
         }
         assert!(t.lines.is_empty(), "the minute isn't over");
-        t.feed_at(&sample(50.0), T + 60);
+        t.feed_at(&sample(50.0), T + 60, None);
         let l = &t.lines[0];
         assert_eq!((l.t, l.n, l.v["cpu_c"], l.v["gpu_w"], l.core_mv, l.held, l.battery, l.closed), (T, 60, [60.5, 90.0], [200.0, 200.0], Some(1210.0), Some([0, why::POWER]), Some(true), false));
         // what wasn't read isn't in the line at all
@@ -272,13 +272,19 @@ mod tests {
         assert_eq!(serde_json::from_str::<Line>(&json).unwrap(), *l);
         // a PC that reports nothing still says that Cinder ran
         let mut t = Trail::default();
-        t.feed_at(&Sample::default(), T);
+        t.feed_at(&Sample::default(), T, None);
         t.finish(false);
         assert_eq!(serde_json::to_string(&t.lines[0]).unwrap(), format!(r#"{{"t":{T},"n":1}}"#));
+        // a test that ran for part of the minute is noted
+        let mut t = Trail::default();
+        t.feed_at(&sample(50.0), T, Some("GPU stress test"));
+        t.feed_at(&sample(50.0), T + 1, None);
+        t.finish(false);
+        assert_eq!(t.lines[0].test.as_deref(), Some("GPU stress test"));
         // the PC slept, and the clock was set back: each its own line, none made up in between
         let mut t = Trail::default();
         for at in [T, T + 3600, T + 7200, T + 60] {
-            t.feed_at(&sample(50.0), at);
+            t.feed_at(&sample(50.0), at, None);
         }
         assert_eq!(t.lines.iter().map(|l| (l.t, l.n)).collect::<Vec<_>>(), [(T, 1), (T + 3600, 1), (T + 7200, 1)]);
     }
@@ -287,18 +293,18 @@ mod tests {
     fn switched_off_nothing_is_kept_and_closing_ends_the_minute() {
         let ctl = Control::new(1000, None, false);
         let mut t = Trail::default();
-        t.feed_at(&sample(50.0), T);
-        t.feed_at(&sample(50.0), T + 60);
+        t.feed_at(&sample(50.0), T, None);
+        t.feed_at(&sample(50.0), T + 60, None);
         // off: the first hand-over only tidies, after it there is none, and the minute in the making is forgotten
         assert!(t.due(&ctl).is_some_and(|d| d.lines.is_empty()));
-        t.feed_at(&sample(50.0), T + 120);
+        t.feed_at(&sample(50.0), T + 120, None);
         assert!(t.due(&ctl).is_none() && t.closing().is_none());
         ctl.trail.store(true, Relaxed);
-        t.feed_at(&sample(50.0), T + 180);
+        t.feed_at(&sample(50.0), T + 180, None);
         assert!(t.due(&ctl).is_none(), "not a minute yet");
-        t.feed_at(&sample(50.0), T + 240);
+        t.feed_at(&sample(50.0), T + 240, None);
         assert_eq!(t.due(&ctl).unwrap().lines.len(), 1);
-        t.feed_at(&sample(70.0), T + 241);
+        t.feed_at(&sample(70.0), T + 241, None);
         let last = t.closing().unwrap().lines;
         assert!((last.len(), last[0].t, last[0].n, last[0].closed) == (1, T + 240, 2, true));
         assert!(t.closing().is_none());

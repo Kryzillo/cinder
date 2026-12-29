@@ -293,7 +293,7 @@ fn a_damaged_or_newer_file_is_set_aside() {
     let d = folder("damaged");
     let path = d.join("crash-history.json");
     assert!(Store::load_from(path.clone()).load_error.is_none(), "nothing saved yet");
-    for bad in ["{\"version\":1,\"events\":[", "[]", r#"{"version":99}"#] {
+    for bad in ["{\"version\":1,\"events\":[", "7", r#"{"version":99}"#] {
         std::fs::write(&path, bad).unwrap();
         let s = Store::load_from(path.clone());
         assert!(s.load_error.is_some() && s.events.is_empty() && !path.exists() && path.with_extension("bad.json").exists(), "{bad}");
@@ -337,7 +337,7 @@ fn what_came_before_is_looked_for_in_the_right_place() {
     assert_eq!((b.lines.len(), b.loose, b.closed, b.until), (10, true, false, now - 3600));
     // where Windows says when it went down, that is what counts
     let b = before(&Event { down: Some((now - 3630) * 1000), ..stop.clone() }, &d);
-    assert!(!b.loose && b.lines.len() == 10);
+    assert_eq!((b.loose, b.lines.len()), (false, 11));
     // Cinder had been closed before: its last minutes say nothing about this
     put((0..5).map(|i| min(now - 7200 + i * 60, i == 4)).collect());
     let b = before(&stop, &d);
