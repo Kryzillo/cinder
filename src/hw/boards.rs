@@ -1,7 +1,7 @@
 //! Which motherboards and sensor chips Cinder knows, and how surely: the compatibility record. Pure data and lookup,
 //! used on both systems and always in the app (never in Windows' service), so that it can grow without a new set-up.
 //!
-//! A sensor chip measures at its own pins. Three of its supplies are wired inside the chip and are the same on every
+//! A sensor chip measures at its own pins. A few of its supplies are wired inside the chip and are the same on every
 //! board (`rail`); everything else (+12 V, +5 V, memory…) comes through resistors the board's maker chose, and nothing
 //! in the chip says which or how large. So such a reading only gets a name and a multiplier from an entry in `BOARDS`,
 //! each with its source; without one it stays "Voltage N" at the pin's value, and says so. A guess would be a made-up
@@ -130,6 +130,8 @@ const MOS: &str = "Voltage regulator (VRM MOS)";
 const SLOT: &str = "PCIe x16 slot";
 const BOARD_CPU: &str = "Processor, as the board reads it";
 
+// A reading whose line in the source carries a doubt ("this is wrong", "probably not updating properly", "total guess")
+// has no name here.
 pub static BOARDS: &[Board] = &[
     // The PC Cinder is developed on. No list has it; TUF B760M-PLUS WIFI D4 (LHM 9316) and four ROG boards for the
     // same processors (LHM 9531 to 9694) share these. Its raw 1.008, 1.008 and 1.344 V come out as 5.04, 12.10 and
@@ -140,13 +142,16 @@ pub static BOARDS: &[Board] = &[
     Board { maker: "ASUS", models: &["ROG STRIX B760-I GAMING WIFI"], chip: "nct6798", sure: Sure::Listed, source: "LibreHardwareMonitor 9736", volts: &[(0, VCORE, 1.0), (1, "+5V", 5.0), (4, "+12V", 12.0), (10, "Memory controller", 1.0)], temps: &[("AUXTIN0", VRM)] },
     // (the two lists disagree on where this board's +5 V is, so it is left out)
     Board { maker: "ASUS", models: &["TUF GAMING X570-PLUS (WI-FI)"], chip: "nct6798", sure: Sure::Listed, source: "LibreHardwareMonitor 9236; lm-sensors Asus/TUF-GAMING-X570-PLUS.conf", volts: &[(0, VCORE, 1.0), (4, "+12V", 12.0)], temps: &[] },
-    Board { maker: "ASUS", models: &["ROG STRIX B550-I GAMING", "ROG STRIX X570-I GAMING", "ROG STRIX B550-F GAMING (WI-FI)"], chip: "nct6798", sure: Sure::Listed, source: "LibreHardwareMonitor 9799, 9920, 9972", volts: &[(0, VCORE, 2.0), (1, "+5V", 5.0), (4, "+12V", 12.0)], temps: &[] },
+    Board { maker: "ASUS", models: &["ROG STRIX B550-F GAMING (WI-FI)"], chip: "nct6798", sure: Sure::Listed, source: "LibreHardwareMonitor 9972", volts: &[(0, VCORE, 2.0), (1, "+5V", 5.0), (4, "+12V", 12.0)], temps: &[] },
+    // (their +5 V and +12 V are doubted there)
+    Board { maker: "ASUS", models: &["ROG STRIX B550-I GAMING", "ROG STRIX X570-I GAMING"], chip: "nct6798", sure: Sure::Listed, source: "LibreHardwareMonitor 9799, 9920", volts: &[(0, VCORE, 2.0)], temps: &[] },
     Board { maker: "ASUS", models: &["PRIME Z370-A", "Z170-A", "ROG MAXIMUS X APEX", "ROG MAXIMUS X HERO (WI-FI AC)"], chip: "nct6793", sure: Sure::Listed, source: "lm-sensors Asus/PRIME-Z370-A.conf; LibreHardwareMonitor 9131, 9167, 9497", volts: &[(0, VCORE, 2.0), (1, "+5V", 5.0), (4, "+12V", 12.0), (6, "Processor graphics", 2.0), (10, DRAM, 2.0), (11, SA, 1.0), (12, "Chipset (PCH)", 1.0), (14, "Processor I/O (VCCIO)", 1.0)], temps: &[] },
     Board { maker: "ASUS", models: &["PRIME B650-PLUS"], chip: "nct6799", sure: Sure::Listed, source: "LibreHardwareMonitor 10039", volts: &[(0, VCORE, 1.0), (1, "+5V", 5.0), (4, "+12V", 12.0), (10, "Processor memory interface (VDDIO)", 1.0)], temps: &[] },
-    Board { maker: "ASUS", models: &["ProArt X670E-CREATOR WIFI"], chip: "nct6799", sure: Sure::Listed, source: "LibreHardwareMonitor 10171", volts: &[(0, VCORE, 1.0), (1, "+5V", 5.0), (4, "+12V", 12.0)], temps: &[] },
+    // (Vcore is marked wrong there for the ProArt and the three STRIX X670E boards)
+    Board { maker: "ASUS", models: &["ProArt X670E-CREATOR WIFI"], chip: "nct6799", sure: Sure::Listed, source: "LibreHardwareMonitor 10171", volts: &[(1, "+5V", 5.0), (4, "+12V", 12.0)], temps: &[] },
     Board { maker: "ASUS", models: &["TUF GAMING A620M-PLUS"], chip: "nct6799", sure: Sure::Listed, source: "LibreHardwareMonitor 9998", volts: &[(0, VCORE, 1.0), (1, "+5V", 5.02), (4, "+12V", 11.98)], temps: &[] },
-    Board { maker: "ASUS", models: &["ROG STRIX X670E-E GAMING WIFI"], chip: "nct6799", sure: Sure::Listed, source: "LibreHardwareMonitor 10107", volts: &[(0, VCORE, 2.0), (1, "+5V", 5.0), (4, "+12V", 12.0)], temps: &[("CPUTIN", VRM)] },
-    Board { maker: "ASUS", models: &["ROG STRIX X670E-A GAMING WIFI", "ROG STRIX X670E-F GAMING WIFI"], chip: "nct6799", sure: Sure::Listed, source: "LibreHardwareMonitor 10107", volts: &[(0, VCORE, 2.0), (1, "+5V", 5.0), (4, "+12V", 12.0)], temps: &[] },
+    Board { maker: "ASUS", models: &["ROG STRIX X670E-E GAMING WIFI"], chip: "nct6799", sure: Sure::Listed, source: "LibreHardwareMonitor 10107", volts: &[(1, "+5V", 5.0), (4, "+12V", 12.0)], temps: &[("CPUTIN", VRM)] },
+    Board { maker: "ASUS", models: &["ROG STRIX X670E-A GAMING WIFI", "ROG STRIX X670E-F GAMING WIFI"], chip: "nct6799", sure: Sure::Listed, source: "LibreHardwareMonitor 10107", volts: &[(1, "+5V", 5.0), (4, "+12V", 12.0)], temps: &[] },
     Board { maker: "ASUS", models: &["ROG CROSSHAIR X670E HERO", "ROG CROSSHAIR X670E GENE"], chip: "nct6799", sure: Sure::Listed, source: "LibreHardwareMonitor 10071", volts: &[(0, VCORE, 1.0 + 15.0 / 136.0), (1, "+5V", 5.0), (4, "+12V", 12.0), (6, SOC, 1.0 + 9.0 / 82.0), (13, "Processor memory interface (VDDIO)", 1.0 + 9.0 / 82.0)], temps: &[] },
     Board { maker: "ASRock", models: &["Z690 Extreme", "Z690 Extreme WiFi 6E"], chip: "nct6798", sure: Sure::Listed, source: "LibreHardwareMonitor 8622; lm-sensors ASRock/Z690_Extreme.conf", volts: &[(0, VCORE, 1.0), (1, "+5V", 3.0), (4, "+12V", 12.0), (5, AUX, 2.0), (6, DRAM, 1.0), (11, "Chipset (0.82 V)", 1.0), (12, "Chipset (1.05 V)", 1.0), (13, SA, 2.0)], temps: &[] },
     // Linux and lm-sensors take this board's chip, an NCT6796D-E, for an NCT6798D
@@ -159,7 +164,9 @@ pub static BOARDS: &[Board] = &[
     Board { maker: "Gigabyte", models: &["Z690 AORUS ELITE", "Z690 AORUS ELITE AX", "Z690 GAMING X", "Z790 AORUS ELITE", "Z790 AORUS ELITE AX", "B760 GAMING X", "B760 GAMING X AX", "B760M AORUS ELITE", "B760M AORUS ELITE AX", "B760M DS3H"], chip: "it8689", sure: Sure::Listed, source: "LibreHardwareMonitor 4302, 4493", volts: &[(0, VCORE, 1.0), (1, "+3.3V", 1.649), (2, "+12V", 6.0), (3, "+5V", 2.5), (5, AUX, 1.0)], temps: GIGABYTE_INTEL },
     Board { maker: "Gigabyte", models: &["Z690 AORUS ELITE AX DDR4", "Z690 GAMING X DDR4 V2", "Z790 AORUS ELITE AX DDR4", "B660 GAMING X DDR4", "B760 GAMING X AX DDR4", "B760M DS3H DDR4", "B760M DS3H AX DDR4"], chip: "it8689", sure: Sure::Listed, source: "LibreHardwareMonitor 4137, 4385", volts: &[(0, VCORE, 1.0), (1, "+3.3V", 1.649), (2, "+12V", 6.0), (3, "+5V", 2.5), (5, AUX, 1.0), (6, DRAM, 1.0)], temps: GIGABYTE_INTEL },
     Board { maker: "Gigabyte", models: &["B650 EAGLE AX", "B650 AORUS ELITE", "B650 AORUS ELITE AX", "B650 GAMING X AX"], chip: "it8689", sure: Sure::Listed, source: "LibreHardwareMonitor 2012", volts: &[(0, VCORE, 1.0), (1, "+3.3V", 1.649), (2, "+12V", 6.0), (3, "+5V", 2.5), (4, SOC, 1.0), (6, "Memory supply (5 V)", 2.5)], temps: &[("Temperature 1", "System"), ("Temperature 2", "Chipset (PCH)"), ("Temperature 3", BOARD_CPU), ("Temperature 4", SLOT), ("Temperature 5", MOS), ("Temperature 6", "SoC regulator (VSoC MOS)")] },
-    Board { maker: "Gigabyte", models: &["X570 AORUS MASTER", "X570 AORUS ULTRA", "X570 AORUS PRO", "X570 GAMING X", "B550 AORUS MASTER", "B550 AORUS PRO", "B550 AORUS PRO AC", "B550 AORUS PRO AX", "B550 VISION D", "B550 AORUS ELITE", "B550 AORUS ELITE AX", "B550 GAMING X"], chip: "it8688", sure: Sure::Listed, source: "LibreHardwareMonitor 2161, 2191, 2220, 2536, 2569; lm-sensors Gigabyte/GA-B550-VISION-D.conf", volts: &[(0, VCORE, 1.0), (1, "+3.3V", 1.649), (2, "+12V", 6.0), (3, "+5V", 2.5), (4, SOC, 1.0), (5, "Processor VDDP", 1.0), (6, DRAM, 1.0), (7, "+3.3V standby", 2.0)], temps: &[("Temperature 1", "System"), ("Temperature 3", BOARD_CPU), ("Temperature 4", SLOT), ("Temperature 5", MOS), ("Temperature 6", "Chipset (PCH)")] },
+    Board { maker: "Gigabyte", models: &["X570 AORUS MASTER", "X570 AORUS ULTRA", "X570 AORUS PRO", "X570 GAMING X", "B550 AORUS MASTER", "B550 AORUS PRO", "B550 AORUS PRO AC", "B550 AORUS PRO AX", "B550 AORUS ELITE", "B550 AORUS ELITE AX", "B550 GAMING X"], chip: "it8688", sure: Sure::Listed, source: "LibreHardwareMonitor 2161, 2191, 2220, 2536, 2569", volts: &[(0, VCORE, 1.0), (1, "+3.3V", 1.649), (2, "+12V", 6.0), (3, "+5V", 2.5), (4, SOC, 1.0), (5, "Processor VDDP", 1.0), (6, DRAM, 1.0), (7, "+3.3V standby", 2.0)], temps: &[("Temperature 1", "System"), ("Temperature 3", BOARD_CPU), ("Temperature 4", SLOT), ("Temperature 5", MOS), ("Temperature 6", "Chipset (PCH)")] },
+    // (lm-sensors calls its +3.3 V divider for this board a total guess)
+    Board { maker: "Gigabyte", models: &["B550 VISION D"], chip: "it8688", sure: Sure::Listed, source: "LibreHardwareMonitor 2536; lm-sensors Gigabyte/GA-B550-VISION-D.conf", volts: &[(0, VCORE, 1.0), (2, "+12V", 6.0), (3, "+5V", 2.5), (4, SOC, 1.0), (5, "Processor VDDP", 1.0), (6, DRAM, 1.0), (7, "+3.3V standby", 2.0)], temps: &[("Temperature 1", "System"), ("Temperature 3", BOARD_CPU), ("Temperature 4", SLOT), ("Temperature 5", MOS), ("Temperature 6", "Chipset (PCH)")] },
 ];
 
 const GIGABYTE_INTEL: &[(&str, &str)] = &[("Temperature 1", "System"), ("Temperature 2", "Chipset (PCH)"), ("Temperature 3", BOARD_CPU), ("Temperature 4", SLOT), ("Temperature 5", MOS), ("Temperature 6", "System 2")];
@@ -172,7 +179,8 @@ pub fn find(maker: &str, model: &str) -> Option<&'static Board> {
     BOARDS.iter().find(|b| maker.trim().get(..b.maker.len()).is_some_and(|m| m.eq_ignore_ascii_case(b.maker)) && b.models.iter().any(|m| m.eq_ignore_ascii_case(model)))
 }
 
-/// The inputs a chip feeds inside itself, or that its maker names for one use: the same on every board.
+/// The inputs a chip feeds inside itself, or that its maker names for one use: the same on every board. (Not Nuvoton's
+/// input 9, "VTT": the lists have the chipset's, the memory's and a 1.8 V supply on it.)
 fn rail(hwmon: &str, input: u8) -> Option<&'static str> {
     // (the older NCT67xx count their inputs another way)
     let nuvoton = hwmon == "nct6779" || hwmon.starts_with("nct679");
@@ -183,7 +191,6 @@ fn rail(hwmon: &str, input: u8) -> Option<&'static str> {
         3 if nuvoton => "+3.3V · 3VCC",
         7 if nuvoton || ite => "+3.3V standby · 3VSB",
         8 if nuvoton || ite || hwmon == "it8688" => "Clock battery · VBAT",
-        9 if nuvoton => "Processor termination · VTT",
         9 if hwmon == "it8689" => "+3.3V analog · AVCC3",
         _ => return None,
     })
@@ -403,14 +410,30 @@ mod tests {
         let other = found("Example board", "nct6798", "7.3.9");
         assert_eq!((volt(&other, 4).name.as_str(), volt(&other, 4).scale), ("Voltage 4", 1.0));
         assert!((0..18).all(|n| volt(&other, n).scale == 1.0 && !volt(&other, n).name.contains("+12V")));
+        assert_eq!((volt(&other, 9).name.as_str(), volt(&other, 9).known, volt(&other, 9).note.as_str()), ("Voltage 9", false, PIN), "boards wire different supplies to it");
         assert_eq!(other.lines().last().unwrap().1, "The chip's own: board not in Cinder's list");
+    }
+
+    #[test]
+    fn a_supply_its_own_source_doubts_is_not_named() {
+        for (maker, model, doubted, sound) in [
+            ("ASUS", "ROG STRIX B550-I GAMING", &[1, 4][..], 0), ("ASUS", "ROG STRIX X570-I GAMING", &[1, 4], 0), ("ASUS", "ProArt X670E-CREATOR WIFI", &[0], 4),
+            ("ASUS", "ROG STRIX X670E-A GAMING WIFI", &[0], 4), ("ASUS", "ROG STRIX X670E-E GAMING WIFI", &[0], 4), ("ASUS", "ROG STRIX X670E-F GAMING WIFI", &[0], 4), ("Gigabyte", "B550 VISION D", &[1], 2),
+        ] {
+            let f = Found::new(maker, model, [find(maker, model).unwrap().chip], "");
+            let volt = |n: u8| f.tag(f.chips[0], "in", n, None, true);
+            for &n in doubted {
+                assert_eq!((volt(n).name, volt(n).scale), (if n == 0 { "Processor core pin · CPUVC".into() } else { format!("Voltage {n}") }, 1.0), "{model}");
+            }
+            assert!(volt(sound).known && volt(sound).scale > 1.0, "{model} keeps the rest");
+        }
     }
 
     #[test]
     fn older_kernels_leave_the_inputs_they_may_have_halved_without_a_name() {
         for (kernel, named) in [("5.15.0-91-generic", false), ("6.4.8", false), ("6.5.0", true), ("6.12.1", true), ("7.0", true), ("", true), ("junk", false)] {
             let f = found("TUF GAMING Z690-PLUS WIFI D4", "nct6798", kernel);
-            assert_eq!([9, 10].map(|n| f.tag(f.chips[0], "in", n, None, true).known), [named; 2], "{kernel}");
+            assert_eq!(f.tag(f.chips[0], "in", 10, None, true).known, named, "{kernel}");
             assert!(f.tag(f.chips[0], "in", 4, None, true).known, "the others were never affected");
         }
     }

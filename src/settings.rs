@@ -117,7 +117,7 @@ pub fn battery_path() -> PathBuf {
     config_dir().join("battery-health.json")
 }
 
-/// The network monitor's monthly files (netmon.rs).
+/// The network monitor's daily files (netmon.rs).
 pub fn net_dir() -> PathBuf {
     config_dir().join("network")
 }

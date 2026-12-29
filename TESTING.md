@@ -181,7 +181,7 @@ The **Sensors** page, on Linux, and on Windows with the motherboard switch on. T
 - [ ] Rename a fan with the pencil on its row. Is the new name on Sensors, Overview and Performance, and after a
       restart?
 - [ ] **System → Motherboard**: is the sensor chip the right one, and does "Sensor names" say where the names come from?
-- [ ] Linux with an ITE, NCT668x or ASUS embedded controller chip whose driver is loaded: are its fans on Overview?
+- [ ] Linux with an ITE or NCT668x chip whose driver is loaded: are its fans on Overview?
       Does **Tuning → Case fans** say that Cinder only reads this chip?
 
 ### Tuning a graphics card
