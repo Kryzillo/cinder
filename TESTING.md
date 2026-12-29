@@ -781,7 +781,7 @@ rm -rf "$T"
   again except `format_loop_device`; `live_network` ran too.
   `live_gpu_load_runs_and_stops` ran inside a hidden desktop session of its own, so nothing showed on the
   real screen. Results are in SUPPORT_MATRIX.md.
-- Beta 0.21.0 pre-release 3: all automatic tests passed on Linux (930 for Cinder, 64 for its background service). On a
-  real Windows 11 laptop: 847 of 847. Of the checks above, the new ones for the motherboard ran on the SteamOS PC,
+- Beta 0.21.0 pre-release 3: all automatic tests passed on Linux (931 for Cinder, 64 for its background service). On a
+  real Windows 11 laptop: 834 of 834. Of the checks above, the new ones for the motherboard ran on the SteamOS PC,
   the ones for the battery on the laptop, and those for the logs, the sensor log and the network on both; results are
   in SUPPORT_MATRIX.md. On Linux no battery check found a battery to read.
