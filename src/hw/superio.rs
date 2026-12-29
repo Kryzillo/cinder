@@ -237,6 +237,17 @@ impl Chip {
         self.name.to_string()
     }
 
+    /// For the service's log, when a chip that was just found gives no readings: an ITE chip's three registers the
+    /// pass decides by (its maker's id, its start and identity bits, its bank), since nothing else says which of
+    /// them was wrong and no board has been seen yet. They are read as the pass reads them; nothing is written.
+    pub fn quiet(&self, ports: &mut impl Ports) -> String {
+        if !self.ite {
+            return format!("{} was found and gives no readings", self.name);
+        }
+        let [id, start, bank] = [0x58, 0x00, 0x06].map(|reg| self.reg(ports, reg).map_or("unread".to_string(), |v| format!("{v:#04x}")));
+        format!("{} was found and gives no readings (registers 0x58, 0x00, 0x06 read {id}, {start}, {bank})", self.name)
+    }
+
     /// One pass: fills `out.fans` and `out.board_temps`. Both are left empty when the chip doesn't answer as
     /// itself, so that nothing from an earlier pass stands in for this one.
     ///
@@ -326,9 +337,9 @@ impl Chip {
     }
 
     fn ite_batch(&self, ports: &mut impl Ports) -> Res<Option<Readings>> {
-        // ITE's id is 0x90 in register 0x58, and in register 0 bit 7 is clear and bit 4 set on these chips. Bit 0 says
-        // the chip is measuring: the Linux driver sets it, Cinder only reads, so with it clear there are no readings
-        // (the registers would hold whatever was last measured).
+        // ITE's id is 0x90 in register 0x58, and in register 0 bit 7 is clear and bit 4 set on these chips. Bit 0 is
+        // what the Linux driver sets to start monitoring (no reference says more of it); Cinder only reads, so with
+        // it clear there are no readings rather than values that may be standing ones.
         if !self.ite_bank_0(ports)? || self.reg(ports, 0x58)? != 0x90 || self.reg(ports, 0x00)? & 0x91 != 0x11 {
             return Ok(None);
         }
@@ -982,12 +993,19 @@ mod tests {
 
     #[test]
     fn an_ite_chip_that_does_not_identify_gives_nothing() {
-        // Another maker's id; LibreHardwareMonitor's second id, which Linux doesn't take; register 0 bit 7 set; bit 4 clear.
+        // Another maker's id; LibreHardwareMonitor's second id, which Linux doesn't take; register 0 bit 7 set; bit 4 clear; bit 0 clear (monitoring not started).
         for (reg, v) in [(0x58, 0x5C), (0x58, 0x7F), (0x00, 0x93), (0x00, 0x03), (0x00, 0x12)] {
             let mut s = ite_board();
             s.hw.insert(reg, v);
-            let (_, out) = pass(&mut s).unwrap();
+            let chip = detect(&mut s).unwrap();
+            let mut out = Status::default();
+            chip.read(&mut s, &mut out);
             assert!(out.fans.is_empty() && out.board_temps.is_empty(), "{reg:#x} = {v:#x}");
+            // and the log's line says what the register held, with nothing written to find out
+            let before = s.writes.len();
+            let said = chip.quiet(&mut s);
+            assert!(said.starts_with("ITE ") && said.contains(&format!("{v:#04x}")), "{said}");
+            assert!(s.writes[before..].iter().all(|w| w.0 == chip.base + 5), "{:?}", &s.writes[before..]);
         }
     }
 

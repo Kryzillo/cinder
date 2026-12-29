@@ -746,8 +746,8 @@ fn the_hardware_service_has_words_and_one_action_for_every_state() {
     // (every other state reads the same in safe mode)
     let missing = found(Some("2.2.0"), None, None);
     assert_eq!(hw_words(&state(&missing, 1001), &missing, None, true), hw_words(&state(&missing, 1001), &missing, None, false));
-    let failed = Status { errors: vec!["PawnIO refused Cinder's module.".into(), "second".into()], ..live.clone() };
-    assert_eq!(said(found(Some("2.2.0"), Some(ours), Some(&failed))), ("Running, with a problem".into(), format!("PawnIO refused Cinder's module. {versions}"), None));
+    let failed = Status { errors: vec!["PawnIO didn't take its module on this PC.".into(), "second".into()], ..live.clone() };
+    assert_eq!(said(found(Some("2.2.0"), Some(ours), Some(&failed))), ("Running, with a problem".into(), format!("PawnIO didn't take its module on this PC. {versions}"), None));
     // running: what it reads is what its document says, no more
     assert_eq!(said(found(Some("2.2.0"), Some(ours), Some(&live))), ("Running".into(), format!("Processor: Intel thermal and energy registers. Motherboard: Reading the motherboard's sensor chip is switched off. {versions}"), None));
     let unknown = Status { cpu_source: String::new(), cpu_note: "An AMD family Cinder doesn't know.".into(), board_note: String::new(), ..live.clone() };

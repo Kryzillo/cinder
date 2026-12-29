@@ -481,10 +481,10 @@ fn limits_read(ui: &mut Ui, st: &Status) {
     rows.extend(st.pl1_w.map(|w| ("Sustained power (PL1)", limit(w, st.pl1_on))));
     rows.extend(st.pl2_w.map(|w| ("Boost power (PL2)", limit(w, st.pl2_on))));
     rows.extend(st.pl_tau_s.map(|s| ("Time window of the sustained limit", format!("{} s", num(s, if s < 10.0 { 1 } else { 0 })))));
-    rows.extend(st.pl_locked.map(|locked| ("Locked by the firmware", if locked { "Yes, until the PC restarts" } else { "No" }.to_string())));
+    rows.extend(st.pl_locked.map(|locked| ("Locked", if locked { "Yes, until the PC restarts" } else { "No" }.to_string())));
     ui.scope(|ui| super::kv_rows(ui, &rows));
     ui.add_space(6.0);
-    note(ui, "What the processor's power-limit register holds now, as Cinder's hardware service reads it. Other software can change it, and on some laptops a second limit is the one in force. Cinder doesn't change it on Windows: set the limits in the BIOS.");
+    note(ui, "What the processor's power-limit register holds now, as Cinder's hardware service reads it. Other software may have changed it, and on some laptops a second copy of the limits may be the one in force. Cinder doesn't change it on Windows: set the limits in the BIOS.");
 }
 
 fn power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: &Shared, hw: Option<&Status>) {
@@ -1333,7 +1333,7 @@ mod tests {
     }
 
     /// Windows: what the tab is missing says why in the words found with the hardware, which name Settings' card;
-    /// with the hardware service reading, the processor's limits are shown as set by the firmware.
+    /// with the hardware service reading, the processor's limits are shown as the processor's own.
     #[test]
     fn the_tab_follows_windows_hardware_service() {
         use crate::sampler::{Core, Level, ZONE_LIMIT, file_zone};
@@ -1360,7 +1360,7 @@ mod tests {
         }
         // the service reads: the limits as the processor holds them, the reasons as its own, the voltage as requested
         let drawn = crate::pages::tests::texts(&ctx, &mut app, page::<2>);
-        for want in ["Sustained power (PL1)", "125 W", "Boost power (PL2)", "253 W", "Time window of the sustained limit", "56 s", "Locked by the firmware", "Yes, until the PC restarts", "Cinder doesn't change it on Windows", "Power limit", "Voltage: the voltage each core requests from its regulator, not a measured one.", "1.215 V"] {
+        for want in ["Sustained power (PL1)", "125 W", "Boost power (PL2)", "253 W", "Time window of the sustained limit", "56 s", "Locked", "Yes, until the PC restarts", "Cinder doesn't change it on Windows", "Power limit", "Voltage: the voltage each core requests from its regulator, not a measured one.", "1.215 V"] {
             assert!(has(&drawn, want), "{want}: {drawn:?}");
         }
         assert!(!has(&drawn, "Hardware sensors") && !has(&drawn, "Firmware thermal zone") && !has(&drawn, "What they are set to") && !has(&drawn, "switched off"), "{drawn:?}");

@@ -199,7 +199,7 @@ pub fn set_up_error(code: u32, before: bool) -> String {
         11 | 12 => "Couldn't copy Cinder into Program Files, so the hardware service isn't set up.".into(),
         13 => "Windows' service manager refused the hardware service.".into(),
         14 => "The hardware service is set up but didn't start. Its log is in Program Files\\Cinder\\Hardware.".into(),
-        15 => "Windows refused the rules that let Cinder start the hardware service. Set it up again.".into(),
+        15 => "Windows refused the rules that let Cinder start the hardware service. Try again.".into(),
         16 => "Windows is still removing an older hardware service. Close the Services window if it's open, or restart the PC, and set it up again.".into(),
         18 => "Setting up the hardware service didn't finish in 2 minutes and was stopped. Another program may be keeping one of its files in Program Files busy. Try again.".into(),
         c => format!("Setting up the hardware service stopped (code {c})."),
@@ -508,8 +508,8 @@ mod tests {
         assert_eq!(state(&found(true, Some(ours), None), 1000), State::Stopped);
         assert_eq!(state(&found(true, Some(ours), Some(live.clone())), 1060), State::Stopped);
         assert_eq!(state(&found(true, Some(ours), Some(live.clone())), 1001), State::Running);
-        let failed = Status { errors: vec!["PawnIO refused Cinder's module.".into(), "second".into()], ..live };
-        assert_eq!(state(&found(true, Some(ours), Some(failed)), 1001), State::Failed("PawnIO refused Cinder's module.".into()));
+        let failed = Status { errors: vec!["PawnIO didn't take its module on this PC.".into(), "second".into()], ..live };
+        assert_eq!(state(&found(true, Some(ours), Some(failed)), 1001), State::Failed("PawnIO didn't take its module on this PC.".into()));
     }
 
     #[test]

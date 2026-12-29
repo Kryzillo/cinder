@@ -12,7 +12,7 @@ const MSR_THERM: u32 = 0x19c;
 const MSR_TJMAX: u32 = 0x1a2;
 /// The temperature limits a processor can truthfully give, in °C. One outside (0 in a virtual machine, a byte of
 /// noise) is no limit, and without a limit there are no temperatures: every one is counted down from it.
-// shortcut: the range is wide on purpose (known parts say 85 to 115) and comes from no reference, narrow it with one
+// shortcut: the range is wide on purpose (known parts say about 80 to 125) and comes from no reference, narrow it with one
 const TJMAX_C: std::ops::RangeInclusive<u64> = 50..=130;
 /// The units the limit register and the energy counter count in.
 const MSR_RAPL_UNIT: u32 = 0x606;

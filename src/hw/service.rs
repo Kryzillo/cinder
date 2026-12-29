@@ -407,6 +407,9 @@ mod win {
                         Ok(chip) => {
                             log.say(&format!("sensor chip: {}", chip.name()));
                             chip.read(&mut Lpc(module), &mut s);
+                            if s.fans.is_empty() {
+                                log.say(&format!("sensor chip: {}", chip.quiet(&mut Lpc(module))));
+                            }
                             self.chip = Some(chip);
                         }
                         // looked for once: its handle isn't needed any more

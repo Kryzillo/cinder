@@ -1039,7 +1039,7 @@ mod tests {
         info.gaps = vec![(Reading::CpuTemp, crate::health::Gap::Restricted("Needs Cinder's hardware service, which isn't set up: Settings → Hardware sensors → Set up…".into()))];
         let (state, why) = missing(m::CPU_HOT, true, &info);
         assert!(state == "Needs more rights" && why.ends_with("Settings → Hardware sensors → Set up…"));
-        info.gaps = vec![(Reading::CpuTemp, crate::health::Gap::Failed("PawnIO refused Cinder's IntelMSR module.".into()))];
+        info.gaps = vec![(Reading::CpuTemp, crate::health::Gap::Failed("PawnIO didn't take its IntelMSR module on this PC.".into()))];
         assert_eq!(missing(m::CPU_HOT, true, &info).0, "Couldn't be read");
         assert_eq!(missing(m::GPU_EDGE, true, &info), ("Not available on this PC", "Cinder can't read this graphics card's temperature."));
     }

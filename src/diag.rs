@@ -716,9 +716,9 @@ mod tests {
         assert!(hw_line(&Found::default(), 1000, false).starts_with("PawnIO isn't installed. "));
         let not_set_up = hw_line(&Found { driver: Some("2.2.0".into()), ..Default::default() }, 1000, false);
         assert!(not_set_up.starts_with("Not set up. PawnIO 2.2.0 is installed."), "{not_set_up}");
-        let failed = Status { hw: LAYOUT, at: 1000, errors: vec!["PawnIO refused Cinder's module.".into(), "second".into()], ..Default::default() };
+        let failed = Status { hw: LAYOUT, at: 1000, errors: vec!["PawnIO didn't take its module on this PC.".into(), "second".into()], ..Default::default() };
         let found = Found { driver: Some("2.2.0".into()), service: Some(ours.into()), status: Some(failed), board: None };
-        assert_eq!(hw_line(&found, 1001, false), format!("Running, with a problem. PawnIO refused Cinder's module. (PawnIO 2.2.0, service from Cinder {ours})"));
+        assert_eq!(hw_line(&found, 1001, false), format!("Running, with a problem. PawnIO didn't take its module on this PC. (PawnIO 2.2.0, service from Cinder {ours})"));
         assert!(hw_line(&found, 2000, false).starts_with("Set up, not running. Cinder starts the service when it opens"), "a document from long ago says nothing about now");
         assert!(hw_line(&found, 2000, true).starts_with("Set up, not running. Cinder doesn't start the service in safe mode"));
         // exactly these files, each only when it is there: the status however old, with every error, and the two logs

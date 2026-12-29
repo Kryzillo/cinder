@@ -1941,8 +1941,8 @@ mod tests {
         // a processor the service doesn't know: its note; one it couldn't read at all: its error, as a failure
         let unknown = facts(Status { cpu_note: "An AMD family Cinder doesn't know.".into(), board_chip: "ITE IT8689E".into(), ..Default::default() });
         assert_eq!((gap(&unknown, CpuTemp), gap(&unknown, PowerLimits), gap(&unknown, BoardTemps)), (Some(Gap::Unsupported("An AMD family Cinder doesn't know.".into())), Some(Gap::Unsupported("An AMD family Cinder doesn't know.".into())), None));
-        let failed = facts(Status { errors: vec!["PawnIO refused Cinder's module.".into()], ..Default::default() });
-        assert_eq!((gap(&failed, CpuPower), gap(&failed, CaseFans)), (Some(Gap::Failed("PawnIO refused Cinder's module.".into())), Some(Gap::Failed("PawnIO refused Cinder's module.".into()))));
+        let failed = facts(Status { errors: vec!["PawnIO didn't take its module on this PC.".into()], ..Default::default() });
+        assert_eq!((gap(&failed, CpuPower), gap(&failed, CaseFans)), (Some(Gap::Failed("PawnIO didn't take its module on this PC.".into())), Some(Gap::Failed("PawnIO didn't take its module on this PC.".into()))));
         // the same document a minute later is not of now: the service stopped, and nothing of it counts
         let stale = hw_found(&service(Some("2.2.0"), Some(ours), Some(intel.clone())), 1060, false);
         assert!(matches!(gap(&stale, CpuTemp), Some(Gap::Restricted(_))) && stale.fans.is_empty() && stale.cpu_limit_c.is_none() && !stale.live && f.live);

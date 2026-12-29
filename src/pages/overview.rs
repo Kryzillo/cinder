@@ -842,7 +842,7 @@ fn a_reading_that_settings_can_set_up_says_see_settings_under_its_blank() {
     let mut data = Shared::default();
     assert!(!in_settings(&data, Reading::CpuTemp, m::CPU_TEMP) && locked_power(&data, false).is_none());
     // Windows without its hardware service, or with one that failed: under the temperature and the power
-    for gap in [Gap::Restricted("Needs Cinder's hardware service, which isn't set up: Settings → Hardware sensors → Set up…".into()), Gap::Failed("PawnIO refused Cinder's module.".into())] {
+    for gap in [Gap::Restricted("Needs Cinder's hardware service, which isn't set up: Settings → Hardware sensors → Set up…".into()), Gap::Failed("PawnIO didn't take its module on this PC.".into())] {
         data.info.gaps = vec![(Reading::CpuTemp, gap.clone()), (Reading::CpuPower, gap)];
         assert!(in_settings(&data, Reading::CpuTemp, m::CPU_TEMP));
         assert_eq!(locked_power(&data, false), Some(["See Settings", "CPU power: see Settings"]));

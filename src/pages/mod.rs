@@ -132,7 +132,7 @@ mod tests {
         data.sensors = vec![Sensor::new("thinkpad", "Fan 1", "RPM"), Sensor { value: 55.0, ..Sensor::new("thinkpad", "Temperature 1", "°C") }];
         assert_eq!(no_fans(&data), "No fan speeds reported", "the fan's file has no reading");
         // case fans that only need Windows' hardware service set up, or whose service failed: where to look
-        for gap in [Gap::Restricted("Needs Cinder's hardware service.".into()), Gap::Failed("PawnIO refused Cinder's module.".into())] {
+        for gap in [Gap::Restricted("Needs Cinder's hardware service.".into()), Gap::Failed("PawnIO didn't take its module on this PC.".into())] {
             data.info.gaps = vec![(Reading::CaseFans, gap)];
             assert_eq!(no_fans(&data), "No fan speeds: see Settings");
         }
