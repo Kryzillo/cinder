@@ -433,6 +433,8 @@ fn explain(r: &mut Report, before: &[&Session], recent: &[&Session]) {
         add(format!("The graphics driver changed from {from} to {to} right before this began."), "Look for a newer graphics driver, or go back to the earlier one, and see if the figures return.");
     }
     let fell = |key: &str| row(key).and_then(Change::pct).is_some_and(|p| p < -SIMILAR);
+    // (five points too: a limit just below what the card managed leaves it nearly as busy)
+    let idler = |key: &str| fell(key) || row(key).is_some_and(|u| u.now <= u.was - 5.0);
     const NAMES: [&str; 2] = ["processor", "graphics card"];
     for part in [1, 0] {
         let hotter = r.has(Kind::Hotter(part));
@@ -440,7 +442,7 @@ fn explain(r: &mut Report, before: &[&Session], recent: &[&Session]) {
             add(format!("The {} is {}.", NAMES[part], if hotter { "hotter" } else { "held back by heat more often" }), "Clean the fans, filters and heatsinks, make sure air can get in and out, and check the fan curves. A warmer room does this too.");
         }
         // (a part with less to do draws less by itself)
-        if (fell(["cpu_w", "gpu_w"][part]) && !fell(["cpu_use", "gpu_use"][part])) || row(POWER[part]).is_some_and(|p| p.now - p.was >= HEAT_POINTS) {
+        if (fell(["cpu_w", "gpu_w"][part]) && !idler(["cpu_use", "gpu_use"][part])) || row(POWER[part]).is_some_and(|p| p.now - p.was >= HEAT_POINTS) {
             add(format!("The {} draws less power, or its power limit holds it back more often.", NAMES[part]), "Check the power limit, the system's power mode and, on a laptop, that its own charger is plugged in.");
         }
     }
@@ -481,7 +483,7 @@ fn explain(r: &mut Report, before: &[&Session], recent: &[&Session]) {
     let close = r.found.iter().filter_map(|x| row(x.key)).all(|c| (c.now - c.was).abs() < c.noise * 1.5);
     (r.confidence, r.why) = if close {
         (Confidence::Low, "Your earlier sessions of this game differ nearly as much among themselves, so this can be chance. A few more sessions will show.".into())
-    } else if fps && agree == 1 && fell("gpu_use") && !busier {
+    } else if fps && agree == 1 && idler("gpu_use") && !busier {
         (Confidence::Low, "The frame rate fell and the graphics card had less to do. A frame limit, V-Sync or another change of the game's settings looks the same.".into())
     } else if fps && agree == 1 && (still || more("vram")) {
         (Confidence::Low, "The frame rate fell while the hardware ran as before, as far as Cinder recorded it. A change of the game's settings, an update of the game or another part of it looks the same.".into())
@@ -783,8 +785,10 @@ pub mod tests {
             report(&list)
         };
         let power = |r: &Report| r.factors.iter().any(|f| f.what.contains("draws less power"));
-        let r = limited(77.0, 38.0);
-        assert!(r.slower() && r.confidence == Confidence::Low && r.why.contains("frame limit") && !power(&r), "{:?} {} {:?}", r.confidence, r.why, r.factors);
+        for gpu_use in [77.0, 88.0] {
+            let r = limited(gpu_use, 38.0);
+            assert!(r.slower() && r.confidence == Confidence::Low && r.why.contains("frame limit") && !power(&r), "{gpu_use}: {:?} {} {:?}", r.confidence, r.why, r.factors);
+        }
         // as busy as before on less power: the power limit is worth a look
         let r = limited(97.0, 38.0);
         assert!(r.confidence == Confidence::Medium && power(&r), "{:?} {} {:?}", r.confidence, r.why, r.factors);
