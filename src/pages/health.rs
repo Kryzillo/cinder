@@ -42,8 +42,23 @@ struct Slot {
 type Clock = (u64, fn(i64) -> i64);
 
 /// The page's own state.
+/// The page's parts, switched at its top. `Battery` is only offered on a PC that has one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Section {
+    #[default]
+    Drives,
+    Crashes,
+    Performance,
+    Battery,
+}
+
 #[derive(Default)]
 pub struct HealthUi {
+    /// The part of the page that's shown.
+    pub section: Section,
+    pub crashes: super::crashes::CrashUi,
+    pub perf: super::perfhealth::PerfUi,
+    pub battery: super::battery::BatteryUi,
     /// The drive whose details are open, by its key.
     pub open: Option<String>,
     /// The temperature graph's range in the details: an index into `RANGES`.
@@ -76,6 +91,21 @@ pub fn header_actions(_app: &mut App, ui: &mut Ui, data: &mut Shared) {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
+    let mut parts = vec![(Section::Drives, icon::HARD_DRIVES, "Drives and memory"), (Section::Crashes, icon::WARNING_OCTAGON, "Crashes and errors"), (Section::Performance, icon::TREND_DOWN, "Performance")];
+    if !data.batteries.is_empty() {
+        parts.push((Section::Battery, icon::BATTERY_HIGH, "Battery"));
+    }
+    // (a battery that was taken out takes its part of the page with it)
+    let mut at = parts.iter().position(|p| p.0 == app.health_ui.section).unwrap_or(0);
+    tabs(ui, "health-part", &mut at, &parts.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>());
+    app.health_ui.section = parts[at].0;
+    ui.add_space(GAP);
+    match app.health_ui.section {
+        Section::Drives => {}
+        Section::Crashes => return super::crashes::show(app, ui, data),
+        Section::Performance => return super::perfhealth::show(app, ui, data),
+        Section::Battery => return super::battery::show(app, ui, data),
+    }
     page(&mut app.health_ui, ui, data, app.settings.fahrenheit, (crate::tune::unix_now(), crate::sys::local_offset));
 }
 

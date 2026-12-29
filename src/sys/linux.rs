@@ -15,8 +15,11 @@ use std::time::Instant;
 
 mod display;
 pub use display::{displays, displays_with_vrr};
+pub mod battery;
+pub mod crashes;
 pub mod gameprocs;
 pub mod health;
+pub mod net;
 mod throttle;
 pub mod volumes;
 

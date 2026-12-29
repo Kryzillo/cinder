@@ -1,7 +1,9 @@
 //! One module per sidebar page.
 
+pub mod battery;
 pub mod bench;
 pub mod cputune;
+pub mod crashes;
 pub mod display;
 pub mod drives;
 pub mod games;
@@ -10,6 +12,7 @@ pub mod history;
 pub mod network;
 pub mod overlay;
 pub mod overview;
+pub mod perfhealth;
 pub mod performance;
 pub mod prefs;
 pub mod processes;
@@ -25,7 +28,7 @@ use crate::app::App;
 use crate::health::Gap;
 use crate::sampler::{Reading, Shared, m};
 use crate::theme::GAP;
-use crate::widgets::{Kind, button, kv, row, segmented};
+use crate::widgets::{Kind, button, kv, row, tabs};
 use egui::{Rect, Ui};
 use egui_phosphor::regular as icon;
 
@@ -47,7 +50,7 @@ pub fn games_page(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         sessions::game(app, ui, data, &id);
         return;
     }
-    segmented(ui, "games-tab", &mut app.games.tab, &["Library", "Sessions"]);
+    tabs(ui, "games-tab", &mut app.games.tab, &[(icon::BOOKS, "Library"), (icon::CLOCK_COUNTER_CLOCKWISE, "Sessions")]);
     ui.add_space(GAP);
     match app.games.tab {
         0 => games::show(app, ui, data),

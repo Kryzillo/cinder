@@ -234,6 +234,9 @@ pub struct App {
     pub hud: Arc<Mutex<crate::hud::Cfg>>,
     pub procs: pages::processes::ProcsUi,
     pub net: crate::net::NetPage,
+    /// The network monitor (running in the background), and what the Network page keeps for it.
+    pub netmon: Arc<crate::netmon::NetMon>,
+    pub net_ui: pages::network::NetUi,
     pub displays: crate::display::Displays,
     pub format: crate::format::Drives,
     /// A drive is being read for its Format dialog.
@@ -359,6 +362,8 @@ impl App {
         let ctl = Arc::new(Control::new(settings.interval_ms, settings.gpu.clone(), safe.is_some()));
         // before any thread that reads them is started: a first pass must not run as if everything were switched off
         Self::sync_recording(&settings, &ctl);
+        let netmon = Arc::new(crate::netmon::NetMon::default());
+        netmon.set(&settings);
         let show_request = Arc::new(AtomicBool::new(false));
         let jobs = channel();
         let hud = Arc::new(Mutex::new(crate::hud::Cfg::default()));
@@ -370,6 +375,7 @@ impl App {
             sys::listen(ctx.clone(), show_request.clone());
             sampler::spawn(ctx.clone(), shared.clone(), ctl.clone());
             crate::health::spawn(shared.clone(), ctl.clone());
+            crate::netmon::spawn(netmon.clone());
             crate::games::spawn(ctl.lib.clone());
             // reads files, and may wait: keep it off the first frame
             let (tx, ctx) = (jobs.0.clone(), ctx.clone());
@@ -431,6 +437,8 @@ impl App {
             hud,
             procs: Default::default(),
             net: Default::default(),
+            netmon,
+            net_ui: Default::default(),
             displays: Default::default(),
             format: Default::default(),
             format_opening: false,
@@ -478,6 +486,7 @@ impl App {
         c.games_record.store(s.games_record, Relaxed);
         c.games_fps.store(s.games_fps, Relaxed);
         c.health_alerts.store(s.health_alerts, Relaxed);
+        c.trail.store(s.trail, Relaxed);
         // off stops a download that is going on, too
         crate::games::lock(&c.lib).download = s.epic_covers;
     }
@@ -499,6 +508,7 @@ impl App {
         let s = &self.settings;
         self.ctl.interval_ms.store(s.interval_ms, Relaxed);
         Self::sync_recording(s, &self.ctl);
+        self.netmon.set(s);
         self.sync_hud();
         if let Err(e) = s.save() {
             self.toast(format!("Couldn't save settings: {e}"), false);

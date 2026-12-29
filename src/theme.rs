@@ -57,6 +57,9 @@ pub struct Palette {
     pub crit: Color32,
     /// Red fills that carry white text.
     pub danger: Color32,
+    /// The fill of a button that starts something big (a stress test), and what is written on it.
+    pub go: Color32,
+    pub on_go: Color32,
     /// Shadow strength (black alpha) under windows and popups.
     pub shadow: u8,
     /// How much a dialog dims the page behind it.
@@ -94,6 +97,8 @@ pub static DARK: Palette = Palette {
     warn: rgb(0xFBB315),
     crit: rgb(0xF25555),
     danger: rgb(0xD23B3B),
+    go: rgb(0x00BD3D),
+    on_go: rgb(0x0B0B0D),
     shadow: 120,
     scrim: 150,
 };
@@ -129,6 +134,8 @@ pub static LIGHT: Palette = Palette {
     warn: rgb(0xB45309),
     crit: rgb(0xC62828),
     danger: rgb(0xC62828),
+    go: rgb(0x08781A),
+    on_go: rgb(0xFFFFFF),
     shadow: 40,
     scrim: 77,
 };

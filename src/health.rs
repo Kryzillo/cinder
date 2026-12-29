@@ -678,11 +678,15 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, ctl: Arc<Control>) {
     let run = move || {
         let mut store = Store::load_from(crate::settings::health_path());
         let mut read: Option<Instant> = None;
+        let (mut battery, mut crashes) = (crate::battery::Watch::load(), crate::crashes::Watch::load());
         let _ = WORKER.set(std::thread::current());
         loop {
             // (a `wake` that comes while a reading runs ends the next wait)
             std::thread::park_timeout(next_wait(read.map(|t| t.elapsed())));
             let asked = REFRESH.swap(false, Relaxed);
+            // (each keeps its own time)
+            battery.pass(&shared, asked);
+            crashes.pass(&shared, asked);
             let look = || {
                 let g = shared.lock().unwrap();
                 due(asked, read.map(|t| t.elapsed()), &g.info.disks, &g.health.drives)

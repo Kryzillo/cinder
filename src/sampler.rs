@@ -174,6 +174,8 @@ pub struct Sample {
     /// Milliseconds the processor has spent thermal throttling since boot, where the system counts it (Intel on
     /// Linux): a measured figure, unlike anything worked out from clocks.
     pub cpu_throttle_ms: Option<u64>,
+    /// The PC runs from its battery; None where nothing says (a desktop).
+    pub on_battery: Option<bool>,
 }
 
 impl Sample {
@@ -235,6 +237,7 @@ impl Default for Sample {
             zone_thr: Throttle::default(),
             gpu_thr: Throttle::default(),
             cpu_throttle_ms: None,
+            on_battery: None,
         }
     }
 }
@@ -498,6 +501,7 @@ pub struct Control {
     pub games_record: AtomicBool,
     pub games_fps: AtomicBool,
     pub health_alerts: AtomicBool,
+    pub trail: AtomicBool,
     /// The game library: the window (the Games page) and the session detector hold the same one.
     pub lib: crate::games::Lib,
     /// Safe mode: leave out vendor driver libraries (NVML, ADL).
@@ -523,6 +527,7 @@ impl Control {
             games_record: AtomicBool::new(false),
             games_fps: AtomicBool::new(false),
             health_alerts: AtomicBool::new(false),
+            trail: AtomicBool::new(false),
             lib: Default::default(),
             safe,
             seen_ms: AtomicU64::new(0),
@@ -687,6 +692,12 @@ pub struct Shared {
     pub sessions: crate::sessions::Recorder,
     /// The latest drive and memory health readings, written by the health thread.
     pub health: crate::health::Health,
+    /// The PC's batteries, written by the health thread; empty on a desktop.
+    pub batteries: Vec<crate::battery::Battery>,
+    /// The crashes and errors found in the system's logs, written by the health thread.
+    pub crashes: crate::crashes::Crashes,
+    /// The sensor log: what each minute's line is made of, and the lines due; fed by every sample.
+    pub trail: crate::trail::Trail,
     /// The saved tune in a few words, mirrored from the window every frame like `alerts`: the processor profile's
     /// name (`cpu_label`) and the graphics preset's (`gpu_label`: "Stock", a saved preset's name, or "Tuned" when it
     /// matches none). Both are empty when the tune file can't be read.
@@ -725,6 +736,9 @@ impl Default for Shared {
             storage: Default::default(),
             sessions: Default::default(),
             health: Default::default(),
+            batteries: Vec::new(),
+            crashes: Default::default(),
+            trail: Default::default(),
             labels: Default::default(),
             tune_ids: [0; 2],
             alerts: Alerts::default(),
@@ -785,6 +799,7 @@ impl Shared {
         // arithmetic only, like everything here: the window draws under the same lock
         self.storage.feed(&s, &self.info);
         self.sessions.feed(&s, &self.info);
+        self.trail.feed(&s);
         self.now = s;
     }
 
@@ -1489,7 +1504,7 @@ impl Feeder {
         g.push(sample);
         self.recording = g.rec.is_some();
         // what's due to be saved is taken out under the lock and handed to a writer once it's released
-        let due = (g.storage.due(), g.sessions.due(), g.rec_row.take());
+        let due = (g.storage.due(), g.sessions.due(), g.rec_row.take(), g.trail.due(ctl));
         #[cfg(test)]
         LOCK_HELD_NS.store(locked.elapsed().as_nanos() as u64, Relaxed);
         drop(g);
@@ -1500,6 +1515,9 @@ impl Feeder {
         }
         if let Some(due) = due.0 {
             crate::storage::write(due);
+        }
+        if let Some(due) = due.3 {
+            crate::trail::write(due);
         }
         if let Some(due) = due.1 {
             crate::sessions::write(due);

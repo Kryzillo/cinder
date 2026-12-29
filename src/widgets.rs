@@ -499,6 +499,8 @@ pub enum Kind {
     Secondary,
     Ghost,
     Danger,
+    /// Starts something big: green.
+    Go,
 }
 
 /// The width `button` takes for this icon and label, for laying text out beside one.
@@ -506,6 +508,11 @@ pub fn button_w(ui: &Ui, icon: Option<&str>, label: &str) -> f32 {
     let tw = galley(ui.painter(), label, medium(BODY), pal().text).size().x;
     let iw = icon.map_or(0.0, |i| galley(ui.painter(), i, regular(15.0), pal().text).size().x + if label.is_empty() { 0.0 } else { 7.0 });
     (if label.is_empty() { 16.0 } else { 28.0 }) + iw + tw
+}
+
+/// A page's one main action: `button`, half as tall again and with more room around its label.
+pub fn big_button(ui: &mut Ui, icon: &str, label: &str, kind: Kind) -> Response {
+    button_of(ui, Some((icon, 22.0)), label, semibold(TITLE), kind, 28.0, 52.0)
 }
 
 /// A button's fill, outline and label colours. A disabled one goes grey with plain text whatever its kind: egui already
@@ -520,16 +527,21 @@ pub fn button_colors(p: &Palette, kind: Kind, enabled: bool, hov: bool, down: bo
         Kind::Secondary => (if down { p.raised } else if hov { p.raised_hi } else { p.raised }, if hov { p.border_hi } else { p.border }, p.text),
         Kind::Ghost => (if hov { p.hover } else { Color32::TRANSPARENT }, Color32::TRANSPARENT, if hov { p.text } else { p.text2 }),
         Kind::Danger => (if hov { mix(p.danger, Color32::BLACK, 0.1) } else { p.danger }, Color32::TRANSPARENT, Color32::WHITE),
+        // away from the label's color, so hovering never makes it harder to read
+        Kind::Go => (if down { mix(p.go, p.text, 0.2) } else if hov { mix(p.go, p.text, 0.1) } else { p.go }, Color32::TRANSPARENT, p.on_go),
     }
 }
 
 pub fn button(ui: &mut Ui, icon: Option<&str>, label: &str, kind: Kind) -> Response {
-    let font = medium(BODY);
+    button_of(ui, icon.map(|i| (i, 15.0)), label, medium(BODY), kind, if label.is_empty() { 8.0 } else { 14.0 }, 32.0)
+}
+
+/// `button` of any size: the icon with its own, the label's font, the room at each end, and the height.
+fn button_of(ui: &mut Ui, icon: Option<(&str, f32)>, label: &str, font: FontId, kind: Kind, pad: f32, h: f32) -> Response {
     let tg = galley(ui.painter(), label, font, pal().text);
-    let ig = icon.map(|i| galley(ui.painter(), i, regular(15.0), pal().text));
-    let iw = ig.as_ref().map_or(0.0, |g| g.size().x + if label.is_empty() { 0.0 } else { 7.0 });
-    let pad = if label.is_empty() { 8.0 } else { 14.0 };
-    let (rect, resp) = ui.allocate_exact_size(vec2(button_w(ui, icon, label), 32.0), Sense::click());
+    let ig = icon.map(|(i, size)| galley(ui.painter(), i, regular(size), pal().text));
+    let iw = ig.as_ref().map_or(0.0, |g| g.size().x + if label.is_empty() { 0.0 } else { pad / 2.0 });
+    let (rect, resp) = ui.allocate_exact_size(vec2(pad * 2.0 + iw + tg.size().x, h), Sense::click());
     let enabled = ui.is_enabled();
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     let (hov, down) = (resp.hovered() && enabled, resp.is_pointer_button_down_on());
@@ -639,6 +651,79 @@ pub fn segmented(ui: &mut Ui, id: &str, selected: &mut usize, options: &[&str]) 
         x += w;
     }
     changed
+}
+
+/// The switch between a page's parts (graphics card, processor, case fans…): buttons of one width, big enough not to be
+/// missed, each an icon and a name. For choosing among options inside a card there is `segmented`. True when the
+/// selection changed.
+pub fn tabs(ui: &mut Ui, id: &str, selected: &mut usize, options: &[(&str, &str)]) -> bool {
+    const SPACE: f32 = 8.0;
+    let n = options.len().max(1) as f32;
+    let labels: Vec<_> = options.iter().map(|o| galley(ui.painter(), o.1, semibold(BODY), pal().text)).collect();
+    let glyphs: Vec<_> = options.iter().map(|o| galley(ui.painter(), o.0, regular(19.0), pal().text)).collect();
+    let widest = labels.iter().zip(&glyphs).map(|(l, g)| l.size().x + g.size().x).fold(0.0, f32::max);
+    // room for the widest name, and at least 170: never wider than the page
+    let w = (widest + 9.0 + 36.0).max(170.0).min((ui.available_width() - SPACE * (n - 1.0)) / n);
+    let (rect, _) = ui.allocate_exact_size(vec2(w * n + SPACE * (n - 1.0), 46.0), Sense::hover());
+    let (enabled, mut changed) = (ui.is_enabled(), false);
+    let fade = if enabled { 1.0 } else { 0.4 };
+    for (i, (label, glyph)) in labels.into_iter().zip(glyphs).enumerate() {
+        let tab = Rect::from_min_size(pos2(rect.left() + (w + SPACE) * i as f32, rect.top()), vec2(w, rect.height()));
+        let r = ui.interact(tab, Id::unique(id).with(i), Sense::click());
+        if r.clicked() && *selected != i {
+            *selected = i;
+            changed = true;
+        }
+        let sel = *selected == i;
+        r.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, sel, options[i].1));
+        let hov = r.hovered() && enabled;
+        let (fill, line, ink) = match (sel, hov) {
+            (true, _) => (pal().accent, Color32::TRANSPARENT, pal().on_accent),
+            (_, true) => (pal().raised_hi, pal().border_hi, pal().text),
+            _ => (pal().raised, pal().border_hi, pal().text),
+        };
+        let p = ui.painter();
+        p.rect(tab, 10, fill.gamma_multiply(fade), Stroke::new(1.0, line.gamma_multiply(fade)), StrokeKind::Inside);
+        if focus_visible(&r) {
+            p.rect_stroke(tab.expand(2.0), 12, Stroke::new(2.0, pal().accent_fg), StrokeKind::Outside);
+        }
+        // in a narrow window the icon goes first, then the name's end
+        let icon_w = glyph.size().x + 9.0;
+        let with_icon = label.size().x + icon_w + 16.0 <= w;
+        let x = tab.center().x - (label.size().x + if with_icon { icon_w } else { 0.0 }) / 2.0;
+        let p = p.with_clip_rect(tab.shrink2(vec2(6.0, 0.0)).intersect(p.clip_rect()));
+        if with_icon {
+            p.galley_with_override_text_color(pos2(x, tab.center().y - glyph.size().y / 2.0), glyph, ink);
+        }
+        p.galley_with_override_text_color(pos2(if with_icon { x + icon_w } else { x.max(tab.left() + 6.0) }, tab.center().y - label.size().y / 2.0), label, ink);
+        if enabled {
+            r.on_hover_cursor(CursorIcon::PointingHand);
+        }
+    }
+    changed
+}
+
+/// A title that opens and closes what's under it, for what isn't needed at every visit.
+pub fn fold(ui: &mut Ui, open: &mut bool, title: &str, add: impl FnOnce(&mut Ui)) {
+    let g = galley(ui.painter(), title, medium(BODY), pal().text);
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    if resp.clicked() {
+        *open = !*open;
+        resp.mark_changed();
+    }
+    let (enabled, state) = (ui.is_enabled(), *open);
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, enabled, state, title));
+    let p = ui.painter();
+    let ink = if resp.hovered() { pal().text } else { pal().text2 };
+    p.text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, if state { egui_phosphor::regular::CARET_DOWN } else { egui_phosphor::regular::CARET_RIGHT }, regular(14.0), ink);
+    p.galley_with_override_text_color(pos2(rect.left() + 22.0, rect.center().y - g.size().y / 2.0), g, ink);
+    if focus_visible(&resp) {
+        p.rect_stroke(rect, 7, Stroke::new(2.0, pal().accent_fg), StrokeKind::Inside);
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand);
+    if state {
+        add(ui);
+    }
 }
 
 /// Horizontal slider with an optional tick at the stock value. Arrow keys step, Shift steps ×10.
@@ -845,7 +930,7 @@ mod tests {
     #[test]
     fn button_labels_stay_readable() {
         for (mode, p) in [("dark", &DARK), ("light", &LIGHT)] {
-            for kind in [Kind::Primary, Kind::Secondary, Kind::Ghost, Kind::Danger] {
+            for kind in [Kind::Primary, Kind::Secondary, Kind::Ghost, Kind::Danger, Kind::Go] {
                 for (enabled, hov, down) in [(true, false, false), (true, true, false), (true, true, true), (false, false, false)] {
                     let (fill, _, fg) = button_colors(p, kind, enabled, hov, down);
                     // disabled: button() fades the fill to 0.4 and egui fades the whole button to half

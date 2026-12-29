@@ -102,6 +102,26 @@ pub fn sessions_dir() -> PathBuf {
     config_dir().join("sessions")
 }
 
+/// The sensor log's daily files (trail.rs).
+pub fn trail_dir() -> PathBuf {
+    config_dir().join("sensor-log")
+}
+
+/// The crashes and errors found in the system's logs (crashes.rs).
+pub fn crashes_path() -> PathBuf {
+    config_dir().join("crash-history.json")
+}
+
+/// Each battery's daily capacity and use (battery.rs).
+pub fn battery_path() -> PathBuf {
+    config_dir().join("battery-health.json")
+}
+
+/// The network monitor's monthly files (netmon.rs).
+pub fn net_dir() -> PathBuf {
+    config_dir().join("network")
+}
+
 pub fn recordings_dir() -> PathBuf {
     dirs::document_dir().filter(|_| TEST_HOME.is_none()).unwrap_or_else(home).join("Cinder")
 }
@@ -264,6 +284,23 @@ pub struct Settings {
     pub games_fps: bool,
     /// Notify when a drive or the memory reports a problem.
     pub health_alerts: bool,
+    /// Once a minute the main readings are written down for a week, so a crash can be shown with what came before it.
+    pub trail: bool,
+    /// How far a game's performance has to fall below its earlier sessions (%), and temperatures rise above theirs (°C),
+    /// before the Health page says so (degrade.rs, which keeps them in range).
+    pub perf_drop_pct: u32,
+    pub perf_rise_c: u32,
+    /// The network monitor measures `net_targets` every `net_every_s` seconds (netmon.rs, which keeps the figures in
+    /// range). Off until the user turns it on: a target can be a server on the internet.
+    pub net_monitor: bool,
+    pub net_targets: Vec<crate::netmon::Target>,
+    pub net_every_s: u32,
+    /// Notify about the network, past these: average latency in ms, loss in %, and once per target and kind in so many
+    /// minutes at most.
+    pub net_alerts: bool,
+    pub net_alert_ms: u32,
+    pub net_alert_loss: u32,
+    pub net_alert_every_min: u32,
     /// The keybinds the user changed (keybinds.rs): the action's id -> its keys, "" for none.
     pub keybinds: crate::keybinds::Saved,
     /// Ask GitHub for a newer Cinder once when it starts.
@@ -304,6 +341,16 @@ impl Default for Settings {
             games_record: true,
             games_fps: true,
             health_alerts: true,
+            trail: true,
+            perf_drop_pct: 10,
+            perf_rise_c: 8,
+            net_monitor: false,
+            net_targets: vec![crate::netmon::Target::gateway()],
+            net_every_s: 2,
+            net_alerts: false,
+            net_alert_ms: 150,
+            net_alert_loss: 10,
+            net_alert_every_min: 15,
             keybinds: Default::default(),
             update_check: true,
             epic_covers: true,
@@ -353,7 +400,7 @@ impl Settings {
         // nothing is recorded and neither GitHub nor Epic's server is asked: any of it may have been switched off, and that
         // is worse to undo than to turn on again. Off deletes nothing; at the usual 90 days, this start would delete what
         // was kept for longer
-        let mut s = Settings { storage_days: 0, storage_procs: false, games_record: false, update_check: false, epic_covers: false, overlay_lost: true, ..Default::default() };
+        let mut s = Settings { storage_days: 0, storage_procs: false, games_record: false, trail: false, update_check: false, epic_covers: false, overlay_lost: true, ..Default::default() };
         // saved at once, or the next start would find no file and use the usual ones. Copied, not moved: if that fails,
         // the next start finds the damaged file again
         let replaced = damaged && set_aside(path, &aside, fs::copy) && save_atomic(path, &serde_json::to_vec_pretty(&s).unwrap_or_default()).is_ok();
@@ -396,7 +443,7 @@ pub fn desktop_entry(exe: &Path) -> String {
 #[test]
 fn tests_keep_out_of_the_real_home() {
     let tmp = std::env::temp_dir();
-    let new = [drive_salt_path(), health_path(), bench_path(), bench_marker_path(), storage_dir(), games_path(), sessions_path(), sessions_open_path(), sessions_dir()];
+    let new = [drive_salt_path(), health_path(), bench_path(), bench_marker_path(), storage_dir(), games_path(), sessions_path(), sessions_open_path(), sessions_dir(), trail_dir(), crashes_path(), battery_path(), net_dir()];
     for dir in [home(), config_dir(), cache_dir(), log_dir(), recordings_dir(), tune_path(), history_path(), stress_path(), Settings::path()].iter().chain(&new) {
         assert!(dir.starts_with(&tmp), "{}", dir.display());
     }

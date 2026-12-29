@@ -9,6 +9,10 @@ use crate::widgets::*;
 use egui::{Sense, Ui, vec2};
 use egui_phosphor::regular as icon;
 
+/// The page's own state for the network monitor.
+#[derive(Default)]
+pub struct NetUi {}
+
 pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
     app.net.refresh();
     let test = app.net.test.lock().unwrap().clone();

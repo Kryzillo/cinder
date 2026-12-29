@@ -19,7 +19,7 @@ const LINK: &str = "How the drive connects: its PCIe generation and lanes. If it
 
 /// The Drives page: the drives themselves, their activity over time (storage.rs) and the benchmark (bench.rs).
 pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
-    segmented(ui, "drives-tab", &mut app.drives_tab, &["Drives", "Activity", "Benchmark"]);
+    tabs(ui, "drives-tab", &mut app.drives_tab, &[(icon::HARD_DRIVES, "Drives"), (icon::PULSE, "Activity"), (icon::GAUGE, "Benchmark")]);
     ui.add_space(GAP);
     match app.drives_tab {
         0 => drives(app, ui, data),

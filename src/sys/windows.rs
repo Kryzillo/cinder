@@ -20,8 +20,11 @@ use windows_sys::Win32::System::Registry::*;
 
 mod display;
 pub use display::{displays, displays_with_vrr};
+pub mod battery;
+pub mod crashes;
 pub mod gameprocs;
 pub mod health;
+pub mod net;
 pub mod volumes;
 
 /// Text as Windows' calls take it: UTF-16, ended by a 0.

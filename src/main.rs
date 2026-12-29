@@ -5,8 +5,11 @@
 
 mod activity;
 mod app;
+mod battery;
 mod bench;
 mod chrome;
+mod crashes;
+mod degrade;
 mod diag;
 mod display;
 mod drivekey;
@@ -25,6 +28,8 @@ mod hud;
 mod igcl;
 mod keybinds;
 mod net;
+mod netmon;
+mod netprocs;
 mod nvml;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows' NVIDIA display state; compiled and tested everywhere
 mod nvapi;
@@ -45,6 +50,7 @@ mod stress;
 mod smbios;
 mod sys;
 mod theme;
+mod trail;
 #[allow(dead_code)] // also compiled into the root helper, which uses the rest
 mod tune;
 mod update;
