@@ -352,6 +352,8 @@ mod tests {
     #[ignore = "reads the network of the PC it runs on"]
     fn this_pcs_network() {
         println!("Wi-Fi: {:?}", wifi().map(|w| w.iter().map(|w| (w.1.quality, w.1.band.clone())).collect::<Vec<_>>()));
+        let listed: Vec<String> = crate::sys::net_adapters().into_iter().map(|a| a.name).collect();
+        assert!(links().iter().all(|l| listed.contains(&l.name)), "a card without a connection is missing from the list");
         crate::netmon::live_check();
     }
 

@@ -1623,6 +1623,14 @@ pub fn net_adapters() -> Vec<crate::net::Adapter> {
             }
         })
         .collect();
+    // sysinfo leaves out cards without a connection: a pulled cable must read "Not connected", not vanish
+    for l in net::links() {
+        if !out.iter().any(|a| a.name == l.name) {
+            let [rx, tx] = l.counts.bytes.map(|b| b.unwrap_or(0));
+            let d = details.get(&l.name).cloned().unwrap_or_default();
+            out.push(crate::net::Adapter { name: l.name, wifi: l.wifi, up: false, link_mbps: None, rx, tx, ..d });
+        }
+    }
     out.sort_by(|a, b| b.up.cmp(&a.up).then_with(|| a.name.cmp(&b.name)));
     out
 }
