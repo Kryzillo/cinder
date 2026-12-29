@@ -1700,6 +1700,9 @@ mod tests {
         app.setup_needed = false;
         let mut data = Shared::default();
         for (nvidia, tab, curve) in [(false, 0, false), (true, 0, false), (true, 0, true), (false, 1, false), (false, 2, false)] {
+            if tab == 2 && cfg!(windows) {
+                continue; // case fans are Linux only: Windows has no such part, and shows the processor's
+            }
             // (the made-up settings of the demo; nothing is saved)
             demo(&mut app, &mut data, nvidia);
             app.tuning.tab = tab;
