@@ -1,7 +1,7 @@
 # Support matrix
 
 Only combinations Cinder has actually been run on are listed as tested. Everything else is untested, even when
-the code is written for it. Last updated for **Beta 0.21.0 pre-release 2**. (The betas before 0.19.0 were numbered
+the code is written for it. Last updated for **Beta 0.21.0 pre-release 3**. (The betas before 0.19.0 were numbered
 3.0.0-beta.N.)
 
 Builds: x86-64 only. Linux binaries need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35, RHEL/Alma/Rocky
@@ -31,6 +31,8 @@ Nothing is compiled for a specific CPU model.
 | Same PC, Beta 0.20.0 pre-release 1 (the published files) | Same | `install.sh` over Beta 0.19.2 in a throwaway home, `--version`, `--self-test` | Pass. Settings kept, "Open at login" stayed off, nothing newer than glibc 2.34 needed. |
 | Same PC, Beta 0.20.0 pre-release 2 (a build of the source, before it was published) | Same, with its three NVMe drives | All automatic tests, Cinder's and its background service's. Pictures of the pages, drawn offscreen. The developer checks in TESTING.md, in a throwaway home folder and never through Cinder's own window: the nine that only read the PC; drive activity against the kernel's counters, over 20 seconds and while a known load read a drive; recording switched off; a stand-in program started the way Steam starts a game, for 45 seconds, twice; the hardware found again while the stand-in's session was open; the Steam library; a support report, built and searched; the processor load for 5 seconds on one core and on all, then a 12-second all-core test; the graphics load at Medium for 8 seconds and at Light and Heavy for 12; the network speed test; a small drive benchmark (64 MiB file), one stopped during a write test, one refused for a byte too little free space and one killed during a read test. `cinder --install` into an empty home folder. The packaging script. A real update from GitHub in a throwaway home folder, by a test copy labeled 0.19.0, unpacked and installed. The processor time Cinder takes with its window open and nobody using it, beside pre-release 1: 60 seconds on screen, one version at a time, twice each, in a separate, hidden KWin session on this PC; and minimized. The window left open for 90 minutes. | Pass, all automatic tests included. Drive activity: the saved minutes held what the kernel counted, exactly (2,465,095,680 bytes read in 600,091 operations), and no file was made with recording off. The stand-in got one session, opened 19 seconds after it started and closed 16 seconds after it ended, saved as 42 seconds; the one left open was filed as cut short at the next start. With the hardware found again in the middle, the samples kept their one-second step and it stayed one session. Library: 16 games. The report held no drive identifier, no home path and no name of a game or program. Processor test: 20 threads, 4.7 GHz and 111 W on average, 53 °C highest, never held back for heat, ended by itself. Graphics load: 38 to 100% busy, stopped within 40 ms. Update: 0.19.2 was offered (not the newer pre-release), downloaded, checked and put in place, with settings and tune unchanged. Benchmark: eight tests in 10.2 s on ext4; sequential read 4,108 MB/s with one request at a time and 6,838 with eight; sequential write, stopped at its write limit, 3,530 and 4,228 MB/s; random read 22,072 and 88,707 requests a second; nothing left behind after a normal end, the Stop or the kill. Window on screen: 1.6% of one processor core both times and over the 90 minutes (pre-release 1: 3.4% both times); asking this board's fan chip was the largest part of what pre-release 1 took, and Cinder now asks less often. Minimized: about 0.3%, the same as pre-release 1. Memory: about 105 MB (pre-release 1: about 97 MB), the extra for fonts for Chinese, Japanese, Korean and emoji; level at 107 MB over the last 20 of the 90 minutes. Not run here: any tune, fan or power setting written by this version, and its changed background service (it needs Set up… clicked); Cinder's window on the real desktop; a sleep; a real game; a drive plugged in or formatted; an update of the background service. |
 | Same PC, Beta 0.20.0 pre-release 2 (the published files) | Same | Checksum, `install.sh` in a throwaway home and over pre-release 1 while that was running, `--version`, `--self-test` | Pass. Settings and "Open at login" kept. Not run here: the window of the published build, and its background service. |
+| Same PC, Beta 0.21.0 pre-release 3 (builds of the source, not yet released) | Same; ASUS TUF GAMING Z690-PLUS WIFI D4 (Nuvoton NCT6798D), kernel 7.3.9, a wired Intel I225-V; no battery | All automatic tests of the merged source: 919 for Cinder and 64 for its background service. The developer checks in TESTING.md, one part at a time and not through Cinder's window. Motherboard: every row beside its file in `/sys`. Crashes and errors: the real logs, 30 days back, as an ordinary account. The sensor log: the real sensors for about a minute, closing, the lines read back, and a real report searched. Performance: this PC's own saved sessions and drive activity, only read; and the session recorder for 76 seconds with a stand-in game. Network: ten pings to the router, the latency monitor for 12 seconds, the counters, and a download from a server on the local network. Pictures of the Tuning tabs and the Stress test page, drawn from made-up data. | Pass. Motherboard: 7 fans, 15 voltages and 12 temperatures equal to Linux's own figures; +12V read 12.096 V, +5V 5.040 V, 3VCC 3.296 V, standby 3.360 V, the clock battery 3.184 V and memory 1.344 V; an input stuck at 127 °C and three at 0 °C gave no reading. This shows that the values match Linux's, not that the supply names are right. Logs: 70 program crashes (69 of them from Cinder's own stress test checks, which end a stand-in on purpose) and no kernel error of the kinds Cinder lists; restarts "Not available", because the journal held only this start; kernel crash dumps "Needs more rights"; 20 ms for a scan. Report: no name of a crashed program, game or running program, no drive identifier and no home folder in it. Performance: 28 sessions of 6 games, none with readings under load yet, so every game says "Not enough sessions yet"; 9,293 lines of drive activity read in 70 ms, with too few busy days to judge a drive. Recorder: 42 s of processor load and 22 s of graphics load, with clocks, power, temperatures, 7 case fans and throttling. Network: 10 of 10 pings, 0.136 ms on average; 12 asks in 12 seconds; counters equal to `ip -s link`; a download of 20,000,205 bytes counted as 20,000,206. Not run here: the new pages in Cinder's own window; a real crash, restart or hardware error; a real game compared over time; Wi-Fi (not connected); a pulled cable; a sleep. |
+| An MSI laptop: Windows 11 Home, Beta 0.21.0 pre-release 3 (builds of the source, not yet released) | Intel Core i7-12800HX, Intel graphics only, board MS-1545, a 95 Wh battery (plugged in, at about 97%), a wired Killer E3100G 2.5G | The automatic tests. The developer checks in TESTING.md: the event logs, 30 days back, also from a task without administrator rights; the battery, the same two ways, and for half a minute as with its page on screen; the sensor log and a real report; ten pings to the router, the latency monitor for 12 seconds, the counters, the same download, and the frame counter beside it. Pictures of the Tuning tabs and the Stress test page, drawn in software from made-up data. | Automatic tests: WINDOWS_COUNT. Logs: 16 firmware speed limits, listed as 2 events, and 7 program crashes, the same counts as PowerShell's `Get-WinEvent`; no blue screen, hardware error, unexpected shutdown, driver reset or drive error in them; about 0.5 s for a scan, and a second one added nothing. Battery: design 95.0 Wh, full charge 72.762 Wh, 70.422 Wh left, 16.22 V, not charging, the same as Windows' own figures and `powercfg /batteryreport`; wear 23.4%; it reports no temperature and no charge cycles. Report: no name of a crashed program and not the PC's name. Network: 10 of 10 pings, 0.50 ms on average as administrator and 0.32 ms without; 12 asks in 12 seconds; counters equal to `Get-NetAdapterStatistics`; the download counted as 20,000,206 bytes, as administrator and as an ordinary program of an account with the FPS permission; the frame counter still recorded frames. Not run here: the new pages in Cinder's own window; charging, unplugging and time left (nobody was at the laptop); Wi-Fi (not connected); a pulled cable; a sleep; a game with this version; the motherboard's sensor chip (its switch is off). |
 | A tester's PC: Windows 11 Pro 24H2 (build 26100), Cinder beta.11 | AMD Ryzen 5 5600X, AMD Radeon RX 7800 XT (ASRock), AMD Software 26.12.1 (driver 32.0.32031.5009), Gigabyte B550 board | AMD graphics tuning from Cinder, then a test report (with `--self-test`) | Tuning passed: Cinder found all six controls (power limit, core clock, voltage, memory clock, fan curve, Zero RPM). The tester set power limit +15%, max core clock 2700 MHz, min core clock 590 MHz and max voltage 1100 mV, and the tune applied and is running. The window drew normally on the card (Vulkan, not safe mode); processor usage and clocks, memory and processes read; no CPU temperature or power, as expected on Windows. Failed: the card's own sensors. Cinder couldn't use AMD's sensor library, so it showed only Windows' basic readings (temperature, usage, clocks, fan speed, VRAM), with no hotspot or memory temperature, power or voltage. beta.11 doesn't log why; most likely its check for AMD's ID in that library never matched (see below), and beta.13 fixes that check, not yet run on the card. Also found: the report said tuning was Linux-only (fixed in beta.13). Not reported yet: re-applying at sign-in (beta.11 logs nothing when a tune applies) and whether AMD Software shows the same values. |
 
 ## Tested in virtual machines and containers
@@ -102,8 +104,8 @@ SATA disk, no NVMe drive and no graphics card. **On the VM** below means that, a
 ## Beta 0.21.0 pre-release 1's hardware readings on Windows
 
 New in this pre-release, and optional: they need the PawnIO driver, which the user installs from pawnio.eu, and
-Cinder's hardware service, set up in Settings → Hardware sensors. **None of these rows has run on real hardware.** No
-Windows PC with real sensors could be reached; the code is checked against simulated hardware only (made-up
+Cinder's hardware service, set up in Settings → Hardware sensors. **Only the Intel processor readings have run on
+real hardware, on one laptop.** Everything else is checked against simulated hardware only (made-up
 processor registers, a simulated sensor chip), and the part that talks to Windows and to PawnIO is compiled for
 Windows and not run by any automatic test. [docs/windows-driver/support.md](docs/windows-driver/support.md) has the
 exact lists, [docs/windows-driver/testing.md](docs/windows-driver/testing.md) the checks for a real PC and what was
@@ -119,16 +121,131 @@ run.
 | Processor temperature | AMD families 17h, 19h and 1Ah (Ryzen, Threadripper, EPYC from Zen to Zen 5) | Written, not yet run on real hardware; testers wanted |
 | Core complex die temperatures, read by the service; the app shows only the hottest of them, as "hottest die" | The AMD models listed in support.md | Written, not yet run on real hardware; testers wanted |
 | Processor power | AMD processors of those families that report energy counters | Written, not yet run on real hardware; testers wanted |
-| Case fan speeds and board temperatures (experimental, off by default) | Boards with a Nuvoton NCT6791D, NCT6792D, NCT6793D, NCT6795D, NCT6796D, NCT6797D, NCT6798D or NCT6799D, or an ITE IT8620E, IT8628E, IT8686E, IT8688E or IT8689E, as the first sensor chip | Written, not yet run on real hardware; testers wanted |
-| The hardware service itself: set-up, update and removal through Windows' permission prompt, starting with Cinder and stopping after it, removal by the uninstaller | Any Windows PC with PawnIO 2.2.0 or newer | Written, not yet run on real hardware; anything run in a virtual machine is in docs/windows-driver/testing.md, "Results"; testers wanted |
+| Case fan speeds, board temperatures and, since pre-release 3, voltages (experimental, off by default) | Boards with a Nuvoton NCT6791D, NCT6792D, NCT6793D, NCT6795D, NCT6796D, NCT6797D, NCT6798D or NCT6799D, or an ITE IT8620E, IT8628E, IT8686E, IT8688E or IT8689E, as the first sensor chip | Written, not yet run on real hardware; testers wanted |
+| The hardware service itself: set-up, update and removal through Windows' permission prompt, starting with Cinder and stopping after it, removal by the uninstaller | Any Windows PC with PawnIO 2.2.0 or newer | Set up and started with Cinder on one laptop; updating and removing it only in a virtual machine or not at all: docs/windows-driver/testing.md, "Results"; testers wanted |
 | PawnIO loading with Memory Integrity on | | It loaded in the one virtual machine it was tried in (Windows 11, Secure Boot on); not known beyond that. Cinder needs no Windows protection off and never asks for it |
 
 Not read on Windows, with or without the service: AMD core voltage, power limits and limit reasons; Intel
 families other than 6 and AMD families before 17h; any other sensor chip, a board's second chip, fans on a laptop's
-embedded controller; voltages from the sensor chip. Nothing is set: no fan speed, no power limit.
+embedded controller. Nothing is set: no fan speed, no power limit.
+
+## Beta 0.21.0 pre-release 3's new parts
+
+What each one can and can't do, and where it was checked. Three words, used strictly: **real hardware** means it ran
+on the SteamOS PC or the MSI laptop in the first table, one of each; **simulated** means made-up readings, logs or
+sessions in an automatic test; **not checked** means neither. No run of the new pages in Cinder's own window on a real
+desktop is recorded yet: the parts behind them were run one at a time, and the pages were drawn from made-up data.
+
+| | Linux | Windows |
+|---|---|---|
+| Motherboard temperatures, voltages and fans | Every chip in the table below whose driver is loaded (Cinder's setup only loads `nct6775`). Any fan can be renamed. Real hardware: the NCT6798D on one ASUS board. Simulated: every other chip. | 13 chips, the first chip only, with PawnIO, the hardware service and the motherboard switch (experimental, off by default). Not the ASUS embedded controller or a maker's firmware interface. Simulated only: no chip has been read on a real board. |
+| Names of the voltages | Those the chip wires inside itself, and those of the boards in the second table below. Everything else is "Voltage N" at the chip's pin. No board's names were checked against a meter. | The same record. Simulated only. |
+| Crashes and errors | Systemd's journal, through `journalctl`: kernel messages, restarts and (with systemd-coredump) program crashes; the kernel's crash dumps, which usually only root may read. Needs an account in `systemd-journal`, `adm` or `wheel`; otherwise only that account's own program crashes. An unexpected shutdown can only be told when the journal keeps earlier starts. Real hardware: program crashes only. Simulated: kernel panics, processor, memory and PCIe errors, graphics resets, drive errors, unclean shutdowns, a closed journal. | The System and Application logs, through `wevtutil`, without administrator rights. Crash dump files need an administrator and aren't opened. At most 200 to 500 events of a kind for each reading; the page says when there were more. Real hardware: program crashes and firmware speed limits. Simulated: blue screens, hardware errors (WHEA), unexpected shutdowns, graphics resets, drive errors, a refused log. |
+| What was recorded before a crash | From the sensor log. Real hardware: the log written, closed and read back, for about a minute. Simulated: everything about a real crash. | The same on both counts. |
+| Battery | `/sys/class/power_supply`; batteries that count current are shown in Ah. Simulated only: no Linux laptop has run it. | The battery driver's own queries, without administrator rights. Real hardware: one laptop, plugged in and not charging. Simulated: charging, discharging, time left, two batteries, one taken out, a refused read. |
+| Performance over time | Clocks, temperatures, power, fans, throttling, memory and drive times: no frame rates. Real hardware: the PC's own saved sessions were read, too few to compare. Simulated: every finding. | The same, with average FPS and 1% and 0.1% lows. Simulated only; no game was played with this version. |
+| Connection details | Everything, the driver's name included; the DNS servers are the whole PC's, not one adapter's. Real hardware: wired. Simulated: Wi-Fi. | No driver name; DNS servers by adapter. A Wi-Fi's name, band and signal need Windows' location access. Real hardware: wired. Simulated: Wi-Fi. |
+| Latency | A ping, and where a target never answers those, a TCP connection to port 443, 80 or 53. Real hardware: the router and this PC, for 12 seconds. Simulated: the 24-hour and 7-day views, deleting after 30 days, a sleep, every notification. | The same, checked the same way. A closed TCP port looks like no answer, because Windows keeps trying for longer than Cinder waits. |
+| Errors and events | Errors, drops, TCP resets and packets sent again, and how often an adapter connected. Real hardware: the counters. Simulated: a disconnection, an adapter that goes, a changed link speed. | The same without how often an adapter connected, which Windows doesn't report. Checked the same way. |
+| Traffic for each program | Your own programs' TCP only. Not UDP (most games, voice, some browser traffic), other accounts' or the system's programs, or connections that open and close between two looks 2 seconds apart. Real hardware: one download, right to within a byte. | TCP and UDP. Needs the FPS counter's permission or an administrator; otherwise only the number of connections. A second or two late, so a program that ended by then is missed. Real hardware: the same download, right to within a byte. Simulated: records coming faster than Windows can report them. |
+| Tuning's and the Stress test page's new layout | Drawn from made-up data at 760 to 2560 px on the SteamOS PC's graphics card; not used by hand in a real window. | Drawn the same way, in software and without the NVIDIA sliders, on the MSI laptop; not used by hand in a real window. |
+
+**Sensor chips.** "Read on a real board" is one board, the ASUS TUF GAMING Z690-PLUS WIFI D4. On Linux a chip needs its
+driver loaded. Linux's own `it87` driver doesn't know the IT8688E; the version kept outside Linux does. Fan speeds are
+only ever set on NCT67xx chips, on Linux.
+
+| Chip | Linux driver | Linux | Windows |
+|---|---|---|---|
+| Nuvoton NCT5525D | nct6775 | simulated readings only | not supported |
+| Nuvoton NCT6106D | nct6775 | simulated readings only | not supported |
+| Nuvoton NCT6116D | nct6775 | simulated readings only | not supported |
+| Nuvoton NCT6126D | nct6775 | simulated readings only | not supported |
+| Nuvoton NCT6775F | nct6775 | simulated readings only | not supported |
+| Nuvoton NCT6776F | nct6775 | simulated readings only | not supported |
+| Nuvoton NCT6779D | nct6775 | simulated readings only | not supported |
+| Nuvoton NCT6791D | nct6775 | simulated readings only | simulated chip only |
+| Nuvoton NCT6792D | nct6775 | simulated readings only | simulated chip only |
+| Nuvoton NCT6793D | nct6775 | simulated readings only | simulated chip only |
+| Nuvoton NCT6795D | nct6775 | simulated readings only | simulated chip only |
+| Nuvoton NCT6796D | nct6775 | simulated readings only | simulated chip only |
+| Nuvoton NCT6797D | nct6775 | simulated readings only | simulated chip only |
+| Nuvoton NCT6798D | nct6775 | read on a real board | simulated chip only |
+| Nuvoton NCT6799D | nct6775 | simulated readings only | simulated chip only |
+| Nuvoton NCT6683D | nct6683 | simulated readings only | not supported |
+| Nuvoton NCT6686D | nct6683 | simulated readings only | not supported |
+| Nuvoton NCT6687D | nct6683 | simulated readings only | not supported |
+| ITE IT8603E | it87 | simulated readings only | not supported |
+| ITE IT8607E | it87 | simulated readings only | not supported |
+| ITE IT8613E | it87 | simulated readings only | not supported |
+| ITE IT8620E | it87 | simulated readings only | simulated chip only |
+| ITE IT8622E | it87 | simulated readings only | not supported |
+| ITE IT8628E | it87 | simulated readings only | simulated chip only |
+| ITE IT8686E | it87 | simulated readings only | simulated chip only |
+| ITE IT8688E | it87 | simulated readings only | simulated chip only |
+| ITE IT8689E | it87 | simulated readings only | simulated chip only |
+| ITE IT8712F | it87 | simulated readings only | not supported |
+| ITE IT8716F | it87 | simulated readings only | not supported |
+| ITE IT8718F | it87 | simulated readings only | not supported |
+| ITE IT8720F | it87 | simulated readings only | not supported |
+| ITE IT8721F | it87 | simulated readings only | not supported |
+| ITE IT8728F | it87 | simulated readings only | not supported |
+| ITE IT8732F | it87 | simulated readings only | not supported |
+| ITE IT8771E | it87 | simulated readings only | not supported |
+| ITE IT8772E | it87 | simulated readings only | not supported |
+| ITE IT8781F | it87 | simulated readings only | not supported |
+| ITE IT8782F | it87 | simulated readings only | not supported |
+| ITE IT8783E/F | it87 | simulated readings only | not supported |
+| ITE IT8786E | it87 | simulated readings only | not supported |
+| ITE IT8790E | it87 | simulated readings only | not supported |
+| ITE IT8792E | it87 | simulated readings only | not supported |
+| ITE IT87952E | it87 | simulated readings only | not supported |
+| ITE IT8705F | it87 | simulated readings only | not supported |
+| ASUS embedded controller | asus-ec-sensors | simulated readings only | not supported |
+| ASUS firmware sensors | asus_wmi_sensors | simulated readings only | not supported |
+| Gigabyte firmware sensors | gigabyte-wmi | simulated readings only | not supported |
+
+**Boards whose voltages and temperatures have names.** Facts from public lists (LibreHardwareMonitor at commit d907029,
+with the line; lm-sensors at commit cb9a02a, with the file). None was checked against a meter. "in4 ×12" means that
+input 4 is what Cinder multiplies by 12. A board must match its name in full, so a close relative that isn't listed
+gets no names. The first row is the SteamOS PC's own board, which no list has: its names are a similar board's.
+
+| Boards | Chip | Named voltages | Named temperatures | How sure | Source |
+|---|---|---|---|---|---|
+| ASUS TUF GAMING Z690-PLUS WIFI D4 | nct6798 | in1 ×5 +5V; in4 ×12 +12V; in10 ×1 Memory (DRAM) |  | a similar board is listed, not checked | LibreHardwareMonitor 9316 (TUF GAMING B760M-PLUS WIFI D4) |
+| ASUS TUF GAMING B760M-PLUS WIFI D4 | nct6798 | in0 ×1.11 Processor core (Vcore); in1 ×5 +5V; in4 ×12 +12V; in10 ×1 Memory (DRAM) |  | listed, not checked | LibreHardwareMonitor 9316 |
+| ASUS ROG MAXIMUS Z690 FORMULA, ROG MAXIMUS Z690 HERO, ROG MAXIMUS Z690 EXTREME GLACIAL, ROG MAXIMUS Z790 DARK HERO, ProArt B760-CREATOR D4 | nct6798 | in0 ×1 Processor core (Vcore); in1 ×5 +5V; in4 ×12 +12V; in12 ×1 Chipset (PCH) |  | listed, not checked | LibreHardwareMonitor 9531, 9574, 9619, 9694, 10405 |
+| ASUS ROG STRIX B760-I GAMING WIFI | nct6798 | in0 ×1 Processor core (Vcore); in1 ×5 +5V; in4 ×12 +12V; in10 ×1 Memory controller | AUXTIN0 = Voltage regulator (VRM) | listed, not checked | LibreHardwareMonitor 9736 |
+| ASUS TUF GAMING X570-PLUS (WI-FI) | nct6798 | in0 ×1 Processor core (Vcore); in4 ×12 +12V |  | listed, not checked | LibreHardwareMonitor 9236; lm-sensors Asus/TUF-GAMING-X570-PLUS.conf |
+| ASUS ROG STRIX B550-I GAMING, ROG STRIX X570-I GAMING, ROG STRIX B550-F GAMING (WI-FI) | nct6798 | in0 ×2 Processor core (Vcore); in1 ×5 +5V; in4 ×12 +12V |  | listed, not checked | LibreHardwareMonitor 9799, 9920, 9972 |
+| ASUS PRIME Z370-A, Z170-A, ROG MAXIMUS X APEX, ROG MAXIMUS X HERO (WI-FI AC) | nct6793 | in0 ×2 Processor core (Vcore); in1 ×5 +5V; in4 ×12 +12V; in6 ×2 Processor graphics; in10 ×2 Memory (DRAM); in11 ×1 System agent (VCCSA); in12 ×1 Chipset (PCH); in14 ×1 Processor I/O (VCCIO) |  | listed, not checked | lm-sensors Asus/PRIME-Z370-A.conf; LibreHardwareMonitor 9131, 9167, 9497 |
+| ASUS PRIME B650-PLUS | nct6799 | in0 ×1 Processor core (Vcore); in1 ×5 +5V; in4 ×12 +12V; in10 ×1 Processor memory interface (VDDIO) |  | listed, not checked | LibreHardwareMonitor 10039 |
+| ASUS ProArt X670E-CREATOR WIFI | nct6799 | in0 ×1 Processor core (Vcore); in1 ×5 +5V; in4 ×12 +12V |  | listed, not checked | LibreHardwareMonitor 10171 |
+| ASUS TUF GAMING A620M-PLUS | nct6799 | in0 ×1 Processor core (Vcore); in1 ×5.02 +5V; in4 ×11.98 +12V |  | listed, not checked | LibreHardwareMonitor 9998 |
+| ASUS ROG STRIX X670E-E GAMING WIFI | nct6799 | in0 ×2 Processor core (Vcore); in1 ×5 +5V; in4 ×12 +12V | CPUTIN = Voltage regulator (VRM) | listed, not checked | LibreHardwareMonitor 10107 |
+| ASUS ROG STRIX X670E-A GAMING WIFI, ROG STRIX X670E-F GAMING WIFI | nct6799 | in0 ×2 Processor core (Vcore); in1 ×5 +5V; in4 ×12 +12V |  | listed, not checked | LibreHardwareMonitor 10107 |
+| ASUS ROG CROSSHAIR X670E HERO, ROG CROSSHAIR X670E GENE | nct6799 | in0 ×1.11 Processor core (Vcore); in1 ×5 +5V; in4 ×12 +12V; in6 ×1.11 Processor SoC; in13 ×1.11 Processor memory interface (VDDIO) |  | listed, not checked | LibreHardwareMonitor 10071 |
+| ASRock Z690 Extreme, Z690 Extreme WiFi 6E | nct6798 | in0 ×1 Processor core (Vcore); in1 ×3 +5V; in4 ×12 +12V; in5 ×2 Processor input auxiliary; in6 ×1 Memory (DRAM); in11 ×1 Chipset (0.82 V); in12 ×1 Chipset (1.05 V); in13 ×2 System agent (VCCSA) |  | listed, not checked | LibreHardwareMonitor 8622; lm-sensors ASRock/Z690_Extreme.conf |
+| ASRock B550 Steel Legend | nct6798 | in1 ×3 +5V; in4 ×6.6 +12V; in5 ×1 Processor SoC; in6 ×1 Memory (DRAM); in14 ×2 Processor (1.8 V) |  | listed, not checked | lm-sensors ASRock/B550-Steel-Legend.conf |
+| ASRock B650M-C, X870E Taichi | nct6799 | in0 ×1 Processor core (Vcore); in1 ×6.6 +12V; in4 ×3 +5V; in10 ×1 Processor SoC |  | listed, not checked | LibreHardwareMonitor 8872, 8930 |
+| Micro-Star B450-A PRO (MS-7B86) | nct6797 | in0 ×1 Processor core (Vcore); in1 ×5 +5V; in4 ×12 +12V; in12 ×1 Processor SoC; in13 ×2 Memory (DRAM) | AUXTIN0 = Voltage regulator (VRM MOS); AUXTIN2 = Chipset (PCH) | listed, not checked | LibreHardwareMonitor 10674 |
+| Micro-Star B360M PRO-VDH (MS-7B24) | nct6797 | in0 ×1 Processor core (Vcore); in1 ×5 +5V; in4 ×12 +12V; in10 ×1 System agent (VCCSA); in13 ×2 Memory (DRAM) |  | listed, not checked | LibreHardwareMonitor 10646 |
+| Micro-Star MPG Z390 GAMING EDGE AC (MS-7B17) | nct6797 | in0 ×1 Processor core (Vcore); in1 ×5 +5V | CPUTIN = Voltage regulator (VRM MOS); AUXTIN0 = M.2 slot; AUXTIN1 = PCIe slot; AUXTIN2 = Processor socket | listed, not checked | LibreHardwareMonitor 10835 |
+| Micro-Star Z270 PC MATE (MS-7A72) | nct6795 | in0 ×1 Processor core (Vcore); in1 ×5 +5V; in4 ×12 +12V; in10 ×1 System agent (VCCSA); in12 ×1 Chipset (PCH); in13 ×2 Memory (DRAM) |  | listed, not checked | LibreHardwareMonitor 10710 |
+| Gigabyte Z690 AORUS ELITE, Z690 AORUS ELITE AX, Z690 GAMING X, Z790 AORUS ELITE, Z790 AORUS ELITE AX, B760 GAMING X, B760 GAMING X AX, B760M AORUS ELITE, B760M AORUS ELITE AX, B760M DS3H | it8689 | in0 ×1 Processor core (Vcore); in1 ×1.649 +3.3V; in2 ×6 +12V; in3 ×2.5 +5V; in5 ×1 Processor input auxiliary | Temperature 1 = System; Temperature 2 = Chipset (PCH); Temperature 3 = Processor, as the board reads it; Temperature 4 = PCIe x16 slot; Temperature 5 = Voltage regulator (VRM MOS); Temperature 6 = System 2 | listed, not checked | LibreHardwareMonitor 4302, 4493 |
+| Gigabyte Z690 AORUS ELITE AX DDR4, Z690 GAMING X DDR4 V2, Z790 AORUS ELITE AX DDR4, B660 GAMING X DDR4, B760 GAMING X AX DDR4, B760M DS3H DDR4, B760M DS3H AX DDR4 | it8689 | in0 ×1 Processor core (Vcore); in1 ×1.649 +3.3V; in2 ×6 +12V; in3 ×2.5 +5V; in5 ×1 Processor input auxiliary; in6 ×1 Memory (DRAM) | Temperature 1 = System; Temperature 2 = Chipset (PCH); Temperature 3 = Processor, as the board reads it; Temperature 4 = PCIe x16 slot; Temperature 5 = Voltage regulator (VRM MOS); Temperature 6 = System 2 | listed, not checked | LibreHardwareMonitor 4137, 4385 |
+| Gigabyte B650 EAGLE AX, B650 AORUS ELITE, B650 AORUS ELITE AX, B650 GAMING X AX | it8689 | in0 ×1 Processor core (Vcore); in1 ×1.649 +3.3V; in2 ×6 +12V; in3 ×2.5 +5V; in4 ×1 Processor SoC; in6 ×2.5 Memory supply (5 V) | Temperature 1 = System; Temperature 2 = Chipset (PCH); Temperature 3 = Processor, as the board reads it; Temperature 4 = PCIe x16 slot; Temperature 5 = Voltage regulator (VRM MOS); Temperature 6 = SoC regulator (VSoC MOS) | listed, not checked | LibreHardwareMonitor 2012 |
+| Gigabyte X570 AORUS MASTER, X570 AORUS ULTRA, X570 AORUS PRO, X570 GAMING X, B550 AORUS MASTER, B550 AORUS PRO, B550 AORUS PRO AC, B550 AORUS PRO AX, B550 VISION D, B550 AORUS ELITE, B550 AORUS ELITE AX, B550 GAMING X | it8688 | in0 ×1 Processor core (Vcore); in1 ×1.649 +3.3V; in2 ×6 +12V; in3 ×2.5 +5V; in4 ×1 Processor SoC; in5 ×1 Processor VDDP; in6 ×1 Memory (DRAM); in7 ×2 +3.3V standby | Temperature 1 = System; Temperature 3 = Processor, as the board reads it; Temperature 4 = PCIe x16 slot; Temperature 5 = Voltage regulator (VRM MOS); Temperature 6 = Chipset (PCH) | listed, not checked | LibreHardwareMonitor 2161, 2191, 2220, 2536, 2569; lm-sensors Gigabyte/GA-B550-VISION-D.conf |
 
 ## Written but untested
 
+- **Pre-release 3 of Beta 0.21.0**, simulated only so far (the tables above have the details):
+  - Every motherboard chip on Windows, and every chip but the NCT6798D on Linux. Every board's voltage names.
+  - A real blue screen, kernel panic, hardware error, graphics driver reset, drive error or unexpected shutdown, and
+    what the sensor log shows before one.
+  - A battery that charges or discharges, two batteries, a battery taken out; any Linux laptop.
+  - A real game compared over time, on either system.
+  - A connected Wi-Fi, a pulled cable, a changed link speed, a sleep while latency is monitored, every network
+    notification, and more than 12 seconds of monitoring.
 - **Pre-release 1 of Beta 0.21.0, Linux changes**, checked with made-up files; no run on a real PC is recorded
   here yet: the background service's status
   file readable only by its own account; a case fan whose speed can't be set handed back to the motherboard; custom
@@ -297,19 +414,18 @@ These have code paths but have never been run on the real thing:
 
 - Thermal history only knows what the hardware reports. Not reported: AMD desktop processors on Linux, every processor
   on Windows without the hardware service, and AMD processors with it (where the firmware has thermal zones, a zone
-  that is limiting is recorded, named as the zone's; with the service an Intel processor's own reasons are read once
-  a second, which has not run on real hardware),
-  graphics cards on nouveau or radeon, AMD cards older than RX 5000 on Linux. RX 5000 and RX 6000 cards should report
-  it, but none has been tried. On an RX 7900 XTX the card's "hotspot"
+  that is limiting is recorded, named as the zone's; with the service an Intel processor's own reasons are read once a
+  second, which has run on one laptop only), graphics cards on nouveau or radeon, AMD cards older than RX 5000 on
+  Linux. RX 5000 and RX 6000 cards should report it, but none has been tried. On an RX 7900 XTX the card's "hotspot"
   flag is known to stay set when cool, so on Linux Cinder ignores a temperature flag while that temperature reads more
   than 3 °C under the card's own limit; closer than that, a flag that is always set can still be taken for throttling.
-  Windows doesn't tell a card's limits, so there a flag is ignored below fixed temperatures: 100 °C hotspot, 90 °C
-  edge and 98 °C memory. Games are named from the library where the game is in it; failing that from Steam on Linux
-  ("Steam game" and its number) and from the full-screen program on Windows (a full-screen browser counts). On Windows
-  the library only names a game while Game sessions is switched on. An event that runs past midnight counts on the day
-  it started. "Performance lost" is an estimate from the clock, not frames. Intel's counters don't say how many
-  throttle bursts ended, so a long one that begins in the same second an earlier one ended shows only once its own end
-  is counted. Events don't span a sleep.
+  Windows doesn't tell a card's limits, so there a flag is ignored below fixed temperatures: 100 °C hotspot, 90 °C edge
+  and 98 °C memory. Games are named from the library where the game is in it; failing that from Steam on Linux ("Steam
+  game" and its number) and from the full-screen program on Windows (a full-screen browser counts). On Windows the
+  library only names a game while Game sessions is switched on. An event that runs past midnight counts on the day it
+  started. "Performance lost" is an estimate from the clock, not frames. Intel's counters don't say how many throttle
+  bursts ended, so a long one that begins in the same second an earlier one ended shows only once its own end is
+  counted. Events don't span a sleep.
 - Processor tuning on Windows: only the active power plan, and only its main values, so Game Mode or another
   Windows power profile can override them; after switching plans, click **Apply again** under **Limits side by side**.
   The tab shows the plugged-in values.
@@ -460,15 +576,43 @@ These have code paths but have never been run on the real thing:
   when minimized, so it may never power down, and Cinder never shows it as asleep. Closing Cinder lets it sleep. Not
   tried on a real laptop of either kind.
 - AMD processors on Linux: no power limits (the kernel offers none); set PPT in the BIOS.
-- Case fans are only charted and controlled on Nuvoton (nct67xx) motherboard chips. Other chips' fans (ITE, nct6687,
-  laptops) are read on the Sensors page only, where Linux has a driver for them.
+- Case fans are only controlled on Nuvoton (nct67xx) motherboard chips. The fans of the other chips in the table above
+  are read, charted and can be renamed, where Linux has a driver for them; a second chip's are on the Sensors page only.
 - Case fans: a fan that never reports a speed (no speed wire, or run from a hub) can't be listed or set up, because
   its header looks the same as an empty one. A header the BIOS itself runs at a fixed speed looks the same as one
   Cinder runs: if you give it a rule, then when you take the rule off or Cinder's service stops, that fan runs at full
   speed until the PC restarts.
 - On Windows, Command Prompt doesn't wait for Cinder's command-line options; use
   `start /b /wait cinder --self-test`.
-- Network page on Windows: no Wi-Fi signal strength yet.
+- Motherboard sensors: no board's voltage names or multipliers were checked against a meter. On Linux before 6.5, inputs
+  9 to 11 of an NCT6798D or NCT6799D may come at half their value, so they stay unidentified there. Fan names go by the
+  header's number, so they carry over to a new motherboard. An overlay line keeps the name and the multiplier it was
+  added with: add it again to get a new name or a corrected voltage. The processor's voltage on the other pages is the
+  requested one, not a measured one.
+- Crashes and errors: only what the system logged and still keeps. A category is a guess with its reason beside it, not
+  a cause. At most 500 events are kept, the oldest Low ones going first. The list is read every 10 minutes. A crash can
+  take the sensor log's last minute or two with it, and there is nothing for the time Cinder was closed; where nothing
+  says when the PC went down, the page shows the last saved minutes and says so. Corrected memory errors can show both
+  here and in Drives and memory's own count.
+- Battery: charges, use and time on battery while Cinder was closed can be missing. If Cinder is killed or ended with
+  the session, up to an hour of them is lost. A battery without a serial number that is swapped for one of the same
+  model shares its history. At most 8 batteries are remembered.
+- Performance over time: a game's own settings and updates can't be read. "Processor clock" is the clock the system
+  reports, not one weighted by work. A graphics clock is only judged at 90% use or more, because a frame limit alone
+  moves it. A slow decline over many weeks can stay under the threshold at every step, and a change becomes the new
+  normal after some more sessions and is then no longer shown.
+- How sure that comparison is, from made-up sessions only. With 3,000 histories of 30 sessions in which nothing
+  changed, looked at after every session, 0.051% of the looks were wrong on Windows (1.10% of the histories had one,
+  all of them 1% or 0.1% lows with low confidence) and none on Linux. With three times the scatter it was 2.15% of the
+  looks and 38% of the histories on Windows, 0.75% and 15% on Linux. A 12% drop in frame rate was found in 86.5% of
+  cases after 3 worse sessions and 92.0% after 8 when a game's sessions differ by 1%, but only in 59.9% and 78.9% when
+  they differ by 3%: such a drop is often missed. A 20% drop was always found. A lower threshold finds smaller changes
+  and gives more false alarms.
+- An older version of Cinder that rewrites `game-sessions.json` drops the readings under load that this one added.
+- Network: the router is found over IPv4 only. Loss counts only targets that have answered before. Up to 5 minutes of
+  latency figures are lost when Cinder closes. A Wi-Fi's band on Windows comes from its channel, so 6 GHz can't
+  always be told from 2.4 and 5 GHz. Latency is only measured while Cinder is open and monitoring is on. Traffic inside
+  the PC is never counted.
 - Updates: the checksums come from the same GitHub account as the files, and nothing is signed yet, so they catch a
   damaged or swapped download, not a stolen account.
 - Updates: if a new version is put in place but crashes as it starts, Cinder can't go back by itself; install the
@@ -483,7 +627,8 @@ These have code paths but have never been run on the real thing:
   there is none, and so no red throttling temperature (Windows gives Cinder none without a kernel driver). With them:
   only the first processor of a PC with two; AMD's temperature limit is an assumption; no power reading for the
   first second and none across a sleep; the readings stay away if the service stops while Cinder is open, until
-  Cinder is closed and opened again. The motherboard's sensor chip: 13 chips, the first chip only; a chip that is
+  Cinder is closed and opened again. The motherboard's sensor chip: 13 chips, the first chip only, none read on a real
+  board; a service from before pre-release 3 reads no voltages until **Update…** is clicked; a chip that is
   not found when the service starts is not looked for again until Cinder is closed and opened again. The service's
   status file can be read by every user of the PC.
   [docs/windows-driver/limits.md](docs/windows-driver/limits.md) has the full list and the open security concerns.
@@ -533,7 +678,10 @@ These have code paths but have never been run on the real thing:
   on Linux (without Heroic's Amazon games). Heroic and Legendary on Windows, the EA app, Ubisoft Connect, Battle.net,
   Rockstar Games, Riot, Amazon Games, itch, Lutris and Bottles keep their records in forms Cinder can't open or that
   couldn't be checked; add their games by hand.
-- Frame rates in game sessions on Linux.
+- Frame rates in game sessions on Linux, so none in the comparison of a game's performance over time either.
+- Traffic of each program over UDP, and of other accounts' and the system's programs, on Linux.
+- Opening crash dump files (they need an administrator), and finding out the cause of a crash.
+- Setting a battery's charge limit or calibrating it.
 - Sessions of a game installed as a Flatpak app of its own (games a Flatpak Steam starts are
   recognized by Steam's launch line instead, not tried for real): its program's path only exists inside its sandbox,
   so it can be neither picked from the running programs nor added by path.

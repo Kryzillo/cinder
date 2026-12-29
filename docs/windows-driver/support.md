@@ -1,7 +1,8 @@
 # Windows hardware access: what is supported
 
-For Cinder Beta 0.21.0 pre-release 1, written 2026-12-28 from the code. Each part names the file and the list in it
-that it was taken from, so that it can be checked.
+For Cinder Beta 0.21.0 pre-release 1, written 2026-12-28 from the code; section 3, the sensor chip rows of section 4
+and the rows it touches in section 5 brought up to pre-release 3 on 2026-12-29. Each part names the file and the list
+in it that it was taken from, so that it can be checked.
 
 **Of the Windows readings below, only the Intel processor's have run on real hardware, and on one PC**: one Intel laptop (Core i7-12800HX; `testing.md`, "Results").
 Everything else is compiled and unit-tested against simulated hardware. "Supported" in this document means "the code is written for it and its tests are for it", and
@@ -161,19 +162,30 @@ been sent by then.
   (0 RPM); a count below 64 (more than 10,500 RPM) is taken for noise and is "no reading".
 - **Board temperatures**, in whole degrees, under the chip's own input names. Nuvoton: SYSTIN, CPUTIN, AUXTIN0 to
   AUXTIN3 (`NCT_TEMP`). ITE: "Temperature 1" to "Temperature 6", of which 4 to 6 only where the chip says the pin is
-  a temperature input. Only 1 to 125 °C counts as a reading: an input with nothing connected reads outside that.
+  a temperature input. Only 1 to 124 °C counts as a reading: an input with nothing connected reads outside that.
   CPUTIN is a sensor of the board near the processor's socket. It is shown under that name, as the board's, and
   never as the processor's temperature.
+- **Voltages** (since pre-release 3), in volts at the chip's pin, one byte an input. A byte of 0 (an input that isn't
+  in use) and one of all ones are no reading. What the chip halves inside itself is doubled again; a divider on the
+  board is undone in the app, and only for boards in its record (`src/hw/boards.rs`).
+  - Nuvoton: inputs 0 to 14, bank 4, registers 0x80 to 0x8E, 8 mV a count. Doubled: inputs 2, 3, 7 and 8, and on the
+    NCT6798D and NCT6799D also 9, 10 and 11. Input 8, the clock battery, only when the chip says it measures it (bank 0,
+    register 0x5D, bit 0).
+  - ITE: registers 0x20 to 0x28, 12 mV a count, and only the inputs that register 0x50 says are switched on; the clock
+    battery (0x28) is always inside the chip. Input 9 (0x2F) on the IT8689E only. Inputs 10 to 12 are the pins of
+    temperatures 4 to 6, where register 0x77 sets them to a voltage. Doubled: 8 and 9, and 7 except on the IT8688E. If
+    register 0x50 is 0, no voltage is read: Cinder doesn't switch measuring on. The IT8689E's extra low bits are not
+    read, because that needs a write.
 - **Checked reads on ITE chips.** After each value the register number is read back, and the value is dropped
   ("no reading") if it is no longer the one that was asked for. Not on the IT8688E, whose values go unchecked
   (`limits.md`).
-- **A second without an answer.** When another program holds the ports' lock, or the chip doesn't answer as
-  itself, each fan input has no reading for that second and the temperatures are left out. Nothing from the second
+- **A second without an answer.** When another program holds the ports' lock, or the chip doesn't answer as itself,
+  each fan input has no reading for that second and the temperatures and voltages are left out. Nothing from the second
   before is shown in their place.
 
 ### What is not read or done
 
-- **Voltages.** Not read.
+- **Voltages the chip doesn't measure**: an input that is switched off stays off.
 - **Fan control.** Nothing is set: no speed, no mode, no curve. The registers for it are never written.
 - **A second chip.** Only the chip at the first configuration address (ports 0x2E and 0x2F) is looked for. The
   second address (0x4E and 0x4F) is never touched, so a board's second chip is not seen.
@@ -211,7 +223,8 @@ Nuvoton chip that was found gives no fan readings: at most every 10 s, and at mo
 
 To the chip's monitoring ports (its address + 5 and + 6), every second:
 
-6. **Register numbers** of the registers that are read (to address + 5).
+6. **Register numbers** of the registers that are read (to address + 5). Voltages added more of these in pre-release 3,
+   and no other kind of write, port or bank.
 7. **The bank** (Nuvoton only): register 0x4E is written before every register read, with 0x80, 0 or 4, and set
    back to 0 after each pass. ITE chips are never written a bank; Cinder checks that the bank is 0 before and after
    and drops the pass if not.
@@ -230,7 +243,7 @@ What each cell means:
 
 - **run on real hardware**: read on the one Linux PC named at the top, in earlier versions of Cinder
   (`SUPPORT_MATRIX.md`, "Tested on real hardware"). Whether this version's build ran there is in `testing.md`,
-  "Results".
+  "Results". The Intel laptop's readings on Windows are there too.
 - **unit-tested against simulated hardware, not run on real hardware**: the code is written and its automated tests
   feed it made-up registers, a simulated chip or made-up system files. This says nothing about a real PC.
 - **not supported**: Cinder has no code for it.
@@ -241,7 +254,7 @@ a processor model or chip.
 | Hardware | Linux readings | Windows readings |
 |---|---|---|
 | Intel Core i7-12700KF (Alder Lake, model 0x97), the test PC's | Temperatures, power: run on real hardware in earlier versions; no run of this version's changed code there is recorded here (`testing.md`, "Results"). Requested voltage and limit reasons: unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
-| Other Intel Core, Skylake to Arrow Lake (`PERF_LIMIT_MODELS`) | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
+| Other Intel Core, Skylake to Arrow Lake (`PERF_LIMIT_MODELS`) | unit-tested against simulated hardware, not run on real hardware | A Core i7-12800HX laptop: run on real hardware (`testing.md`, "Results"). All others: unit-tested against simulated hardware, not run on real hardware |
 | Intel Core, Sandy Bridge to Broadwell (`VOLTAGE_MODELS`) | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware (no detailed limit reasons) |
 | Other Intel family 6: newer models, Xeon and others not on the two lists | unit-tested against simulated hardware, not run on real hardware (no voltage, no detailed limit reasons) | unit-tested against simulated hardware, not run on real hardware (no voltage, no detailed limit reasons) |
 | Intel Atom models 0x37, 0x4A, 0x4C, 0x4D, 0x5A, 0x75 | unit-tested against simulated hardware, not run on real hardware | Temperatures: unit-tested against simulated hardware, not run on real hardware. Power and power limits: not supported |
@@ -249,7 +262,7 @@ a processor model or chip.
 | AMD 17h, 19h, 1Ah, models in the die table | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
 | AMD 17h, 19h, 1Ah, other models | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware (processor temperature and power only) |
 | AMD before family 17h, Hygon | unit-tested against simulated hardware, not run on real hardware (whatever the kernel's drivers give) | not supported |
-| Nuvoton NCT6798D, the test PC's | Fan speeds and Sensors rows: run on real hardware in earlier versions; no run of this version's changed code there is recorded here (`testing.md`, "Results") | unit-tested against simulated hardware, not run on real hardware |
+| Nuvoton NCT6798D, the test PC's | Fan speeds, temperatures and voltages: run on real hardware, pre-release 3 included (`testing.md`, "Results") | unit-tested against simulated hardware, not run on real hardware |
 | Nuvoton NCT6791D | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
 | Nuvoton NCT6792D | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
 | Nuvoton NCT6793D | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
@@ -257,15 +270,16 @@ a processor model or chip.
 | Nuvoton NCT6796D | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
 | Nuvoton NCT6797D | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
 | Nuvoton NCT6799D | unit-tested against simulated hardware, not run on real hardware | unit-tested against simulated hardware, not run on real hardware |
-| ITE IT8620E | Sensors rows only, where the kernel has a driver for the chip: unit-tested against simulated hardware, not run on real hardware. Fan speeds on Overview and fan control: not supported | unit-tested against simulated hardware, not run on real hardware |
+| ITE IT8620E | Fan speeds, temperatures and voltages, where the kernel has a driver for the chip: unit-tested against simulated hardware, not run on real hardware. Fan control: not supported | unit-tested against simulated hardware, not run on real hardware |
 | ITE IT8628E | as IT8620E | unit-tested against simulated hardware, not run on real hardware |
 | ITE IT8686E | as IT8620E | unit-tested against simulated hardware, not run on real hardware |
 | ITE IT8688E | as IT8620E | unit-tested against simulated hardware, not run on real hardware |
 | ITE IT8689E | as IT8620E | unit-tested against simulated hardware, not run on real hardware |
-| Any other sensor chip | Sensors rows only, where the kernel has a driver for it: unit-tested against simulated hardware, not run on real hardware | not supported |
+| Any other sensor chip | Sensors rows where the kernel has a driver for it; fans on Overview too for the chips in SUPPORT_MATRIX.md's table: unit-tested against simulated hardware, not run on real hardware | not supported |
 
-On Linux the Nuvoton rows are the chips the kernel's `nct6775` driver shows under a name that starts with `nct67`;
-Cinder takes fan speeds from the first such chip.
+On Linux Cinder knows more chips than these. The whole record, with each chip's driver and the boards whose voltages
+have names, is in [SUPPORT_MATRIX.md](../../SUPPORT_MATRIX.md), "Beta 0.21.0 pre-release 3's new parts". Fans can only
+be set on the chips the kernel's `nct6775` driver shows under a name that starts with `nct67`.
 
 ## 5. Windows and Linux after this work
 
@@ -282,8 +296,8 @@ of it. "Service" on Windows is Cinder's hardware service with PawnIO; on Linux i
 | Per-core clocks | as before | The average is now the mean of the cores' own clocks, as on Linux. | Windows still works a core's clock out from a performance percentage; never run on a real processor. |
 | Thermal throttling history | as before | With the service on Intel: the processor's own reasons. A firmware thermal zone is kept apart from them and named as the zone's. | Linux has Intel's counters of how long; Windows sees only what holds the processor back at the moment it looks, once a second. AMD desktop processors on neither. |
 | Power/current limit detection | Intel, through the service. | Intel, through the service, by the same code. | AMD on neither: no documented register. |
-| Motherboard temperatures | Sensors rows for every chip the kernel has a driver for. | Sensors rows under "Motherboard (chip)", for the 13 chips of section 3, when switched on. | Windows: opt-in, experimental, 13 chips, the first chip only, no voltages. |
-| Case fan monitoring | The first `nct67*` chip. | The chip's fan inputs, for the 13 chips of section 3, when switched on. | Linux: Nuvoton only for the fan rows on Overview. Windows: none of it run on a real board. |
+| Motherboard temperatures and voltages | Sensors rows for every chip the kernel has a driver for, with names from the same record as on Windows. | Sensors rows under "Motherboard (chip)", for the 13 chips of section 3, when switched on. | Windows: opt-in, experimental, 13 chips, the first chip only, none run on a real board. |
+| Case fan monitoring | One chip's fans on Overview, a second one's on Sensors; all can be renamed. | The chip's fan inputs, for the 13 chips of section 3, when switched on. | Windows: none of it run on a real board. |
 | Fan control | Case fans through the service. Now also: a header whose speed can't be set goes back to the motherboard, and a temperature that goes missing puts custom fans at full speed. | Graphics card fans only. | Case fans on Windows: left out. No Windows PC with a known chip can be tested, and a fan left at a set speed by a crashed service would stay there. |
 | CPU tuning | as before | as before | As before. |
 | CPU power limits | Intel PL1/PL2 can be set. A PL2 below PL1 is now refused by the service too. | Intel PL1, PL2, whether each is switched on, PL1's time window and the firmware's lock are shown, read by the service. Not changed. | Setting them on Windows: left out. It needs a way to send requests into the service and a tested processor. |

@@ -1,23 +1,23 @@
 # Hardware sensors on Windows: setting up, updating and removing
 
-For Cinder Beta 0.21.0 pre-release 1. This page is for people who use Cinder on Windows.
+For Cinder Beta 0.21.0, up to pre-release 3. This page is for people who use Cinder on Windows.
 
 Windows does not let an ordinary program read the processor's temperature and power, or the speeds of the case fans.
 It gives them only to a kernel driver. From this version on Cinder can read them through one, if you want it to:
 
 - **Processor**: temperature (the whole processor's, and each core's on Intel), power, and on Intel also the power
   limits the processor holds, what is holding the processor back, and the voltage each core requests.
-- **Motherboard** (experimental, switched on separately): fan speeds and board temperatures from the board's sensor
-  chip.
+- **Motherboard** (experimental, switched on separately): fan speeds, temperatures and voltages from the board's
+  sensor chip.
 
 Two things are needed, and Cinder installs neither by itself: the **PawnIO** driver, which you install, and
 **Cinder's hardware service**, which you set up with one click. Without them Cinder works as before, and the pages
 say what is missing.
 
-**Please read this first:** none of this has run on a real Windows PC yet. It was written from public documentation
-and other programs' source, and tested against simulated hardware only. It sets no fan speed, power limit or
-voltage. If you try it, a test report is very welcome, whether it worked or not (see "What to send in a bug
-report").
+**Please read this first:** on a real Windows PC only the Intel processor readings have run, on one laptop. Everything
+else was written from public documentation and other programs' source, and tested against simulated hardware only. It
+sets no fan speed, power limit or voltage. If you try it, a test report is very welcome, whether it worked or not (see
+"What to send in a bug report").
 
 ## What PawnIO is, and where to get it
 
@@ -72,17 +72,19 @@ names PawnIO.
 
 ## The motherboard's sensor chip, and what "experimental" means
 
-On the Hardware sensors card there is a switch: **Also read the motherboard's sensor chip (fan speeds, board
-temperatures) — experimental**. It is off at first. Under it Cinder says: "It hasn't been run on real boards yet.
-Don't use it alongside the board maker's own fan software, which talks to the same chip. It sets no fan speed. On
-Nuvoton chips it opens the lock on the sensor registers when the firmware closed it, as other monitoring tools do."
+On the Hardware sensors card there is a switch: **Also read the motherboard's sensor chip (fan speeds, temperatures,
+voltages) — experimental**. It is off at first. Under it Cinder says: "It hasn't been run on real boards yet. Don't use
+it alongside the board maker's own fan software, which talks to the same chip. It sets no fan speed. On Nuvoton chips
+it opens the lock on the sensor registers when the firmware closed it, as other monitoring tools do."
 
 - Switch it on **before** you click **Set up…**, or afterwards. Afterwards, the service is set up again with the
   new choice, so Windows asks for permission once more.
 - Once the service is set up, the switch shows what the service does. There is one service for the whole PC, so
   the switch is the same for every Windows account, and changing it on one changes it for all.
-- With it on, fan speeds show on Overview, Performance and Sensors, and the board's temperatures on the Sensors
-  page under "Motherboard" with the chip's name. A fan gets its row once it has been seen turning.
+- With it on, fan speeds show on Overview, Performance and Sensors, and the board's temperatures and voltages on the
+  Sensors page under "Motherboard" with the chip's name. Voltages need the service of pre-release 3 or newer: click
+  **Update…** if you set it up before. +12V, +5V and memory have a name only on boards in Cinder's list; elsewhere they
+  are "Voltage N", as measured at the chip's pin. A fan gets its row once it has been seen turning.
 
 "Experimental" here means, in plain words:
 

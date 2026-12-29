@@ -1,6 +1,7 @@
 # Windows hardware access: testing
 
-For Cinder Beta 0.21.0 pre-release 1, written 2026-12-28.
+For Cinder Beta 0.21.0 pre-release 1, written 2026-12-28. The counts in section 1 are of that version; what pre-release
+3 added is under "Pre-release 3" at the end of that section and of "Results".
 
 Two things are here: what the automated tests cover and what they can't show, and a plan for people who have real
 hardware. What was actually run, and how it went, is in "Results" at the end.
@@ -45,6 +46,11 @@ All of `src/` has 904 `#[test]` on this branch, against 775 before this work (77
 
 Tests that were already there were extended as well, without changing these counts: among them what a fan card
 says when the fans are missing for want of the service, and what the stress test says before it starts.
+
+**Pre-release 3**: two more tests in `superio.rs` (28: Nuvoton's voltages doubled only where that chip halves them, the
+clock battery only while its switch is on; ITE's only where the chip says it measures them, and none when measuring is
+off) and seven in the new `boards.rs` (the record of chips and boards). The check that the reader writes only what is
+allowed covers the new registers too.
 
 ## 2. What the simulated hardware proves, and what it doesn't
 
@@ -140,6 +146,7 @@ IT8686E, IT8688E, IT8689E. This is the part marked experimental.
 | 3. Switch on "Also read the motherboard's sensor chip", say yes to Windows | The card | "Motherboard:" followed by the chip's name, for example "Nuvoton NCT6798D". |
 | 4. Sensors page, "Motherboard (chip)" | Fans | One row for each fan that is plugged in and turning, at about the speed the firmware showed (fans vary by a few percent). No rows for empty headers. No row that jumps to impossible speeds. |
 | 5. Same | Temperatures | Nuvoton: SYSTIN, CPUTIN, AUXTIN0 to AUXTIN3, each either a believable temperature or absent. ITE: "Temperature 1" to "Temperature 6". CPUTIN can be wrong on some boards; say what it shows. |
+| 5a. Same, "Voltages · measured" | Voltages | +3.3V and standby (Nuvoton; on most ITE chips standby only) within a few percent of 3.3 V, the clock battery about 3 V. On a board in Cinder's list +12V and +5V too, close to the firmware's page. On any other board "Voltage N", which may be a fraction of the supply. Please send the firmware's voltages with the report. |
 | 6. Overview and Performance | Case fans | The same speeds as on Sensors. |
 | 7. Leave it for 10 minutes, with some load in between | Fans, by ear and on screen | The fans behave as they always do. Cinder sets no fan speed. |
 | 8. Close Cinder, wait 20 seconds, restart the PC into the firmware | The hardware monitor page | As in step 1. Fan settings unchanged. |
@@ -338,6 +345,17 @@ hibernation.
 One thing this run showed that the design did not know: Windows itself offers the package's power on this laptop
 through its energy meter counters, without any driver.
 
+### Pre-release 3
+
+- **The Linux PC** (ASUS TUF GAMING Z690-PLUS WIFI D4, Nuvoton NCT6798D, kernel 7.3.9): every row of the sensor chip
+  was compared with its file in `/sys`: 7 fans, 15 voltages, 12 temperatures. +5V 5.040 V, +12V 12.096 V, 3VCC 3.296 V,
+  3VSB 3.360 V, VBAT 3.184 V, memory 1.344 V, SYSTIN 28 °C, CPUTIN 36.5 °C. AUXTIN4 (127) and the three PCH inputs (0)
+  gave no reading. This shows that the values match Linux's, not that the supply names are right. It says nothing about
+  Cinder's own reader for Windows.
+- **The Intel laptop** (board MS-1545): the unit tests for this area ran there, 161 passed. Its service was
+  pre-release 2's, with the motherboard switch off, so no chip was looked for or read.
+- **Voltages on Windows**: simulated chips only.
+
 ### Not run
 
 - Anything else on real hardware: no sensor chip, no fan, no AMD processor, no other Intel model, no desktop.
@@ -346,5 +364,5 @@ through its energy meter counters, without any driver.
   session, which is the same program the prompt starts.
 - Updating from an older Cinder's service (both builds had the same version).
 - The watchdog, the 2-minute limit, a busy shared lock, sleep and wake, another monitoring program at the same time.
-- The Linux changes on real hardware: the helper's fixes are unit-tested against a made-up system only, and the
-  changed helper was not installed or run.
+- Pre-release 1's Linux changes on real hardware: the helper's fixes are unit-tested against a made-up system only, and
+  the changed helper was not installed or run.

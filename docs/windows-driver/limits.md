@@ -1,7 +1,7 @@
 # Windows hardware access: known limits
 
-For Cinder Beta 0.21.0 pre-release 1, written 2026-12-28 against the code of that day. Where the code changes
-afterwards, this list has to be checked against it again.
+For Cinder Beta 0.21.0 pre-release 1, written 2026-12-28 against the code of that day; section 3 brought up to
+pre-release 3 on 2026-12-29. Where the code changes afterwards, this list has to be checked against it again.
 
 Three kinds of limit are collected here: what the code itself marks as a known limit (its `shortcut:` comments), what
 the reference notes behind the code could not confirm or found two sources disagreeing on, and what follows from how
@@ -195,12 +195,23 @@ cards' "No fan speeds: see Settings" were not.
   name of the driver's function alone, and whether every board's firmware sets it, also after sleep, is not known.
   On a board that leaves it clear, Cinder shows no board readings where other tools show some. The card names the
   chip and gives no reason; the service's log has a line with what the chip's three identity registers read.
-- **ITE, other.** Which values mean "no sensor" on a temperature input is a rule of thumb (only 1 to 125 °C
+- **ITE, other.** Which values mean "no sensor" on a temperature input is a rule of thumb (only 1 to 124 °C
   counts). A fan above 10,500 RPM is taken for noise. The two halves of a fan's count are read one after the other,
   not as one step, and whether the chip holds them still meanwhile was not confirmed. Inputs are called
   "Temperature 1" to "Temperature 6" because which board sensor is on which input differs per board.
 - **Nuvoton.** The references end configuration mode in two ways; Cinder uses the one LibreHardwareMonitor uses.
-- **No voltages, no fan control, no alarms** (`support.md`).
+- **Voltages: the chip's pin, not the supply.** The chip measures what reaches its pins. Which supply that is, and
+  which divider the board has before it, no chip tells. Cinder takes both from public lists for the boards in its
+  record (`src/hw/boards.rs`), matched by the board's full name; no entry was checked against a meter, and the test
+  PC's own is a similar board's. On every other board such an input is "Voltage N", at the pin's value.
+- **A voltage an input can't measure is no reading.** A byte of all ones is taken for "not there", so a supply above
+  what the input can measure shows nothing instead of a figure that is too low.
+- **ITE: voltages only where the firmware switched measuring on.** Linux switches it on itself; Cinder doesn't write.
+  The IT8686E's input 9 is left out, because a configuration register would have to be read to tell what it is.
+- **An overlay line keeps the multiplier it was added with.** After a correction of the record it has to be added again.
+- **An older service gives no voltages.** One set up by pre-release 1 or 2 goes on working, and the Sensors page says
+  to update it.
+- **No fan control, no alarms** (`support.md`).
 
 ## 4. Particular PCs and situations
 
@@ -309,12 +320,12 @@ ratios, and a driver of Cinder's own. `design.md` ("Left out, and why") gives th
 
 ## 7. Where the owner's ten objectives stand
 
-None is fully met, because nothing on Windows has read a real register.
+None is fully met: on Windows only the Intel processor's registers have been read on a real PC, and on one.
 
 | # | Objective | Where it stands |
 |---|---|---|
 | 1 | A secure, optional kernel driver | Partly. PawnIO is signed, optional and installed by the user. Cinder's service takes no input, keeps its files where only administrators can write, and limits who may do what to it. Unit-tested; the open concerns are below. |
-| 2 | CPU temperature on Windows | Partly. Written for Intel family 6 and AMD families 17h, 19h and 1Ah; simulated hardware only. |
+| 2 | CPU temperature on Windows | Partly. Written for Intel family 6 and AMD families 17h, 19h and 1Ah; run on one Intel laptop, the rest on simulated hardware only. |
 | 3 | CPU power | Partly, on the same footing. From the processor's energy counter only; nothing is worked out from usage or clock. |
 | 4 | CPU voltage and clocks where reliable | Partly. Intel's requested voltage, labeled "Requested voltage". AMD's is not shown, on purpose. |
 | 5 | Motherboard and case fan RPM | Partly. Thirteen chips, opt-in, experimental, never run on a board. A read that fails is "no reading", never 0. |
@@ -404,9 +415,9 @@ None is fully met, because nothing on Windows has read a real register.
     follows the Linux driver and LibreHardwareMonitor, and none of it has run on a real board from this code.
 11. **NVIDIA tuning's set-up and removal can still be held up without limit** by a busy file, in the way the
     hardware service's no longer can. That is older than this version and was not changed.
-12. **None of this has been tried on a real Windows PC**, the permission prompts, the service's rights, the
-    watchdog, the 2-minute limit and the uninstaller's removal included. Their rules are checked by tests of the
-    text and the order of the calls.
+12. **Little of this has been tried on a real Windows PC**: one laptop, with the set-up run from an administrator's
+    session. The permission prompt from the window, the 2-minute limit and the uninstaller's removal were not tried
+    there. Their rules are checked by tests of the text and the order of the calls.
 
 Windows' own protections are untouched: nothing here needs Secure Boot, Memory Integrity or driver signature
 enforcement switched off, and Cinder changes none of them (`signing.md`).
@@ -414,7 +425,8 @@ enforcement switched off, and Cinder changes none of them (`signing.md`).
 ## Recommended next steps
 
 1. **Run it on real hardware.** `testing.md` has the plan: an Intel desktop, an AMD desktop, a board from each chip
-   family, a laptop. Until then every Windows reading keeps its "not run on real hardware".
+   family, a laptop. One Intel laptop is done; until the others are, their Windows readings keep their
+   "not run on real hardware".
 2. **Close the gaps found while writing this.** Find the board's chip again after a failed first search; give a
    reason where a reading stays blank (an AMD temperature register that answers nothing, an Intel processor without
    a package sensor, an ITE chip that fails its check); ask Windows to start the

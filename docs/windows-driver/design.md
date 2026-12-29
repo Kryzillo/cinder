@@ -6,8 +6,8 @@ owner chose PawnIO as the kernel driver; every other choice below is the impleme
 `audit.md` says what Cinder did before, `research.md` what the public sources say about drivers, signing and
 registers. `README.md` in this folder says which document answers what.
 
-Nothing here has run on real Windows hardware. Every Windows hardware path is compiled and unit-tested against
-simulated hardware only (`testing.md`).
+Only the Intel processor readings have run on real Windows hardware, on one laptop. Every other Windows hardware path
+is compiled and unit-tested against simulated hardware only (`testing.md`).
 
 ## What this adds
 
@@ -18,8 +18,8 @@ On Windows, with PawnIO installed and Cinder's hardware service set up (both opt
   firmware's lock (Intel, shown, not changed), what is holding the processor back (Intel), and the voltage each
   core requests (Intel, labeled as requested). On AMD the service also reads each core complex die's temperature;
   the app shows the hottest of them as "hottest die" and does not list them one by one.
-- Motherboard (opt-in, experimental): fan speeds and the sensor chip's board temperatures, on the Nuvoton and ITE
-  chips listed in `support.md`.
+- Motherboard (opt-in, experimental): fan speeds, the sensor chip's board temperatures and, since pre-release 3, its
+  voltages, on the Nuvoton and ITE chips listed in `support.md`.
 
 Without the driver or the service Cinder runs as before, and each page says which of the two is missing instead of
 leaving a reading blank.
@@ -125,9 +125,9 @@ What this does not give is in `limits.md`, "Outstanding security concerns".
 
 - A failed read is "no reading", never 0.
 - A reading that can't be right is dropped where there is a line to draw: an AMD temperature of 125 °C or more
-  (`amd::TOO_HOT_C`), a board temperature outside 1 to 125 °C, a requested voltage outside 0.2 to 2 V, a power of
-  1000 W or more. An Intel temperature has no such line: the processor marks each reading valid or not, and only a
-  valid one is shown (the Linux kernel does the same).
+  (`amd::TOO_HOT_C`), a board temperature outside 1 to 124 °C, a board voltage whose byte is 0 or all ones, a requested
+  voltage outside 0.2 to 2 V, a power of 1000 W or more. An Intel temperature has no such line: the processor marks
+  each reading valid or not, and only a valid one is shown (the Linux kernel does the same).
 - Without the processor's own temperature limit (TjMax) an Intel processor gets no temperatures. None is assumed.
 - Energy counters are 32 bits: differences wrap. A stretch longer than 5 s (sleep) or shorter than 0.2 s gives no
   power for that pass.
@@ -143,7 +143,12 @@ What this does not give is in `limits.md`, "Outstanding security concerns".
   was asked under no longer reads back.
 - A voltage from a processor's request field is labeled "requested". AMD's is not shown: its encoding on AM5 is
   not confirmed.
-- A board temperature is shown under the chip's own input name and never stands in for the processor's.
+- A board temperature is shown under the chip's own input name and never stands in for the processor's. Where something
+  says what the input measures, that stands before the chip's name for it.
+- The service publishes board voltages as the chip's pin has them, by input number (`Status::board_volts`; the layout
+  number is unchanged, so an older service's file is still read). What the board does to them is undone in the app,
+  from `src/hw/boards.rs`, so that the record of boards can grow without a new set-up. An input without an entry
+  there has no supply's name.
 - A fan input with no signal reads 0, which the chip cannot tell from an empty header; it gets a row once it has
   been seen turning, as on Linux. A fan read that failed is "no reading", not 0.
 

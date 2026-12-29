@@ -3,6 +3,113 @@
 Version numbers: before 1.0.0 the releases are called **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before 0.19.0 were numbered 3.0.0-beta.N.
 
+## Beta 0.21.0 pre-release 3
+
+A pre-release (`0.21.0-pre.3`), not published yet. Cinder's updater never offers pre-releases, so this one has to be
+downloaded by hand.
+
+Five new parts: named motherboard readings, a list of crashes and errors, battery diagnostics, performance over time
+for each game, and network diagnostics. Each has run in part on one Linux PC and one Windows laptop, and much of it
+only with made-up readings; [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md) says exactly what ran where. None of it needs root
+or administrator rights, except what each program moves over the network on Windows: that needs the same one-time
+permission as the FPS counter.
+
+- Linux: the background service didn't change, so there is no new **Set up…**.
+- Windows: if you use the hardware service, click **Update…** in Settings → Hardware sensors to get the motherboard's
+  voltages. Until then the older service keeps giving what it gave before.
+
+**Motherboard sensors and fan names** (Sensors)
+
+- The motherboard's card has parts: Temperatures, "Voltages · measured", Fans and pumps, and a closed fold,
+  "Unidentified inputs: may not be connected to anything". Point at a voltage or an unidentified temperature to see
+  what is known about it.
+- Voltages the sensor chip wires inside itself have names on the common Nuvoton and ITE chips (standby and the clock
+  battery, on Nuvoton also +3.3V). +12V, +5V, memory and the like are named only on boards in Cinder's list, which
+  comes from public lists and wasn't checked against a meter. On any other board they read "Voltage N", as measured
+  at the chip's pin, and say so.
+- What an unconnected input gives (0 °C and less, 125 °C and more, 0 V) shows as "No reading".
+- Any fan or pump input can be renamed with the pencil on its row, on Linux and Windows. The name is kept and used on
+  every page, and for overlay lines added from then on. Until now only Tuning on Linux could do that.
+- System → Motherboard: the sensor chip, what Cinder reads from it, whether that was tested with a real board, and
+  where the names come from.
+- Linux: ITE, Nuvoton NCT668x and ASUS embedded controller chips count as the motherboard's. Their fans now reach
+  Overview and can be renamed. Fan speeds are still only set on NCT67xx chips, and the page says so.
+- Windows: the hardware service also reads the sensor chip's voltages. The motherboard switch stays experimental and
+  off by default, and still no chip has been read on a real board there.
+- The memory's "Voltage" is now "Configured voltage": it is what the memory is set to, not a measurement.
+
+**Crashes and errors** (Health, new)
+
+- What the system's own logs hold: blue screens and kernel panics, unexpected shutdowns, errors the hardware reported
+  (processor, memory, PCIe), graphics driver resets, drive and file system errors, kernel errors, speed limits set by
+  the firmware, and programs that crashed (on Windows also ones that stopped responding).
+- Each has a category, a severity, how sure the category is, and why. A category is not a cause, and the page says so.
+- An event opens to its details and to what Cinder recorded in the ten minutes before it: temperatures, power, use,
+  clocks, memory, throttling, a running game or one of Cinder's own tests.
+- Search, and filters by category, severity and time. The same thing within a day is one event with a count.
+- A log Cinder can't read is named with the reason, never shown as "no problems".
+- **Clear history** empties Cinder's list only, never the system's logs.
+- Health is marked in the sidebar for a critical hardware event of the last 24 hours, until you open this part.
+
+**Sensor log** (Settings → History and recording, new, on by default)
+
+- One line of the main readings a minute, kept for 7 days on this PC, so that a crash can be shown with what came
+  before it. It holds no names of games or programs. The switch stops it.
+
+**Diagnostic report**
+
+- **Save diagnostic report** on that page saves the same zip as **Create test report** in Settings. It now starts with
+  a summary and adds the crashes and errors, driver versions, a line for each battery, the network adapters with
+  their error counts, and the last 3 days of the sensor log.
+- It also removes more: IP addresses, serial numbers, unique ids, Windows account numbers, Wi-Fi names, host names and
+  the folders of other accounts. It never names a program that crashed, nor a server you monitor.
+
+**Battery** (Health, new, only on PCs with a battery)
+
+- What the battery reports (maker, model, design and full-charge capacity, energy left, voltage, status, rate, time
+  left, and temperature and charge cycles where it gives them), and apart from it what Cinder works out: wear, and
+  the full charge compared with new.
+- Graphs of the charge (24 hours, 7 days) and of full-charge capacity and wear by day, how often it is charged in a
+  week, and time on battery. All of it only for the time Cinder was open.
+- Cinder only reads: it sets no charge limit and gives no alert about wear.
+
+**Performance over time** (Health → Performance, new)
+
+- Compares a game's newest 3 sessions with up to 10 before them, on the same hardware, tune, screen mode and power
+  source: does it run slower, do parts run hotter, do fans turn faster, does the game's drive answer slower?
+- A finding shows before and now, how sure it is, what changed along with it (a driver, the BIOS, the system, heat,
+  power…) and what to try. It never says that a part is failing or what the cause is.
+- It takes 6 comparable sessions of 10 minutes or more. Sessions from older versions of Cinder have no readings under
+  load: on Windows their frame rates still count, on Linux 6 new sessions are needed.
+- Linux has no frame rates, so there it compares clocks, temperatures, power, fans and throttling.
+- **I changed this game's settings** starts a game's comparison over; Cinder can't read a game's own settings.
+- Drive response times: the last 7 days against the weeks before.
+- It misses things: a 12% drop is often missed when a game's sessions differ by 3% among themselves.
+
+**Network diagnostics** (Network)
+
+- **Connection details**: adapter, link speed, traffic, addresses, router, DNS servers, and for Wi-Fi the name, band
+  and signal (on Windows too). The hardware address and the Wi-Fi name stay hidden until you click **Show**.
+- **Latency**, off until you switch it on: how long up to 4 targets take to answer, with loss, jitter and
+  interruptions, live and over 24 hours or 7 days. The router is in the list from the start; no other target is
+  contacted unless you add it.
+- **Errors and events**: an adapter's errors and drops, TCP connections reset and packets sent again, disconnections
+  and changes of link speed.
+- **Programs using the network**: what each program moves, read only while the list is on the screen. Linux shows your
+  own programs' TCP traffic only.
+- Notifications about lost or slow answers, a disconnection or a changed link speed, off by default.
+
+**Layout**
+
+- The switches between a page's parts (Games, Drives, Health, Tuning, Stress test, Thermal history) are large buttons
+  with an icon and a name.
+- Tuning uses the whole width of the window, in up to three columns. On Linux the tune guard is at the top, and the
+  processor's threads are in up to four tables side by side.
+- Stress test: one large **Start…** button, and what the test does and can't do is in a fold. The warning before
+  every start is unchanged. While a test runs, **Stop** is as large.
+- Dates are written month first (Dec 29, 2026).
+- If the settings file is damaged and Cinder starts over, the sensor log stays off until you turn it on again.
+
 ## Beta 0.21.0 pre-release 2
 
 A pre-release (`0.21.0-pre.2`). Cinder's updater never offers pre-releases, so this one has to be downloaded by hand.

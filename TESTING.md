@@ -138,8 +138,9 @@ monitoring, so skip it if you're unsure.
 
 ### Hardware sensors (Windows)
 
-New in Beta 0.21.0 pre-release 1, and **not yet run on any real Windows PC**: processor temperature and power, and
-optionally the motherboard's fan speeds and temperatures. It needs the PawnIO driver, which you install yourself from
+New in Beta 0.21.0: processor temperature and power, and optionally the motherboard's fan speeds, temperatures and
+voltages. **It has run on one real Windows PC, an Intel laptop**, and there only the processor's part: no AMD processor
+and no motherboard chip has been read yet. It needs the PawnIO driver, which you install yourself from
 [pawnio.eu](https://pawnio.eu/), and Cinder's hardware service (**Settings → Hardware sensors → Set up…**, one
 Windows permission prompt). It sets nothing. [docs/windows-driver/install.md](docs/windows-driver/install.md) explains
 every step and how to remove it all again; [docs/windows-driver/testing.md](docs/windows-driver/testing.md) has the
@@ -154,11 +155,13 @@ full checks for each kind of PC. The short version:
       **Tuning → Processor**, and the core voltages. A wrong figure is the most useful thing to report here.
 - [ ] **Close Cinder**: is "Cinder hardware sensors" stopped in Windows' Services list about 20 seconds later, and
       are the readings back within a few seconds of opening Cinder again?
-- [ ] **Motherboard sensor chip** (experimental; only if you are comfortable with it, and never together with the
-      board maker's fan program): switch it on. Does the card name your board's chip? Do the fan speeds on the
-      Sensors page match the firmware's page? Do the fans behave as always? If anything is odd, switch it off,
-      restart the PC and send a report.
+- [ ] **Motherboard sensor chip** (experimental; only if you are comfortable with it, and never together with the board
+      maker's fan program): switch it on. Does the card name your board's chip? Do the fan speeds on the Sensors page
+      match the firmware's page, and the voltages that have a name? Do the fans behave as always? If anything is odd,
+      switch it off, restart the PC and send a report.
 - [ ] **After a sleep**: are the readings back, with no absurd power figure?
+- [ ] **After updating Cinder from pre-release 1 or 2**: do the readings go on before you click **Update…**, does the
+      Sensors page say that the older service doesn't read voltages, and are they there afterwards?
 - [ ] **Remove**: is the service gone from Windows' Services list and `C:\Program Files\Cinder\Hardware` deleted,
       with PawnIO still installed?
 - [ ] Never switch off Secure Boot, Memory Integrity or any other Windows protection for these checks. If it
@@ -166,6 +169,20 @@ full checks for each kind of PC. The short version:
 
 Please send a test report afterwards, with your processor and motherboard model and what the other program or the
 firmware showed.
+
+### Motherboard sensors and fan names
+
+The **Sensors** page, on Linux, and on Windows with the motherboard switch on. This only reads.
+
+- [ ] Compare the named voltages (+12V, +5V, +3.3V, memory) with your firmware's (BIOS) hardware monitor page. They
+      should be within a few percent. A voltage that has a name and is clearly wrong is the most useful thing to report:
+      no board's names have been checked against a meter or its firmware yet. Please give the exact board model.
+- [ ] Is anything under "Unidentified inputs" that you can name from the firmware's page? Tell me which.
+- [ ] Rename a fan with the pencil on its row. Is the new name on Sensors, Overview and Performance, and after a
+      restart?
+- [ ] **System → Motherboard**: is the sensor chip the right one, and does "Sensor names" say where the names come from?
+- [ ] Linux with an ITE, NCT668x or ASUS embedded controller chip whose driver is loaded: are its fans on Overview?
+      Does **Tuning → Case fans** say that Cinder only reads this chip?
 
 ### Tuning a graphics card
 
@@ -268,6 +285,20 @@ Troubleshooting → Graphics card**.
 - [ ] Linux, with two batteries: unplug the charger. Is the total on Overview's **Power** card the power of both
       together?
 
+**Battery** (**Health → Battery**). Charging and running from the battery haven't been seen on a real laptop yet, and
+no Linux laptop has run this at all, so a few minutes here help a lot:
+
+- [ ] Do the design and full-charge capacity match another tool? (Windows: run `powercfg /batteryreport` in a terminal
+      and open the file it names. Linux: `upower -d`.)
+- [ ] Unplug the charger with the page open. Within about 10 seconds: does it say "discharging" and "The PC runs on
+      battery", with a discharge rate and, a little later, a believable time left?
+- [ ] Plug it in again below about 80%: does it say "charging", with a charge rate and the time until full?
+- [ ] Is anything that your laptop doesn't report shown as 0 instead of "Not reported"?
+- [ ] After a few days: do the graphs of charge, full-charge capacity and wear make sense, and does a charge count
+      as one?
+- [ ] Two batteries, or one you can take out while the laptop runs: is each shown, and does one you take out go?
+- [ ] On a desktop, also one with a UPS or a wireless mouse: there must be no Battery part.
+
 ### Stress tests
 
 These run the processor or the graphics card at full load. That is what they are for, but a PC with weak cooling, a
@@ -346,6 +377,45 @@ or a real game, so every answer from a Windows PC is useful.
 - [ ] Windows: start Cinder the normal way, not "as administrator". Does any drive say "Needs more rights"?
 - [ ] Linux: which drives say "Not available"? (NVMe drives need UDisks2 2.10 or newer; the card says so.)
 
+### Crashes and errors
+
+**Health**, then **Crashes and errors**. Please don't crash your PC for this. On the two PCs it has run on, the logs
+held only program crashes and speed limits, so a real blue screen, kernel panic, hardware error or driver reset is what
+nobody has seen here yet.
+
+- [ ] Does every log at the top say it was read, or why not? If you know of a crash or a sudden restart in the last
+      30 days, is it in the list, at the right time?
+- [ ] Windows: compare with **Event Viewer** or **Reliability Monitor**. Linux: with `coredumpctl list` and
+      `journalctl -k -p 4`. Is something serious missing, or is something harmless called Critical?
+- [ ] Open an event. Does the category make sense, with its reason? Does **What Cinder recorded before this** show the
+      right minutes, if Cinder was open then?
+- [ ] If your PC ever crashes or restarts by itself while Cinder is open: start Cinder again and open the event. Are the
+      last minutes before it there (the very last one or two can be missing)? Is Health marked in the sidebar, and
+      does the mark go once you looked? Please send that report.
+- [ ] After a normal shutdown and after a sleep: no "unexpected shutdown"?
+- [ ] **Clear history**, then **Refresh**: does the list stay empty, and are the system's own logs untouched?
+- [ ] **Save diagnostic report**, then open the zip and search it for your name, your PC's name, your Wi-Fi's name and a
+      program that crashed. None of them should be there.
+- [ ] **Settings → History and recording → Sensor log** off: does `sensor-log` in Cinder's settings folder stop
+      growing?
+
+### Performance over time
+
+**Health**, then **Performance**. No real game has had enough sessions yet, on either system, and on Windows no game has
+been played with this version at all.
+
+- [ ] Play one game six times or more, 10 minutes or longer each, with the same settings. Until then the part should
+      say how many sessions it has and why others don't count. After that: "Steady", if nothing changed?
+- [ ] A false alarm, "Slower than before" when nothing changed, is the most useful thing to report. Were the sessions
+      alike (same place in the game, same length)?
+- [ ] If you like: lower the graphics card's power limit (see "Tuning a graphics card") for three sessions of a game
+      with six before them. That is another tune, so Cinder must *not* compare them with the earlier ones.
+- [ ] Change a game's resolution or quality and click **I changed this game's settings**: does the comparison start
+      over, and does **Compare with older sessions again** bring it back?
+- [ ] After a graphics driver update that made a game slower: is it found, and is the driver named as something that
+      changed along with it?
+- [ ] Laptops: are sessions on battery kept apart from those with the charger in?
+
 ### Drive activity
 
 **Drives**, then the **Activity** tab.
@@ -397,6 +467,27 @@ don't need to test it. If you do:
 - [ ] A read-only drive (a write-protected SD card or USB stick): is it listed with "This can't be benchmarked."
       and the reason? A network share or a disc shouldn't be in the list at all: only drives and the filesystems
       on them are.
+
+### Network diagnostics
+
+The **Network** page. It has run on two wired PCs only: a connected Wi-Fi, a pulled cable, a sleep and every
+notification are still to be seen on a real PC.
+
+- [ ] **Connection details**: are the adapter, link speed, router and DNS servers right? Are the hardware address and
+      the Wi-Fi name hidden until you click **Show**?
+- [ ] **On Wi-Fi**: are the name, band (2.4, 5 or 6 GHz) and signal right, and does the signal fall when you walk
+      away? On Windows with location access off, does the page say that this is why they are missing?
+- [ ] Switch on **Monitor latency**. Is the router's average close to what `ping` says?
+- [ ] **Pull the network cable** (or switch Wi-Fi off) for half a minute, then connect again. Is there one
+      disconnection and one reconnection under **Errors and events**, at the right times?
+- [ ] **Let the PC sleep** with monitoring on. After waking there should be a gap, not lost answers or an
+      interruption.
+- [ ] Switch **Network notifications** on and pull the cable again: one notification, not several?
+- [ ] After more than an hour, and after a restart of Cinder: do **24 hours** and **7 days** show what was measured,
+      with gaps where Cinder was closed?
+- [ ] **Programs using the network** during a large download: is the program near the top, at about the right speed?
+      On Windows without the FPS permission, is only the number of connections shown, with a button to allow the
+      rest? (Linux leaves out UDP and other accounts' programs.)
 
 ### Game library
 
@@ -484,6 +575,8 @@ The **Games** page, **Sessions** tab, and each game's own view.
       minutes?
 - [ ] Windows with Hyper-V or a VPN: is the network speed right, and not doubled?
 - [ ] Make the window as small as it goes and look at every page: is any text cut off?
+- [ ] Make it as wide as it goes and look at the three Tuning tabs: are there holes between the cards, or cards that
+      overlap?
 
 ### Unusual hardware
 
@@ -508,17 +601,23 @@ Whenever something looks wrong, and once at the end even if everything was fine:
    folder. The message shows where. (**Create test report**, just below, saves the same thing without a description.)
 3. Send me that file however you like.
 
-**What's in it:** your hardware model names, sensor readings, Cinder's settings and logs (with the messages it showed
+(**Health → Crashes and errors → Save diagnostic report** saves the same file too.)
+
+**What's in it:** a summary; the crashes and errors from the system's logs, without the names of programs; your drivers'
+versions; a line about each battery; your network adapters' models, link speeds and error counts; the last 3 days of
+the sensor log; your hardware model names, sensor readings, Cinder's settings and logs (with the messages it showed
 when something failed), and any crash details. On Linux also your desktop's name and whether it runs on Wayland or X11.
 Also your saved tune, the status of the background service (on Windows, of NVIDIA tuning's background task, and the
 hardware service's status file and log), the thermal
 history without the names of games, the stress test results without the names of your profiles, the saved drive health
 readings and benchmark results without the keys Cinder tells your drives apart by, and a few counts.
 
-**What's never in it:** the drive activity history (it names programs), the game library and the game sessions.
+**What's never in it:** the drive activity history (it names programs), the game library, the game sessions, the
+battery's and the network's history, and the servers you monitor.
 
-**What's removed:** your user name, your computer's name, your home folder path, email addresses and network
-hardware (MAC) addresses are replaced with placeholders before the file is saved. (A stock name that identifies
+**What's removed:** your user name, your computer's name, your home folder's path and other accounts' folders, email
+addresses, network hardware (MAC) and IP addresses, serial numbers, unique ids, Windows account numbers and Wi-Fi names
+are replaced with placeholders before the file is saved. (A stock name that identifies
 nobody, such as "user" or "steamos", is left as it is.) You can open the zip and read everything in it before
 sending.
 
@@ -586,6 +685,14 @@ Read-only checks of the PC they run on:
 | `this_pcs_throttle_files_parse` | `src/sys/linux/throttle.rs` | Reads the processor's and graphics card's throttle files. |
 | `live_drm_outputs_match_sysfs` | `src/sys/linux/drm.rs` | Reads each output's variable refresh properties. |
 | `finding_the_hardware_again_keeps_this_pcs_clock` | `src/sampler.rs` | Finds the hardware again in the middle of a run, as after a drive is plugged in. Linux and Windows. |
+| `board_rows_match_the_kernels_files` | `src/live.rs` | Compares each row of the motherboard's sensor chip with its file in `/sys`. Linux. |
+| `live_logs` | `src/crashes/tests.rs` | Reads the system's logs twice, as Cinder does. Prints counts and codes, never a program's name. Linux and Windows. |
+| `live_event_logs` | `src/sys/windows/crashes.rs` | Each Windows log on its own, with how long it took. Windows. |
+| `live_batteries` | `src/battery.rs` | Reads each battery twice. Prints no key or serial number. Linux and Windows. |
+| `live_watch` | `src/battery.rs` | The battery reader's pace over half a minute, and what it saves. Needs one battery. Linux and Windows. |
+| `performance_over_time_on_real_sessions` | `src/live.rs` | What the Performance part says about the sessions and drive activity in this account's `~/.config/cinder`, which it only reads. Prints counts. Linux. |
+| `this_pcs_programs` | `src/sys/linux/net.rs`, `src/sys/windows/net.rs` | What each program moves over the network. With `CINDER_NET_URL`, a file on a plain `http://` server, it downloads that and compares the bytes. On Windows it needs the FPS permission or an administrator. |
+| `this_pcs_frames` | `src/fps.rs` | The frame counter for four seconds. Needs the same permission. Windows. |
 
 Checks that load the PC, write to it or use the network:
 
@@ -597,6 +704,8 @@ Checks that load the PC, write to it or use the network:
 | `live_scores` | `src/stress/cpu.rs` | The processor load for five seconds on one core, then on all. |
 | `live_gpu_load_runs_and_stops` | `src/stress/gpu.rs` | The graphics load on the real card: `CINDER_BIN` names the cinder program, `CINDER_LEVEL` (0 to 3) and `CINDER_SECS` the test. It opens a window. Linux. |
 | `live_network` | `src/net.rs` | The adapters, and a speed test against Cloudflare. |
+| `this_pcs_network` | `src/sys/linux/net.rs`, `src/sys/windows/net.rs` | The adapters' counters, ten pings each to the router, this PC and an address nobody has, and the latency monitor for 12 seconds. Prints no address. |
+| `live_sensor_log_and_report` | `src/crashes/tests.rs` | The real sensors for over a minute, closing, the sensor log read back, and a report built, searched for this PC's name and crashed programs' names, and removed again. Linux and Windows. |
 | `format_loop_device` | `src/format.rs` | Formats a loop device made for the test, through UDisks2. Run it from a terminal in the desktop session. |
 | `live_login_item` | `src/sys/windows.rs` | Switches this account's **Open at login** on and off, also as Task Manager leaves it when it is disabled there. Leaves it off. Windows. |
 | `live_open_link` | `src/sys/windows.rs` | Opens a web address with a query in this account's browser. Windows. |
@@ -627,7 +736,8 @@ start a stand-in game see each other's.
 | `live_too_little_space_and_stop_leave_nothing` | `src/bench.rs` | In `CINDER_BENCH_DIR`: a file that wouldn't fit is refused, and Stop during a write test leaves no file and no result. Writes up to 256 MiB. |
 | `live_a_killed_run_leaves_nothing_the_next_start_doesnt_remove` | `src/bench.rs` | In `CINDER_BENCH_DIR`: a run killed outright leaves nothing the next start doesn't remove. Writes 64 MiB. |
 
-Pictures and timings, drawn off screen from made-up data: `shots`, `feature_shots`, `history_shots` and `update_pictures`
+Pictures and timings, drawn off screen from made-up data: `shots`, `feature_shots`, `feature_shots_of_layouts` (the
+Tuning tabs and the Stress test page at 760 to 2560 px), `history_shots` and `update_pictures`
 write PNGs to `SHOTS_DIR` (or `./shots`), and `frame_cost` prints what a frame of each page costs.
 
 **Running them on a real PC, with a throwaway home folder.** Build the test program where you build Cinder, copy
@@ -643,7 +753,7 @@ T=$(mktemp -d ~/cinder-live.XXXXXX) && mkdir "$T/tmp" "$T/bench"
 (
   export HOME="$T" XDG_CONFIG_HOME="$T/config" XDG_STATE_HOME="$T/state" XDG_DATA_HOME="$T/data" XDG_CACHE_HOME="$T/cache" TMPDIR="$T/tmp"
   ./cinder-<hash> --ignored --nocapture live_health
-  ./cinder-<hash> --ignored --nocapture this_pcs          # the five read-only tests with this_pcs in their name
+  ./cinder-<hash> --ignored --nocapture this_pcs          # the seven tests with this_pcs in their name; one pings the router
   ./cinder-<hash> --ignored --nocapture live_programs
   CINDER_LIVE_HOME=/home/you ./cinder-<hash> --ignored --nocapture live_library
   CINDER_BENCH_DIR="$T/bench" ./cinder-<hash> --ignored --nocapture a_small_real_benchmark
@@ -655,8 +765,8 @@ rm -rf "$T"
   tests, the speed test and the loop-device format as well.
 - The throwaway folder is made under the real home on purpose: the benchmark measures the filesystem its folder
   is on. Put `CINDER_BENCH_DIR` on another drive to measure that one; the folder has to be empty.
-- `live_library` and the end-to-end checks that need `CINDER_LIVE_HOME` are the only ones that look into the real
-  home folder (they have to, to find the launchers), and they only read it.
+- `live_library` and the end-to-end checks that need `CINDER_LIVE_HOME` look into the real home folder (they have to, to
+  find the launchers), and they only read it. `performance_over_time_on_real_sessions` reads `.config/cinder` in `HOME`.
 - With cargo on the PC itself, the same names work as `cargo test --release <name> -- --ignored --nocapture` with
   the same environment.
 - Windows: the tests in `src/sys/linux.rs` and `src/sys/linux/`, `this_pcs_programs_are_read`,
@@ -671,3 +781,7 @@ rm -rf "$T"
   again except `format_loop_device`; `live_network` ran too.
   `live_gpu_load_runs_and_stops` ran inside a hidden desktop session of its own, so nothing showed on the
   real screen. Results are in SUPPORT_MATRIX.md.
+- Beta 0.21.0 pre-release 3: all automatic tests passed on Linux (919 for Cinder, 64 for its background service). On a
+  real Windows 11 laptop: WINDOWS_COUNT. Of the checks above, the new ones for the motherboard ran on the SteamOS PC,
+  the ones for the battery on the laptop, and those for the logs, the sensor log and the network on both; results are
+  in SUPPORT_MATRIX.md. On Linux no battery check found a battery to read.

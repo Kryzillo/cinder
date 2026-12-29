@@ -1,7 +1,8 @@
 # Windows hardware access: where to find what
 
 Documents for Cinder Beta 0.21.0 pre-release 1, which adds hardware readings on Windows through the PawnIO driver and
-a small Windows service of Cinder's own.
+a small Windows service of Cinder's own. Pre-release 3 added the sensor chip's voltages; what that changed is in
+[support.md](support.md), section 3, [limits.md](limits.md), section 3, and [testing.md](testing.md), "Pre-release 3".
 
 Only the Intel processor readings have run on real Windows hardware, on one Intel laptop (Core i7-12800HX; `testing.md`, "Results"). Every Windows hardware path is compiled and unit-tested against
 simulated hardware; the service, its set-up and its removal have also run against a real PawnIO in a virtual
@@ -46,6 +47,7 @@ Against Beta 0.20.0 (`git diff --name-status`), without the documents.
 | `src/hw/service.rs` | The Windows service: one pass a second, the status file, the log, when it stops, and the watchdog that ends a loop that stands still. |
 | `src/hw/setup.rs` | What is installed, the states, set-up and removal behind Windows' permission prompt, and their sentences. |
 | `src/hw/status.rs` | The status file's fields and layout number. |
+| `src/hw/boards.rs` | Since pre-release 3, used on both systems: the record of sensor chips and boards, and what each input is called. |
 
 **New: other**
 
