@@ -125,7 +125,28 @@ mod win {
 
     static SEEN: Mutex<BTreeMap<u32, Seen>> = Mutex::new(BTreeMap::new());
 
-    /// Called by Windows on the trace's thread for every record.
+    /// What a trace listens to: Windows' providers with the records wanted from each, and what takes them in.
+    pub struct Source {
+        /// The session's name, before the sign-in session's number.
+        pub name: &'static str,
+        pub events: &'static [(GUID, &'static [u16])],
+        /// The size of a buffer in KB and how many there may be, for records that come thousands at a time; 0: Windows'
+        /// own choice.
+        pub buffers: (u32, u32),
+        /// Called by Windows on the trace's thread for every record.
+        pub on_event: unsafe extern "system" fn(*mut EVENT_RECORD),
+        /// Drops what was taken in, once the trace has ended.
+        pub forget: fn(),
+    }
+
+    static FRAMES: Source = Source { name: "Cinder FPS", events: &[(DXGI.0, &[DXGI.1]), (D3D9.0, &[D3D9.1]), (KRNL.0, &[KRNL.1])], buffers: (0, 0), on_event, forget };
+
+    fn forget() {
+        if let Ok(mut seen) = SEEN.lock() {
+            seen.clear();
+        }
+    }
+
     unsafe extern "system" fn on_event(rec: *mut EVENT_RECORD) {
         // SAFETY: Windows passes a valid record for the length of the call
         let h = unsafe { &(*rec).EventHeader };
@@ -164,6 +185,12 @@ mod win {
         // the library's count is the game's own; the kernel's covers Vulkan and OpenGL, which have no such record
         let f = frames(s.api.make_contiguous(), now, freq);
         if f.fps.is_finite() { f } else { frames(s.kernel.make_contiguous(), now, freq) }
+    }
+
+    /// How many programs have frames counted, for the live check.
+    #[cfg(test)]
+    pub fn drawing() -> usize {
+        SEEN.lock().unwrap().values().filter(|s| !s.api.is_empty() || !s.kernel.is_empty()).count()
     }
 
     /// The performance counter's ticks a second, which the frame stamps are in.
@@ -223,16 +250,16 @@ mod win {
     /// The session's name: one per Windows sign-in session, so two signed-in accounts don't end each other's, and a
     /// Cinder that was killed leaves a name that the next one in the same sign-in finds. After a sign-out nothing finds
     /// it, so the overlay's window ends the session then (src/hud.rs).
-    fn session() -> Vec<u16> {
+    fn session(name: &str) -> Vec<u16> {
         let mut id = 0;
         // SAFETY: fills an integer
         unsafe { windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut id) };
-        wide(&format!("Cinder FPS {id}"))
+        wide(&format!("{name} {id}"))
     }
 
     /// The session's settings: Windows' struct with the name behind it, as StartTrace and ControlTrace want it.
-    fn props() -> Vec<u64> {
-        let size = size_of::<EVENT_TRACE_PROPERTIES>() + session().len() * 2;
+    fn props(name: &str) -> Vec<u64> {
+        let size = size_of::<EVENT_TRACE_PROPERTIES>() + session(name).len() * 2;
         let mut buf = vec![0u64; size.div_ceil(8)];
         // SAFETY: the buffer is zeroed, aligned and larger than the struct
         let p = unsafe { &mut *buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>() };
@@ -244,12 +271,16 @@ mod win {
         buf
     }
 
-    /// Ends the session by name: Windows keeps one alive after its program is gone, so this runs when Cinder opens
+    /// Ends the frame counter's session by name: Windows keeps one alive after its program is gone, so this runs when Cinder opens
     /// and closes and before a start (a Cinder that was killed leaves one behind).
     pub fn stop() {
-        let name = session();
+        stop_named(FRAMES.name);
+    }
+
+    /// `stop` for any trace of Cinder's.
+    pub fn stop_named(name: &str) {
         // SAFETY: the name and the settings outlive the call
-        unsafe { ControlTraceW(CONTROLTRACE_HANDLE { Value: 0 }, name.as_ptr(), props().as_mut_ptr().cast(), EVENT_TRACE_CONTROL_STOP) };
+        unsafe { ControlTraceW(CONTROLTRACE_HANDLE { Value: 0 }, session(name).as_ptr(), props(name).as_mut_ptr().cast(), EVENT_TRACE_CONTROL_STOP) };
     }
 
     /// The running trace. Dropping it ends it.
@@ -257,12 +288,25 @@ mod win {
         session: CONTROLTRACE_HANDLE,
         consumer: PROCESSTRACE_HANDLE,
         thread: Option<std::thread::JoinHandle<()>>,
+        source: &'static Source,
     }
 
     impl Trace {
-        /// Err: the Windows error code (5 when this account may not listen).
+        /// The frame counter. Err: the Windows error code (5 when this account may not listen).
         pub fn start() -> Result<Trace, u32> {
-            let mut name = session();
+            Self::listen(&FRAMES)
+        }
+
+        pub fn listen(source: &'static Source) -> Result<Trace, u32> {
+            let mut name = session(source.name);
+            let stop = || stop_named(source.name);
+            let props = || {
+                let mut p = props(source.name);
+                // SAFETY: the buffer starts with the struct
+                let s = unsafe { &mut *p.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>() };
+                (s.BufferSize, s.MaximumBuffers) = source.buffers;
+                p
+            };
             // SAFETY: every pointer is to a local that outlives its call; the callback is a plain function
             unsafe {
                 let mut session = CONTROLTRACE_HANDLE { Value: 0 };
@@ -275,12 +319,14 @@ mod win {
                     return Err(err);
                 }
                 let mut enabled = 0;
-                for (guid, id) in [DXGI, D3D9, KRNL] {
-                    // only the one event of each provider: the graphics kernel writes thousands of others a second
-                    let mut ids = EVENT_FILTER_EVENT_ID { FilterIn: true, Reserved: 0, Count: 1, Events: [id] };
-                    let mut filter = EVENT_FILTER_DESCRIPTOR { Ptr: (&raw mut ids) as u64, Size: size_of::<EVENT_FILTER_EVENT_ID>() as u32, Type: EVENT_FILTER_TYPE_EVENT_ID };
+                for (guid, wanted) in source.events {
+                    // only these events of each provider: the graphics kernel writes thousands of others a second.
+                    // An EVENT_FILTER_EVENT_ID as it lies in memory, which ends in as many ids as it says: FilterIn 1
+                    // and Reserved 0 (a byte each), Count, Events
+                    let mut ids: Vec<u16> = [1, wanted.len() as u16].iter().chain(*wanted).copied().collect();
+                    let mut filter = EVENT_FILTER_DESCRIPTOR { Ptr: ids.as_mut_ptr() as u64, Size: ids.len() as u32 * 2, Type: EVENT_FILTER_TYPE_EVENT_ID };
                     let params = ENABLE_TRACE_PARAMETERS { Version: ENABLE_TRACE_PARAMETERS_VERSION_2, EnableFilterDesc: &mut filter, FilterDescCount: 1, ..Default::default() };
-                    err = EnableTraceEx2(session, &guid, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE as u8, 0, 0, 0, &params);
+                    err = EnableTraceEx2(session, guid, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE as u8, 0, 0, 0, &params);
                     enabled += (err == 0) as u32;
                 }
                 if enabled == 0 {
@@ -289,7 +335,7 @@ mod win {
                 }
                 let mut log = EVENT_TRACE_LOGFILEW { LoggerName: name.as_mut_ptr(), ..Default::default() };
                 log.Anonymous1.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
-                log.Anonymous2.EventRecordCallback = Some(on_event);
+                log.Anonymous2.EventRecordCallback = Some(source.on_event);
                 let consumer = OpenTraceW(&mut log);
                 if consumer.Value == u64::MAX {
                     let err = windows_sys::Win32::Foundation::GetLastError();
@@ -298,10 +344,10 @@ mod win {
                 }
                 let handle = consumer.Value;
                 // ProcessTrace returns when the session ends
-                let thread = std::thread::Builder::new().name("fps".into()).spawn(move || {
+                let thread = std::thread::Builder::new().name(source.name.into()).spawn(move || {
                     ProcessTrace(&PROCESSTRACE_HANDLE { Value: handle }, 1, null(), null());
                 });
-                Ok(Trace { session, consumer, thread: thread.ok() })
+                Ok(Trace { session, consumer, thread: thread.ok(), source })
             }
         }
 
@@ -311,20 +357,31 @@ mod win {
         }
     }
 
+    impl Trace {
+        /// Whether Windows had to throw records away so far: they came faster than they were taken in.
+        pub fn lost(&self) -> bool {
+            let mut p = props(self.source.name);
+            // SAFETY: the handle is this trace's; the settings outlive the call, which fills in the struct at their start
+            unsafe {
+                let err = ControlTraceW(self.session, null(), p.as_mut_ptr().cast(), EVENT_TRACE_CONTROL_QUERY);
+                let s = &*p.as_ptr().cast::<EVENT_TRACE_PROPERTIES>();
+                err == 0 && (s.EventsLost > 0 || s.RealTimeBuffersLost > 0)
+            }
+        }
+    }
+
     impl Drop for Trace {
         fn drop(&mut self) {
             // SAFETY: the handles are this trace's. Ended by handle, not name: if this one was already ended, a
             // newer session of the same name is left alone
             unsafe {
-                ControlTraceW(self.session, null(), props().as_mut_ptr().cast(), EVENT_TRACE_CONTROL_STOP);
+                ControlTraceW(self.session, null(), props(self.source.name).as_mut_ptr().cast(), EVENT_TRACE_CONTROL_STOP);
                 CloseTrace(self.consumer);
             }
             if let Some(t) = self.thread.take() {
                 let _ = t.join();
             }
-            if let Ok(mut seen) = SEEN.lock() {
-                seen.clear();
-            }
+            (self.source.forget)();
         }
     }
 
@@ -392,6 +449,19 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// This PC's frames for some seconds, by hand: `--ignored --nocapture this_pcs_frames`. Names no program. It ends
+    /// the frame counter of a Cinder that runs in the same sign-in session.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "listens to the PC it runs on"]
+    fn this_pcs_frames() {
+        let t = Trace::start().map_err(|e| format!("code {e}")).unwrap();
+        for _ in 0..4 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            println!("{} programs draw; ended {}, records lost {}", win::drawing(), t.ended(), t.lost());
+        }
+    }
 
     #[test]
     fn frames_are_counted_over_the_last_second() {

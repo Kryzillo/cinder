@@ -16,8 +16,19 @@ pub struct Adapter {
     pub link_mbps: Option<u32>,
     /// The hardware's name ("Intel Ethernet Controller I225-V"); the driver's when nothing better is known.
     pub model: String,
-    /// Wi-Fi signal strength in dBm (Linux).
+    /// The driver's name (Linux).
+    pub driver: String,
+    /// Wi-Fi signal strength in dBm (Linux), and its quality in %.
     pub signal_dbm: Option<i32>,
+    pub quality_pct: Option<u8>,
+    /// The Wi-Fi network's name and its band ("5 GHz"), while connected and where the system says.
+    pub ssid: Option<String>,
+    pub band: Option<String>,
+    /// Windows keeps the Wi-Fi details to itself while location access is off.
+    pub wifi_denied: bool,
+    pub mac: Option<String>,
+    /// Name servers. On Linux the whole PC's.
+    pub dns: Vec<String>,
     pub ipv4: Vec<String>,
     pub ipv6: Vec<String>,
     pub gateway: Option<String>,

@@ -1665,12 +1665,8 @@ pub fn net_adapters() -> Vec<crate::net::Adapter> {
         route.lines().skip(1).map(|l| l.split_whitespace().collect::<Vec<_>>()).find(|f| f.len() > 2 && f[0] == n && f[1] == "00000000")
             .and_then(|f| u32::from_str_radix(f[2], 16).ok()).map(|g| std::net::Ipv4Addr::from(g.swap_bytes()).to_string())
     };
-    // "wlan0: 0000   54.  -56.  -256 ..." : the level column is in dBm
     let wireless = rd(sys("/proc/net/wireless")).unwrap_or_default();
-    let signal = |n: &str| {
-        wireless.lines().find_map(|l| l.trim_start().strip_prefix(n)?.strip_prefix(':').map(str::to_owned))
-            .and_then(|rest| rest.split_whitespace().nth(2)?.trim_end_matches('.').parse::<f32>().ok()).map(|d| d as i32)
-    };
+    let dns = net::dns();
     let mut out: Vec<crate::net::Adapter> = fs::read_dir(sys("/sys/class/net")).into_iter().flatten().flatten()
         .filter(|e| e.path().join("device").exists())
         .map(|e| {
@@ -1679,15 +1675,24 @@ pub fn net_adapters() -> Vec<crate::net::Adapter> {
             let wifi = dir.join("wireless").exists() || dir.join("phy80211").exists();
             let ips = addrs.get(&n).cloned().unwrap_or_default();
             let up = rd(dir.join("operstate")).is_some_and(|s| s == "up");
+            let driver = fs::read_link(dir.join("device/driver")).ok().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
+            let (rate, ssid, band) = if wifi && up { net::wifi(&n) } else { Default::default() };
+            let (signal_dbm, quality_pct) = if wifi && up { net::signal(&wireless, &n) } else { Default::default() };
             // the hardware database's name, which udev keeps for every adapter, else the driver's
             let model = rd(dir.join("ifindex")).and_then(|i| rd(sys(&format!("/run/udev/data/n{i}")))).and_then(|db| udev_model(&db))
-                .or_else(|| fs::read_link(dir.join("device/driver")).ok()?.file_name().map(|d| d.to_string_lossy().into_owned()))
-                .unwrap_or_default();
+                .unwrap_or_else(|| driver.clone());
             crate::net::Adapter {
                 up,
-                link_mbps: if wifi { up.then(|| wifi_rate(&n)).flatten() } else { rd(dir.join("speed")).and_then(|s| s.parse::<i64>().ok()).filter(|s| *s > 0).map(|s| s as u32) },
+                link_mbps: if wifi { rate } else { rd(dir.join("speed")).and_then(|s| s.parse::<i64>().ok()).filter(|s| *s > 0).map(|s| s as u32) },
                 model,
-                signal_dbm: if wifi { signal(&n) } else { None },
+                driver,
+                // (all zeros: an adapter without one)
+                mac: rd(dir.join("address")).filter(|a| a.len() == 17 && a.bytes().any(|b| !matches!(b, b'0' | b':'))).map(|a| a.to_uppercase()),
+                dns: if up { dns.clone() } else { Vec::new() },
+                ssid,
+                band,
+                quality_pct,
+                signal_dbm,
                 ipv4: ips.iter().filter(|a| a.is_ipv4()).map(|a| a.to_string()).collect(),
                 ipv6: ips.iter().filter(|a| a.is_ipv6()).map(|a| a.to_string()).collect(),
                 gateway: gateway(&n),
@@ -1695,6 +1700,7 @@ pub fn net_adapters() -> Vec<crate::net::Adapter> {
                 tx: rd(dir.join("statistics/tx_bytes")).and_then(|s| s.parse().ok()).unwrap_or(0),
                 name: n,
                 wifi,
+                wifi_denied: false,
             }
         })
         .collect();
@@ -1720,28 +1726,6 @@ fn adapter_models_from_udev() {
     assert_eq!(udev_model(db).as_deref(), Some("Intel Ethernet Controller I225-V"));
     assert_eq!(udev_model("E:ID_MODEL_FROM_DATABASE=Wi-Fi 6 AX200\n").as_deref(), Some("Wi-Fi 6 AX200"));
     assert_eq!(udev_model("E:ID_VENDOR_FROM_DATABASE=Intel Corporation\nE:ID_MODEL_FROM_DATABASE_X=nope\n"), None);
-}
-
-/// A Wi-Fi adapter's current transmit rate in Mb/s, from the kernel's wireless extensions (no root needed). None
-/// when the driver doesn't say: newer kernels may refuse it for Wi-Fi 7 multi-link connections.
-fn wifi_rate(name: &str) -> Option<u32> {
-    if name.len() >= libc::IFNAMSIZ {
-        return None;
-    }
-    // SAFETY: a plain socket, closed below; the request is zeroed, so the copied name stays NUL-terminated
-    unsafe {
-        let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
-        if fd < 0 {
-            return None;
-        }
-        let mut req: libc::iwreq = std::mem::zeroed();
-        for (d, b) in req.ifr_ifrn.ifrn_name.iter_mut().zip(name.bytes()) {
-            *d = b as libc::c_char;
-        }
-        let ok = libc::ioctl(fd, libc::SIOCGIWRATE as _, &mut req) == 0;
-        libc::close(fd);
-        if ok { mbps(req.u.bitrate.value) } else { None }
-    }
 }
 
 /// Mb/s from wireless extensions' rate, which the kernel works out in b/s as a u32 and stores in an s32: read as an
@@ -1922,10 +1906,10 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     /// A made-up system for the test on this thread: every read through `sys` goes there until it's dropped.
-    struct Fake(&'static Path);
+    pub(super) struct Fake(&'static Path);
 
     impl Fake {
-        fn new(name: &str) -> Fake {
+        pub fn new(name: &str) -> Fake {
             let root = std::env::temp_dir().join(format!("cinder-test-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(&root).unwrap();
@@ -1934,13 +1918,13 @@ mod tests {
             fake
         }
 
-        fn at(&self, file: &str) -> PathBuf {
+        pub fn at(&self, file: &str) -> PathBuf {
             let path = self.0.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             path
         }
 
-        fn put(&self, file: &str, text: &str) {
+        pub fn put(&self, file: &str, text: &str) {
             std::fs::write(self.at(file), text).unwrap();
         }
 

@@ -815,7 +815,7 @@ impl App {
             counts: diag::counts(&data.health, self.bench.view().records.len()),
             crashes: data.crashes.clone(),
             battery: crate::battery::report(&data.batteries),
-            net: crate::netmon::report(&self.netmon),
+            netmon: self.netmon.clone(),
         };
         self.spawn_job(ctx, "Creating test report…", move || {
             let text = input.description.clone();

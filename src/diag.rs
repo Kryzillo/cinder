@@ -230,9 +230,9 @@ pub struct ReportInput {
     pub counts: String,
     /// What the system's logs hold; the names of programs are left out here.
     pub crashes: crate::crashes::Crashes,
-    /// `battery::report` and `netmon::report`: no serial number, address or network's name.
+    /// `battery::report`: no serial number.
     pub battery: Vec<String>,
-    pub net: Vec<String>,
+    pub netmon: std::sync::Arc<crate::netmon::NetMon>,
 }
 
 /// The report's first lines: what a reader needs to know before anything else. Only what is known, and what isn't by name.
@@ -362,7 +362,7 @@ fn cleaned(name: &str, b: Vec<u8>) -> Vec<u8> {
 /// there) and returns its path: the test report, and what the Health page saves as a diagnostic report. Everything in it
 /// goes through `scrub`.
 pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
-    let ReportInput { info, now, sensors, renderer, safe, description, counts, crashes, battery, net } = input;
+    let ReportInput { info, now, sensors, renderer, safe, description, counts, crashes, battery, netmon } = input;
     let (_, selftest) = self_test(Some(&info.gpu_key), safe.is_some());
     let mut r = format!("{} test report, {}\n\n", crate::NAME, stamp(false));
     r += &summary(&info, &crashes, crate::tune::unix_now());
@@ -383,13 +383,13 @@ pub fn test_report(input: ReportInput) -> Result<PathBuf, String> {
     }
     r += "\n";
     r += &format!("Kept on this PC, in counts only:\n{counts}{}", storage_counts(&settings::storage_dir()));
-    r += "  (not in this report: the drive activity history, the battery history, the game library, the game sessions and the names of programs that crashed; drives are not identified in drive-health.json and benchmark-results.json)\n\n";
+    r += "  (not in this report: the drive activity history, the battery history, the network history, the game library, the game sessions and the names of programs that crashed; drives are not identified in drive-health.json and benchmark-results.json)\n\n";
     r += &crash_lines(&crashes);
     r += "\nDrivers:\n";
     for line in crate::sys::crashes::drivers() {
         r += &format!("  {line}\n");
     }
-    for (what, lines) in [("Battery", &battery), ("Network", &net)].into_iter().filter(|w| !w.1.is_empty()) {
+    for (what, lines) in [("Battery", &battery), ("Network", &crate::netmon::report(&netmon))].into_iter().filter(|w| !w.1.is_empty()) {
         r += &format!("\n{what}:\n");
         lines.iter().for_each(|l| r += &format!("  {l}\n"));
     }
@@ -893,6 +893,8 @@ mod tests {
         assert!(!out.contains("Alex") && out.contains("dark") && out.contains("\"x\": 1"), "{out}");
         let out = String::from_utf8(without_names(br#"{"cpu_presets":[{"name":"Alex's quiet","cfg":{"cpu_pl1_w":80}}]}"#)).unwrap();
         assert!(!out.contains("Alex") && out.contains("80"), "{out}");
+        let out = String::from_utf8(without_names(br#"{"net_targets":[{"host":"gateway","port":null},{"host":"nas.alex.example","port":8443}]}"#)).unwrap();
+        assert!(!out.contains("alex") && out.contains("gateway") && out.contains("<name>"), "{out}");
         let out = String::from_utf8(without_key(br#"{"events":[{"activity":"Some Game","secs":3}],"open":[{"activity":null}]}"#, "activity")).unwrap();
         assert_eq!(out, r#"{"events":[{"activity":"<name>","secs":3}],"open":[{"activity":null}]}"#);
         // the NVIDIA task's status, which may serve another Windows account than the one making the report

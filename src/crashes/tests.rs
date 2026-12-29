@@ -416,7 +416,7 @@ fn live_sensor_log_and_report() {
     println!("{} s of samples: {}", start.elapsed().as_secs(), b.lines.iter().map(|l| serde_json::to_string(l).unwrap()).collect::<Vec<_>>().join("\n"));
     assert!(b.lines.len() == 2 && !b.lines[0].closed && b.lines[1].closed && b.lines[0].v.contains_key("cpu_pct"));
     let g = app.shared.lock().unwrap();
-    let input = crate::diag::ReportInput { info: g.info.clone(), now: g.now.clone(), sensors: g.sensors.clone(), renderer: "none: a live check".into(), safe: None, description: None, counts: String::new(), crashes: g.crashes.clone(), battery: crate::battery::report(&g.batteries), net: crate::netmon::report(&app.netmon) };
+    let input = crate::diag::ReportInput { info: g.info.clone(), now: g.now.clone(), sensors: g.sensors.clone(), renderer: "none: a live check".into(), safe: None, description: None, counts: String::new(), crashes: g.crashes.clone(), battery: crate::battery::report(&g.batteries), netmon: app.netmon.clone() };
     let programs: Vec<String> = g.crashes.events.iter().map(|e| e.program.clone()).filter(|p| p.len() > 4).collect();
     drop(g);
     let path = crate::diag::test_report(input).unwrap();

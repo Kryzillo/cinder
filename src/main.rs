@@ -274,9 +274,12 @@ fn run(safe: Option<&'static str>) -> eframe::Result {
         wgpu_options: wgpu_options(safe.is_some()),
         ..Default::default()
     };
-    // a Cinder that was killed leaves the overlay's frame counter listening
+    // a Cinder that was killed leaves the overlay's frame counter listening, and the Network page's list of programs
     #[cfg(windows)]
-    fps::stop();
+    {
+        fps::stop();
+        sys::net::stop();
+    }
     let run = eframe::run_native("Cinder", options, Box::new(move |cc| {
         OPENED.store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(Box::new(app::App::new(cc, safe)))
@@ -286,6 +289,8 @@ fn run(safe: Option<&'static str>) -> eframe::Result {
     if fps::STATE.load(std::sync::atomic::Ordering::Relaxed) == fps::RUNNING {
         fps::stop();
     }
+    #[cfg(windows)]
+    sys::net::stop();
     run
 }
 
