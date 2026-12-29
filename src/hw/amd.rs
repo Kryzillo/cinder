@@ -105,7 +105,7 @@ pub struct Amd {
     ask: Asker,
     /// The unit register, once it has been read.
     units: Option<u64>,
-    energy: Energy,
+    pub(super) energy: Energy,
 }
 
 impl Amd {
@@ -138,12 +138,13 @@ impl Amd {
         if self.has_energy && self.units.is_none() {
             self.units = self.ask.msr(msr, 0, MSR_PWR_UNIT);
         }
+        let asked = std::time::Instant::now();
         let counter = self.units.and_then(|_| self.ask.msr(msr, 0, MSR_PKG_ENERGY)).map(|v| v as u32);
         if self.energy.absent(counter) {
             self.ask.never_again(0, MSR_PKG_ENERGY);
         }
         // one count is 1 / 2^n J, n in bits 12:8 of the unit register
-        out.cpu_w = self.energy.watts(counter, self.units.map_or(0.0, |u| 0.5f64.powi((u >> 8 & 0x1f) as i32)), elapsed);
+        out.cpu_w = self.energy.timed(counter, self.units.map_or(0.0, |u| 0.5f64.powi((u >> 8 & 0x1f) as i32)), elapsed, asked);
 
         // shortcut: one node only (PawnIO's module reads through the first host bridge), so a Threadripper or EPYC
         // with more shows the first node's temperatures; nothing to upgrade to until the module takes a node

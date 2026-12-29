@@ -5,6 +5,7 @@ use super::bus::{Fail, Msr, Res, Smn};
 use super::cpuid::CpuId;
 use super::status::Status;
 use crate::tune;
+use std::time::Instant;
 
 /// IA32_THERM_STATUS: one core's temperature, as a distance below TjMax.
 const MSR_THERM: u32 = 0x19c;
@@ -139,7 +140,14 @@ pub(super) struct Energy {
     last: Option<u32>,
     /// Seconds since `last` was read: a pass whose read failed adds to the next one's stretch.
     since: f64,
+    /// When this pass began, where the caller's `elapsed` is counted from (the service sets it; None: at the read).
+    pub(super) began: Option<Instant>,
+    /// How long after its pass began the last pass's read of the counter ended.
+    lag: f64,
 }
+
+/// A counter read that took longer than this (seconds) can't be placed in time: no figure is worked out from it.
+const SLOW_READ: f64 = 0.02;
 
 impl Energy {
     /// A counter that reads 0 and has never read anything else doesn't count: the processor has no such counter
@@ -151,6 +159,23 @@ impl Energy {
     /// W since the counter was last read, from its value now (None: no reading this pass), what one count is in
     /// joules and the seconds since the last pass. None for the first reading, and for a stretch under 0.2 s (too
     /// few counts to average) or over 5 s (the PC slept: what it used asleep isn't what it draws now).
+    /// `watts` for a counter whose read was begun at `asked` and has just ended; `elapsed`: seconds between this
+    /// pass's start and the last one's.
+    pub(super) fn timed(&mut self, counter: Option<u32>, joules: f64, elapsed: f64, asked: Instant) -> Option<f32> {
+        let done = Instant::now();
+        let lag = done.duration_since(self.began.take().unwrap_or(asked)).as_secs_f64();
+        self.placed(counter, joules, elapsed, lag, done.duration_since(asked).as_secs_f64())
+    }
+
+    /// The counter is read some way into a pass, and how far varies: each read before it waits for its own core, which
+    /// takes seconds when other programs keep the service off the processor. So the stretch is counted between the two
+    /// reads of the counter (`lag`: how far into its pass this one ended), not between the passes' starts: seen on a
+    /// laptop under full load, 10 s of energy over 1 s read as 819 W. A read that itself took long (`took`) is left out.
+    fn placed(&mut self, counter: Option<u32>, joules: f64, elapsed: f64, lag: f64, took: f64) -> Option<f32> {
+        let span = elapsed + lag - std::mem::replace(&mut self.lag, lag);
+        self.watts(counter.filter(|_| took <= SLOW_READ), joules, span)
+    }
+
     pub(super) fn watts(&mut self, counter: Option<u32>, joules: f64, elapsed: f64) -> Option<f32> {
         self.since += elapsed;
         let now = counter.filter(|c| *c != 0)?;
@@ -176,7 +201,7 @@ pub struct Intel {
     tjmax: Option<u64>,
     /// The unit register, once it has been read.
     units: Option<u64>,
-    energy: Energy,
+    pub(super) energy: Energy,
 }
 
 impl Intel {
@@ -242,11 +267,12 @@ impl Intel {
         if self.units.is_none() && !NO_RAPL.contains(&self.model) {
             self.units = self.ask.msr(bus, first, MSR_RAPL_UNIT);
         }
+        let asked = Instant::now();
         let counter = self.units.and_then(|_| self.ask.msr(bus, first, MSR_PKG_ENERGY)).map(|v| v as u32);
         if self.energy.absent(counter) {
             self.ask.never_again(first, MSR_PKG_ENERGY);
         }
-        out.cpu_w = self.energy.watts(counter, self.units.map_or(0.0, |u| unit(u, 8, 0x1f)), elapsed);
+        out.cpu_w = self.energy.timed(counter, self.units.map_or(0.0, |u| unit(u, 8, 0x1f)), elapsed, asked);
         let limit_reg = self.units.and_then(|_| self.ask.msr(bus, first, MSR_PKG_LIMIT));
         let limit = self.units.zip(limit_reg).map(|(u, reg)| limits(u, reg));
         (out.pl1_w, out.pl2_w, out.pl_tau_s) = limit.map_or((None, None, None), |l| (l.0, l.1, l.2));
@@ -458,7 +484,7 @@ mod tests {
         assert_eq!(e.watts(Some(1_000_000 + 65 * 16384), j, 1.0), Some(65.0));
         assert_eq!(e.watts(Some(1_000_000 + 75 * 16384), j, 0.5), Some(20.0));
         // across the counter starting over: 0xfffff000 → 0x3000 is 0x4000 counts = 1 J in 1 s = 1 W
-        let mut e = Energy { last: Some(0xffff_f000), since: 0.0 };
+        let mut e = Energy { last: Some(0xffff_f000), ..Energy::default() };
         assert_eq!(e.watts(Some(0x3000), j, 1.0), Some(1.0));
         // a 60 s gap (the PC slept) gives no power, and the pass after it is right again: 2 J in 1 s
         assert_eq!(e.watts(Some(0x3000 + 500 * 16384), j, 60.0), None);
@@ -475,9 +501,25 @@ mod tests {
     }
 
     #[test]
+    fn power_is_counted_between_the_counters_two_reads_however_late_in_its_pass_each_came() {
+        let (mut e, j) = (Energy::default(), 1.0 / 16384.0);
+        assert_eq!(e.placed(Some(1_000_000), j, 0.0, 0.0, 0.0005), None);
+        // the service was kept off the processor: this pass began 1 s after the last and its read ended 9.5 s in.
+        // 78 W for those 10.5 s is too long a stretch to average (the PC may have slept), and never 819 W
+        let after = 1_000_000 + 78 * 105 * 16384 / 10;
+        assert_eq!(e.placed(Some(after), j, 1.0, 9.5, 0.0005), None);
+        // 3.5 s late: 240 J in the 4 s between the reads; then on time: 30 J in the half second that was left
+        assert_eq!(e.placed(Some(after + 240 * 16384), j, 10.0, 3.5, 0.0005), Some(60.0));
+        assert_eq!(e.placed(Some(after + 270 * 16384), j, 4.0, 0.0, 0.0005), Some(60.0));
+        // a read that took a quarter of a second itself gives nothing, and the next one averages over both passes
+        assert_eq!(e.placed(Some(after + 345 * 16384), j, 1.0, 0.25, 0.25), None);
+        assert_eq!(e.placed(Some(after + 390 * 16384), j, 1.0, 0.0, 0.0005), Some(60.0));
+    }
+
+    #[test]
     fn power_is_averaged_over_a_fifth_of_a_second_to_five_seconds_and_no_other_stretch() {
         let j = 1.0 / 16384.0;
-        let mut e = Energy { last: Some(16384), since: 0.0 };
+        let mut e = Energy { last: Some(16384), ..Energy::default() };
         // at the edges: 1 J in 0.2 s = 5 W and 10 J in 5 s = 2 W are readings
         assert_eq!(e.watts(Some(2 * 16384), j, 0.2), Some(5.0));
         assert_eq!(e.watts(Some(12 * 16384), j, 5.0), Some(2.0));

@@ -161,7 +161,7 @@ mod win {
     use windows_sys::Win32::System::RemoteDesktop::{WTS_CURRENT_SERVER_HANDLE, WTS_PROCESS_INFOW, WTSEnumerateProcessesW, WTSFreeMemory};
     use windows_sys::Win32::System::Services::*;
     use windows_sys::Win32::System::SystemInformation::{GetLogicalProcessorInformationEx, RelationProcessorCore};
-    use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
+    use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcess, SetEvent, SetPriorityClass, WaitForSingleObject, HIGH_PRIORITY_CLASS};
 
     /// `--hw-service`: hands this process to Windows' service manager and returns when the service has stopped.
     /// Started any other way nobody is waiting for it: Windows says so and this returns its error code.
@@ -375,10 +375,12 @@ mod win {
                 Cpu::Closed => {}
                 Cpu::Unknown(note) => s.cpu_note = note.clone(),
                 Cpu::Intel(module, reader) => {
+                    reader.energy.began = Some(now);
                     reader.read(&mut Msrs::new(module), &self.cores, elapsed, &mut s);
                     self.last = Some(now);
                 }
                 Cpu::Amd(module, pci, reader) => {
+                    reader.energy.began = Some(now);
                     reader.read(&mut Msrs::new(module), &mut Smns { module, lock: pci }, elapsed, &mut s);
                     self.last = Some(now);
                 }
@@ -468,6 +470,11 @@ mod win {
         let panics = dir.clone();
         std::panic::set_hook(Box::new(move |info| Log::new(&panics).say(&format!("the service broke off: {info}"))));
         log.say(concat!("Cinder ", env!("CARGO_PKG_VERSION"), " hardware service started"));
+        // Readings matter most while the PC is busiest, and a loop kept off the processor looks stuck to the watchdog
+        // (seen on a laptop: 22 busy programs of high priority got the service ended). A pass is a few milliseconds a
+        // second, so going ahead of ordinary programs costs them nothing.
+        // SAFETY: the process's own pseudo-handle
+        unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) };
         let board = crate::hw::setup::small(&dir.join("config.json")).is_some_and(|b| board_on(&b));
         let mut hw = Hw::new(board, &mut log);
         let (mut seen, mut next, mut tick) = (Instant::now(), Instant::now(), 0u64);
