@@ -529,7 +529,7 @@ fn damaged_settings_are_kept_and_said() {
         assert!(fs::read(&aside).unwrap() == bad);
         // nothing that may have been switched off is on, nor is what was recorded cut down to the usual 90 days; the rest
         // is as new, and can be saved
-        assert!(s == Settings { storage_days: 0, storage_procs: false, games_record: false, update_check: false, epic_covers: false, overlay_lost: true, ..Default::default() });
+        assert!(s == Settings { storage_days: 0, storage_procs: false, games_record: false, trail: false, update_check: false, epic_covers: false, overlay_lost: true, ..Default::default() });
         assert!(said.contains("Drive activity and game sessions aren't recorded"), "{said}");
         // nor at the start after that, if the user changed nothing
         let (again, said) = Settings::load_from(&path);
