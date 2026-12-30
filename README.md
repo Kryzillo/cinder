@@ -478,7 +478,7 @@ All changes are a draft until you click **Apply**.
 
 | | Linux | Windows |
 |---|---|---|
-| **AMD Radeon** | Power limit, maximum core and VRAM clock, voltage offset, power profile, fan curve, Zero RPM and minimum fan speed | Experimental, through AMD's driver: power limit, maximum and minimum core clock, VRAM clock, voltage, fan curve and Zero RPM |
+| **AMD Radeon** | Power limit, maximum core and VRAM clock, voltage offset, power profile, fan curve, Zero RPM and minimum fan speed | Beta, through AMD's driver: power limit, maximum and minimum core clock, VRAM clock, voltage, fan curve and Zero RPM |
 | **NVIDIA** (beta) | Power limit, core and VRAM clock offsets, fan curve | The same, through a background task set up with one permission prompt |
 | **Intel** | Not tunable | Not tunable |
 
@@ -541,7 +541,10 @@ All changes are a draft until you click **Apply**.
   - The slowest speed is 20%. A fan that stands still for 10 seconds goes back to the motherboard.
   - A fan that isn't turning, or that the BIOS runs at a fixed speed, is left alone.
   - Of the graphics cards only an NVIDIA card's temperature can be followed.
-  - After a crash or a power cut the fans stay with the motherboard until you click Apply again.
+  - After the PC or the service crashed, or a power cut, the fans stay with the motherboard until you click Apply again
+    (switching NVIDIA tuning on or off counts as that too).
+  - While another monitoring or fan program keeps Cinder from the sensor chip, the fans keep their last speed, even when
+    the PC gets hot. Close such programs.
 
 ### Stress test
 
@@ -579,8 +582,9 @@ All changes are a draft until you click **Apply**.
   the names of the programs using the drives, game sessions, their frame rates (Windows), the sensor log and health
   alerts. All are on to begin with, and Cinder never sends what they keep anywhere.
 - Choose which graphics card to show on a PC with more than one.
-- **Updates**: Cinder asks GitHub once each time it starts whether a newer stable version is out, and shows a notice
-  if there is one (**Settings → Updates** has the switch). **Check for updates** there looks again. Nothing is
+- **Updates**: Cinder asks GitHub once each time it starts whether a newer stable version is out (or a
+  pre-release, with **Download pre-release versions** on), and shows a notice if there is one (**Settings → Updates** has
+  both switches). **Check for updates** there looks again. Nothing is
   downloaded until you click **Download and install**, and nothing changes until you then click **Restart and
   update**. See [Updating](#updating).
 - **Download Epic Games covers** (Windows, on the same card): whether Cinder fetches the covers of your installed
@@ -647,7 +651,8 @@ out, **Settings → Updates** shows both version numbers and what's new.
 How it's put in place depends on how you installed Cinder: on Windows its own setup program runs (with a progress
 window and no questions), on Linux the new version's own installer, and a portable copy is swapped where it is (with
 an installed copy on the same Linux account, that one is updated and opened). If any of that fails, the version you
-had stays, and Cinder says why. Only finished releases are offered, never drafts or pre-releases. Where Cinder can't
+had stays, and Cinder says why. Only finished releases are offered, unless you turn on **Download pre-release versions**
+(since Beta 0.21.2); drafts never are. Where Cinder can't
 update itself (built from source, or in a folder it may not change), it says so and links to the release.
 
 The checksums come from the same place as the files, so they catch a damaged or altered download, not a stolen

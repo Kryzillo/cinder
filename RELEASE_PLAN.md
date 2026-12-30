@@ -1,8 +1,8 @@
 # Release plan
 
-Where Cinder stands for a public release, and what's left. The newest version is Beta 0.21.1 (2026-12-29). 1.0.0 follows
-once the hardware checks below are done, all but number 8, which needs 1.0.0 itself. Cinder's updater never offers a
-pre-release, so those have to be downloaded by hand.
+Where Cinder stands for a public release, and what's left. The newest version is Beta 0.21.2 (2026-12-30). 1.0.0 follows
+once the hardware checks below are done, all but number 8, which needs 1.0.0 itself. Cinder's updater offers
+pre-releases only to those who ask for them in Settings → Updates (since Beta 0.21.2).
 
 Beta 0.21.0 pre-release 1 adds hardware readings on Windows (processor temperature and power, case fan speeds) through
 the PawnIO driver and a hardware service of Cinder's own. Only its Intel processor readings have run on real hardware,
@@ -64,8 +64,8 @@ TESTING.md.
     time](TESTING.md#performance-over-time), [Laptops](TESTING.md#laptops), [Network
     diagnostics](TESTING.md#network-diagnostics), [Motherboard sensors](TESTING.md#motherboard-sensors-and-fan-names))
 
-NVIDIA tuning stays marked beta and off by default until an NVIDIA card has passed its checks, and AMD tuning on
-Windows stays marked experimental and off by default. If nobody with such a card turns up, 1.0.0 can ship with them that
+NVIDIA tuning stays marked beta and off by default until an NVIDIA card has passed its checks, and so does AMD tuning on
+Windows. If nobody with such a card turns up, 1.0.0 can ship with them that
 way.
 
 ### Building and publishing
@@ -168,7 +168,7 @@ publish a bad file with matching checksums, and Cinder would accept it.
 - **Processor tuning.** Boost and a maximum clock are set through the power plan. With the hardware service an Intel
   processor's power limits, core voltage and what is holding it back are shown, and a processor stress test can stop
   for heat. Setting the power limits on Windows is not started: it needs a way to send requests into the service,
-  which has none on purpose.
+  which on purpose takes only case fan rules.
 
 ## Linux extras
 

@@ -341,7 +341,7 @@ None is fully met: on Windows only the Intel processor's registers have been rea
 | 7 | Better AMD and Intel compatibility | Partly. Families Cinder doesn't know get a sentence; nothing is called supported that was not at least written and unit-tested. |
 | 8 | Windows/Linux feature parity | Partly. Parity in reading temperature, power, limit reasons, requested voltage and fan speeds; case fan control in beta, on Nuvoton chips and while Cinder is open; no power limits or AMD extras on Windows (`support.md`, section 5). |
 | 9 | Standardized hardware data | Mostly. One table of readings and of why one is missing, filled on both systems, and shared decoding. The holes are the readings that stay blank without a reason (sections 2 and 3). |
-| 10 | Install, update, stop, uninstall safely | Partly. Set up, Update and Remove are buttons with one permission prompt each, and the service stops itself. The update path, the installer's and the uninstaller's part have not been run. |
+| 10 | Install, update, stop, uninstall safely | Partly. Set up, Update and Remove are buttons with one permission prompt each, and the service stops itself. The update has since run on one laptop, the installer's and the uninstaller's part in a virtual machine. |
 
 ## Outstanding security concerns
 

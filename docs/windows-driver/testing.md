@@ -382,7 +382,7 @@ Builds of the source on 2026-12-29. **No fan has been set on a real board.**
 - The cases of section 3 (A to K), except the parts of E, F, G and J that the table above covers.
 - Before Beta 0.21.2, clicking Yes at Windows' prompt from the window: set-up and removal were run directly from an
   administrator's session, which is the same program the prompt starts.
-- Updating from an older Cinder's service (both builds had the same version).
+- Updating from an older Cinder's service (both builds had the same version). Done since on the laptop, 0.21.0 to 0.21.2.
 - The watchdog, the 2-minute limit, a busy shared lock, sleep and wake, another monitoring program at the same time.
 - Pre-release 1's Linux changes on real hardware: the helper's fixes are unit-tested against a made-up system only, and
   the changed helper was not installed or run.

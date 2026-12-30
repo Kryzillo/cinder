@@ -236,8 +236,8 @@ AMD Radeon on Linux:
 - [ ] After the graphics driver reset itself (the screen went black for a moment and came back): do clocks and voltage
       stay at stock until you apply again?
 
-AMD Radeon on Windows is experimental; so far one tester has tried it, on a Radeon RX 7800 XT. It's off until you turn
-on **Settings → AMD graphics tuning**. Each time Cinder applies a tune, also when it starts, everything set on AMD
+AMD Radeon on Windows is in beta; so far one tester has tried it, on a Radeon RX 7800 XT. It's off until you turn
+on **Settings → Experimental Features → AMD GPU tuning (beta)**. Each time Cinder applies a tune, also when it starts, everything set on AMD
 Software's Tuning page is reset first.
 
 - [ ] First make a test report: it lists what your card offers, without changing anything. Then try the fan curve or a
@@ -356,7 +356,7 @@ want to keep.
 
 ### Updates
 
-Once a finished version newer than yours is out (pre-releases aren't offered):
+Once a finished version newer than yours is out (or a pre-release, with **Download pre-release versions** on in Settings → Updates):
 
 - [ ] Does a notice appear at the top soon after Cinder starts, with your version and the new one? (**Settings →
       Updates → Check for updates** looks again.) With no newer version, does it stay quiet?

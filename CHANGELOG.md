@@ -5,7 +5,7 @@ counts changes made between releases. The betas before 0.19.0 were numbered 3.0.
 
 ## Beta 0.21.2
 
-Not released yet.
+Released 2026-12-30.
 
 **Added**
 
@@ -27,6 +27,8 @@ Not released yet.
 
 **Known limits**
 
+- Windows: while another monitoring or fan program keeps Cinder from the sensor chip, case fans it runs keep their last
+  speed, even when the PC gets hot.
 - Windows: a Direct3D 11 game in exclusive fullscreen hides the overlay. Use the game's borderless mode.
 
 ## Beta 0.21.1

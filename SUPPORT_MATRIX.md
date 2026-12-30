@@ -1,7 +1,7 @@
 # Support matrix
 
 Only combinations Cinder has actually been run on are listed as tested. Everything else is untested, even when
-the code is written for it. Last updated for **Beta 0.21.1**. (The betas before 0.19.0 were numbered
+the code is written for it. Last updated for **Beta 0.21.2**. (The betas before 0.19.0 were numbered
 3.0.0-beta.N.)
 
 Builds: x86-64 only. Linux binaries need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35, RHEL/Alma/Rocky
@@ -35,7 +35,8 @@ Nothing is compiled for a specific CPU model.
 | An MSI laptop: Windows 11 Home, Beta 0.21.0 (builds of the source, before it was published) | Intel Core i7-12800HX, Intel graphics only, board MS-1545, a 95 Wh battery (plugged in, at about 97%), a wired Killer E3100G 2.5G | The automatic tests. The developer checks in TESTING.md: the event logs, 30 days back, also from a task without administrator rights; the battery, the same two ways, and for half a minute as with its page on screen; the sensor log and a real report; ten pings to the router, the latency monitor for 12 seconds, the counters, the same download, and the frame counter beside it. Pictures of the Tuning tabs and the Stress test page, drawn in software from made-up data. | Automatic tests: 834 of 834 passed, 26 left out because they need a person or real use of the PC. Logs: 16 firmware speed limits, listed as 2 events, and 7 program crashes, the same counts as PowerShell's `Get-WinEvent`; no blue screen, hardware error, unexpected shutdown, driver reset or drive error in them; about 0.5 s for a scan, and a second one added nothing. Battery: design 95.0 Wh, full charge 72.762 Wh, 70.422 Wh left, 16.22 V, not charging, the same as Windows' own figures and `powercfg /batteryreport`; wear 23.4%; it reports no temperature and no charge cycles. Report: no name of a crashed program and not the PC's name. Network: 10 of 10 pings, 0.50 ms on average as administrator and 0.32 ms without; 12 asks in 12 seconds; counters equal to `Get-NetAdapterStatistics`; the download counted as 20,000,206 bytes, as administrator and as an ordinary program of an account with the FPS permission; the frame counter still recorded frames. Not run here: the new pages in Cinder's own window; charging, unplugging and time left (nobody was at the laptop); Wi-Fi (not connected); a pulled cable; a sleep; a game with this version; the motherboard's sensor chip (its switch is off). |
 | SteamOS PC, the published Beta 0.21.0 files | The PC above; its real installation was left alone | The tarball's checksum; Beta 0.20.0's `install.sh`, then 0.21.0's over it, in a throwaway home folder; `--version` and `--self-test`. | Pass; the settings file was unchanged. Not run: the published build's window, Set up again for the background service, or the update from inside Cinder on Linux. |
 | Windows 11 VM, the published Beta 0.21.0 files | Virtual machine without a graphics card or sensors | Checksums; the setup program over Beta 0.20.0; `--version` and `--self-test` of the installed and the portable program; the window; then the published Beta 0.20.0 updating itself to 0.21.0 from Settings → Updates. | Pass. One entry in the list of installed apps, the settings unchanged, and the new version opened by itself. |
-| Windows 11 VM, Beta 0.21.2 (builds of the source, not yet released) | The same, with PawnIO 2.2.0 | The automatic tests (863). The setup program over Beta 0.21.1 and over itself, and the uninstaller from Cinder's Settings. The Settings and Tuning pages on the screen. The hardware service with case fan control on, as far as a PC without a sensor chip goes: docs/windows-driver/testing.md, "Results". | Pass. No fan was set: the machine has none. |
+| Windows 11 VM, Beta 0.21.2 (builds of the source, before it was published) | The same, with PawnIO 2.2.0 | The automatic tests (863). The setup program over Beta 0.21.1 and over itself, and the uninstaller from Cinder's Settings. The Settings and Tuning pages on the screen. The hardware service with case fan control on, as far as a PC without a sensor chip goes: docs/windows-driver/testing.md, "Results". | Pass. No fan was set: the machine has none. |
+| The MSI laptop and the SteamOS PC above, Beta 0.21.2 (the same source) | Same | Installed over Beta 0.21.0 on both; on the laptop also the hardware service updated; on the PC the installed program's `--self-test`. | Pass: settings unchanged on both, and the service read the laptop's processor. No case fan was set on Windows: the laptop's sensor chip isn't one Cinder knows. |
 | Windows 11 VM, Beta 0.21.1 (a build of the source, before it was published) | The same virtual machine, with PawnIO and the hardware service | The automatic tests. Then **Uninstall…** in Settings → Troubleshooting, with the setup program run as an ordinary user and as administrator, and the portable copy's row. | Pass: 835 tests. Cinder closed by itself first; the program, its shortcuts, Open at login, the logs and, after Windows' permission prompt, the hardware service were gone; settings, recorded data and PawnIO stayed. Installed as administrator, Windows asked before the uninstaller started, and saying no left everything in place. Not run here: a tuned graphics card, or NVIDIA tuning's background task. |
 | The MSI laptop above, Beta 0.21.1 (the same build) | Same | The setup program over Beta 0.21.0 as an ordinary user, the hardware service updated, then **Uninstall…** by its owner, by hand. | Pass: settings unchanged by the update, and the service read the processor. The owner reports that uninstalling works. |
 | Windows 11 VM and SteamOS PC, the published Beta 0.21.1 files | As above; the PC's real installation was left alone | Checksums; Beta 0.21.0, then 0.21.1 over it (on the PC in a throwaway home folder); `--version` and `--self-test`; on the VM also the window, then **Uninstall…** without the hardware service. | Pass; settings unchanged by the update, and nothing of the program left after uninstalling. Not run: the update from inside Cinder. |
@@ -129,7 +130,7 @@ run.
 | Processor power | AMD processors of those families that report energy counters | Written, not yet run on real hardware; testers wanted |
 | Case fan speeds, board temperatures and, since Beta 0.21.0 itself, voltages (experimental, off by default) | Boards with a Nuvoton NCT6791D, NCT6792D, NCT6793D, NCT6795D, NCT6796D, NCT6797D, NCT6798D or NCT6799D, or an ITE IT8620E, IT8628E, IT8686E, IT8688E or IT8689E, as the first sensor chip | Written, not yet run on real hardware; testers wanted |
 | Case fan control (beta, off by default, since Beta 0.21.2) | Boards with one of those Nuvoton chips; ITE chips are only read | Written, not yet run on real hardware; testers wanted |
-| The hardware service itself: set-up, update and removal through Windows' permission prompt, starting with Cinder and stopping after it, removal by the uninstaller | Any Windows PC with PawnIO 2.2.0 or newer | Set up and started with Cinder on one laptop; updating and removing it only in a virtual machine or not at all: docs/windows-driver/testing.md, "Results"; testers wanted |
+| The hardware service itself: set-up, update and removal through Windows' permission prompt, starting with Cinder and stopping after it, removal by the uninstaller | Any Windows PC with PawnIO 2.2.0 or newer | Set up, updated and started with Cinder on one laptop; removing it only in a virtual machine: docs/windows-driver/testing.md, "Results"; testers wanted |
 | PawnIO loading with Memory Integrity on | | It loaded in the one virtual machine it was tried in (Windows 11, Secure Boot on); not known beyond that. Cinder needs no Windows protection off and never asks for it |
 
 Not read on Windows, with or without the service: AMD core voltage, power limits and limit reasons; Intel
@@ -159,7 +160,7 @@ Windows 11 virtual machine (no battery, graphics card or motherboard sensors), a
 
 **Sensor chips.** "Read on a real board" is one board, the ASUS TUF GAMING Z690-PLUS WIFI D4. On Linux a chip needs its
 driver loaded. Linux's own `it87` driver doesn't know the IT8688E; the version kept outside Linux does. Fan speeds are
-only ever set on NCT67xx chips, on Linux.
+only ever set on NCT67xx chips: on Linux and, since Beta 0.21.2, on Windows (beta, not yet run on a real board).
 
 | Chip | Linux driver | Linux | Windows |
 |---|---|---|---|
@@ -360,7 +361,7 @@ These have code paths but have never been run on the real thing:
   memory-controller load; usage and VRAM stay with Windows' counters). Up to beta.12 Cinder never read them, most
   likely because its check for AMD's ID didn't match the form the library uses (1002, not hex 0x1002); a tester's
   RX 7800 XT report showed only that the library wasn't used. beta.13's fix hasn't run on a real card.
-- **AMD graphics tuning on Windows** (beta.8, experimental, off by default): one tester's RX 7800 XT took power limit,
+- **AMD graphics tuning on Windows** (since beta.8, now in beta, off by default): one tester's RX 7800 XT took power limit,
   max and min core clock and max voltage through AMD's ADLX library (see above). Not yet confirmed: memory clock, fan
   curve and Zero RPM; re-applying at sign-in; the crash check that leaves out the risky settings; whether it works
   without administrator rights; whether AMD's driver reports heat as the limit on an RX 7900 XTX that is merely warm,
@@ -591,9 +592,9 @@ These have code paths but have never been run on the real thing:
 - Case fans are only controlled on Nuvoton (nct67xx) motherboard chips. The fans of the other chips in the table above
   are read, charted and can be renamed, where Linux has a driver for them; a second chip's are on the Sensors page only.
 - Case fans: a fan that never reports a speed (no speed wire, or run from a hub) can't be listed or set up, because
-  its header looks the same as an empty one. A header the BIOS itself runs at a fixed speed looks the same as one
+  its header looks the same as an empty one. On Linux, a header the BIOS itself runs at a fixed speed looks the same as one
   Cinder runs: if you give it a rule, then when you take the rule off or Cinder's service stops, that fan runs at full
-  speed until the PC restarts.
+  speed until the PC restarts. On Windows such a header is left alone.
 - On Windows, Command Prompt doesn't wait for Cinder's command-line options; use
   `start /b /wait cinder --self-test`.
 - Motherboard sensors: no board's voltage names or multipliers were checked against a meter. On Linux before 6.5, inputs
