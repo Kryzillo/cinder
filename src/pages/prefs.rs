@@ -314,9 +314,19 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
                 app.restart_with_safe_mode(&ctx, !safe);
             }
         });
-        if cfg!(target_os = "linux") && !app.offer_install {
+        if crate::setup::portable() {
             divider(ui);
-            row(ui, "Uninstall", "Removes Cinder and its background service from this PC", |ui| {
+            row(ui, "Uninstall", PORTABLE_REMOVE, |ui| {
+                if button(ui, Some(icon::FOLDER_OPEN), "Open folder", Kind::Secondary).clicked()
+                    && let Some(dir) = std::env::current_exe().ok().as_deref().and_then(std::path::Path::parent)
+                {
+                    sys::open(dir);
+                }
+            });
+        } else if !app.offer_install {
+            divider(ui);
+            let desc = if cfg!(windows) { "Removes Cinder from this PC, and its background parts if you set them up" } else { "Removes Cinder and its background service from this PC" };
+            row(ui, "Uninstall", desc, |ui| {
                 if ui.add_enabled_ui(app.busy.is_none(), |ui| button(ui, None, "Uninstall…", Kind::Danger)).inner.clicked() {
                     app.confirm = Some(crate::app::Confirm::Uninstall);
                 }
@@ -354,6 +364,11 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     }
     bug_dialog(app, &ctx, data);
 }
+
+/// Windows' portable copy has no uninstaller (README.txt in its zip says the same).
+const PORTABLE_REMOVE: &str = "This is the portable copy, so you remove it by deleting its folder. \
+    First undo what you turned on: Stock settings, then Apply, for anything you tuned; NVIDIA tuning; Open at login; and the hardware service. Then quit Cinder (Ctrl+Q). \
+    Your settings stay in %APPDATA%\\Cinder and the logs in %LOCALAPPDATA%\\Cinder: delete those too if you want everything gone.";
 
 const HW_ABOUT: &str = "Windows only gives the processor's temperature and power, and the fan speeds, to a kernel driver. \
     Cinder uses PawnIO for that, a signed driver you install yourself from pawnio.eu, and a small background service of its own that reads the sensors, sets no fan speed, power limit or voltage, and runs while Cinder is open. \
@@ -719,6 +734,16 @@ fn the_history_and_recording_card_has_every_switch() {
     (app.settings.storage_days, app.settings.games_record) = (0, false);
     let drawn = crate::pages::tests::texts(&ctx, &mut app, show);
     assert!(!drawn.iter().any(|t| t == "Programs using the drives" || t == "Frame rates in game sessions"), "{drawn:?}");
+}
+
+#[test]
+fn troubleshooting_says_how_to_remove_cinder_on_windows_too() {
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, false, None);
+    let drawn = crate::pages::tests::texts(&ctx, &mut app, show);
+    let has = |s: &str| drawn.iter().any(|t| t == s);
+    // (a test program is no installed copy: on Windows that's the portable one's row, which starts no uninstaller)
+    assert!(has("Uninstall") && has("Uninstall…") != cfg!(windows) && has("Open folder") == cfg!(windows), "{drawn:?}");
 }
 
 #[test]

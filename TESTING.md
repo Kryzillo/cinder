@@ -636,7 +636,8 @@ backed up to OneDrive or another cloud service, that service will copy the repor
 
 ## Uninstall
 
-- **Windows:** Settings, then Apps, then Installed apps, then Cinder, then Uninstall. An AMD card that Cinder tuned goes
+- **Windows:** In Cinder, go to **Settings**, then **Troubleshooting**, then **Uninstall** (since Beta 0.21.1), or use
+  Windows' own Settings, then Apps, then Installed apps, then Cinder, then Uninstall. Both do the same. An AMD card that Cinder tuned goes
   back to AMD's default settings by itself, and Windows' power plan gets its earlier values back. The logs, crash
   reports and downloaded game covers are deleted, so if something went wrong, save a bug report first. Your settings and what Cinder recorded stay
   in `%APPDATA%\Cinder`; delete that folder too if you want everything gone.

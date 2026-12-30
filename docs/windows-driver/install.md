@@ -150,8 +150,8 @@ on your PC may use PawnIO too; they lose their readings when it is gone. Restart
 
 ## What happens when you uninstall Cinder
 
-Windows' **Settings → Apps → Installed apps → Cinder → Uninstall** also removes the hardware service, if it is
-set up. Because the service lives in Program Files, the uninstaller needs Windows' permission for that, and asks in
+Windows' **Settings → Apps → Installed apps → Cinder → Uninstall** (or **Uninstall…** in Cinder's Settings →
+Troubleshooting, since Beta 0.21.1) also removes the hardware service, if it is set up. Because the service lives in Program Files, the uninstaller needs Windows' permission for that, and asks in
 a box of its own.
 
 - Say yes, and the service and its folder are removed.

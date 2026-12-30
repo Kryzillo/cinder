@@ -1,5 +1,6 @@
-//! Linux only: installing Cinder for the user (`--install`), the one-time privileged setup of the root helper (one
-//! pkexec password prompt), re-applying the tune, and uninstalling. Windows installs with its own setup program.
+//! Mostly Linux: installing Cinder for the user (`--install`), the one-time privileged setup of the root helper (one
+//! pkexec password prompt), re-applying the tune, and uninstalling.
+//! Windows installs and uninstalls with its own setup program, which Settings can start.
 
 #[cfg(target_os = "linux")]
 pub use linux::*;
@@ -12,6 +13,18 @@ pub fn bundled_helper_present() -> bool {
     #[cfg(target_os = "linux")]
     return linux::bundled_helper().is_some();
     #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Windows' portable copy (or a build): one the setup program didn't put in place, so there's no uninstaller for it.
+/// Looked up once: Settings asks for every frame.
+pub fn portable() -> bool {
+    #[cfg(windows)]
+    {
+        static IS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| !crate::sys::installed_copy());
+        *IS
+    }
+    #[cfg(not(windows))]
     false
 }
 
@@ -96,8 +109,22 @@ mod other {
     pub fn install() -> Result<PathBuf, String> {
         Err("On Windows, install Cinder with its setup program".into())
     }
+    /// The Settings button: starts the setup program's own uninstaller, which undoes what Cinder set on the PC, asks
+    /// for permission where it needs it, and ends a Cinder that is still open. Only started, not waited for: it
+    /// removes the program this runs in.
     pub fn uninstall() -> Result<(), String> {
-        Err("On Windows, uninstall Cinder from Settings > Apps".into())
+        #[cfg(windows)]
+        {
+            let exe = crate::sys::installed_dir().ok_or("Couldn't find Cinder's uninstaller")?.join("unins000.exe");
+            // /SILENT: Cinder has asked already; the progress window stays. Not from Cinder's own folder, which
+            // couldn't be deleted while a program works in it
+            let started = std::process::Command::new(&exe).args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]).current_dir(std::env::temp_dir()).spawn();
+            started.map_err(|e| format!("Couldn't start Cinder's uninstaller: {e}. Try Windows' Settings > Apps > Installed apps"))?;
+            crate::diag::log("uninstalling");
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        Err(NO.into())
     }
 }
 #[cfg(not(target_os = "linux"))]

@@ -138,6 +138,12 @@ fn main() -> eframe::Result {
     }
     if has("--install") || has("--uninstall") {
         sys::attach_console();
+        // (Settings asks first, and says what goes)
+        #[cfg(windows)]
+        if has("--uninstall") {
+            eprintln!("On Windows, uninstall Cinder from its Settings > Troubleshooting, or from Windows' Settings > Apps");
+            std::process::exit(1);
+        }
         let done = if has("--install") { setup::install().map(|p| format!("Installed Cinder to {}", p.display())) } else { setup::uninstall().map(|()| "Removed Cinder".into()) };
         match done {
             Ok(msg) => out(&msg),

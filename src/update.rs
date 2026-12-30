@@ -486,7 +486,7 @@ impl Copy {
     fn this() -> Result<Copy, String> {
         let exe = std::env::current_exe().map_err(|e| format!("Couldn't tell where Cinder is installed: {e}"))?;
         #[cfg(windows)]
-        let installed = sys::installed_dir().is_some_and(|d| d.canonicalize().ok().is_some_and(|d| exe.parent().and_then(|p| p.canonicalize().ok()) == Some(d)));
+        let installed = sys::installed_copy();
         #[cfg(target_os = "linux")]
         let (exe, installed) = Self::settle(exe, &crate::setup::install_dir());
         #[cfg(not(any(windows, target_os = "linux")))]

@@ -1325,7 +1325,7 @@ impl App {
             Confirm::EndProcess(_, name, _) => (format!("End “{name}”?"), END_BODY, "End process".to_string()),
             Confirm::Uninstall => (
                 "Uninstall Cinder?".to_string(),
-                "Removes Cinder, its app menu entry, start at login and game overlay, and its background service (asks for your password). Your GPU and CPU go back to stock at the next restart. Your settings stay in case you reinstall.",
+                if cfg!(windows) { UNINSTALL_WINDOWS } else { "Removes Cinder, its app menu entry, start at login and game overlay, and its background service (asks for your password). Your GPU and CPU go back to stock at the next restart. Your settings stay in case you reinstall." },
                 "Uninstall".to_string(),
             ),
             Confirm::Format(t) => {
@@ -1407,6 +1407,14 @@ impl App {
         }
     }
 }
+
+/// What cinder.iss's uninstaller does.
+const UNINSTALL_WINDOWS: &str = "Closes Cinder and removes it, its shortcuts, start at login, logs, crash reports and downloaded game covers.\n\n\
+    The processor's power settings go back to what they were, and an AMD card Cinder tuned goes back to AMD's defaults.\n\n\
+    If NVIDIA tuning or the hardware service is set up, Windows asks for permission to remove each: say no, and it stays on this PC. \
+    Every account on this PC shares the hardware service.\n\n\
+    PawnIO isn't removed, nor is the permission from Allow FPS….\n\n\
+    Your settings and what Cinder recorded stay in case you reinstall.";
 
 /// What a stress test does to the PC, said before every one starts. `blind`: this PC reports none of the
 /// temperatures the test would stop at, so the promise to stop for heat can't be made.

@@ -1834,6 +1834,12 @@ pub fn installed_dir() -> Option<std::path::PathBuf> {
     reg_str(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E2D7C3A-58B1-4B7E-9C0F-3A1D2B4C5E6F}_is1", "InstallLocation").map(Into::into)
 }
 
+/// Whether this is the copy the setup program put in place, rather than a portable one or a build.
+pub fn installed_copy() -> bool {
+    let here = std::env::current_exe().ok().and_then(|e| e.parent().and_then(|d| d.canonicalize().ok()));
+    here.is_some() && installed_dir().and_then(|d| d.canonicalize().ok()) == here
+}
+
 /// Waits for a program to end; false if it's still running after `ms`.
 pub fn wait_exit(pid: u32, ms: u32) -> bool {
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};

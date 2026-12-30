@@ -3,6 +3,14 @@
 Version numbers: before 1.0.0 the releases are called **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before 0.19.0 were numbered 3.0.0-beta.N.
 
+## Beta 0.21.1
+
+Not released yet.
+
+- Windows: Settings → Troubleshooting has **Uninstall…** too, as on Linux. It says what goes and what stays, then starts
+  the same uninstaller as Windows' Settings → Apps. In the portable copy, the row says how to remove it and opens its
+  folder.
+
 ## Beta 0.21.0
 
 Released 2026-12-29, after two pre-releases (`0.21.0-pre.1` and `0.21.0-pre.2`). This entry is what changed since the
