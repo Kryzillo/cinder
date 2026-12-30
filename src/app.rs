@@ -76,7 +76,7 @@ const WAITING_PERMISSION: &str = "Waiting for permission…";
 
 /// Windows: the experimental AMD tuning switch in Settings (read by the sampler too).
 pub static WIN_TUNING: AtomicBool = AtomicBool::new(false);
-/// Windows: the NVIDIA tuning (alpha) switch in Settings.
+/// Windows: the NVIDIA tuning (beta) switch in Settings.
 pub static WIN_NVIDIA: AtomicBool = AtomicBool::new(false);
 
 /// Tuning is shown wherever Cinder tunes something: Linux, and Windows for the processor's power-plan settings.
@@ -230,6 +230,8 @@ pub struct App {
     pub settings_error: Option<String>,
     /// The Settings page scrolls to its Updates card for this many more frames.
     pub show_update: u8,
+    /// Settings opens at its Experimental Features box: how many more frames it scrolls there.
+    pub show_experimental: u8,
     /// Windows: what the game overlay's window shows (`sync_settings` keeps it current).
     pub hud: Arc<Mutex<crate::hud::Cfg>>,
     pub procs: pages::processes::ProcsUi,
@@ -408,6 +410,7 @@ impl App {
         }
         let update = crate::update::Updater::default();
         if live {
+            update.pre_releases(settings.update_pre);
             let (tx, ctx2, update, check) = (jobs.0.clone(), ctx.clone(), update.clone(), settings.update_check);
             std::thread::spawn(move || {
                 if let Some((text, ok)) = update.after_restart() {
@@ -434,6 +437,7 @@ impl App {
             update_failed: None,
             settings_error,
             show_update: 0,
+            show_experimental: 0,
             hud,
             procs: Default::default(),
             net: Default::default(),

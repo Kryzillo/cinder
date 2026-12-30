@@ -221,44 +221,7 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             });
         });
     }
-    if cfg!(windows) {
-        ui.add_space(GAP);
-        card(ui, |ui| {
-            card_title(ui, icon::SLIDERS_HORIZONTAL, "Graphics tuning", "Experimental");
-            ui.add_space(12.0);
-            let desc = "Power limit, clocks, voltage and fan curve for AMD Radeon cards, through AMD's driver. Tried on one card so far. \
-                        Each time Cinder applies a tune, also when it starts, everything set on AMD Software's Tuning page is reset first. \
-                        Turning it off leaves the card as it is: click Stock settings, then Apply, to undo a tune first.";
-            row(ui, "AMD graphics tuning", desc, |ui| {
-                if toggle(ui, &mut app.settings.amd_tuning, "AMD graphics tuning").changed() {
-                    crate::app::WIN_TUNING.store(app.settings.amd_tuning && app.safe.is_none(), std::sync::atomic::Ordering::Relaxed);
-                    changed = true;
-                }
-            });
-        });
-    }
-    // shown while on even without NVIDIA's library (safe mode), so it can always be turned off
-    if app.settings.nvidia_tuning || data.info.gpu_driver.starts_with("NVIDIA") {
-        ui.add_space(GAP);
-        card(ui, |ui| {
-            card_title(ui, icon::SLIDERS_HORIZONTAL, "Graphics tuning", "Alpha");
-            ui.add_space(12.0);
-            let admin = if cfg!(windows) { " Windows asks for permission once to set it up." } else { "" };
-            let desc = format!("Power limit, clock offsets and fan curve for NVIDIA cards. {}{admin}", crate::pages::tuning::NV_WARNING);
-            row(ui, "NVIDIA tuning (alpha)", &desc, |ui| {
-                if toggle(ui, &mut app.settings.nvidia_tuning, "NVIDIA tuning (alpha)").changed() {
-                    changed = true;
-                    crate::pages::tuning::nvidia_switched(app, &ctx, data);
-                }
-            });
-            let off = if cfg!(windows) {
-                "Turning it off stops Cinder changing the card, sets its power limit and clock offsets back to stock and removes the background task (Windows asks for permission; if you say no, click Stock settings, then Apply, first)."
-            } else {
-                "Turning it off stops Cinder changing the card. What it already set stays until the PC restarts: click Stock settings, then Apply, to undo it first."
-            };
-            ui.label(RichText::new(off).font(regular(SMALL)).color(pal().text3));
-        });
-    }
+    changed |= experimental_card(app, ui, data);
     ui.add_space(GAP);
     card(ui, |ui| {
         card_title(ui, icon::LIFEBUOY, "Troubleshooting", "");
@@ -375,8 +338,88 @@ const HW_ABOUT: &str = "Windows only gives the processor's temperature and power
     Nothing is installed or set up until you click a button here. \
     These readings are new and have been run on one Intel laptop so far. \
     Before updating or removing PawnIO, close Cinder: its service keeps PawnIO open until about 15 seconds after Cinder closes.";
-const HW_BOARD: &str = "Also read the motherboard's sensor chip (fan speeds, temperatures, voltages)";
-const HW_BOARD_WARNING: &str = "It hasn't been run on real boards yet. Don't use it alongside the board maker's own fan software, which talks to the same chip. It sets no fan speed. On Nuvoton chips it opens the lock on the sensor registers when the firmware closed it, as other monitoring tools do.";
+const HW_BOARD: &str = "Motherboard sensors (beta)";
+const HW_BOARD_WARNING: &str = "Reads fan speeds, temperatures and voltages from the motherboard's sensor chip. Not yet tried on a real board. Don't use it together with the board maker's fan software.";
+
+/// Everything in Cinder that is still being tested, with its switches, in one box. A graphics card's switch is there only
+/// with such a card in the PC, or while it's on, so it can always be turned off. No box when there's nothing to switch.
+/// True when a setting changed.
+fn experimental_card(app: &mut App, ui: &mut Ui, data: &mut Shared) -> bool {
+    let [amd, nvidia] = data.info.gpu_makers;
+    let amd = cfg!(windows) && (amd || app.settings.amd_tuning);
+    let nvidia = nvidia || app.settings.nvidia_tuning;
+    // (only Windows ever looks at the hardware service)
+    let hw = app.hw.lock().unwrap().0.clone();
+    let board = app.hw.lock().unwrap().1 != 0;
+    if !(amd || nvidia || board) {
+        return false;
+    }
+    let ctx = ui.ctx().clone();
+    let mut changed = false;
+    ui.add_space(GAP);
+    let r = ui.scope(|ui| card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(RichText::new(icon::WARNING).font(regular(18.0)).color(pal().warn));
+            ui.label(RichText::new("Experimental Features").font(semibold(TITLE)).color(pal().text));
+        });
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new("Still being tested. They can be wrong, crash a game or freeze the PC. All are off until you turn them on.").font(regular(SMALL)).color(pal().text3)).wrap());
+        ui.add_space(12.0);
+        let mut first = true;
+        let mut next = |ui: &mut Ui| if !std::mem::take(&mut first) { divider(ui) };
+        if amd {
+            next(ui);
+            let desc = "Power limit, clocks, voltage and fan curve for Radeon cards. Applying a tune first resets AMD Software's Tuning page. Before you turn this off, click Stock settings, then Apply.";
+            row(ui, "AMD GPU tuning (beta)", desc, |ui| {
+                if toggle(ui, &mut app.settings.amd_tuning, "AMD GPU tuning (beta)").changed() {
+                    crate::app::WIN_TUNING.store(app.settings.amd_tuning && app.safe.is_none(), std::sync::atomic::Ordering::Relaxed);
+                    app.ctl.refresh_tune.store(true, std::sync::atomic::Ordering::Release);
+                    changed = true;
+                }
+            });
+        }
+        if nvidia {
+            next(ui);
+            let off = if cfg!(windows) {
+                "Windows asks for permission to set it up, and again to remove it when you turn it off, which sets the card back to stock."
+            } else {
+                "Before you turn this off, click Stock settings, then Apply: otherwise the tune stays until the PC restarts."
+            };
+            row(ui, "NVIDIA GPU tuning (beta)", &format!("Power limit, clock offsets and fan curve. Not yet confirmed on a real card, so start with small changes. {off}"), |ui| {
+                if toggle(ui, &mut app.settings.nvidia_tuning, "NVIDIA GPU tuning (beta)").changed() {
+                    changed = true;
+                    crate::pages::tuning::nvidia_switched(app, &ctx, data);
+                }
+            });
+        }
+        if board {
+            next(ui);
+            // while the service is set up the switch is the service's: it shows what the service does, and changing it
+            // sets the service up again. What it shows afterwards is what that left, whether or not it went through
+            let mut on = hw_board_shown(&hw, app.settings.hw_board);
+            let set_up = hw.service.is_some();
+            let note = if set_up { "Windows asks for permission when you change this." } else { "Needs the hardware service, under Hardware sensors above." };
+            row(ui, HW_BOARD, &format!("{HW_BOARD_WARNING} {note}"), |ui| {
+                if ui.add_enabled_ui(app.busy.is_none(), |ui| toggle(ui, &mut on, HW_BOARD)).inner.changed() {
+                    if set_up {
+                        app.hw_job(&ctx, HwJob::SetUp, on);
+                    } else {
+                        app.settings.hw_board = on;
+                        changed = true;
+                    }
+                }
+            });
+        }
+    })).response;
+    // over a few frames, as the Updates card does
+    if app.show_experimental > 0 {
+        app.show_experimental -= 1;
+        ui.scroll_to_rect_animation(r.rect, Some(Align::TOP), egui::style::ScrollAnimation::none());
+        ctx.request_repaint();
+    }
+    changed
+}
 
 /// What the motherboard switch shows: once the service is set up, what the service does (its config.json, the same
 /// on every Windows account, whatever became of the set-up that last wrote it); before that, this account's choice
@@ -445,13 +488,14 @@ fn hw_action(state: &State) -> Option<&'static str> {
 }
 
 /// Windows: PawnIO and Cinder's hardware service: what they are for, the state they are in, the buttons that state
-/// allows, and whether the service also reads the motherboard's chip. Nothing is installed without one of the buttons.
+/// allows. Nothing is installed without one of the buttons. (Whether it also reads the motherboard's chip is under
+/// Experimental Features.)
 pub fn hw_card(app: &mut App, ui: &mut Ui) {
     let (found, at) = app.hw.lock().unwrap().clone();
     let state = crate::hw::setup::state(&found, at);
     let live = found.status.as_ref().filter(|st| st.live(at));
     let (ctx, idle) = (ui.ctx().clone(), app.busy.is_none());
-    let mut board = hw_board_shown(&found, app.settings.hw_board);
+    let board = hw_board_shown(&found, app.settings.hw_board);
     card(ui, |ui| {
         card_title(ui, icon::THERMOMETER, "Hardware sensors", "");
         ui.add_space(6.0);
@@ -477,21 +521,6 @@ pub fn hw_card(app: &mut App, ui: &mut Ui) {
                     }
                 }
             });
-        });
-        divider(ui);
-        // while the service is set up the switch is the service's: it shows what the service does, and changing it
-        // sets the service up again. What it shows afterwards is what that left, whether or not it went through
-        let set_up = found.service.is_some();
-        let warning = format!("{HW_BOARD_WARNING}{}", if set_up { " Changing this sets the service up again, so Windows asks for permission." } else { "" });
-        row(ui, &format!("{HW_BOARD} — experimental"), &warning, |ui| {
-            if ui.add_enabled_ui(idle, |ui| toggle(ui, &mut board, HW_BOARD)).inner.changed() {
-                if set_up {
-                    app.hw_job(&ctx, HwJob::SetUp, board);
-                } else {
-                    app.settings.hw_board = board;
-                    app.sync_settings();
-                }
-            }
         });
     });
 }
@@ -747,6 +776,35 @@ fn troubleshooting_says_how_to_remove_cinder_on_windows_too() {
 }
 
 #[test]
+fn experimental_features_share_one_box_and_name_only_what_the_pc_has() {
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, false, None);
+    fn page<const AMD: bool, const NV: bool, const HW: bool>(app: &mut App, ui: &mut Ui, data: &mut Shared) {
+        app.hw.lock().unwrap().1 = 0;
+        if HW {
+            hw_demo(app, data, 1);
+        }
+        data.info.gpu_makers = [AMD, NV];
+        show(app, ui, data);
+    }
+    let mut shown = |amd_on: bool, nv_on: bool, page: fn(&mut App, &mut Ui, &mut Shared)| {
+        (app.settings.amd_tuning, app.settings.nvidia_tuning) = (amd_on, nv_on);
+        let drawn = crate::pages::tests::texts(&ctx, &mut app, page);
+        let n = |what: &str| drawn.iter().filter(|t| *t == what).count();
+        [n("Experimental Features"), n("AMD GPU tuning (beta)"), n("NVIDIA GPU tuning (beta)"), n(HW_BOARD)]
+    };
+    let win = cfg!(windows) as usize;
+    // no such card and nothing on: no box, as on a laptop with Intel graphics
+    assert_eq!(shown(false, false, page::<false, false, false>), [0; 4]);
+    assert_eq!(shown(false, false, page::<true, false, false>), [win, win, 0, 0], "on Linux AMD tuning isn't experimental");
+    assert_eq!(shown(false, false, page::<false, true, false>), [1, 0, 1, 0]);
+    assert_eq!(shown(false, false, page::<true, true, true>), [1, win, 1, 1]);
+    assert_eq!(shown(false, false, page::<false, false, true>), [1, 0, 0, 1]);
+    // one that's on can always be turned off, whatever became of the card
+    assert_eq!(shown(true, true, page::<false, false, false>), [1, win, 1, 0]);
+}
+
+#[test]
 fn the_updates_card_has_a_switch_for_each_thing_cinder_asks_the_internet_for_by_itself() {
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, false, None);
@@ -842,7 +900,7 @@ fn the_hardware_sensors_card_offers_only_what_the_state_allows() {
         // no more than is true: nothing here ran on real hardware, the service does write one lock bit on Nuvoton
         // chips (so no "only reads"), and PawnIO can't be updated under an open Cinder
         assert!(has(d, "have been run on one Intel laptop so far") && has(d, "Before updating or removing PawnIO, close Cinder") && !has(d, "only reads"), "{d:?}");
-        assert!(has(d, HW_BOARD) && has(d, "experimental") && has(d, "It hasn't been run on real boards yet.") && has(d, "it opens the lock on the sensor registers"), "{d:?}");
+        assert!(!has(d, HW_BOARD), "that switch is under Experimental Features: {d:?}");
         assert!(has(d, state), "{state}: {d:?}");
         for button in ["Get PawnIO…", "Set up…", "Update…", "Remove"] {
             assert_eq!(d.iter().any(|t| t == button), button == action, "{button} while {state}: {d:?}");
@@ -864,8 +922,8 @@ fn the_hardware_sensors_card_offers_only_what_the_state_allows() {
     assert!(has(&drawn[0], "Needs more rights") && has(&drawn[1], "Needs Cinder's hardware service, which isn't set up: Settings → Hardware sensors → Set up…"));
     assert!(!has(&drawn[2], "Needs more rights") && has(&drawn[2], "Desktop CPUs slow themselves down at"), "{:?}", drawn[2]);
     // only a service that is set up is set up again by the switch, which then says so
-    let again = "Changing this sets the service up again, so Windows asks for permission.";
-    assert_eq!([0, 1, 2].map(|i| has(&cards[i], again)), [false, false, true]);
+    let again = "Windows asks for permission when you change this.";
+    assert_eq!([0, 1, 2].map(|i| has(&drawn[i], again)), [false, false, true]);
     assert!(has(&cards[2], "Nuvoton NCT6798D"), "{:?}", cards[2]);
 }
 

@@ -763,3 +763,30 @@ fn feature_shots_of_layouts() {
         }
     }
 }
+
+/// Settings' experimental box, the way there from Tuning, and the overlay page after a game in exclusive fullscreen.
+/// `SHOTS_DIR=/some/dir cargo test experimental_pictures -- --ignored`
+#[test]
+#[ignore]
+fn experimental_pictures() {
+    let dir = std::path::PathBuf::from(std::env::var("SHOTS_DIR").unwrap_or_else(|_| "shots".into()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1100.0, 900.0)).with_pixels_per_point(1.0).build_eframe(|cc| App::build(&cc.egui_ctx, false, None));
+    let shared = h.state().shared.clone();
+    h.state_mut().setup_needed = false;
+    h.state_mut().settings = crate::settings::Settings::default();
+    crate::pages::tuning::demo(h.state_mut(), &mut shared.lock().unwrap(), true);
+    h.state_mut().settings.nvidia_tuning = false;
+    {
+        let mut data = shared.lock().unwrap();
+        crate::pages::prefs::hw_demo(h.state_mut(), &mut data, 2);
+        data.info.gpu_makers = [true, true];
+    }
+    *crate::hud::COVERED.lock().unwrap() = Some("game.exe".into());
+    for (page, name) in [(Page::Settings, "experimental"), (Page::Tuning, "tuning-gpu-off"), (Page::Overlay, "overlay-hidden")] {
+        (h.state_mut().page, h.state_mut().tuning.tab, h.state_mut().show_experimental) = (page, 0, if name == "experimental" { 4 } else { 0 });
+        h.run_steps(8);
+        h.render().expect("render").save(dir.join(format!("{name}.png"))).unwrap();
+    }
+    *crate::hud::COVERED.lock().unwrap() = None;
+}

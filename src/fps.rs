@@ -230,7 +230,7 @@ mod win {
     }
 
     /// A running program's file name.
-    fn program_name(pid: u32) -> Option<String> {
+    pub fn program_name(pid: u32) -> Option<String> {
         use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
         let (mut path, mut len) = ([0u16; 1024], 1024);
         // SAFETY: the handle is checked and closed; `len` is the buffer's length going in and the path's coming out

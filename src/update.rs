@@ -1,7 +1,7 @@
-//! Updating Cinder from its own GitHub releases: finding the newest stable one, downloading and checking the right
+//! Updating Cinder from its own GitHub releases: finding the newest one (stable, unless the user also wants pre-releases), downloading and checking the right
 //! file, and installing it once the user says so. The Settings page draws it (pages/update.rs).
 //!
-//! What a release may do here is narrow on purpose. Its version comes from a plain x.y.z tag, every address is put
+//! What a release may do here is narrow on purpose. Its version comes from a plain x.y.z or x.y.z-pre.n tag, every address is put
 //! together from Cinder's own repository and only compared with what GitHub's answer says, redirects are followed to
 //! GitHub's hosts alone, and nothing is written down as a program before its size and SHA-256 match.
 //! shortcut: the checksums come from the same GitHub account as the files, so they catch damage and tampering on the
@@ -64,16 +64,28 @@ fn stable(tag: &str) -> Option<Version> {
     (v.pre.is_empty() && v.build.is_empty()).then_some(v)
 }
 
-/// The newest stable release in GitHub's list, whatever order it's in. Err when the answer can't be read or lists none.
-fn newest(json: &[u8], family: Family, arch: &str) -> Result<Release, String> {
+/// "v0.22.0-pre.1", as Cinder's pre-releases are tagged since Beta 0.20.0. Not the older v3.0.0-beta.18, which would
+/// count as newer than everything.
+fn pre_release(tag: &str) -> Option<Version> {
+    let v = Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()?;
+    let ours = v.pre.strip_prefix("pre.").is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
+    (ours && v.build.is_empty()).then_some(v)
+}
+
+/// The newest release in GitHub's list, whatever order it's in: a stable one, or with `pre` also a pre-release. Err when the answer can't be read or lists none.
+fn newest(json: &[u8], family: Family, arch: &str, pre: bool) -> Result<Release, String> {
     let list: serde_json::Value = serde_json::from_slice(json).map_err(|_| UNREADABLE)?;
     let best = list
         .as_array()
         .ok_or(UNREADABLE)?
         .iter()
-        // a release that doesn't say it's neither a draft nor a pre-release isn't offered
-        .filter(|r| r["draft"] == false && r["prerelease"] == false)
-        .filter_map(|r| Some((stable(r["tag_name"].as_str()?)?, r)))
+        // a release that doesn't say it's no draft and whether it's a pre-release isn't offered, nor one whose tag
+        // says otherwise
+        .filter(|r| r["draft"] == false)
+        .filter_map(|r| {
+            let tag = r["tag_name"].as_str()?;
+            Some((if r["prerelease"].as_bool()? { pre_release(tag).filter(|_| pre)? } else { stable(tag)? }, r))
+        })
         .max_by(|a, b| a.0.cmp(&b.0));
     let (version, r) = best.ok_or("GitHub doesn't list a finished release of Cinder right now.")?;
     let tag = r["tag_name"].as_str().unwrap_or_default();
@@ -347,13 +359,13 @@ fn refused(r: &Reply) -> String {
     }
 }
 
-/// Asks GitHub for the newest stable release.
-fn check(net: &dyn Net, family: Family, arch: &str) -> Result<Release, Fail> {
+/// Asks GitHub for the newest release (`newest`).
+fn check(net: &dyn Net, family: Family, arch: &str, pre: bool) -> Result<Release, Fail> {
     let r = net.get(API)?;
     if r.status != 200 {
         return Err(refused(&r).into());
     }
-    Ok(newest(&read_all(r.body, MAX_ANSWER)?, family, arch)?)
+    Ok(newest(&read_all(r.body, MAX_ANSWER)?, family, arch, pre)?)
 }
 
 /// Whether `url` is an address GitHub serves its releases' files from.
@@ -841,9 +853,9 @@ pub enum Stage {
 #[derive(Clone, Debug)]
 pub struct View {
     pub stage: Stage,
-    /// The newest stable release, once one newer than this version is known.
+    /// The newest release, once one newer than this version is known.
     pub found: Option<Release>,
-    /// The newest stable version, newer or not.
+    /// The newest version, newer or not.
     pub latest: Option<Version>,
     /// When GitHub last answered ("2026-12-25 14:05:09"): Cinder may have been open for days.
     pub checked: Option<String>,
@@ -853,6 +865,8 @@ struct Inner {
     view: Mutex<View>,
     stop: AtomicBool,
     started: AtomicBool,
+    /// Pre-releases count too (Settings → Updates).
+    pre: AtomicBool,
     /// What `unpack` left, its checksum, and the lock that goes with it.
     staged: Mutex<Option<(Vec<PathBuf>, String, Lock)>>,
     net: Box<dyn Net>,
@@ -870,7 +884,7 @@ impl Default for Updater {
 impl Updater {
     fn with(net: Box<dyn Net>) -> Self {
         let view = View { stage: Stage::Idle, found: None, latest: None, checked: None };
-        Updater(Arc::new(Inner { view: Mutex::new(view), stop: AtomicBool::new(false), started: AtomicBool::new(false), staged: Mutex::new(None), net }))
+        Updater(Arc::new(Inner { view: Mutex::new(view), stop: AtomicBool::new(false), started: AtomicBool::new(false), pre: AtomicBool::new(false), staged: Mutex::new(None), net }))
     }
 
     fn lock(&self) -> MutexGuard<'_, View> {
@@ -879,6 +893,11 @@ impl Updater {
 
     pub fn view(&self) -> View {
         self.lock().clone()
+    }
+
+    /// Whether pre-releases are offered from the next check on.
+    pub fn pre_releases(&self, on: bool) {
+        self.0.pre.store(on, Relaxed);
     }
 
     /// Pictures and tests: show this.
@@ -918,7 +937,7 @@ impl Updater {
             ctx.request_repaint();
             let copy = Copy::this();
             let family = copy.as_ref().map_or(Family::Tarball, |c| c.family);
-            let found = check(&*self.0.net, family, std::env::consts::ARCH);
+            let found = check(&*self.0.net, family, std::env::consts::ARCH, self.0.pre.load(Relaxed));
             let offline = matches!(&found, Err(e) if e.offline);
             self.checked(found, copy, &installed());
             ctx.request_repaint();

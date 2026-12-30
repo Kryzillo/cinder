@@ -24,7 +24,12 @@ fn release(tag: &str, draft: bool, pre: bool) -> Value {
 }
 
 fn find(list: &[Value]) -> Result<Release, String> {
-    newest(&serde_json::to_vec(list).unwrap(), Family::Tarball, X64)
+    newest(&serde_json::to_vec(list).unwrap(), Family::Tarball, X64, false)
+}
+
+/// The version found with pre-releases switched on.
+fn find_pre(list: &[Value]) -> Option<String> {
+    newest(&serde_json::to_vec(list).unwrap(), Family::Tarball, X64, true).ok().map(|r| r.version.to_string())
 }
 
 type Answer = Box<dyn Fn() -> Result<Reply, Fail> + Send + Sync>;
@@ -151,6 +156,20 @@ fn pre_releases_and_drafts_are_never_offered() {
 }
 
 #[test]
+fn pre_releases_are_offered_once_the_user_wants_them() {
+    let (old, one, two, done) = (release("v0.21.0", false, false), release("v0.22.0-pre.2", false, true), release("v0.22.0-pre.10", false, true), release("v0.22.0", false, false));
+    let is = |list: &[Value], want: &str| assert_eq!(find_pre(list).as_deref(), Some(want));
+    is(&[old.clone(), two.clone(), one.clone()], "0.22.0-pre.10");
+    is(&[two.clone(), done, one], "0.22.0"); // the finished one is newer than its pre-releases
+    is(std::slice::from_ref(&old), "0.21.0");
+    assert_eq!(find(&[old.clone(), two]).unwrap().version, v("0.21.0"), "switched off");
+    // the old numbering, drafts, other marks, and a tag that says something else than GitHub's mark
+    for bad in [("v3.0.0-beta.18", false, true), ("v0.22.0-pre.1", true, true), ("v0.22.0-pre.1", false, false), ("v0.22.0", false, true), ("v0.22.0-rc.1", false, true), ("v0.22.0-pre", false, true), ("v0.22.0-pre.x", false, true), ("v0.22.0-pre.1.2", false, true)] {
+        is(&[release(bad.0, bad.1, bad.2), old.clone()], "0.21.0");
+    }
+}
+
+#[test]
 fn only_a_higher_version_is_an_update() {
     let _g = alone();
     let after = |latest: &str, mine: &str| {
@@ -185,7 +204,7 @@ fn only_a_higher_version_is_an_update() {
 fn github_troubles_are_told_in_words() {
     let ask = |r: Result<Reply, Fail>| {
         let r = Mutex::new(Some(r));
-        check(&Fake::default().on(API, move || r.lock().unwrap().take().unwrap()), Family::Tarball, X64).unwrap_err().text
+        check(&Fake::default().on(API, move || r.lock().unwrap().take().unwrap()), Family::Tarball, X64, false).unwrap_err().text
     };
     let soon = (unix_now() + 600).to_string();
     assert_eq!(ask(Ok(reply(403, &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", &soon)], vec![]))), "GitHub limits how often a PC may ask, and that limit is used up. Try again in about 10 minutes.");

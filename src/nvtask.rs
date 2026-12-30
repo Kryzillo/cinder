@@ -1,4 +1,4 @@
-//! Windows: NVIDIA tuning (alpha). NVIDIA's library only lets an administrator change settings and Cinder runs
+//! Windows: NVIDIA tuning (beta). NVIDIA's library only lets an administrator change settings and Cinder runs
 //! without admin rights, so a one-time setup (one Windows permission prompt) copies cinder.exe into an admin-only
 //! folder (%ProgramFiles%\Cinder\NVIDIA) and registers a scheduled task that runs that copy as SYSTEM (at sign-in,
 //! and again if it stops) with `--nvidia-daemon <tune.json>`. The task reads only that file, clamps every value into the card's own ranges (the
@@ -17,7 +17,7 @@ pub fn task_xml(exe: &str, tune: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Applies Cinder's NVIDIA tuning (alpha). Turning NVIDIA tuning off in Cinder removes it.</Description></RegistrationInfo>
+  <RegistrationInfo><Description>Applies Cinder's NVIDIA tuning (beta). Turning NVIDIA tuning off in Cinder removes it.</Description></RegistrationInfo>
   <Triggers>
     <LogonTrigger><Enabled>true</Enabled></LogonTrigger>
     <TimeTrigger><Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>2020-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>
@@ -450,7 +450,7 @@ mod win {
         }
     }
 
-    /// Applies the NVIDIA settings in the tune file (only with the alpha switch on). Returns the problems, and
+    /// Applies the NVIDIA settings in the tune file (only with its switch on). Returns the problems, and
     /// false when the card isn't answering, which may pass.
     fn apply(nv: &Nvml, path: &Path, dir: &Path, held: &mut bool, curve: &mut Option<Curve>) -> (Vec<String>, bool) {
         let cfg = tune::load_config(path, None);

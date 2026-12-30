@@ -266,7 +266,7 @@ pub struct Settings {
     pub gpu: Option<String>,
     /// Windows: the experimental AMD graphics tuning (off until the user turns it on).
     pub amd_tuning: bool,
-    /// NVIDIA graphics tuning, in alpha (off until the user turns it on; also saved in the tune as "nvidia_alpha", so
+    /// NVIDIA graphics tuning, in beta (off until the user turns it on; also saved in the tune as "nvidia_alpha", so
     /// the root helper and Windows' background task ignore NVIDIA settings without it).
     pub nvidia_tuning: bool,
     /// Windows: the hardware service also reads the motherboard's sensor chip (experimental; off until the user turns
@@ -305,6 +305,8 @@ pub struct Settings {
     pub keybinds: crate::keybinds::Saved,
     /// Ask GitHub for a newer Cinder once when it starts.
     pub update_check: bool,
+    /// Offer Cinder's pre-releases as updates too.
+    pub update_pre: bool,
     /// Windows: once when Cinder starts, the Epic Games covers that aren't on this PC are downloaded from Epic's server
     /// (games/covers.rs).
     pub epic_covers: bool,
@@ -353,6 +355,7 @@ impl Default for Settings {
             net_alert_every_min: 15,
             keybinds: Default::default(),
             update_check: true,
+            update_pre: false,
             epic_covers: true,
             overlay_lost: false,
             unsaved: false,

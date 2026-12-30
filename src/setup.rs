@@ -115,7 +115,9 @@ mod other {
     pub fn uninstall() -> Result<(), String> {
         #[cfg(windows)]
         {
-            let exe = crate::sys::installed_dir().ok_or("Couldn't find Cinder's uninstaller")?.join("unins000.exe");
+            let dir = crate::sys::installed_dir().ok_or("Couldn't find Cinder's uninstaller")?;
+            // (cinder.iss renames it; the first name is Inno Setup's, should that have failed)
+            let exe = Some(dir.join("uninstall.exe")).filter(|p| p.exists()).unwrap_or_else(|| dir.join("unins000.exe"));
             // /SILENT: Cinder has asked already; the progress window stays. Not from Cinder's own folder, which
             // couldn't be deleted while a program works in it
             let started = std::process::Command::new(&exe).args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]).current_dir(std::env::temp_dir()).spawn();

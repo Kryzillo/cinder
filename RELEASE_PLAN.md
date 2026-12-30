@@ -64,7 +64,7 @@ TESTING.md.
     time](TESTING.md#performance-over-time), [Laptops](TESTING.md#laptops), [Network
     diagnostics](TESTING.md#network-diagnostics), [Motherboard sensors](TESTING.md#motherboard-sensors-and-fan-names))
 
-NVIDIA tuning stays marked alpha and off by default until an NVIDIA card has passed its checks, and AMD tuning on
+NVIDIA tuning stays marked beta and off by default until an NVIDIA card has passed its checks, and AMD tuning on
 Windows stays marked experimental and off by default. If nobody with such a card turns up, 1.0.0 can ship with them that
 way.
 
@@ -93,7 +93,7 @@ SUPPORT_MATRIX.md has the full list under "Known limits". The ones people are mo
   unknown publisher. [docs/windows-driver/limits.md](docs/windows-driver/limits.md) has the limits and the open
   security concerns.
 - Downloads aren't signed: Windows shows a warning, and see "Signing" below.
-- NVIDIA tuning is alpha. Intel graphics cards, and graphics built into an AMD processor on Linux, can't be tuned.
+- NVIDIA tuning is in beta. Intel graphics cards, and graphics built into an AMD processor on Linux, can't be tuned.
 - Case fans can only be controlled on Linux, on motherboards with a Nuvoton fan chip. On Windows their speeds can be
   read (see above), not set.
 - Two graphics cards of the same model can't always be told apart. The graphics stress test then doesn't start (on

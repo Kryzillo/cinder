@@ -33,8 +33,8 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 | Motherboard sensors and case-fan speeds | Yes, where Linux has a driver for the board's chip; read on one real board (Nuvoton NCT6798D) | Experimental, off by default, not yet run on real hardware: fan speeds, temperatures and voltages on 13 Nuvoton and ITE chips, with PawnIO and the hardware service |
 | Memory, drives, network, displays, processes | Yes | Yes |
 | Game overlay | Yes, drawn by [MangoHud](https://github.com/flightlessmango/MangoHud) | Yes, in Cinder's own window above the game |
-| Tuning AMD Radeon graphics cards | Yes | Experimental, off by default |
-| Tuning NVIDIA graphics cards | Alpha, off by default | Alpha, off by default |
+| Tuning AMD Radeon graphics cards | Yes | Beta, off by default |
+| Tuning NVIDIA graphics cards | Beta, off by default | Beta, off by default |
 | Tuning Intel graphics cards | No | No |
 | Tuning the processor | Yes | Boost and maximum clock only, through the power plan |
 | Thermal throttling history | Yes, where the hardware reports it (see [Thermal history](#thermal-history)) | Graphics cards through their drivers; for the processor a firmware thermal zone that is limiting, and on Intel the processor's own reasons once the hardware service reads them (run on one laptop) |
@@ -52,9 +52,9 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 | Game library | Steam; Heroic and Legendary too, not yet tested on real installs | Tested on a VM only, with made-up Steam and Epic Games installs; the rebuilt Epic Games launcher's games were read on one real PC with one game; GOG Galaxy and the Xbox app not yet tested |
 | Game sessions | Yes, without frame rates; not yet tested with a real game | Two real games on one laptop (one from Steam, one from the rebuilt Epic Games launcher with anti-cheat): sessions with frame rates, after the one-time FPS permission; otherwise a VM with a stand-in for a game |
 
-**Experimental** means it has worked on one tester's card; for the motherboard's sensor chip on Windows it means less,
-since that has not run on a real board at all. **Alpha** means it has not run on a real card yet. Both stay off until
-you turn them on in Settings. **Written, not yet run on real hardware** means the code is there and is checked against
+**Beta** and **experimental** parts stay off until you turn them on in **Settings → Experimental Features**. AMD tuning on
+Windows has worked on one tester's card. NVIDIA tuning, and the motherboard's sensor chip on Windows, have not run on
+real hardware yet. **Written, not yet run on real hardware** means the code is there and is checked against
 simulated hardware only. Testers are wanted; [docs/windows-driver/testing.md](docs/windows-driver/testing.md) says what
 to check. No connected Wi-Fi or real hardware error has been seen by the new parts on either system, and a blue
 screen and a pulled cable only in a Windows virtual machine. **Tested on a VM only** means it has run on Windows and worked, but only in a virtual machine with one
@@ -454,7 +454,8 @@ for you.
 
 - **Alt+Shift+F9** hides and shows it (**Settings → Keybinds** changes the keys). Cinder has to stay open (it can be minimized), and the overlay updates once a
   second.
-- It works over borderless and windowed games. A game in exclusive fullscreen covers it.
+- It works over borderless and windowed games. A game in exclusive fullscreen hides it, because Windows then shows
+  nothing but the game; the page names a game that did this. Choose Borderless or Fullscreen windowed in that game.
 - FPS is counted for the game in front: Direct3D 9 to 12, Vulkan and OpenGL games, including Microsoft Store games.
   It needs a one-time permission (the page explains it) and signing out and back in.
 
@@ -478,7 +479,7 @@ All changes are a draft until you click **Apply**.
 | | Linux | Windows |
 |---|---|---|
 | **AMD Radeon** | Power limit, maximum core and VRAM clock, voltage offset, power profile, fan curve, Zero RPM and minimum fan speed | Experimental, through AMD's driver: power limit, maximum and minimum core clock, VRAM clock, voltage, fan curve and Zero RPM |
-| **NVIDIA** (alpha) | Power limit, core and VRAM clock offsets, fan curve | The same, through a background task set up with one permission prompt |
+| **NVIDIA** (beta) | Power limit, core and VRAM clock offsets, fan curve | The same, through a background task set up with one permission prompt |
 | **Intel** | Not tunable | Not tunable |
 
 - The page shows what your card and its driver offer. On Linux, RX 400/500 and Vega 56/64 cards get no clock controls;

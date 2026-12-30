@@ -25,6 +25,19 @@ pub struct Cfg {
 /// Another program has the overlay's keys, so Windows doesn't give them to Cinder.
 pub static KEY_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The game last seen in exclusive fullscreen while the overlay was on, for the page to name. Windows then shows only
+/// the game's own picture: tried on a real PC over Direct3D 11 (Counter-Strike 2 and a stand-in), with the overlay's
+/// window above the game in Windows' order, as a plain, a layered and a composition window, and in the layer of
+/// accessibility tools. Only drawing inside the game gets past that, which Cinder doesn't do.
+pub static COVERED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// What `COVERED` becomes with `front` in front, `fullscreen` or not: a game that left exclusive fullscreen is no longer
+/// named, and any other program in front changes nothing (the user switches to Cinder to read it).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn covered(was: Option<String>, front: Option<String>, fullscreen: bool) -> Option<String> {
+    if fullscreen { front.or(was) } else { was.filter(|w| front.as_ref() != Some(w)) }
+}
+
 /// A picture with premultiplied alpha, RGBA.
 pub struct Canvas {
     pub w: usize,
@@ -279,6 +292,7 @@ mod win {
                         wait = (wait + 1) % 10;
                     }
                     if c.on && !hidden {
+                        note_fullscreen();
                         show(hwnd, &mut soft, &shared, &c, trace.is_some());
                     } else {
                         ShowWindow(hwnd, SW_HIDE);
@@ -290,6 +304,24 @@ mod win {
         };
         if std::thread::Builder::new().name("overlay".into()).spawn(run).is_err() {
             crate::diag::log("game overlay: its thread didn't start");
+        }
+    }
+
+    /// Keeps `COVERED` up to date.
+    fn note_fullscreen() {
+        use windows_sys::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+        let mut state = 0;
+        // SAFETY: plain calls; Windows fills `state`
+        let (ok, front) = unsafe { (SHQueryUserNotificationState(&mut state) == 0, GetForegroundWindow()) };
+        let full = ok && state == QUNS_RUNNING_D3D_FULL_SCREEN;
+        let mut g = COVERED.lock().unwrap_or_else(|e| e.into_inner());
+        if !full && g.is_none() {
+            return;
+        }
+        let was = g.take();
+        *g = covered(was.clone(), crate::fps::program_name(crate::sys::gameprocs::program_of(front)), full);
+        if *g != was && let Some(game) = &*g {
+            crate::diag::log(&format!("game overlay: {game} is in exclusive fullscreen, which can hide it"));
         }
     }
 
@@ -365,6 +397,16 @@ mod tests {
         assert!(!counts(&c(true, with.clone()), true, false), "hidden with its keybind");
         assert!(!counts(&c(false, with.clone()), false, false) && !counts(&c(true, without), false, false));
         assert!(counts(&c(true, with.clone()), true, true) && counts(&c(false, with), false, true), "a game session keeps them");
+    }
+
+    #[test]
+    fn a_game_in_exclusive_fullscreen_is_named_until_it_leaves_it() {
+        let s = |t: &str| Some(t.to_string());
+        assert_eq!(covered(None, s("game.exe"), true), s("game.exe"));
+        assert_eq!(covered(s("game.exe"), s("cinder.exe"), false), s("game.exe"), "the user went to look");
+        assert_eq!(covered(s("game.exe"), None, false), s("game.exe"));
+        assert_eq!(covered(s("game.exe"), s("game.exe"), false), None, "it's borderless now");
+        assert_eq!(covered(None, s("explorer.exe"), false), None);
     }
 
     #[test]

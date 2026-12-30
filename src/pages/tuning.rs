@@ -1,5 +1,5 @@
 //! Tuning: the GPU (power, clocks, voltage, profile, fan curve, presets; NVIDIA's power, clock offsets and fan curve
-//! in alpha), the CPU (its tab is in `cputune`) and the case fans (motherboard, fixed, or a curve on CPU or GPU
+//! in beta), the CPU (its tab is in `cputune`) and the case fans (motherboard, fixed, or a curve on CPU or GPU
 //! temperature), plus the tune guard. Everything lands in one settings file that the root helper applies; on Windows
 //! the app applies it itself.
 
@@ -27,7 +27,7 @@ pub struct Tune {
     pub zero_rpm: Option<bool>,
     pub fan_min_pwm: Option<i64>,
     pub fan_curve: Option<Vec<[i64; 2]>>,
-    /// NVIDIA (alpha): watts, MHz, and a curve on its temperature (None = the card's own fan control).
+    /// NVIDIA (beta): watts, MHz, and a curve on its temperature (None = the card's own fan control).
     pub nv_power_w: Option<i64>,
     pub nv_core_offset: Option<i64>,
     pub nv_mem_offset: Option<i64>,
@@ -342,8 +342,9 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     load(app, data);
     let Some(mut t) = app.tuning.draft.clone() else { return };
     if cfg!(windows) {
-        // Windows: the processor's power-plan settings always, graphics only with its experimental switches
-        if crate::app::gpu_tuning() {
+        // Windows: the processor's power-plan settings always, graphics only with a card or its experimental switches
+        // (or with a card that could be tuned: its tab says where to turn that on)
+        if crate::app::gpu_tuning() || data.info.gpu_makers != [false; 2] {
             app.tuning.tab = app.tuning.tab.min(1);
             tabs(ui, "tune-tab", &mut app.tuning.tab, &[(icon::GRAPHICS_CARD, "Graphics"), (icon::CPU, "Processor")]);
             ui.add_space(GAP);
@@ -351,7 +352,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             app.tuning.tab = 1;
         }
         if app.tuning.tab == 0 && data.nv.is_none() && app.settings.amd_tuning && gpu_editor(app, data) {
-            let note = "Experimental on Windows: tried on one card so far. If games crash or the screen flickers, click Stock settings, then Apply. Each time Cinder applies a tune, also when it starts, everything set on AMD Software's Tuning page is reset first.";
+            let note = "In beta on Windows: tried on one card so far. If games crash or the screen flickers, click Stock settings, then Apply. Each time Cinder applies a tune, also when it starts, everything set on AMD Software's Tuning page is reset first.";
             ui.label(RichText::new(format!("{} {note}", icon::WARNING)).font(regular(BODY)).color(pal().warn));
             ui.add_space(GAP);
         }
@@ -464,7 +465,9 @@ fn gpu_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
     }
     let Some(st) = data.tune.clone() else {
         #[cfg(windows)]
-        return if app.settings.amd_tuning {
+        return if !crate::app::gpu_tuning() || (!app.settings.amd_tuning && data.info.gpu_makers[0]) {
+            tuning_off(app, ui)
+        } else if app.settings.amd_tuning {
             empty(ui, "Nothing to tune on this graphics card", &crate::sys::adlx::unavailable())
         } else {
             empty(ui, "No NVIDIA card to tune", NO_NV)
@@ -472,7 +475,7 @@ fn gpu_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
         // the card shown is an NVIDIA one whose driver answers, but it sleeps, and asking for its controls would wake it
         #[cfg(not(windows))]
         if data.info.gpu_driver.starts_with("NVIDIA") && data.now.gpu_asleep {
-            return if app.settings.nvidia_tuning { asleep(ui) } else { nvidia_off(ui) };
+            return if app.settings.nvidia_tuning { asleep(ui) } else { tuning_off(app, ui) };
         }
         // or one whose driver doesn't
         #[cfg(not(windows))]
@@ -523,8 +526,20 @@ fn asleep(ui: &mut Ui) {
     empty(ui, "The graphics card is asleep", "It's powered down to save energy, and reading its controls would wake it. They show up here as soon as something uses the card, such as a game.");
 }
 
-fn nvidia_off(ui: &mut Ui) {
-    empty(ui, "NVIDIA tuning is off", "It's new and still being tested. To try it, turn on NVIDIA tuning (alpha) in Settings, under Graphics tuning.");
+/// In place of a graphics card's controls while its switch in Settings is off, with the way there.
+fn tuning_off(app: &mut App, ui: &mut Ui) {
+    if app.safe.is_some() && (app.settings.amd_tuning || app.settings.nvidia_tuning) {
+        return empty(ui, "GPU tuning is off in safe mode", "Your tune is kept. Click Try normal mode at the top to use it again.");
+    }
+    card(ui, |ui| {
+        ui.label(RichText::new("GPU tuning is off").font(semibold(TITLE)).color(pal().text));
+        ui.add(egui::Label::new(RichText::new("To tune your GPU, turn on GPU tuning in Settings, under Experimental Features.").font(regular(BODY)).color(pal().text2)).wrap());
+        ui.add_space(12.0);
+        if button(ui, Some(icon::GEAR_SIX), "Turn on in Settings…", Kind::Primary).clicked() {
+            app.page = crate::app::Page::Settings;
+            app.show_experimental = 4;
+        }
+    });
 }
 
 #[cfg(not(windows))]
@@ -548,16 +563,16 @@ fn nothing_on_linux(ui: &mut Ui, data: &Shared) {
     let body = if data.info.gpu_vendor.contains("AMD") || data.info.gpu_name.contains("AMD") {
         format!("Cinder has no clock or power controls for your {}: it tunes graphics cards, not graphics built into a processor, and some older cards don't offer any. It can still be monitored on the other pages.", data.info.gpu_name)
     } else {
-        format!("GPU tuning works with AMD Radeon graphics cards and, in alpha, with NVIDIA cards on NVIDIA's own driver. Your {} can still be monitored on the other pages.", data.info.gpu_name)
+        format!("GPU tuning works with AMD Radeon graphics cards and, in beta, with NVIDIA cards on NVIDIA's own driver. Your {} can still be monitored on the other pages.", data.info.gpu_name)
     };
     empty(ui, "Nothing to tune on this graphics card", &body)
 }
 
 fn nvidia_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune, nv: &NvState) {
     if !app.settings.nvidia_tuning {
-        return nvidia_off(ui);
+        return tuning_off(app, ui);
     }
-    ui.label(RichText::new(format!("{} NVIDIA tuning is in alpha. {NV_WARNING}", icon::WARNING)).font(regular(BODY)).color(pal().warn));
+    ui.label(RichText::new(format!("{} NVIDIA tuning is in beta. {NV_WARNING}", icon::WARNING)).font(regular(BODY)).color(pal().warn));
     show_problems(ui, data, "NVIDIA: ", app.setup_needed);
     ui.add_space(GAP);
     #[cfg(windows)]
@@ -1526,7 +1541,7 @@ fn amd_gate(cfg: &mut Cfg, st: Option<&State>) {
     }
 }
 
-/// The root helper (and the Windows task) ignores NVIDIA settings unless the alpha switch was on when the tune was
+/// The root helper (and the Windows task) ignores NVIDIA settings unless its switch was on when the tune was
 /// saved, and tunes the card named here (`nv`, the one shown), by address and model. Settings saved for another card
 /// stay that card's. Switching off keeps the values for switching on again. True if `cfg` changed.
 fn nv_gate(cfg: &mut Cfg, nv: Option<&NvState>, on: bool) -> bool {
@@ -1787,7 +1802,7 @@ mod tests {
             gpu_tab(app, ui, data, &mut Tune::default());
         };
         said(true, asleep, "The graphics card is asleep");
-        said(false, asleep, "NVIDIA tuning is off");
+        said(false, asleep, "GPU tuning is off");
         said(true, |app, ui, data| {
             sleeping(data);
             data.tune_saved = Ok(serde_json::from_value(json!({"nvidia_alpha": true, "nv_pci": "0000:01:00.0"})).unwrap());

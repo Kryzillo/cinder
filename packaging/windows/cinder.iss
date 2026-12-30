@@ -74,10 +74,43 @@ begin
     '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+// Windows' permission prompt shows a program's file name, and Inno Setup always calls its uninstaller unins000.exe.
+// Cinder's is renamed once it's in place, and gets its old name back before an update, which looks for it to add to its
+// list. The .dat beside it goes by the same name. A failed rename leaves a working uninstaller under one name or the other.
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E2D7C3A-58B1-4B7E-9C0F-3A1D2B4C5E6F}_is1';
+
+procedure RenameUninstaller(OldName, NewName: String);
+var
+  Dir: String;
+begin
+  Dir := ExpandConstant('{app}\');
+  if not (FileExists(Dir + OldName + '.exe') and FileExists(Dir + OldName + '.dat')) then
+    Exit;
+  DeleteFile(Dir + NewName + '.exe');
+  DeleteFile(Dir + NewName + '.dat');
+  if not RenameFile(Dir + OldName + '.dat', Dir + NewName + '.dat') then
+    Exit;
+  if not RenameFile(Dir + OldName + '.exe', Dir + NewName + '.exe') then
+  begin
+    RenameFile(Dir + NewName + '.dat', Dir + OldName + '.dat');
+    Exit;
+  end;
+  RegWriteStringValue(HKEY_CURRENT_USER, UninstallKey, 'UninstallString', '"' + Dir + NewName + '.exe"');
+  RegWriteStringValue(HKEY_CURRENT_USER, UninstallKey, 'QuietUninstallString', '"' + Dir + NewName + '.exe" /SILENT');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    RenameUninstaller('unins000', 'uninstall');
+end;
+
 // an update over a running Cinder (it opens at sign-in)
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopCinder;
+  RenameUninstaller('uninstall', 'unins000');
   Result := '';
 end;
 

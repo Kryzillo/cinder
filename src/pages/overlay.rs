@@ -228,7 +228,12 @@ fn windows_card(app: &mut App, ui: &mut Ui) {
             switched = toggle(ui, &mut app.settings.overlay_on, "Show the overlay").changed();
         });
         divider(ui);
-        let notes = "Cinder has to be running (it can be minimized). The overlay shows over games in borderless or windowed mode; a game in exclusive fullscreen covers it, so switch that game to borderless. Cinder doesn't put anything inside the game, which keeps it clear of anti-cheat: FPS is counted from Windows' own record of the frames the program in front shows.";
+        if let Some(game) = &*crate::hud::COVERED.lock().unwrap_or_else(|e| e.into_inner()) {
+            let why = format!("{} {game} ran in exclusive fullscreen, which can hide the overlay. To see it there, choose Borderless or Fullscreen windowed in the game's video settings.", icon::WARNING);
+            ui.add(egui::Label::new(RichText::new(why).font(regular(BODY)).color(pal().warn)).wrap());
+            divider(ui);
+        }
+        let notes = "Cinder has to be running (it can be minimized). The overlay shows over games in borderless or windowed mode. A game in exclusive fullscreen hides it, because Windows then shows nothing but the game: choose Borderless or Fullscreen windowed in that game's video settings. Cinder doesn't put anything inside the game, which keeps it clear of anti-cheat: FPS is counted from Windows' own record of the frames the program in front shows.";
         ui.label(RichText::new(notes).font(regular(SMALL)).color(pal().text3));
         #[cfg(windows)]
         match crate::fps::STATE.load(std::sync::atomic::Ordering::Relaxed) {

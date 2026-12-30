@@ -50,7 +50,7 @@ fn body(app: &mut App, ui: &mut Ui, v: &View) {
     card_title(ui, icon::ARROWS_CLOCKWISE, "Updates", "");
     ui.add_space(8.0);
     kv(ui, "Installed version", env!("CARGO_PKG_VERSION"), false);
-    kv(ui, "Latest stable version", &v.latest.as_ref().map_or("Not known yet".into(), |v| v.to_string()), false);
+    kv(ui, if app.settings.update_pre { "Latest version" } else { "Latest stable version" }, &v.latest.as_ref().map_or("Not known yet".into(), |v| v.to_string()), false);
     kv(ui, "Last checked", v.checked.as_deref().unwrap_or("Not since Cinder started"), true);
     ui.add_space(10.0);
 
@@ -125,7 +125,7 @@ fn body(app: &mut App, ui: &mut Ui, v: &View) {
         }
         if !matches!(v.stage, Stage::Downloading(_) | Stage::Ready | Stage::Installing | Stage::Restart(_)) {
             let check = ui.add_enabled_ui(v.stage != Stage::Checking, |ui| {
-                button(ui, Some(icon::ARROWS_CLOCKWISE), "Check for updates", Kind::Secondary).on_hover_text("Asks GitHub for Cinder's newest stable release. Nothing about this PC is sent.")
+                button(ui, Some(icon::ARROWS_CLOCKWISE), "Check for updates", Kind::Secondary).on_hover_text("Asks GitHub for Cinder's newest release. Nothing about this PC is sent.")
             });
             if check.inner.clicked() {
                 app.update.check(&ctx);
@@ -144,10 +144,22 @@ fn body(app: &mut App, ui: &mut Ui, v: &View) {
     ui.add_space(8.0);
     divider(ui);
     let mut on = app.settings.update_check;
-    row(ui, "Check when Cinder starts", "Asks GitHub once per start for a newer stable version. Nothing is downloaded or installed until you say so.", |ui: &mut Ui| {
+    row(ui, "Check when Cinder starts", "Asks GitHub once per start for a newer version. Nothing is downloaded or installed until you say so.", |ui: &mut Ui| {
         if toggle(ui, &mut on, "Check for updates when Cinder starts").changed() {
             app.settings.update_check = on;
             app.sync_settings();
+        }
+    });
+    divider(ui);
+    let mut on = app.settings.update_pre;
+    // (not while an update is on its way: the check that follows would wait for it, and this would look ignored)
+    let free = !matches!(v.stage, Stage::Checking | Stage::Downloading(_) | Stage::Ready | Stage::Installing | Stage::Restart(_));
+    row(ui, "Download pre-release versions", "Also offers versions that are still being tested, which can have more bugs. Turned off again, Cinder stays on the version you have until a newer finished one is out.", |ui: &mut Ui| {
+        if ui.add_enabled_ui(free, |ui| toggle(ui, &mut on, "Download pre-release versions")).inner.changed() {
+            app.settings.update_pre = on;
+            app.sync_settings();
+            app.update.pre_releases(on);
+            app.update.check(&ctx);
         }
     });
     // the one other thing Cinder asks the internet for by itself. Only Windows has an Epic Games launcher to read
