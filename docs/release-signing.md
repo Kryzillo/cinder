@@ -7,7 +7,7 @@ Two separate signatures. The first one protects updates, the second one is what 
 | Signs | The checksum list `SHA256SUMS.txt`, and so every file of a release | `cinder.exe`, the uninstaller and the setup program |
 | Checked by | Cinder, before it installs an update (since Beta 0.21.3) | Windows, in its download warning and permission prompts |
 | Who can sign | The owner, on their own computer, with the key's password | SignPath, after the owner approves each request |
-| State | Ready once the public key is in `src/update.rs` (`KEY`) | Prepared; needs SignPath to accept the project |
+| State | The public key is in `src/update.rs` (`KEY`) since Beta 0.21.3 | Prepared; needs SignPath to accept the project |
 
 ## The release key
 
@@ -22,8 +22,10 @@ minisign -G -p ~/.minisign/cinder.pub -s ~/.minisign/cinder.key
 ```
 
 minisign asks for a password; choose a long one and keep it in a password manager. The second line of
-`~/.minisign/cinder.pub` is the public key: it goes into `KEY` in `src/update.rs`, and anybody may see it. A test fails
-until it is there.
+`~/.minisign/cinder.pub` is the public key: it goes into `KEY` in `src/update.rs`, and anybody may see it.
+
+Cinder's key was made with minisign 2 and is of its new kind (SLH-DSA, starts with `U0w`). Signing and checking by hand need
+minisign 2 or newer; older ones, which many Linux distributions still have, can't read it. Cinder itself can.
 
 **Keep two copies of `cinder.key`** in different places, for example the password manager and a USB stick in a drawer.
 Without the key and its password no copy of Cinder can update itself any more: everybody would have to install the next
@@ -51,7 +53,7 @@ that name for the checksum list.
 ### Checking a download by hand
 
 ```sh
-minisign -V -P <the public key> -m SHA256SUMS.txt -x CHECKSUMS.minisig
+minisign -V -P U0w0bkaP3CaQEmfiyVwhzNKibO9Yon0DWXlLDGvBCr/WTkWNAfqQGdjL -m SHA256SUMS.txt -x CHECKSUMS.minisig
 sha256sum -c --ignore-missing SHA256SUMS.txt
 ```
 

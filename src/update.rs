@@ -24,7 +24,7 @@ const MAX_FILE: u64 = 200 << 20;
 const MAX_ANSWER: u64 = 8 << 20;
 /// The public half of the key releases are signed with (minisign; docs/release-signing.md). Copies of Cinder with this
 /// key install nothing signed with another one.
-const KEY: &str = "";
+const KEY: &str = "U0w0bkaP3CaQEmfiyVwhzNKibO9Yon0DWXlLDGvBCr/WTkWNAfqQGdjL";
 /// The signature of `SUMS`. Not "SHA256SUMS….minisig": Beta 0.20.0 to 0.21.2 take any file that starts like that for the
 /// checksum list itself.
 const SIGNATURE: &str = "CHECKSUMS.minisig";
@@ -416,7 +416,8 @@ fn listed(sums: &str, name: &str) -> Option<String> {
     })
 }
 
-/// Whether `signature` (a minisign file) is `key`'s for `data`. Only the kind minisign makes since 0.10 counts.
+/// Whether `signature` (a minisign file) is `key`'s for `data`. Not minisign's oldest kind, which signs without
+/// hashing first.
 fn signed_by(key: &str, data: &[u8], signature: &[u8]) -> bool {
     let key = minisign_verify::PublicKey::from_base64(key);
     let signature = std::str::from_utf8(signature).ok().and_then(|s| minisign_verify::Signature::decode(s).ok());

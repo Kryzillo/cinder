@@ -908,6 +908,12 @@ fn only_cinders_key_signs_a_checksum_list() {
         assert!(!signed_by(key, list, bad.as_bytes()), "{bad}");
     }
     assert!(!signed_by("", list, good.as_bytes()) && !signed_by(key, list, b"\xff"));
+    // the kind minisign 2 makes (SLH-DSA), which Cinder's own key is
+    let (key2, good2) = ("U0yoOt2dcvRhfW8uLgwXYbVCtQ0TOMdPZatcUzjBam22sZ6oFOzZ0Uxk", include_str!("slh-dsa.minisig"));
+    assert!(signed_by(key2, list, good2.as_bytes()));
+    assert!(!signed_by(key2, &list[1..], good2.as_bytes()) && !signed_by(key2, list, good2.replace("0.99.0", "0.99.1").as_bytes()));
+    assert!(!signed_by("U0xxF/s+XNMLRV4XTjnP4Dt/hakzokFMcQdNl595LXouBBos92VJvD1z", list, good2.as_bytes()) && !signed_by(KEY, list, good2.as_bytes()));
+    assert!(!signed_by(key2, list, good.as_bytes()) && !signed_by(key, list, good2.as_bytes()));
 }
 
 /// Without it Cinder could never update itself again.
