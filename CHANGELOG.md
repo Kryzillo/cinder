@@ -5,7 +5,7 @@ counts changes made between releases. The betas before 0.19.0 were numbered 3.0.
 
 ## Beta 0.21.1
 
-Not released yet.
+Released 2026-12-29.
 
 - Windows: Settings → Troubleshooting has **Uninstall…** too, as on Linux. It says what goes and what stays, then starts
   the same uninstaller as Windows' Settings → Apps. In the portable copy, the row says how to remove it and opens its
