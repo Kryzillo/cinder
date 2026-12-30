@@ -59,3 +59,4 @@ heading is the only emoji. No commit hashes and nothing internal. Nothing said t
 4. Write the file, then run `python3 tools/release_notes.py check`.
 5. Push, wait for CI, then push the tag. CI makes the draft.
 6. Try the draft's own files, look at the page, then publish it. Afterwards open the page and every download link once.
+7. Point README.md's Download section at the new files, if it is a full release.
