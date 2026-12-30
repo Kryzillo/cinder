@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath, artifact configuration "programs": what goes into the setup program and the portable zip. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="cinder.exe" product-name="Cinder" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+    <!-- Inno Setup's uninstaller for this setup program -->
+    <pe-file path="uninst-*.e32" product-name="Cinder" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

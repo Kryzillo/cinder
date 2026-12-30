@@ -18,6 +18,8 @@ WARNING = "⚠️ Experimental and beta features"
 SECTIONS = [WARNING, "What's new", "Good to know", "Cinder supports", "Thank you", "Downloads"]
 # Cinder's updater (src/update.rs, `plain`) shows the text without its Markdown and cuts it off after this many bytes
 MOST = 12_000
+# of SHA256SUMS.txt; the owner adds it to the draft (docs/release-signing.md), so the build never has it
+SIGNATURE = "CHECKSUMS.minisig"
 
 
 def version():
@@ -30,7 +32,7 @@ def title(v):
 
 def built(v):
     """The files the build makes, by the names the packaging scripts give them."""
-    return {f"Cinder-{v}-{end}" for end in ("Setup-x64.exe", "windows-x64-portable.zip", "windows-x64.pdb", "linux-x86_64.tar.gz")} | {"SHA256SUMS.txt"}
+    return {f"Cinder-{v}-{end}" for end in ("Setup-x64.exe", "windows-x64-portable.zip", "windows-x64.pdb", "linux-x86_64.tar.gz")} | {"SHA256SUMS.txt", SIGNATURE}
 
 
 def problems(text, v, assets):
@@ -119,7 +121,7 @@ def main(args):
         name = file.relative_to(ROOT)
         if not file.exists():
             sys.exit(f"There are no release notes: write {name} (docs/release-notes/README.md says how)")
-        assets = {p.name for p in pathlib.Path(args[2]).iterdir()} if len(args) == 3 else built(v)
+        assets = {p.name for p in pathlib.Path(args[2]).iterdir()} | {SIGNATURE} if len(args) == 3 else built(v)
         if found := problems(file.read_text(encoding="utf-8"), v, assets):
             sys.exit("\n".join([f"{name}:"] + [f"- {p}" for p in found]))
         print(f"{name} is in the format.")

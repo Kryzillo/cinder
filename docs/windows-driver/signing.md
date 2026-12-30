@@ -15,7 +15,7 @@ What follows from `cinder.exe` not being signed:
 
 - Windows' permission prompt for **Set up…**, **Update…** and **Remove** shows an unknown publisher (`install.md`).
 - Windows may warn about the download itself ("Windows protected your PC"), as before this version.
-- `RELEASE_PLAN.md`, "Signing", has the plan for signing the downloads. It is not done.
+- [release-signing.md](../release-signing.md) has how the downloads are to be signed. It is prepared, not in use.
 
 Two things about PawnIO's signature are not known (`research.md`, "Do not rely on yet"): which of Microsoft's signing
 routes its author has used since PawnIO 2.1.0, and so how long that signature stays accepted under the rules

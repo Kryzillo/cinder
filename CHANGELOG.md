@@ -3,6 +3,15 @@
 Version numbers: before 1.0.0 the releases are called **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before 0.19.0 were numbered 3.0.0-beta.N.
 
+## Beta 0.21.3
+
+Not released yet.
+
+- Updates are **signed**: before it installs one, Cinder checks that the release's checksum list was signed with Cinder's
+  own key, which isn't kept on GitHub. A release without that signature is shown but not installed. Beta 0.21.2 and older
+  don't check it yet, so this protects every update after this one.
+- Windows: the setup program's details show its version.
+
 ## Beta 0.21.2
 
 Released 2026-12-30.

@@ -69,6 +69,8 @@ jobs:
 
   windows:
     runs-on: windows-2022
+    env:
+      SIGN: ${{ startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -101,9 +103,79 @@ jobs:
           $p = Start-Process -FilePath target\release\cinder.exe -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow
           Get-Content "$env:LOCALAPPDATA\Cinder\logs\self-test.txt"
           if ($p.ExitCode -ne 0) { exit 1 }
+      # Windows' code signing by SignPath (docs/release-signing.md): only for a release, and only once the repository has
+      # SignPath's organization id. The programs first, then the setup program made from them.
+      - name: What to sign
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          packaging\windows\package.ps1 -ToSign
+          "VERSION=$("$env:GITHUB_REF_NAME".Substring(1))" >> $env:GITHUB_ENV
+      - name: Unsigned programs
+        id: programs
+        if: env.SIGN == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned-programs
+          path: dist/sign/*
+          if-no-files-found: error
+      - name: Sign the programs
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: cinder
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: programs
+          github-artifact-id: ${{ steps.programs.outputs.artifact-id }}
+          parameters: |
+            version: "${{ env.VERSION }}"
+          # the owner approves each request on signpath.io
+          wait-for-completion-timeout-in-seconds: 9000
+          output-artifact-directory: dist/signed
+      - name: Use the signed programs
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          Copy-Item dist\signed\cinder.exe target\release\cinder.exe -Force
+          "CINDER_UNINSTALLER=$((Resolve-Path dist\signed).Path)" >> $env:GITHUB_ENV
       - name: Package
         shell: pwsh
         run: packaging\windows\package.ps1
+      - name: Unsigned setup program
+        id: setup
+        if: env.SIGN == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned-setup
+          path: dist/*.exe
+          if-no-files-found: error
+      - name: Sign the setup program
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: cinder
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.setup.outputs.artifact-id }}
+          parameters: |
+            version: "${{ env.VERSION }}"
+          # the owner approves each request on signpath.io
+          wait-for-completion-timeout-in-seconds: 9000
+          output-artifact-directory: dist/signed-setup
+      - name: Everything is signed
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          Copy-Item dist\signed-setup\*.exe dist\ -Force
+          foreach ($f in @(Get-ChildItem dist\*.exe) + (Get-Item target\release\cinder.exe)) {
+            $s = Get-AuthenticodeSignature $f
+            "$($f.Name): $($s.Status), $($s.SignerCertificate.Subject)"
+            if ($s.Status -ne 'Valid') { throw "$($f.Name) isn't signed" }
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cinder-windows
@@ -126,6 +198,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
+          pattern: cinder-*
           merge-multiple: true
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt

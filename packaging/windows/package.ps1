@@ -1,6 +1,10 @@
 # Makes dist\Cinder-<version>-Setup-x64.exe, dist\Cinder-<version>-windows-x64-portable.zip and
 # dist\Cinder-<version>-windows-x64.pdb (function names for crash reports) from a release build
 # (cargo build --release). Needs Inno Setup 6; installs it with Chocolatey if it's missing.
+# For signed files (docs/release-signing.md): -ToSign only puts what has to be signed first, cinder.exe and the uninstaller,
+# into dist\sign. Then run this again with the signed cinder.exe in the build folder and CINDER_UNINSTALLER set to the
+# folder with the signed uninstaller.
+param([switch]$ToSign)
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..\..')
 $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
@@ -16,6 +20,18 @@ $iscc = Find-Iscc
 if (-not $iscc) { choco install innosetup -y --no-progress; $iscc = Find-Iscc }
 if (-not $iscc) { throw "Inno Setup not found" }
 $env:CINDER_VERSION = $ver
+if ($ToSign) {
+  Remove-Item dist\sign -Recurse -Force -ErrorAction SilentlyContinue
+  $sign = (New-Item -ItemType Directory dist\sign).FullName
+  $env:CINDER_UNINSTALLER = $sign
+  # Inno Setup leaves the uninstaller there and stops, because it isn't signed yet
+  & $iscc /Q packaging\windows\cinder.iss
+  Remove-Item Env:CINDER_UNINSTALLER
+  if (@(Get-ChildItem $sign -Filter *.e32).Count -ne 1) { throw "Inno Setup gave no uninstaller to sign" }
+  Copy-Item dist\windows\cinder.exe $sign
+  Get-ChildItem $sign | ForEach-Object { $_.FullName }
+  exit 0
+}
 & $iscc /Q packaging\windows\cinder.iss
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
 Copy-Item packaging\windows\README.txt dist\windows\ -Force

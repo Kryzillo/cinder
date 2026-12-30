@@ -5,6 +5,10 @@
 #if AppVersion == ""
   #define AppVersion "0.0.0-dev"
 #endif
+; the numbers of it alone, for the version details
+#define Numbers Pos("-", AppVersion) > 0 ? Copy(AppVersion, 1, Pos("-", AppVersion) - 1) : AppVersion
+; a folder with the signed uninstaller (package.ps1 -ToSign first puts the unsigned one there)
+#define Uninstaller GetEnv("CINDER_UNINSTALLER")
 
 [Setup]
 AppId={{6E2D7C3A-58B1-4B7E-9C0F-3A1D2B4C5E6F}
@@ -22,6 +26,12 @@ MinVersion=10.0.17763
 OutputDir=..\..\dist
 OutputBaseFilename=Cinder-{#AppVersion}-Setup-x64
 SetupIconFile=..\..\assets\cinder.ico
+VersionInfoVersion={#Numbers}
+VersionInfoProductTextVersion={#AppVersion}
+#if Uninstaller != ""
+SignedUninstaller=yes
+SignedUninstallerDir={#Uninstaller}
+#endif
 UninstallDisplayIcon={app}\cinder.exe
 UninstallDisplayName=Cinder
 Compression=lzma2
@@ -76,7 +86,7 @@ end;
 
 // Windows' permission prompt shows a program's file name, and Inno Setup always calls its uninstaller unins000.exe.
 // Cinder's is renamed once it's in place, and gets its old name back before an update, which looks for it to add to its
-// list. The .dat beside it goes by the same name. A failed rename leaves a working uninstaller under one name or the other.
+// list. The .dat beside it, and the .msg of a signed one, go by the same name. A failed rename leaves a working uninstaller under one name or the other.
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E2D7C3A-58B1-4B7E-9C0F-3A1D2B4C5E6F}_is1';
 
@@ -96,6 +106,8 @@ begin
     RenameFile(Dir + NewName + '.dat', Dir + OldName + '.dat');
     Exit;
   end;
+  DeleteFile(Dir + NewName + '.msg');
+  RenameFile(Dir + OldName + '.msg', Dir + NewName + '.msg');
   RegWriteStringValue(HKEY_CURRENT_USER, UninstallKey, 'UninstallString', '"' + Dir + NewName + '.exe"');
   RegWriteStringValue(HKEY_CURRENT_USER, UninstallKey, 'QuietUninstallString', '"' + Dir + NewName + '.exe" /SILENT');
 end;

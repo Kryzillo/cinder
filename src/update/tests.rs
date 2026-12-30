@@ -19,7 +19,7 @@ fn file(tag: &str, name: &str, bytes: &[u8]) -> Value {
 /// A release as GitHub lists it, with the files Cinder's build makes.
 fn release(tag: &str, draft: bool, pre: bool) -> Value {
     let n = tag.trim_start_matches('v');
-    let names = [format!("Cinder-{n}-linux-x86_64.tar.gz"), format!("Cinder-{n}-Setup-x64.exe"), format!("Cinder-{n}-windows-x64-portable.zip"), format!("Cinder-{n}-windows-x64.pdb"), "SHA256SUMS.txt".into()];
+    let names = [format!("Cinder-{n}-linux-x86_64.tar.gz"), format!("Cinder-{n}-Setup-x64.exe"), format!("Cinder-{n}-windows-x64-portable.zip"), format!("Cinder-{n}-windows-x64.pdb"), SIGNATURE.into(), SUMS.into()];
     json!({"tag_name": tag, "name": format!("Cinder Beta {n}"), "draft": draft, "prerelease": pre, "body": "## What's new\n\n- **One** thing", "assets": names.iter().map(|n| file(tag, n, b"x")).collect::<Vec<_>>()})
 }
 
@@ -54,6 +54,9 @@ impl Fake {
 }
 
 impl Net for Fake {
+    fn signed(&self, sums: &[u8], signature: &[u8]) -> bool {
+        signature == hash(sums).as_bytes()
+    }
     fn get(&self, url: &str) -> Result<Reply, Fail> {
         let mut g = self.0.lock().unwrap();
         g.1.push(url.into());
@@ -253,12 +256,12 @@ fn each_system_gets_its_own_file() {
         assert!(name(f, "aarch64").is_err() && name(f, "riscv64").is_err());
     }
     // names in another style, beside other systems' files and a source archive
-    let other: Vec<Value> = ["cinder_linux-arm64.tar.gz", "cinder-source-x64.tar.gz", "cinder-linux-amd64.tar.gz", "cinder-linux-source-amd64.tar.gz", "cinder-installer-arm64.exe", "cinder-windows-installer-amd64.exe"].iter().map(|n| file("v1.0.0", n, b"x")).collect();
-    assert_eq!(pick(&other, "v1.0.0", Family::Tarball, X64).unwrap().name, "cinder-linux-amd64.tar.gz");
-    assert_eq!(pick(&other, "v1.0.0", Family::Setup, X64).unwrap().name, "cinder-windows-installer-amd64.exe");
+    let other: Vec<Value> = ["cinder-1.0.0_linux-arm64.tar.gz", "cinder-1.0.0-source-x64.tar.gz", "cinder-1.0.0-linux-amd64.tar.gz", "cinder-1.0.0-linux-source-amd64.tar.gz", "cinder-1.0.0-installer-arm64.exe", "cinder-1.0.0-windows-installer-amd64.exe", SIGNATURE, SUMS].iter().map(|n| file("v1.0.0", n, b"x")).collect();
+    assert_eq!(pick(&other, "v1.0.0", Family::Tarball, X64).unwrap().name, "cinder-1.0.0-linux-amd64.tar.gz");
+    assert_eq!(pick(&other, "v1.0.0", Family::Setup, X64).unwrap().name, "cinder-1.0.0-windows-installer-amd64.exe");
     assert!(pick(&other, "v1.0.0", Family::Portable, X64).is_err());
     // two that fit: guessing isn't safe
-    let two: Vec<Value> = ["cinder-linux-x64.tar.gz", "cinder-linux-x86_64.tar.gz"].iter().map(|n| file("v1.0.0", n, b"x")).collect();
+    let two: Vec<Value> = ["cinder-1.0.0-linux-x64.tar.gz", "cinder-1.0.0-linux-x86_64.tar.gz", SIGNATURE, SUMS].iter().map(|n| file("v1.0.0", n, b"x")).collect();
     assert!(pick(&two, "v1.0.0", Family::Tarball, X64).is_err() && pick(&[], "v1.0.0", Family::Tarball, X64).is_err());
 }
 
@@ -282,11 +285,18 @@ fn a_release_with_odd_details_is_announced_but_not_installed() {
     }
     assert!(with(&|r| r["assets"][0]["state"] = json!("starter")).is_err()); // still uploading
     assert!(with(&|r| r["assets"][0]["name"] = json!("../Cinder-0.21.0-linux-x86_64.tar.gz")).is_err());
-    // one of the two checksums is enough; none isn't
+    // GitHub's own checksum is extra; the signed list isn't
     assert!(with(&|r| r["assets"][0]["digest"] = Value::Null).is_ok());
-    assert!(with(&|r| { r["assets"].as_array_mut().unwrap().pop(); }).is_ok());
-    let none = with(&|r| { r["assets"].as_array_mut().unwrap().pop(); r["assets"][0]["digest"] = json!("md5:abc"); });
-    assert!(none.unwrap_err().contains("checksums"));
+    for name in [SUMS, SIGNATURE] {
+        assert!(with(&|r| r["assets"].as_array_mut().unwrap().retain(|a| a["name"] != name)).unwrap_err().contains("isn't signed"), "{name}");
+    }
+    // a pre-release's file under the finished version's tag: signed too, and older
+    assert!(with(&|r| r["assets"][0] = file("v0.21.0", "Cinder-0.21.0-pre.1-linux-x86_64.tar.gz", b"x")).unwrap_err().contains("no file for your system"));
+    let pre = release("v0.21.0-pre.1", false, true);
+    assert!(pick(pre["assets"].as_array().unwrap(), "v0.21.0-pre.1", Family::Tarball, X64).is_ok());
+    // an older release's file under a new tag: its signed checksum would be right
+    let old = with(&|r| r["assets"][0] = file("v0.21.0", "Cinder-0.20.0-linux-x86_64.tar.gz", b"x"));
+    assert!(old.unwrap_err().contains("no file for your system"));
 }
 
 #[test]
@@ -326,11 +336,12 @@ fn a_small_answer_is_all_of_it_or_nothing() {
 }
 
 const URL: &str = "https://github.com/Kryzillo/cinder/releases/download/v0.21.0/Cinder.bin";
-const SUMS: &str = "https://github.com/Kryzillo/cinder/releases/download/v0.21.0/SHA256SUMS.txt";
+const SUMS_AT: &str = "https://github.com/Kryzillo/cinder/releases/download/v0.21.0/SHA256SUMS.txt";
+const SIGNED_AT: &str = "https://github.com/Kryzillo/cinder/releases/download/v0.21.0/CHECKSUMS.minisig";
 const STORE: &str = "https://release-assets.githubusercontent.com/file?sig=1";
 
 fn asset(bytes: &[u8]) -> Asset {
-    Asset { name: "Cinder.bin".into(), size: bytes.len() as u64, url: URL.into(), digest: Some(hash(bytes)), sums: Some(SUMS.into()) }
+    Asset { name: "Cinder.bin".into(), size: bytes.len() as u64, url: URL.into(), digest: Some(hash(bytes)), sums: SUMS_AT.into(), signature: SIGNED_AT.into() }
 }
 
 fn get(net: &Fake, a: &Asset) -> Result<Vec<u8>, String> {
@@ -340,7 +351,7 @@ fn get(net: &Fake, a: &Asset) -> Result<Vec<u8>, String> {
 #[test]
 fn a_download_is_checked_before_its_kept() {
     let bytes: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
-    let served = |b: Vec<u8>, sums: String| Fake::default().body(SUMS, sums.into_bytes()).on(URL, || Ok(reply(302, &[("location", STORE)], vec![]))).body(STORE, b);
+    let served = |b: Vec<u8>, sums: String| Fake::default().body(SIGNED_AT, hash(sums.as_bytes()).into()).body(SUMS_AT, sums.into_bytes()).on(URL, || Ok(reply(302, &[("location", STORE)], vec![]))).body(STORE, b);
     let sums = format!("{}  Other.bin\n{} *Cinder.bin\n", hash(b"o"), hash(&bytes).to_uppercase());
     let mut seen = Vec::new();
     assert_eq!(download(&served(bytes.clone(), sums.clone()), &asset(&bytes), &AtomicBool::new(false), |n| seen.push(n)).unwrap(), bytes);
@@ -355,35 +366,42 @@ fn a_download_is_checked_before_its_kept() {
     for bad in [format!("{}  Cinder.bin", hash(b"o")), "abc  Cinder.bin".into(), String::new()] {
         let net = served(bytes.clone(), bad);
         assert!(get(&net, &asset(&bytes)).is_err());
-        assert_eq!(net.asked(), [SUMS]);
+        assert_eq!(net.asked(), [SUMS_AT, SIGNED_AT]);
+    }
+    // nor when the list isn't signed, or was changed after it was
+    for signature in [vec![], hash(b"another list").into_bytes()] {
+        let net = Fake::default().body(SUMS_AT, sums.clone().into_bytes()).body(SIGNED_AT, signature);
+        assert!(get(&net, &asset(&bytes)).unwrap_err().contains("isn't signed with Cinder's key"));
     }
     // without GitHub's own checksum the list alone decides
     let a = Asset { digest: None, ..asset(&bytes) };
-    assert!(get(&served(bytes.clone(), sums), &a).is_ok());
-    let net = Fake::default().on(URL, || Ok(reply(200, &[("content-length", "5")], b"hello".to_vec())));
-    assert!(get(&net, &Asset { sums: None, ..asset(&bytes) }).unwrap_err().contains("isn't the size"));
+    assert!(get(&served(bytes.clone(), sums.clone()), &a).is_ok());
+    let net = Fake::default().body(SIGNED_AT, hash(sums.as_bytes()).into()).body(SUMS_AT, sums.into_bytes()).on(URL, || Ok(reply(200, &[("content-length", "5")], b"hello".to_vec())));
+    assert!(get(&net, &asset(&bytes)).unwrap_err().contains("isn't the size"));
 }
 
 #[test]
 fn an_interrupted_download_leaves_nothing() {
     let bytes = vec![7u8; 100_000];
-    let a = Asset { sums: None, ..asset(&bytes) };
+    let a = asset(&bytes);
+    let sums = format!("{}  Cinder.bin\n", hash(&bytes));
+    let fake = || Fake::default().body(SUMS_AT, sums.clone().into_bytes()).body(SIGNED_AT, hash(sums.as_bytes()).into());
     // the connection drops, and ends early without saying so
     let half = bytes[..50_000].to_vec();
     let b = half.clone();
-    let net = Fake::default().on(URL, move || Ok(Reply { status: 200, headers: vec![], body: Box::new(Drops(b.clone().into(), 18)) }));
+    let net = fake().on(URL, move || Ok(Reply { status: 200, headers: vec![], body: Box::new(Drops(b.clone().into(), 18)) }));
     assert_eq!(get(&net, &a).unwrap_err(), "The download didn't finish. The connection to GitHub dropped.");
-    assert!(get(&Fake::default().body(URL, half), &a).unwrap_err().contains("stopped partway"));
+    assert!(get(&fake().body(URL, half), &a).unwrap_err().contains("stopped partway"));
     // Cancel
     let stop = AtomicBool::new(false);
-    let r = download(&Fake::default().body(URL, bytes.clone()), &a, &stop, |_| stop.store(true, Relaxed));
+    let r = download(&fake().body(URL, bytes.clone()), &a, &stop, |_| stop.store(true, Relaxed));
     assert_eq!(r.unwrap_err(), CANCELED);
     // the file vanished, a redirect leads elsewhere, or never ends
-    assert!(get(&Fake::default().on(URL, || Ok(reply(404, &[], vec![]))), &a).unwrap_err().contains("no longer"));
-    let net = Fake::default().on(URL, || Ok(reply(302, &[("location", "https://example.com/x")], vec![])));
+    assert!(get(&fake().on(URL, || Ok(reply(404, &[], vec![]))), &a).unwrap_err().contains("no longer"));
+    let net = fake().on(URL, || Ok(reply(302, &[("location", "https://example.com/x")], vec![])));
     assert!(get(&net, &a).unwrap_err().contains("isn't GitHub"));
-    assert_eq!(net.asked(), [URL]);
-    assert!(get(&Fake::default().on(URL, || Ok(reply(302, &[("location", URL)], vec![]))), &a).unwrap_err().contains("redirecting"));
+    assert_eq!(net.asked(), [SUMS_AT, SIGNED_AT, URL]);
+    assert!(get(&fake().on(URL, || Ok(reply(302, &[("location", URL)], vec![]))), &a).unwrap_err().contains("redirecting"));
 }
 
 #[test]
@@ -652,7 +670,7 @@ mod linux {
         r["assets"][0] = file("v999.0.0", "Cinder-999.0.0-linux-x86_64.tar.gz", &bytes);
         let at = |n: &str| format!("{REPO}/releases/download/v999.0.0/{n}");
         let sums = format!("{}  Cinder-999.0.0-linux-x86_64.tar.gz\n", hash(&bytes)).into_bytes();
-        let net = Fake::default().body(API, serde_json::to_vec(&[r]).unwrap()).body(&at("SHA256SUMS.txt"), sums).body(&at("Cinder-999.0.0-linux-x86_64.tar.gz"), bytes);
+        let net = Fake::default().body(API, serde_json::to_vec(&[r]).unwrap()).body(&at(SIGNATURE), hash(&sums).into()).body(&at(SUMS), sums).body(&at("Cinder-999.0.0-linux-x86_64.tar.gz"), bytes);
         let u = Updater::with(Box::new(net.clone()));
         u.check_now(&ctx, &[]);
         assert_eq!((u.view().stage, net.asked().len()), (Stage::Available, 1));
@@ -873,4 +891,27 @@ mod window {
         h.get_by_label_contains("Cinder can't install it by itself.");
         assert!(h.query_by_label("Download and install").is_none() && h.query_by_label("Release page").is_some());
     }
+}
+
+/// Made with minisign 0.12 and two throwaway keys: `list` signed by the first, by the second, and by the first the old way (-l).
+#[test]
+fn only_cinders_key_signs_a_checksum_list() {
+    let list = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  Cinder-0.99.0-Setup-x64.exe\n";
+    let key = "RWRMNaIjfZBM9GNEqjmDSLPIQ1wCTj6oJ7H4FKLlGYktb9rMJGNaOKMl";
+    let file = |sig: &str, global: &str| format!("untrusted comment: signature from minisign secret key\n{sig}\ntrusted comment: Cinder 0.99.0\n{global}\n");
+    let good = file("RURMNaIjfZBM9MOakDLRDgupg4bOegXNG2zbtsFJvBTjCd+0Flyq6RsAuLtxGxvv3j5UVQ7G0dA73IBSOSyjJvxWysCWZToTkAc=", "sOF4UPrJDs7XHC3OM4vJwfAUVDYBc9x9mgsxTX9EY+/Cehjp2bX7JJsKWSLAfB3hPz7uGjL4DEcxZduMyaV6Bg==");
+    let other = file("RURzuyjOPDrioJ8Evreda0xhFsL8NBASqhF6+lhQGtIv9FiD+l5db0+zK7H1qrHowsMi2qlvKfvn/vq08XKf43BtqivwxAHbRwc=", "ScgGXu7HTWM90QxWpwu8OpvKLGdBg9Lteo6RO1pHcua0zqQXvc3dQs7RX6Q+LJco8o5LWpZkN//AyRZtgieRDg==");
+    let old_way = file("RWRMNaIjfZBM9HmQvtCVOQ3HVflubcp6PfzB+/uHExNAOh2wuAdmUXoSaUIhzKBHckM/AU/vrAo/Kgd50CCIx5Br3Yy/LrNaYgE=", "DgJewVRUIdoWPXmJh2qbsS38meX2itbEFGMCTuQTMb4QquKaYXnUPuOEZFqDGaibimPzC9WKt7L9q67VqkO2Bg==");
+    assert!(signed_by(key, list, good.as_bytes()));
+    assert!(!signed_by(key, &list[1..], good.as_bytes()));
+    for bad in [other.as_str(), &old_way, &good.replace("0.99.0", "0.99.1"), "", "\u{0}", good.lines().next().unwrap()] {
+        assert!(!signed_by(key, list, bad.as_bytes()), "{bad}");
+    }
+    assert!(!signed_by("", list, good.as_bytes()) && !signed_by(key, list, b"\xff"));
+}
+
+/// Without it Cinder could never update itself again.
+#[test]
+fn the_release_key_is_in_place() {
+    assert!(minisign_verify::PublicKey::from_base64(KEY).is_ok(), "put the public key in KEY: docs/release-signing.md");
 }

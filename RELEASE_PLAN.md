@@ -43,7 +43,8 @@ TESTING.md.
 9. **Uninstalling on Windows with a tuned Radeon**: the card is back at AMD's defaults and the uninstaller finishes.
    ([Tuning a graphics card](TESTING.md#tuning-a-graphics-card))
 10. **Health and the drive benchmark on a real Windows PC with an NVMe drive**, beside CrystalDiskInfo and
-    CrystalDiskMark. ([Health](TESTING.md#health), [Drive benchmark](TESTING.md#drive-benchmark))
+    CrystalDiskMark. On the MSI laptop the saved health figures matched the drive's own log and a small benchmark ran well
+    (2026-12-30); looking at both pages and comparing speeds with CrystalDiskMark is left. ([Health](TESTING.md#health), [Drive benchmark](TESTING.md#drive-benchmark))
 11. **A laptop with two graphics cards**: does the second one stay asleep, and what does Cinder cost on battery?
     ([Laptops](TESTING.md#laptops))
 12. **Readings and everyday use**: one NVIDIA card, one Ryzen processor and one Intel graphics chip on Linux and on
@@ -70,12 +71,13 @@ way.
 
 ### Building and publishing
 
+- Every release has to be signed before it is published: `tools/sign_release.sh`.
 - Every release needs its notes first: [docs/release-notes](docs/release-notes/README.md) has the format and the steps.
 - The setup program, its uninstaller and the packaging script changed in pre-release 2. Builds made by hand were tried on
   the test PCs (SUPPORT_MATRIX.md). The setup program GitHub makes has to be installed, updated over an older version and
   uninstalled once for every release.
-- `cargo +1.95 check --locked --all-targets`: Cargo.toml names Rust 1.95 as the oldest version that works, and nobody
-  has built with exactly that one yet.
+- `cargo +1.95 check --locked --all-targets` passed on 2026-12-30 (Beta 0.21.2, for Linux and Windows). Cargo.toml names Rust
+  1.95 as the oldest version that works: run it again before 1.0.0.
 - The license list has to be current (see "Third-party licenses" below); CI stops if it isn't.
 - Before publishing a draft release, look at its **pre-release** mark on GitHub: v1.0.0 must not have it, or Cinder
   never offers it to anyone; a `-pre.N` version must have it, or the update check in Beta 0.19.2 fails. CI sets the mark
@@ -92,7 +94,7 @@ SUPPORT_MATRIX.md has the full list under "Known limits". The ones people are mo
   experimental and off by default. Cinder's part of it is not code-signed, so Windows' permission prompt shows an
   unknown publisher. [docs/windows-driver/limits.md](docs/windows-driver/limits.md) has the limits and the open
   security concerns.
-- Downloads aren't signed: Windows shows a warning, and see "Signing" below.
+- The Windows files aren't code-signed: Windows shows a warning, and see "Signing" below.
 - NVIDIA tuning is in beta. Intel graphics cards, and graphics built into an AMD processor on Linux, can't be tuned.
 - Case fans can only be controlled on motherboards with a Nuvoton fan chip. On Windows that is in beta, off by default,
   works only while Cinder is open and has not run on a real board.
@@ -104,22 +106,15 @@ SUPPORT_MATRIX.md has the full list under "Known limits". The ones people are mo
 
 ## Signing
 
-**What is protected today.** Cinder's updater only downloads from GitHub, over an encrypted connection. The file's size
-and its SHA-256 checksum have to match what the release says (GitHub's own figure and the release's checksum list), or
-the download is thrown away. On Windows the setup program is checked again right before it runs. That catches a damaged
-or swapped file.
+[docs/release-signing.md](docs/release-signing.md) has both, with the steps only the owner can do.
 
-**What isn't.** The checksums come from the same GitHub account as the files. Someone who takes over that account could
-publish a bad file with matching checksums, and Cinder would accept it.
-
-1. **A signing key for the release files.** Only the owner can make it: a key kept off GitHub (minisign or similar), with
-   its public half built into Cinder and `src/update.rs` requiring a valid signature. Copies installed before that can't
-   check signatures, so the earlier it is in, the better. Without it, 1.0.0 ships with the limit above.
-2. **Windows code signing.** Unsigned installers get a SmartScreen warning ("Windows protected your PC") until enough
-   people download them. Options: Azure Trusted Signing (about $10 a month, needs an identity check), or SignPath's free
-   plan for open-source projects. Sign `cinder.exe` and the setup program in the `windows` CI job. Since Beta 0.21.0
-   pre-release 1 this matters more: the hardware service is set up through Windows' permission prompt, which shows an
-   unknown publisher for an unsigned `cinder.exe`
+1. **Release key.** Written: since Beta 0.21.3 the updater installs nothing whose checksum list isn't signed with Cinder's key, so
+   a stolen GitHub account isn't enough to push a bad update. Left to do: sign a real release and update from it (check 8).
+   Copies older than 0.21.3 don't check signatures.
+2. **Windows code signing** through SignPath Foundation, which is free for open-source projects. The build, the uninstaller
+   and CI are prepared and were run with a certificate made for the test. Left to do: the owner applies, SignPath accepts,
+   and the first signed release. If they turn the project down, Azure Trusted Signing costs about $10 a month and needs an
+   identity check. Until then Windows shows an unknown publisher, also in the hardware service's permission prompts
    ([docs/windows-driver/signing.md](docs/windows-driver/signing.md)).
 
 ## Settled

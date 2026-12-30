@@ -19,6 +19,7 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 - [Download](#download)
 - [Command line](#command-line)
 - [Privacy](#privacy)
+- [Code signing policy](#code-signing-policy)
 - [Building](#building)
 - [How it's put together](#how-its-put-together)
 - [License](#license)
@@ -616,7 +617,7 @@ All changes are a draft until you click **Apply**.
   later version of those. The speed test and updates use the system's `curl`, and alerts use `notify-send`;
   without them those features say so and do nothing.
 - **Windows** needs Windows 10 version 1809 or newer. The installer needs no administrator rights. It isn't
-  code-signed yet, so Windows may warn about an unknown publisher.
+  code-signed yet, so Windows may warn about an unknown publisher ([Code signing policy](#code-signing-policy)).
 - **To remove Cinder**: your settings are left in place.
   - On Linux use Uninstall in Settings (or `cinder --uninstall`), which also removes the background service and the
     boot option it added.
@@ -643,8 +644,8 @@ Beta 0.19.2 and older can't update themselves: quit Cinder first (Ctrl+Q), then 
 out, **Settings → Updates** shows both version numbers and what's new.
 
 1. **Download and install** fetches the file made for your system from Cinder's
-   [releases](https://github.com/Kryzillo/cinder/releases) and checks its size and its SHA-256 checksums before
-   anything else happens to it.
+   [releases](https://github.com/Kryzillo/cinder/releases) and checks its size, its SHA-256 checksum and the release's
+   signature before anything else happens to it.
 2. **Restart and update** closes Cinder, puts the new version in place and opens it again. No password is needed for
    that. Settings, history and "Open at login" stay as they are.
 
@@ -655,8 +656,10 @@ had stays, and Cinder says why. Only finished releases are offered, unless you t
 (since Beta 0.21.2); drafts never are. Where Cinder can't
 update itself (built from source, or in a folder it may not change), it says so and links to the release.
 
-The checksums come from the same place as the files, so they catch a damaged or altered download, not a stolen
-GitHub account. On Linux, a version with a changed background service asks for **Set up…** once more. Until then the
+Since Beta 0.21.3 Cinder also checks that the release's checksum list is signed with Cinder's own key, which isn't kept on
+GitHub: somebody who took over the GitHub account couldn't make Cinder install a file of theirs. That protects updates,
+not a first download from the releases page; [docs/release-signing.md](docs/release-signing.md) says how to check one by
+hand. On Linux, a version with a changed background service asks for **Set up…** once more. Until then the
 service that is running keeps your tune and fans going.
 
 ## Command line
@@ -679,7 +682,7 @@ card picked in Settings.
 Cinder connects to two places by itself, and you can switch each of them off:
 
 - **The update check** asks GitHub (`api.github.com`) for the list of Cinder's releases, once each time Cinder starts
-  and when you click **Check for updates**. If GitHub can't be reached at the start, Cinder tries up to three more
+  and when you click **Check for updates** or switch **Download pre-release versions**. If GitHub can't be reached at the start, Cinder tries up to three more
   times in the next few minutes. GitHub sees your public IP address and that the program asking is Cinder;
   nothing about your PC, not even your version, is sent. Turn it off with **Settings → Updates → Check when Cinder
   starts**. If your settings file is damaged and Cinder has to start over, the check stays off until you turn it on
@@ -773,6 +776,21 @@ history have no switch. A test report includes `drive-health.json` and `benchmar
 blanked, and a few counts (drives read and their verdicts, saved benchmark runs, how many activity files and their
 size). It never includes the drive activity, the game library, the game sessions, the battery's or the network's
 history, `crash-history.json` itself, `drive-salt` or `benchmark-running`.
+
+## Code signing policy
+
+Cinder's Windows files aren't code-signed yet, so Windows shows an unknown publisher. Planned, once SignPath Foundation
+accepts the project: free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+- Committer, reviewer and approver: [Kryzillo](https://github.com/Kryzillo). Changes from anybody else are reviewed before
+  they are merged, and every release is approved by hand.
+- Only files built from this repository by its public [GitHub workflow](.github/workflows/build.yml) are signed.
+- What Cinder sends, and to whom, is under [Privacy](#privacy). Privacy policies of the services it can contact:
+  [GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement),
+  [Epic Games](https://www.epicgames.com/site/privacypolicy), [Cloudflare](https://www.cloudflare.com/privacypolicy/).
+- Cinder changes hardware and system settings only when you turn that on or click Apply. [Updating](#updating) and
+  [Download](#download) say how it is updated and removed.
 
 ## Building
 

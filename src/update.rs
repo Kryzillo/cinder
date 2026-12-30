@@ -3,9 +3,8 @@
 //!
 //! What a release may do here is narrow on purpose. Its version comes from a plain x.y.z or x.y.z-pre.n tag, every address is put
 //! together from Cinder's own repository and only compared with what GitHub's answer says, redirects are followed to
-//! GitHub's hosts alone, and nothing is written down as a program before its size and SHA-256 match.
-//! shortcut: the checksums come from the same GitHub account as the files, so they catch damage and tampering on the
-//! way, not a stolen account; sign the releases with a key kept elsewhere to cover that.
+//! GitHub's hosts alone, and nothing is written down as a program before its size and SHA-256 match. The checksum list has to
+//! be signed with a key that isn't on GitHub (`KEY`), so a stolen GitHub account can't make Cinder install anything.
 
 use crate::tune::unix_now;
 use crate::{diag, settings, sys};
@@ -23,6 +22,13 @@ const API: &str = "https://api.github.com/repos/Kryzillo/cinder/releases?per_pag
 /// Cinder's files are about 7 MB; more than this isn't one of them.
 const MAX_FILE: u64 = 200 << 20;
 const MAX_ANSWER: u64 = 8 << 20;
+/// The public half of the key releases are signed with (minisign; docs/release-signing.md). Copies of Cinder with this
+/// key install nothing signed with another one.
+const KEY: &str = "";
+/// The signature of `SUMS`. Not "SHA256SUMS….minisig": Beta 0.20.0 to 0.21.2 take any file that starts like that for the
+/// checksum list itself.
+const SIGNATURE: &str = "CHECKSUMS.minisig";
+const SUMS: &str = "SHA256SUMS.txt";
 
 pub fn installed() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo only builds valid versions")
@@ -46,8 +52,9 @@ pub struct Asset {
     url: String,
     /// GitHub's own SHA-256 of the file, in hex.
     digest: Option<String>,
-    /// The release's checksum list.
-    sums: Option<String>,
+    /// The addresses of the release's checksum list and of its signature.
+    sums: String,
+    signature: String,
 }
 
 /// Which of a release's files a copy of Cinder is updated with.
@@ -100,7 +107,9 @@ fn newest(json: &[u8], family: Family, arch: &str, pre: bool) -> Result<Release,
 const UNREADABLE: &str = "GitHub's answer about Cinder's releases couldn't be read.";
 
 /// The one file made for this system. Names have changed between releases and may again, so they're told by the words
-/// in them, never by position; source archives aren't in this list at all, and nothing named like one is taken.
+/// in them, never by position; source archives aren't in this list at all, and nothing named like one is taken. The
+/// version has to be in the name: that ties a signed checksum to it, so an old release can't be passed off as a new one, nor a
+/// pre-release as the finished version.
 fn pick(assets: &[serde_json::Value], tag: &str, family: Family, arch: &str) -> Result<Asset, String> {
     let named = |a: &serde_json::Value| {
         let n = a["name"].as_str()?;
@@ -112,13 +121,14 @@ fn pick(assets: &[serde_json::Value], tag: &str, family: Family, arch: &str) -> 
         "aarch64" => &["aarch64", "arm64"],
         _ => &[],
     };
+    let start = format!("cinder-{}-", tag.trim_start_matches('v').to_ascii_lowercase());
     let ours = |n: &str| {
         let what = match family {
             Family::Tarball => n.contains("linux") && n.ends_with(".tar.gz"),
             Family::Setup => (n.contains("setup") || n.contains("installer")) && n.ends_with(".exe"),
             Family::Portable => n.contains("windows") && n.contains("portable") && n.ends_with(".zip"),
         };
-        what && n.starts_with("cinder") && !n.contains("source") && n.split(['-', '.']).any(|w| arch.contains(&w))
+        what && n.strip_prefix(&start).is_some_and(|rest| !rest.starts_with("pre.")) && !n.contains("source") && n.split(['-', '.']).any(|w| arch.contains(&w))
     };
     let mut found = assets.iter().filter(|a| named(a).is_some_and(|n| ours(&n.1)));
     let (Some(a), None) = (found.next(), found.next()) else {
@@ -132,11 +142,11 @@ fn pick(assets: &[serde_json::Value], tag: &str, family: Family, arch: &str) -> 
     let url = at(a).ok_or("GitHub's answer gives an unexpected address for this release's file, so Cinder won't download it.")?;
     let size = a["size"].as_u64().filter(|s| (1..=MAX_FILE).contains(s)).ok_or("GitHub's answer gives an impossible size for this release's file.")?;
     let digest = a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).filter(|d| is_hash(d)).map(str::to_ascii_lowercase);
-    let sums = assets.iter().find(|a| named(a).is_some_and(|n| n.1.starts_with("sha256sums"))).and_then(at);
-    if digest.is_none() && sums.is_none() {
-        return Err("This release comes without checksums, so Cinder can't tell whether a download is genuine.".into());
-    }
-    Ok(Asset { name: named(a).unwrap_or_default().0, size, url, digest, sums })
+    let beside = |name: &str| assets.iter().find(|a| named(a).is_some_and(|n| n.0 == name)).and_then(at);
+    let (Some(sums), Some(signature)) = (beside(SUMS), beside(SIGNATURE)) else {
+        return Err("This release isn't signed, so Cinder can't tell whether a download is genuine.".into());
+    };
+    Ok(Asset { name: named(a).unwrap_or_default().0, size, url, digest, sums, signature })
 }
 
 fn is_hash(s: &str) -> bool {
@@ -208,6 +218,10 @@ impl Reply {
 /// One GET without following redirects. The tests answer in GitHub's place.
 pub trait Net: Send + Sync {
     fn get(&self, url: &str) -> Result<Reply, Fail>;
+    /// Whether a release's checksum list is signed with Cinder's key. (Here so that tests can stand in for the key.)
+    fn signed(&self, sums: &[u8], signature: &[u8]) -> bool {
+        signed_by(KEY, sums, signature)
+    }
 }
 
 /// The system's curl. Certificates are always checked: `-q` leaves out a .curlrc that might say otherwise.
@@ -402,17 +416,25 @@ fn listed(sums: &str, name: &str) -> Option<String> {
     })
 }
 
-/// The whole file, checked: exactly the promised size, and matching every checksum the release gives. It's kept in
+/// Whether `signature` (a minisign file) is `key`'s for `data`. Only the kind minisign makes since 0.10 counts.
+fn signed_by(key: &str, data: &[u8], signature: &[u8]) -> bool {
+    let key = minisign_verify::PublicKey::from_base64(key);
+    let signature = std::str::from_utf8(signature).ok().and_then(|s| minisign_verify::Signature::decode(s).ok());
+    key.is_ok_and(|k| signature.is_some_and(|s| k.verify(data, &s, false).is_ok()))
+}
+
+/// The whole file, checked: exactly the promised size, and matching the signed checksum list. It's kept in
 /// memory until then, so an interrupted or wrong download leaves nothing behind.
 fn download(net: &dyn Net, a: &Asset, stop: &AtomicBool, mut progress: impl FnMut(u64)) -> Result<Vec<u8>, String> {
-    let mut hashes: Vec<String> = a.digest.iter().cloned().collect();
-    if let Some(url) = &a.sums {
-        let text = read_all(open_file(net, url)?.body, 64 << 10).map_err(|e| e.text)?;
-        hashes.push(listed(&String::from_utf8_lossy(&text), &a.name).ok_or("The release's checksum list doesn't mention this file, so Cinder won't install it.")?);
+    let list = |url: &str| read_all(open_file(net, url)?.body, 64 << 10).map_err(|e| e.text);
+    let sums = list(&a.sums)?;
+    if !net.signed(&sums, &list(&a.signature)?) {
+        return Err("This release isn't signed with Cinder's key, so it may not be genuine. Cinder won't download it. Please report this.".into());
     }
-    let Some(hash) = hashes.first().filter(|h| hashes.iter().all(|o| o == *h)) else {
+    let hash = listed(&String::from_utf8_lossy(&sums), &a.name).ok_or("The release's checksum list doesn't mention this file, so Cinder won't install it.")?;
+    if a.digest.as_ref().is_some_and(|d| *d != hash) {
         return Err("GitHub and the release's checksum list disagree about this file, so Cinder won't download it.".into());
-    };
+    }
     let mut r = open_file(net, &a.url)?;
     if r.header("content-length").and_then(|v| v.parse().ok()).is_some_and(|n: u64| n != a.size) {
         return Err("The file on GitHub isn't the size the release says, so it wasn't downloaded.".into());
@@ -434,7 +456,7 @@ fn download(net: &dyn Net, a: &Asset, stop: &AtomicBool, mut progress: impl FnMu
     if (out.len() as u64) < a.size {
         return Err("The download stopped partway. Nothing was changed; try again.".into());
     }
-    if sha256(&out) != *hash {
+    if sha256(&out) != hash {
         return Err("The download doesn't match its checksum, so it was thrown away. Nothing was changed.".into());
     }
     Ok(out)
@@ -1086,7 +1108,7 @@ impl Updater {
 
 #[cfg(test)]
 pub fn demo_release(notes: &str, file: bool) -> Release {
-    let asset = Asset { name: "Cinder-0.21.0-linux-x86_64.tar.gz".into(), size: 7_525_959, url: String::new(), digest: None, sums: None };
+    let asset = Asset { name: "Cinder-0.21.0-linux-x86_64.tar.gz".into(), size: 7_525_959, url: String::new(), digest: None, sums: String::new(), signature: String::new() };
     let asset = if file { Ok(asset) } else { Err("This release has no file for your system that Cinder can install by itself.".into()) };
     Release { version: Version::new(0, 21, 0), notes: notes.into(), page: format!("{REPO}/releases/tag/v0.21.0"), asset }
 }
