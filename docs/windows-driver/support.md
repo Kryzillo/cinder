@@ -129,7 +129,7 @@ instruction that needs no driver.
 
 ## 3. Motherboard sensor chips
 
-Off until switched on (Settings → Hardware sensors), and marked experimental: no chip on this list has been read by
+Off until switched on (Settings → Experimental Features), and in beta: no chip on this list has been read by
 this code on a real board.
 
 The exact list (`superio::SUPPORTED`): the chip's name, the id it answers with, and how many fan inputs are read.
@@ -186,7 +186,7 @@ been sent by then.
 ### What is not read or done
 
 - **Voltages the chip doesn't measure**: an input that is switched off stays off.
-- **Fan control.** Nothing is set: no speed, no mode, no curve. The registers for it are never written.
+- **Fan control on ITE chips.** Nothing is set on them. On Nuvoton chips see "Setting case fans" below.
 - **A second chip.** Only the chip at the first configuration address (ports 0x2E and 0x2F) is looked for. The
   second address (0x4E and 0x4F) is never touched, so a board's second chip is not seen.
 - **Fans on an embedded controller.** Laptops, and some desktop boards, run their fans from another chip. Those are
@@ -208,14 +208,16 @@ To the configuration ports 0x2E and 0x2F, while finding the chip (when the servi
 Nuvoton chip that was found gives no fan readings: at most every 10 s, and at most three times in a row):
 
 1. **Register numbers** of the registers that are read: 0x20 and 0x21 (the id), 0x07, 0x30 (monitoring switched on
-   or not), 0x60 and 0x61 (the monitoring ports' address), 0x28 (Nuvoton).
+   or not), 0x60 and 0x61 (the monitoring ports' address), and on Nuvoton 0x28 and the pin registers 0x1B, 0x1C, 0x1D, 0x2A,
+   0x2D, 0x2F, 0xE0, 0xE6, 0xEB and 0xED.
 2. **The keys** that open configuration mode: `0x87 0x87` for Nuvoton, then `0x87 0x01 0x55 0x55` for ITE. The id is
    asked for once before any key: a chip the firmware left open gets no key and no exit.
 3. **The exits** that close it again: `0xAA` for Nuvoton; the value 2 in register 2 for ITE. Sent after each key,
    whatever happened in between, except for the four ITE chips that must be left alone.
 4. **Device select** (register 0x07): the chip's monitoring device, 0x0B on Nuvoton, 0x04 on ITE. Before that,
    PawnIO's own module writes every value from 0 to 254 into this register, twice, to learn which ports the chip
-   has (its function `ioctl_find_bars`). The register is not put back to what it held before.
+   has (its function `ioctl_find_bars`). On Nuvoton chips 0x12 is written after that, to read which pins are fan outputs. The
+   register is not put back to what it held before.
 5. **The one lock bit** (Nuvoton only): if bit 4 of register 0x28 is set, the id is checked once more and the
    register is written back with that one bit cleared. The firmware of many boards sets it to lock the monitoring
    ports; the Linux driver and LibreHardwareMonitor clear it the same way. It is not set again when the service
@@ -229,7 +231,15 @@ To the chip's monitoring ports (its address + 5 and + 6), every second:
    back to 0 after each pass. ITE chips are never written a bank; Cinder checks that the bank is 0 before and after
    and drops the pass if not.
 
-Nothing else is written. Never: a fan, mode, limit or alarm register; ports 0x4E and 0x4F; the monitoring ports of
+Only with **case fan control** on, and only on Nuvoton chips, for a header the board has wired as a fan output:
+
+8. **The header's bank** (1, 2, 3, 8, 9, 10 or 11 for headers 1 to 7), in register 0x4E.
+9. **Its mode** (register 0x02 of that bank): bits 4 to 6 cleared to run it at a set speed, the byte the firmware had
+   there to give it back.
+10. **Its speed** (register 0x09 of that bank): 51 to 255 (20 to 100%) while Cinder runs it, the firmware's own byte once
+    it is given back, and 255 when the chip doesn't take its old mode.
+
+Nothing else is written. Never: a limit or alarm register, or a fan register of an ITE chip or without case fan control; ports 0x4E and 0x4F; the monitoring ports of
 a chip whose id is not on the list. To such a chip only the keys, the id's two register numbers and the exit are
 sent, at ports 0x2E and 0x2F.
 
@@ -298,7 +308,7 @@ of it. "Service" on Windows is Cinder's hardware service with PawnIO; on Linux i
 | Power/current limit detection | Intel, through the service. | Intel, through the service, by the same code. | AMD on neither: no documented register. |
 | Motherboard temperatures and voltages | Sensors rows for every chip the kernel has a driver for, with names from the same record as on Windows. | Sensors rows under "Motherboard (chip)", for the 13 chips of section 3, when switched on. | Windows: opt-in, experimental, 13 chips, the first chip only, none run on a real board. |
 | Case fan monitoring | One chip's fans on Overview, a second one's on Sensors; all can be renamed. | The chip's fan inputs, for the 13 chips of section 3, when switched on. | Windows: none of it run on a real board. |
-| Fan control | Case fans through the service. Now also: a header whose speed can't be set goes back to the motherboard, and a temperature that goes missing puts custom fans at full speed. | Graphics card fans only. | Case fans on Windows: left out. No Windows PC with a known chip can be tested, and a fan left at a set speed by a crashed service would stay there. |
+| Fan control | Case fans through the service. Now also: a header whose speed can't be set goes back to the motherboard, and a temperature that goes missing puts custom fans at full speed. | Graphics card fans, and since Beta 0.21.2 case fans on the 8 Nuvoton chips (beta, off by default). | Windows: never run on a real board; only while Cinder is open; only NVIDIA cards' temperatures; no speed below 20%; no ITE chips. |
 | CPU tuning | as before | as before | As before. |
 | CPU power limits | Intel PL1/PL2 can be set. A PL2 below PL1 is now refused by the service too. | Intel PL1, PL2, whether each is switched on, PL1's time window and the firmware's lock are shown, read by the service. Not changed. | Setting them on Windows: left out. It needs a way to send requests into the service and a tested processor. |
 | GPU tuning | as before | as before | As before. |

@@ -342,15 +342,11 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     load(app, data);
     let Some(mut t) = app.tuning.draft.clone() else { return };
     if cfg!(windows) {
-        // Windows: the processor's power-plan settings always, graphics only with a card or its experimental switches
-        // (or with a card that could be tuned: its tab says where to turn that on)
-        if crate::app::gpu_tuning() || data.info.gpu_makers != [false; 2] {
-            app.tuning.tab = app.tuning.tab.min(1);
-            tabs(ui, "tune-tab", &mut app.tuning.tab, &[(icon::GRAPHICS_CARD, "Graphics"), (icon::CPU, "Processor")]);
-            ui.add_space(GAP);
-        } else {
-            app.tuning.tab = 1;
-        }
+        // Windows: the processor's power-plan settings always, graphics and case fans only with a card, or a sensor chip,
+        // or their experimental switches (off, their tab says where to turn that on)
+        let gpu = crate::app::gpu_tuning() || data.info.gpu_makers != [false; 2];
+        let fans = !data.info.fan_headers.is_empty() || crate::hw::setup::fans_mine(app.hw.lock().unwrap().0.fans.as_deref());
+        windows_tabs(ui, &mut app.tuning.tab, gpu, fans);
         if app.tuning.tab == 0 && data.nv.is_none() && app.settings.amd_tuning && gpu_editor(app, data) {
             let note = "In beta on Windows: tried on one card so far. If games crash or the screen flickers, click Stock settings, then Apply. Each time Cinder applies a tune, also when it starts, everything set on AMD Software's Tuning page is reset first.";
             ui.label(RichText::new(format!("{} {note}", icon::WARNING)).font(regular(BODY)).color(pal().warn));
@@ -375,6 +371,22 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     }
     preset_dialog(app, ui, data);
     rename_dialog(app, ui);
+}
+
+/// The tabs this PC has something for, `tab` being the number each has everywhere (0 Graphics, 1 Processor, 2 Case fans).
+/// None are drawn for the processor alone.
+fn windows_tabs(ui: &mut Ui, tab: &mut usize, gpu: bool, fans: bool) {
+    let all = [(gpu, 0, (icon::GRAPHICS_CARD, "Graphics")), (true, 1, (icon::CPU, "Processor")), (fans, 2, (icon::FAN, "Case fans"))];
+    let (numbers, shown): (Vec<usize>, Vec<_>) = all.into_iter().filter(|t| t.0).map(|t| (t.1, t.2)).unzip();
+    if !numbers.contains(tab) {
+        *tab = 1;
+    }
+    if shown.len() > 1 {
+        let mut at = numbers.iter().position(|n| n == tab).unwrap_or(0);
+        tabs(ui, "tune-tab", &mut at, &shown);
+        *tab = numbers[at];
+        ui.add_space(GAP);
+    }
 }
 
 /// How many columns of cards fit this width. Below 360 px a card's rows and curve get cramped; above about 700 a label
@@ -409,7 +421,7 @@ fn gpu_editor(app: &App, data: &Shared) -> bool {
 
 /// What the background service couldn't do with the `part` of the tune its words start with.
 fn problems<'a>(data: &'a Shared, part: &'a str) -> impl Iterator<Item = &'a str> {
-    data.helper.iter().flat_map(|h| h["errors"].as_array().into_iter().flatten()).filter_map(Value::as_str).filter(move |e| e.starts_with(part))
+    data.helper.iter().chain(&data.fan_helper).flat_map(|h| h["errors"].as_array().into_iter().flatten()).filter_map(Value::as_str).filter(move |e| e.starts_with(part))
 }
 
 fn show_problems(ui: &mut Ui, data: &Shared, part: &str, setup_needed: bool) {
@@ -1064,7 +1076,59 @@ pub fn setting_row(ui: &mut Ui, label: &str, hint: &str, control: impl FnOnce(&m
     }
 }
 
+/// The slowest a custom case fan runs, in %: on Windows, where the control is new, never as slow as to stop.
+const FAN_MIN: i64 = if cfg!(windows) { crate::hw::fans::MIN_PCT } else { 0 };
+
+/// Windows: the Case fans tab while there's nothing to set yet, with why and what to do. True when that is all it shows.
+fn fans_off(app: &mut App, ui: &mut Ui, data: &Shared) -> bool {
+    let found = app.hw.lock().unwrap().0.clone();
+    if crate::hw::setup::fans_mine(found.fans.as_deref()) {
+        if data.fans().is_some_and(|h| h["held"] == true) {
+            let text = "The PC or Cinder's service stopped unexpectedly while Cinder was running your case fans, so they're left to the motherboard. Click Apply again to use your settings.";
+            ui.label(RichText::new(format!("{} {text}", icon::WARNING)).font(regular(BODY)).color(pal().warn));
+            ui.add_space(8.0);
+            let again = can_apply_again(app);
+            if apply_again(ui, data, again) {
+                app.apply_tune(ui.ctx());
+            }
+            ui.add_space(GAP);
+        }
+        return false;
+    }
+    if data.info.fan_ctl.is_empty() {
+        empty(ui, "Case fans can't be set on this PC", data.info.gap(Reading::FanControl).words().map_or("The motherboard has no fan header Cinder can set.", |w| w.1));
+        return true;
+    }
+    card(ui, |ui| {
+        ui.label(RichText::new("Case fan control is off").font(semibold(TITLE)).color(pal().text));
+        let text = if found.fans.is_some() {
+            "It's set up for another Windows account on this PC. Turning it on in Settings, under Experimental Features, takes it over for this one."
+        } else {
+            "To set your case fans, turn on case fan control in Settings, under Experimental Features."
+        };
+        ui.add(egui::Label::new(RichText::new(text).font(regular(BODY)).color(pal().text2)).wrap());
+        ui.add_space(12.0);
+        if button(ui, Some(icon::GEAR_SIX), "Turn on in Settings…", Kind::Primary).clicked() {
+            app.page = crate::app::Page::Settings;
+            app.show_experimental = 4;
+        }
+    });
+    true
+}
+
+/// What the Case fans tab says above the fans. `cpu`, `gpu`: the temperatures at which they go to full speed.
+fn fans_intro(windows: bool, cpu: &str, gpu: &str) -> String {
+    if windows {
+        format!("Custom fans run at {}% or more while Cinder is open (minimized counts), and go to 100% if the CPU reaches {cpu} or an NVIDIA GPU {gpu}, or if one of those temperatures can't be read any more. When you pick Motherboard again, close Cinder or put the PC to sleep, they go back to the motherboard. Don't use this on a pump.", crate::hw::fans::MIN_PCT)
+    } else {
+        format!("Custom fans go to 100% if the CPU reaches {cpu} or the GPU {gpu}, or if a temperature their curve follows can't be read. When you pick Motherboard again, or Cinder's service stops, a fan goes back to the motherboard. One that had a fixed speed before Cinder runs at full speed instead, until the PC restarts.")
+    }
+}
+
 fn fans_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
+    if cfg!(windows) && fans_off(app, ui, data) {
+        return;
+    }
     // headers with a fan on them, plus any already set up (a stopped fan still needs its rule shown)
     let mut headers: Vec<u8> = data.info.fan_headers.iter().copied().filter(|n| super::has_fan(data, *n) || t.fans.contains_key(n)).collect();
     headers.extend(t.fans.keys().filter(|n| !headers.contains(n)).collect::<Vec<_>>());
@@ -1079,11 +1143,7 @@ fn fans_tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
     let (lo_c, lo_g) = tune::FAN_PANIC_C;
     let f = app.settings.fahrenheit;
     ui.label(
-        RichText::new(format!(
-            "Custom fans go to 100% if the CPU reaches {} or the GPU {}, or if a temperature their curve follows can't be read. When you pick Motherboard again, or Cinder's service stops, a fan goes back to the motherboard. One that had a fixed speed before Cinder runs at full speed instead, until the PC restarts.",
-            temp(lo_c, f),
-            temp(lo_g, f)
-        ))
+        RichText::new(fans_intro(cfg!(windows), &temp(lo_c, f), &temp(lo_g, f)))
         .font(regular(SMALL))
         .color(pal().text2),
     );
@@ -1121,7 +1181,7 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
     let curve = matches!(t.fans.get(&n), Some(FanRule::Curve(..)));
     let v = &data.now.v;
     let rpm = v.get(m::FAN1 + n as usize - 1).copied().unwrap_or(f32::NAN);
-    let live = data.helper.as_ref().and_then(|h| h["fans"][n.to_string()].as_i64());
+    let live = data.fans().and_then(|h| h["fans"][n.to_string()].as_i64());
     // (one with a rule from another board keeps the choice, to take the rule off again)
     let speed_only = !data.info.fan_ctl.contains(&n) && !t.fans.contains_key(&n);
     card_taller(ui, if curve { 0.0 } else { extra }, |ui| {
@@ -1149,11 +1209,11 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
                         t.fans.remove(&n);
                     }
                     1 => {
-                        t.fans.insert(n, FanRule::Fixed(live.unwrap_or(50)));
+                        t.fans.insert(n, FanRule::Fixed(live.unwrap_or(50).max(FAN_MIN)));
                     }
                     _ => {
                         // a GPU without a temperature of its own (Intel's integrated graphics) can't drive a fan
-                        let src = if v[m::GPU_EDGE].is_finite() || data.now.gpu_asleep { Src::Both } else { Src::Cpu };
+                        let src = if gpu_drives(data) { Src::Both } else { Src::Cpu };
                         t.fans.insert(n, FanRule::Curve(src, FAN_CURVE_DEFAULT.to_vec()));
                     }
                 }
@@ -1176,18 +1236,19 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
                 ui.label(RichText::new(text).font(regular(SMALL)).color(pal().text3));
             }
             Some(FanRule::Fixed(p)) => {
-                slider_row(ui, "Speed", p, (0, 100), 1, None, "%", "Runs at this speed all the time.");
+                slider_row(ui, "Speed", p, (FAN_MIN, 100), 1, None, "%", "Runs at this speed all the time.");
             }
             Some(FanRule::Curve(src, pts)) => {
                 setting_row(ui, "Follows", "", |ui| {
                     egui::ComboBox::from_id_salt(("fan-src", n)).width(190.0).icon(caret).selected_text(src_label(*src)).show_ui(ui, |ui| {
-                        for s in Src::ALL {
+                        let has = *src;
+                        for s in Src::ALL.into_iter().filter(|s| *s == Src::Cpu || *s == has || !cfg!(windows) || gpu_drives(data)) {
                             ui.selectable_value(src, s, src_label(s));
                         }
                     });
                 });
                 ui.add_space(10.0);
-                let (cpu, gpu) = (v[m::CPU_TEMP], fan_gpu_c(data.helper.as_ref(), live.is_some(), v[m::GPU_EDGE]));
+                let (cpu, gpu) = (v[m::CPU_TEMP], fan_gpu_c(data.fans(), live.is_some(), v[m::GPU_EDGE]));
                 let markers = match src {
                     Src::Cpu => vec![("CPU", cpu)],
                     Src::Gpu => vec![("GPU", gpu)],
@@ -1195,11 +1256,16 @@ fn fan_header_card(ui: &mut Ui, t: &mut Tune, n: u8, name: &str, data: &Shared, 
                 };
                 // the operating point sits at whichever temperature is driving the fan
                 let driver = markers.iter().map(|m| m.1).filter(|t| t.is_finite()).max_by(|a, b| tune::curve_at(pts, *a).total_cmp(&tune::curve_at(pts, *b)));
-                let c = Curve { key: n, temps: tune::FAN_TEMP, pcts: (0, 100), markers, op: driver.zip(live.map(|p| p as f32)), height: curve_h(ui, 200.0) + if curve { extra } else { 0.0 } };
+                let c = Curve { key: n, temps: tune::FAN_TEMP, pcts: (FAN_MIN, 100), markers, op: driver.zip(live.map(|p| p as f32)), height: curve_h(ui, 200.0) + if curve { extra } else { 0.0 } };
                 curve_editor(ui, pts, &c, f, drag);
             }
         }
     });
+}
+
+/// Whether a case fan can follow a graphics card here: on Windows the service that sets them can only read NVIDIA's.
+fn gpu_drives(data: &Shared) -> bool {
+    if cfg!(windows) { data.info.gpu_makers[1] } else { data.now.v[m::GPU_EDGE].is_finite() || data.now.gpu_asleep }
 }
 
 /// The graphics card temperature for a case fan's curve: what the background service, when it runs the fan (`live`), last
@@ -1491,8 +1557,8 @@ fn apply(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
     if !keep_unreadable(&settings::tune_path(), data.tune_saved.is_ok()) {
         return app.toast("The tune wasn't saved or applied: the old tune file can't be read, and Cinder couldn't keep a copy of it. Check that Cinder's settings folder isn't read-only.", false);
     }
-    // Windows with graphics tuning off: the editor holds only the processor's settings, so the file's graphics tune is kept
-    let file = if cfg!(windows) && !crate::app::gpu_tuning() { with_cpu_of(tune::load_config(&settings::tune_path(), None).unwrap_or_default(), &cfg) } else { cfg.clone() };
+    // Windows with graphics tuning off: the editor holds no graphics settings, so the file's are kept
+    let file = if cfg!(windows) && !crate::app::gpu_tuning() { without_gpu_of(tune::load_config(&settings::tune_path(), None).unwrap_or_default(), &cfg) } else { cfg.clone() };
     match settings::save_atomic(&settings::tune_path(), serde_json::to_string_pretty(&Value::Object(file)).unwrap_or_default().as_bytes()) {
         Ok(()) => {
             app.tuning.cpu.applying(&base, &cfg, &app.settings.cpu_presets);
@@ -1524,10 +1590,10 @@ fn cfg_to_save(draft: &Tune, base: &Cfg, data: &Shared, nvidia: bool) -> Cfg {
     cfg
 }
 
-/// `file` with its processor settings replaced by `cfg`'s and everything else left alone.
-fn with_cpu_of(mut file: Cfg, cfg: &Cfg) -> Cfg {
-    file.retain(|k, _| !tune::CPU_KEYS.contains(&k.as_str()));
-    file.extend(tune::cpu_only(cfg));
+/// `file` with its processor and case-fan settings replaced by `cfg`'s and the graphics card's left alone.
+fn without_gpu_of(mut file: Cfg, cfg: &Cfg) -> Cfg {
+    file.retain(|k, _| !crate::sampler::not_gpu(k));
+    file.extend(crate::sampler::without_gpu(cfg));
     file
 }
 
@@ -1576,6 +1642,7 @@ pub fn nvidia_switched(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
         app.toast("Cinder is busy. Try again in a moment.", false);
         return;
     }
+    let was = crate::app::gpu_tuning();
     crate::app::WIN_NVIDIA.store(cfg!(windows) && on && app.safe.is_none(), std::sync::atomic::Ordering::Relaxed);
     let nv = data.nv.clone();
     app.ctl.refresh_tune.store(true, std::sync::atomic::Ordering::Release);
@@ -1596,10 +1663,29 @@ pub fn nvidia_switched(app: &mut App, ctx: &egui::Context, data: &mut Shared) {
             Err(e) => app.toast(format!("Couldn't save the tune: {e}"), false),
         }
     }
+    gpu_switched_on(app, data, was);
     // the task may serve another Windows account's tune: that one stays
     #[cfg(windows)]
     if !on && crate::nvtask::status()["nv_other"] != true {
         app.nvidia_task(ctx, false);
+    }
+}
+
+/// Graphics tuning may just have been switched on (`was`: it was on before). While it was off the editor held no graphics
+/// settings: unsaved changes in it get the file's, or the next Apply would delete those.
+pub fn gpu_switched_on(app: &mut App, data: &mut Shared, was: bool) {
+    if was || !crate::app::gpu_tuning() {
+        return;
+    }
+    data.tune_saved = tune::load_config(&settings::tune_path(), Some(tune::my_uid()));
+    if let Ok(saved) = &data.tune_saved {
+        fill_gpu(app, &Tune::from_cfg(saved));
+    }
+}
+
+fn fill_gpu(app: &mut App, saved: &Tune) {
+    for t in [&mut app.tuning.draft, &mut app.tuning.base].into_iter().flatten() {
+        *t = t.with_gpu(saved, [true; 2]);
     }
 }
 
@@ -1910,9 +1996,76 @@ mod tests {
     }
 
     #[test]
-    fn a_case_fan_the_service_cant_set_is_named() {
+    fn on_windows_the_case_fans_tab_says_what_is_in_the_way() {
         let ctx = egui::Context::default();
         let mut app = App::build(&ctx, false, None);
+        fn drawn<const CASE: usize>(app: &mut App, ui: &mut Ui, data: &mut Shared) {
+            crate::pages::prefs::hw_demo(app, data, 2);
+            let mine = settings::tune_path().to_string_lossy().into_owned();
+            match CASE {
+                0 => {}
+                1 => app.hw.lock().unwrap().0.fans = Some(r"C:\Users\other\tune.json".into()),
+                2 => {
+                    data.info.fan_ctl.clear();
+                    data.info.gaps = vec![(Reading::FanControl, crate::health::Gap::Unsupported("only read here".into()))];
+                }
+                n => {
+                    app.hw.lock().unwrap().0.fans = Some(mine);
+                    data.fan_helper = Some(json!({ "held": n == 3 }));
+                }
+            }
+            assert_eq!(fans_off(app, ui, data), CASE < 3);
+        }
+        let mut says = |page: fn(&mut App, &mut Ui, &mut Shared), what: &str| {
+            let texts = crate::pages::tests::texts(&ctx, &mut app, page);
+            assert!(if what.is_empty() { texts.is_empty() } else { texts.iter().any(|t| t.contains(what)) }, "{what}: {texts:?}");
+        };
+        says(drawn::<0>, "Turn on in Settings…");
+        says(drawn::<1>, "another Windows account");
+        says(drawn::<2>, "only read here");
+        says(drawn::<3>, "Click Apply again to use your settings.");
+        says(drawn::<4>, "");
+        assert!(fans_intro(true, "90 °C", "91 °C").contains("20% or more while Cinder is open") && fans_intro(false, "90 °C", "91 °C").contains("the GPU 91 °C"));
+    }
+
+    #[test]
+    fn unsaved_fan_changes_dont_cost_the_saved_graphics_tune_when_graphics_tuning_goes_on() {
+        let mut app = App::build(&egui::Context::default(), false, None);
+        let file: Cfg = serde_json::from_value(json!({"power_w": 300, "nv_power_w": 250, "case_fans": {"1": {"mode": "fixed", "pct": 50}}})).unwrap();
+        // as the editor was loaded while graphics tuning was off, with one fan changed since
+        let base = Tune::from_cfg(&crate::sampler::without_gpu(&file));
+        let draft = Tune { fans: [(1, FanRule::Fixed(70))].into(), ..base.clone() };
+        (app.tuning.base, app.tuning.draft) = (Some(base), Some(draft));
+        fill_gpu(&mut app, &Tune::from_cfg(&file));
+        let (draft, base) = (app.tuning.draft.unwrap(), app.tuning.base.unwrap());
+        assert_eq!(draft.changes(&base).len(), 1, "only the fan is unsaved");
+        let saved = draft.to_cfg(&file);
+        assert_eq!((&saved["power_w"], &saved["nv_power_w"], &saved["case_fans"]["1"]["pct"]), (&json!(300), &json!(250), &json!(70)));
+    }
+
+    #[test]
+    fn windows_shows_the_tabs_the_pc_has_something_for() {
+        let ctx = egui::Context::default();
+        let after = |mut tab: usize, gpu: bool, fans: bool| {
+            ctx.run_ui(Default::default(), |ui| windows_tabs(ui, &mut tab, gpu, fans)).textures_delta.clear();
+            tab
+        };
+        // a tab keeps its number whichever others are there, and one that isn't there gives way to the processor's
+        assert_eq!([after(0, true, true), after(2, true, true), after(2, false, true)], [0, 2, 2]);
+        assert_eq!([after(0, false, true), after(2, true, false), after(0, false, false)], [1, 1, 1]);
+    }
+
+    /// Cinder with Windows' case fan control on, where the tab needs that.
+    fn with_fans(ctx: &egui::Context) -> App {
+        let app = App::build(ctx, false, None);
+        app.hw.lock().unwrap().0.fans = Some(settings::tune_path().to_string_lossy().into_owned());
+        app
+    }
+
+    #[test]
+    fn a_case_fan_the_service_cant_set_is_named() {
+        let ctx = egui::Context::default();
+        let mut app = with_fans(&ctx);
         let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
             data.helper = Some(json!({"errors": ["CPU: x", "case fan 2: Cinder couldn't set its speed and keeps trying: No space left on device", 7], "fans": {}}));
             fans_tab(app, ui, data, &mut Tune { fans: [(2, FanRule::Fixed(40))].into(), ..Default::default() });
@@ -1954,7 +2107,7 @@ mod tests {
     #[test]
     fn a_case_fan_that_isnt_back_on_the_motherboard_isnt_said_to_be() {
         let ctx = egui::Context::default();
-        let mut app = App::build(&ctx, false, None);
+        let mut app = with_fans(&ctx);
         let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
             (data.info.fan_headers, data.info.fan_ctl) = (vec![1, 2], vec![1, 2]);
             (data.now.v[m::FAN1], data.now.v[m::FAN1 + 1]) = (900.0, 2100.0);
@@ -1964,7 +2117,8 @@ mod tests {
         let count = |what: &str| drawn.iter().filter(|t| t.contains(what)).count();
         assert_eq!(["stays at full speed", "doesn't control this fan yet", "own fan curve (set in the BIOS) controls this fan"].map(count), [1; 3], "{drawn:?}");
         // a header the BIOS ran at a fixed speed is given back at full speed: nothing else says why that fan is loud
-        assert_eq!(count("One that had a fixed speed before Cinder runs at full speed"), 1, "{drawn:?}");
+        // (Windows leaves such a header alone)
+        assert_eq!(count("One that had a fixed speed before Cinder runs at full speed"), usize::from(!cfg!(windows)), "{drawn:?}");
     }
 
     #[test]
@@ -1994,14 +2148,14 @@ mod tests {
     #[test]
     fn a_header_without_a_speed_control_only_shows_its_speed() {
         let ctx = egui::Context::default();
-        let mut app = App::build(&ctx, false, None);
+        let mut app = with_fans(&ctx);
         fn page(app: &mut App, ui: &mut Ui, data: &mut Shared, rule: Option<FanRule>) {
             (data.info.fan_headers, data.info.fan_ctl) = (vec![2, 4], vec![2]);
             (data.now.v[m::FAN1 + 1], data.now.v[m::FAN1 + 3]) = (900.0, 640.0);
             fans_tab(app, ui, data, &mut Tune { fans: rule.map(|r| (4, r)).into_iter().collect(), ..Default::default() });
         }
         let count = |drawn: &[String], what: &str| drawn.iter().filter(|t| t.contains(what)).count();
-        let what = ["640 RPM", "Rename", "Curve", "no speed control for this header", "a temperature their curve follows can't be read"];
+        let what = ["640 RPM", "Rename", "Curve", "no speed control for this header", "can't be read"];
         let drawn = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| page(app, ui, data, None));
         assert_eq!(what.map(|w| count(&drawn, w)), [1, 2, 1, 1, 1], "{drawn:?}");
         // a rule saved for it, on another board perhaps, can still be taken off
@@ -2012,7 +2166,7 @@ mod tests {
     #[test]
     fn case_fans_without_a_speed_arent_blamed_on_the_driver() {
         let ctx = egui::Context::default();
-        let mut app = App::build(&ctx, false, None);
+        let mut app = with_fans(&ctx);
         let still = crate::pages::tests::texts(&ctx, &mut app, |app, ui, data| {
             (data.info.fan_headers, data.now.v[m::FAN1]) = (vec![1], 0.0);
             fans_tab(app, ui, data, &mut Tune::default());
@@ -2457,9 +2611,13 @@ mod tests {
         // Windows with graphics tuning off saves the processor's settings into the file without touching the rest
         let file: Cfg = serde_json::from_value(json!({"power_w": 300, "nvidia_alpha": true, "nv_pci": "0000:01:00.0", "cpu_turbo": true, "cpu_p_max_mhz": 5000})).unwrap();
         let edited: Cfg = serde_json::from_value(json!({"cpu_p_max_mhz": 4200, "power_w": 1})).unwrap();
-        assert_eq!(Value::Object(with_cpu_of(file.clone(), &edited)), json!({"power_w": 300, "nvidia_alpha": true, "nv_pci": "0000:01:00.0", "cpu_p_max_mhz": 4200}));
-        assert_eq!(with_cpu_of(file.clone(), &Cfg::new()).len(), 3, "stock removes the processor's settings only");
-        assert_eq!(with_cpu_of(Cfg::new(), &edited).len(), 1);
+        assert_eq!(Value::Object(without_gpu_of(file.clone(), &edited)), json!({"power_w": 300, "nvidia_alpha": true, "nv_pci": "0000:01:00.0", "cpu_p_max_mhz": 4200}));
+        assert_eq!(without_gpu_of(file.clone(), &Cfg::new()).len(), 3, "stock removes the processor's settings only");
+        assert_eq!(without_gpu_of(Cfg::new(), &edited).len(), 1);
+        // the case fans aren't the graphics card's either
+        let fans: Cfg = serde_json::from_value(json!({"case_fans": {"1": {"mode": "fixed", "pct": 50}}, "power_w": 1})).unwrap();
+        let old: Cfg = serde_json::from_value(json!({"case_fan_header": 2, "case_fan_above_c": 70, "power_w": 300})).unwrap();
+        assert_eq!(Value::Object(without_gpu_of(old, &fans)), json!({"case_fans": {"1": {"mode": "fixed", "pct": 50}}, "power_w": 300}));
     }
 
     #[test]

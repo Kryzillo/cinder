@@ -94,8 +94,8 @@ SUPPORT_MATRIX.md has the full list under "Known limits". The ones people are mo
   security concerns.
 - Downloads aren't signed: Windows shows a warning, and see "Signing" below.
 - NVIDIA tuning is in beta. Intel graphics cards, and graphics built into an AMD processor on Linux, can't be tuned.
-- Case fans can only be controlled on Linux, on motherboards with a Nuvoton fan chip. On Windows their speeds can be
-  read (see above), not set.
+- Case fans can only be controlled on motherboards with a Nuvoton fan chip. On Windows that is in beta, off by default,
+  works only while Cinder is open and has not run on a real board.
 - Two graphics cards of the same model can't always be told apart. The graphics stress test then doesn't start (on
   Linux only with two NVIDIA cards).
 - Linux: no frame rates in game sessions. Nothing keeps the PC awake during a long test.
@@ -159,8 +159,8 @@ publish a bad file with matching checksums, and Cinder would accept it.
   [docs/windows-driver/limits.md](docs/windows-driver/limits.md) lists under "Recommended next steps".
 - **Fan speeds.** In since the same pre-release for 13 Nuvoton and ITE sensor chips, experimental and off by default;
   the chips' voltages since Beta 0.21.0 itself.
-- **Fan control.** Not started. It comes only after the sensor chips have been read on real boards, and needs a safe
-  fallback for when the service stops.
+- **Fan control.** In since Beta 0.21.2 for 8 Nuvoton chips, in beta and off by default. Left to do: a run on a real
+  board, ITE chips, AMD and Intel cards' temperatures, and fans that go on while Cinder is closed.
 - **Graphics tuning.** AMD (through ADLX) and NVIDIA (through NVML and a background task) are in, see SUPPORT_MATRIX.md
   for what has run. Intel would go through its IGCL library.
 - **In-game overlay over exclusive fullscreen.** Cinder draws its overlay in a window of its own (src/hud.rs). This would

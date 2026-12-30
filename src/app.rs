@@ -571,13 +571,13 @@ impl App {
 
     /// Windows: set up (or update) the hardware service, or remove it. Windows asks for permission; on a thread,
     /// which also looks at what that left, so the card doesn't wait for the next look. `board`: a set-up also reads
-    /// the motherboard's sensor chip.
-    pub fn hw_job(&mut self, ctx: &egui::Context, what: HwJob, board: bool) {
+    /// the motherboard's sensor chip. `fans`: and sets the case fans by this tune file.
+    pub fn hw_job(&mut self, ctx: &egui::Context, what: HwJob, board: bool, fans: Option<String>) {
         if self.busy.is_none() {
             let look = self.hw.clone();
             self.spawn_job(ctx, WAITING_PERMISSION, move || {
                 // (started here too, in case setting it up left it stopped: the next start would be Cinder's next opening)
-                let r = if what == HwJob::Remove { hw::setup::remove() } else { hw::setup::set_up(board).inspect(|_| hw::setup::start()) };
+                let r = if what == HwJob::Remove { hw::setup::remove() } else { hw::setup::set_up(board, fans).inspect(|_| hw::setup::start()) };
                 *look.lock().unwrap() = hw_look();
                 Job::Hw(what, r)
             });
@@ -715,9 +715,11 @@ impl App {
                     let status = crate::nvtask::merge(WIN_TUNING.load(Relaxed).then(crate::sys::adlx::status), WIN_NVIDIA.load(Relaxed).then(crate::nvtask::status));
                     #[cfg(not(windows))]
                     let status = std::fs::read(tune::STATUS_FILE).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-                    let errors: Vec<String> = status
+                    let mut errors: Vec<String> = status
                         .and_then(|v| v["errors"].as_array().map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect()))
                         .unwrap_or_default();
+                    // Windows: the case fans' own (None elsewhere, and while their control is off)
+                    errors.extend(hw::setup::status().filter(|st| st.live(crate::tune::unix_now())).map(|st| st.fan_errors).unwrap_or_default());
                     match problems(&errors) {
                         None => self.toast("Tune applied", true),
                         Some(text) => self.toast(text, false),
@@ -1083,7 +1085,18 @@ impl App {
         if self.safe.is_some() {
             out.push((pal().warn, icon::LIFEBUOY, "Safe mode".into()));
         }
+        let fans = data.fans().and_then(|h| {
+            let custom = h["fans"].as_object().map_or(0, |f| f.len());
+            if h["fan_panic"].as_bool() == Some(true) && custom > 0 {
+                Some((pal().warn, icon::FAN, "Case fans at 100% (safety)".into()))
+            } else if custom > 0 {
+                Some((pal().aqua, icon::FAN, format!("{custom} case fan{} custom", if custom == 1 { "" } else { "s" })))
+            } else {
+                None
+            }
+        });
         if !gpu_tuning() {
+            out.extend(fans);
             return out;
         }
         out.push(match tune_status(data) {
@@ -1096,18 +1109,13 @@ impl App {
             TuneStatus::OtherCard => (pal().warn, icon::WARNING, "Tune is for another card".into()),
             TuneStatus::Asleep => (pal().text3, icon::CIRCLE, "Graphics card asleep".into()),
         });
-        if let Some(h) = &data.helper {
-            if h["guard"].as_bool() == Some(true) {
-                let paused = h["guard_paused"].as_bool() == Some(true);
-                out.push(if paused { (pal().warn, icon::SHIELD_WARNING, "Tune guard paused".into()) } else { (pal().good, icon::SHIELD_CHECK, "Tune guard on".into()) });
-            }
-            let custom = h["fans"].as_object().map_or(0, |f| f.len());
-            if h["fan_panic"].as_bool() == Some(true) && custom > 0 {
-                out.push((pal().warn, icon::FAN, "Case fans at 100% (safety)".into()));
-            } else if custom > 0 {
-                out.push((pal().aqua, icon::FAN, format!("{custom} case fan{} custom", if custom == 1 { "" } else { "s" })));
-            }
+        if let Some(h) = &data.helper
+            && h["guard"].as_bool() == Some(true)
+        {
+            let paused = h["guard_paused"].as_bool() == Some(true);
+            out.push(if paused { (pal().warn, icon::SHIELD_WARNING, "Tune guard paused".into()) } else { (pal().good, icon::SHIELD_CHECK, "Tune guard on".into()) });
         }
+        out.extend(fans);
         out
     }
 

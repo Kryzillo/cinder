@@ -71,8 +71,11 @@ mod other {
         let nv = crate::app::WIN_NVIDIA.load(Relaxed).then(crate::nvtask::apply_saved);
         let amd = crate::app::WIN_TUNING.load(Relaxed).then(crate::sys::adlx::apply_saved);
         let saved = crate::tune::load_config(&crate::settings::tune_path(), None).unwrap_or_default();
-        // the processor's settings go on the power plan either way; the first problem is the one shown
-        match (graphics(nv, amd, &saved), crate::powerplan::apply_saved()) {
+        // the processor's settings go on the power plan either way, and the case fans last: the NVIDIA task's part writes
+        // the file the hardware service follows. The first problem is the one shown
+        let (graphics, cpu) = (graphics(nv, amd, &saved), crate::powerplan::apply_saved());
+        let fans = if crate::hw::setup::fans_mine(crate::hw::setup::found().fans.as_deref()) { crate::hw::setup::apply_fans() } else { Ok(()) };
+        match (graphics, cpu.and(fans)) {
             (Restart::Ok, Err(e)) => Restart::Failed(e),
             (r, _) => r,
         }

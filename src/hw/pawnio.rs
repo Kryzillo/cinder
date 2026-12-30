@@ -292,11 +292,11 @@ mod win {
             if handle.is_null() { Err(format!("Windows wouldn't open the lock that monitoring programs share ({name}, error {}).", unsafe { GetLastError() })) } else { Ok(Shared(handle)) }
         }
 
-        /// Takes the lock for as long as the result lives, waiting 10 ms at most: `Busy` when another program keeps
+        /// Takes the lock for as long as the result lives, waiting `ms` at most: `Busy` when another program keeps
         /// it longer. A lock whose holder died is taken like a free one.
-        pub fn hold(&self) -> Res<Held<'_>> {
+        pub fn hold(&self, ms: u32) -> Res<Held<'_>> {
             // SAFETY: our own handle
-            match unsafe { WaitForSingleObject(self.0, 10) } {
+            match unsafe { WaitForSingleObject(self.0, ms) } {
                 WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Held(self)),
                 WAIT_TIMEOUT => Err(Fail::Busy),
                 // SAFETY: plain call, right after the one that failed
@@ -383,7 +383,7 @@ mod win {
 
     impl Smn for Smns<'_> {
         fn smn(&mut self, addr: u32) -> Res<u32> {
-            let _held = self.lock.hold()?;
+            let _held = self.lock.hold(10)?;
             Ok(self.module.value("ioctl_read_smn", &[addr as u64])? as u32)
         }
     }

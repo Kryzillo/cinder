@@ -82,7 +82,7 @@ pub fn cols(ui: &mut Ui, h: f32, n: usize, min_w: f32) -> Vec<Rect> {
 /// since Cinder started or that the background service drives counts.
 pub fn has_fan(data: &Shared, n: u8) -> bool {
     let k = m::FAN1 + n as usize - 1;
-    let driven = || data.helper.as_ref().is_some_and(|h| h["fans"].get(n.to_string()).is_some());
+    let driven = || data.fans().is_some_and(|h| h["fans"].get(n.to_string()).is_some());
     data.now.v[k].is_finite() && (data.now.v[k] > 0.0 || data.fan_turned[n as usize - 1] || driven())
 }
 

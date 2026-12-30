@@ -118,6 +118,23 @@ says "No case fans found". Never use the header your water pump or processor coo
 - [ ] A header Cinder can only measure: does its card say "The motherboard has no speed control for this header."
       and offer no settings?
 
+### Case fans (Windows)
+
+In beta, and **not run on a real board yet**, so only do this if you can restart the PC when a fan misbehaves. It needs
+the hardware service (see "Hardware sensors (Windows)") and a listed Nuvoton chip. Turn on **Settings → Experimental
+Features → Motherboard sensors**, check that the fan speeds look right, then turn on **Case fan control**. Close the
+board maker's fan program first. Never use the header your water pump or processor cooler is on.
+
+- [ ] **It does what it says.** Set one case fan to **Fixed** at 100% and click Apply: does it speed up? At 40%, does it
+      slow down, and does its card show about that percentage?
+- [ ] **The fan goes back to the motherboard.** With the fan at 100%, close Cinder. Within about 20 seconds it must slow
+      down to its usual speed. The same after picking **Motherboard** and clicking Apply.
+- [ ] **After a crash.** With the fan at 100%, end "Cinder hardware sensors" in Task Manager's Details list (the
+      cinder.exe that runs as SYSTEM). The fan must slow down within a few seconds, and **Tuning → Case fans** must say
+      that the fans wait for you to click Apply again.
+- [ ] **Sleep.** With the fan on a curve, let the PC sleep and wake it. Does the fan follow the curve again?
+- [ ] Afterwards, turn the switch off and restart the PC: are the fans as they were before?
+
 ### Background service (Linux)
 
 Cinder may offer to set up a background service for tuning and fan control. It asks for your password once, in a box
@@ -142,7 +159,7 @@ New in Beta 0.21.0: processor temperature and power, and optionally the motherbo
 voltages. **It has run on one real Windows PC, an Intel laptop**, and there only the processor's part: no AMD processor
 and no motherboard chip has been read yet. It needs the PawnIO driver, which you install yourself from
 [pawnio.eu](https://pawnio.eu/), and Cinder's hardware service (**Settings → Hardware sensors → Set up…**, one
-Windows permission prompt). It sets nothing. [docs/windows-driver/install.md](docs/windows-driver/install.md) explains
+Windows permission prompt). It sets nothing unless you turn on case fan control. [docs/windows-driver/install.md](docs/windows-driver/install.md) explains
 every step and how to remove it all again; [docs/windows-driver/testing.md](docs/windows-driver/testing.md) has the
 full checks for each kind of PC. The short version:
 
@@ -172,7 +189,7 @@ firmware showed.
 
 ### Motherboard sensors and fan names
 
-The **Sensors** page, on Linux, and on Windows with the motherboard switch on. This only reads.
+The **Sensors** page, on Linux, and on Windows with **Motherboard sensors** on. This only reads.
 
 - [ ] Compare the named voltages (+12V, +5V, +3.3V, memory) with your firmware's (BIOS) hardware monitor page. They
       should be within a few percent. A voltage that has a name and is clearly wrong is the most useful thing to report:

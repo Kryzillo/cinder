@@ -696,6 +696,8 @@ pub struct Shared {
     pub tune_saved: Result<tune::Cfg, String>,
     /// The root helper's status file, if it's running (Linux).
     pub helper: Option<Value>,
+    /// Windows' hardware service on the case fans, in the root helper's words; None while case fan control is off.
+    pub fan_helper: Option<Value>,
     pub rec: Option<Recorder>,
     pub rec_error: Option<String>,
     /// The newest sample's row of the recording, for the sampler to write once it has let the lock go.
@@ -745,6 +747,7 @@ impl Default for Shared {
             cpu: None,
             tune_saved: Ok(tune::Cfg::new()),
             helper: None,
+            fan_helper: None,
             rec: None,
             rec_error: None,
             rec_row: None,
@@ -766,6 +769,11 @@ impl Default for Shared {
 }
 
 impl Shared {
+    /// What runs the case fans, and what it says of them: Windows' hardware service, or the root helper.
+    pub fn fans(&self) -> Option<&Value> {
+        self.fan_helper.as_ref().or(self.helper.as_ref())
+    }
+
     /// The processor's top clock in MHz, NaN when it isn't known. The kernel gives a lower one while boost is off, so
     /// what the background service noted while it was on counts too.
     pub fn cpu_top_mhz(&self) -> f32 {
@@ -1066,6 +1074,16 @@ pub fn mean_clock(cores: &[Core]) -> f32 {
     if mhz.is_empty() { f32::NAN } else { mhz.iter().sum::<f32>() / mhz.len() as f32 }
 }
 
+/// A tune without its graphics card's settings: the processor's and the case fans'.
+pub fn without_gpu(cfg: &tune::Cfg) -> tune::Cfg {
+    cfg.iter().filter(|(k, _)| not_gpu(k)).map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+/// Whether a tune's setting isn't the graphics card's.
+pub fn not_gpu(key: &str) -> bool {
+    tune::CPU_KEYS.contains(&key) || matches!(key, "case_fans" | "case_fan_header" | "case_fan_above_c")
+}
+
 /// What `Info` takes from Windows' hardware service (`hw`). `Info` is fixed when the hardware is found, so when
 /// these change (the service was set up, started or stopped) the hardware is found again.
 #[cfg(any(windows, test))]
@@ -1076,6 +1094,8 @@ pub struct HwFacts {
     pub cpu_limit_c: Option<f32>,
     /// The sensor chip's fan inputs, counted from 1, and its name; none and empty while the chip isn't read.
     pub fans: Vec<u8>,
+    /// Those of them whose fan can be set.
+    pub fan_ctl: Vec<u8>,
     pub board_chip: String,
     /// Made from a document of now: the service was writing.
     pub live: bool,
@@ -1090,7 +1110,7 @@ pub fn hw_facts(state: &crate::hw::setup::State, live: Option<&crate::hw::status
     use Reading::*;
     use crate::hw::setup::State;
     const CPU: [Reading; 6] = [CpuTemp, CoreTemp, CpuPower, CoreVoltage, LimitReasons, PowerLimits];
-    const BOARD: [Reading; 2] = [BoardTemps, CaseFans];
+    const BOARD: [Reading; 3] = [BoardTemps, CaseFans, FanControl];
     const WHERE: &str = "Settings → Hardware sensors";
     let mut facts = HwFacts { live: live.is_some(), ..Default::default() };
     let mut add = |readings: &[Reading], gap: Gap| facts.gaps.extend(readings.iter().map(|r| (*r, gap.clone())));
@@ -1153,8 +1173,14 @@ pub fn hw_facts(state: &crate::hw::setup::State, live: Option<&crate::hw::status
             add(&BOARD, gap);
         }
     }
-    add(&[FanControl], Gap::Unsupported("Cinder only reads case fan speeds on Windows: it doesn't set them.".into()));
     if let Some(st) = live.filter(|st| !st.board_chip.is_empty()) {
+        if st.fan_ctl.is_empty() {
+            add(&[FanControl], match st.version != env!("CARGO_PKG_VERSION") && st.board_chip.starts_with("Nuvoton") {
+                true => Gap::Restricted(format!("The hardware service was set up by Cinder {}, which can't set them: update it in {WHERE}.", st.version)),
+                false => Gap::Unsupported(format!("Cinder sets case fans on Nuvoton NCT67xx chips only. It just reads this board's chip ({}).", st.board_chip)),
+            });
+        }
+        facts.fan_ctl = st.fan_ctl.clone();
         // (the metrics have room for 8)
         facts.fans = (1..=st.fans.len().min(m::N - m::FAN1) as u8).collect();
         facts.board_chip = st.board_chip.clone();
@@ -1475,8 +1501,8 @@ impl Feeder {
         let win_nvidia = cfg!(windows) && crate::app::WIN_NVIDIA.load(Relaxed);
         let tune = (refresh || tick % 60 == 0 || (visible && ctl.want_tune.load(Relaxed) && tick % 5 == 0))
             // Windows with tuning off: only the NVIDIA card's controls, so they're there when its switch goes on, and
-            // of the saved tune only the processor's settings (its power-plan controls need no switch)
-            .then(|| (if !cfg!(windows) || win_tuning { gpu_tune_state() } else { Some(None) }, tune::load_config(&self.cfg_path, Some(tune::my_uid())).map(|c| if !cfg!(windows) || win_tuning || win_nvidia { c } else { tune::cpu_only(&c) }), if cfg!(target_os = "linux") { tune::read_cpu(Path::new("/")) } else { crate::powerplan::state() }, self.sampler.nv_tune()));
+            // of the saved tune only what isn't the card's (the processor's power-plan controls and the case fans)
+            .then(|| (if !cfg!(windows) || win_tuning { gpu_tune_state() } else { Some(None) }, tune::load_config(&self.cfg_path, Some(tune::my_uid())).map(|c| if !cfg!(windows) || win_tuning || win_nvidia { c } else { without_gpu(&c) }), if cfg!(target_os = "linux") { tune::read_cpu(Path::new("/")) } else { crate::powerplan::state() }, self.sampler.nv_tune()));
         // on Windows these are the sample's own readings: taking them costs nothing, and no peak is missed
         let sensors = cfg!(windows) || reads_sensors(tick, visible) || (((visible && ctl.want_sensors.load(Relaxed)) || ctl.hud.load(Relaxed)) && tick % 2 == 0);
         if sensors {
@@ -1494,6 +1520,10 @@ impl Feeder {
             crate::health::wake(); // a drive that came or went is on its page at once
         }
         g.helper = helper;
+        #[cfg(windows)]
+        {
+            g.fan_helper = self.sampler.hw_status().and_then(|st| st.fan_value());
+        }
         if let Some((st, saved, cpu, nv)) = tune {
             g.tune_asleep = st.is_none();
             if let Some(st) = st {
@@ -1894,7 +1924,7 @@ mod tests {
     /// What a look at a Windows PC finds of the hardware service: PawnIO's version, the Cinder version that set the
     /// service up, and the document it last wrote, at second 1000.
     fn service(driver: Option<&str>, service: Option<&str>, st: Option<crate::hw::status::Status>) -> crate::hw::setup::Found {
-        crate::hw::setup::Found { driver: driver.map(str::to_string), service: service.map(str::to_string), status: st.map(|st| crate::hw::status::Status { hw: crate::hw::status::LAYOUT, at: 1000, ..st }), board: None }
+        crate::hw::setup::Found { driver: driver.map(str::to_string), service: service.map(str::to_string), status: st.map(|st| crate::hw::status::Status { hw: crate::hw::status::LAYOUT, at: 1000, ..st }), board: None, fans: None }
     }
 
     #[test]
@@ -1905,7 +1935,7 @@ mod tests {
             let facts = hw_found(found, now, false);
             (Info { missing: missing_lines(&facts.gaps), gaps: facts.gaps.clone(), ..Default::default() }, facts)
         };
-        let all = [CpuTemp, CoreTemp, CpuPower, CoreVoltage, LimitReasons, PowerLimits, BoardTemps, CaseFans];
+        let all = [CpuTemp, CoreTemp, CpuPower, CoreVoltage, LimitReasons, PowerLimits, BoardTemps, CaseFans, FanControl];
         // nothing writes: every reading of the service's is missing for the one reason, which says what to do
         for (found, state, says) in [
             (service(None, None, None), "Needs more rights", "Needs PawnIO, a signed driver you install yourself"),
@@ -1921,11 +1951,10 @@ mod tests {
                 let (name, why) = info.gap(reading).words().unwrap_or_else(|| panic!("{reading:?} with {found:?}"));
                 assert!(name == state && why.contains(says) && why.contains("Settings → Hardware sensors"), "{reading:?}: {name}: {why}");
             }
-            assert!(matches!(info.gap(FanControl), Gap::Unsupported(_)), "Windows has no fan control, whatever the service does");
             // the System page's lines are the same facts: one line for the one reason, and none promises a driver
-            assert_eq!(info.missing.len(), 2, "{:?}", info.missing);
-            assert!(info.missing[0].starts_with("CPU temperature, temperature of each core, CPU power, requested core voltage, what holds the processor back, processor power limits, motherboard temperatures, case fan speeds: ") && info.missing[0].contains(says), "{:?}", info.missing);
-            assert!(info.missing[1].starts_with("Case fan control: ") && !info.missing.iter().any(|m| m.contains("doesn't install")), "{:?}", info.missing);
+            assert_eq!(info.missing.len(), 1, "{:?}", info.missing);
+            assert!(info.missing[0].starts_with("CPU temperature, temperature of each core, CPU power, requested core voltage, what holds the processor back, processor power limits, motherboard temperatures, case fan speeds, case fan control: ") && info.missing[0].contains(says), "{:?}", info.missing);
+            assert!(!info.missing.iter().any(|m| m.contains("doesn't install")), "{:?}", info.missing);
             assert!(facts.fans.is_empty() && facts.board_chip.is_empty() && facts.cpu_limit_c.is_none() && !facts.live);
         }
         // safe mode doesn't start the service: a stopped one is said to be off for that, not to be set up again
@@ -1945,10 +1974,10 @@ mod tests {
         let ours = env!("CARGO_PKG_VERSION");
         let facts = |st: Status| hw_found(&service(Some("2.2.0"), Some(ours), Some(st)), 1001, false);
         let gap = |f: &HwFacts, r: Reading| f.gaps.iter().find(|g| g.0 == r).map(|g| g.1.clone());
-        // an Intel processor and a board chip, all read: only fan control is missing, which Windows doesn't have
-        let intel = Status { cpu_source: "Intel thermal and energy registers".into(), cpu_limit_c: Some(100.0), core_temp_c: vec![Some(50.0); 4], core_mv: vec![1200; 4], cpu_why_can: why::THERMAL | why::POWER, pl1_w: Some(125.0), pl2_w: Some(253.0), board_chip: "Nuvoton NCT6798D".into(), fans: vec![Some(900.0), Some(0.0), None], ..Default::default() };
+        // an Intel processor and a board chip, all read: nothing is missing
+        let intel = Status { cpu_source: "Intel thermal and energy registers".into(), cpu_limit_c: Some(100.0), core_temp_c: vec![Some(50.0); 4], core_mv: vec![1200; 4], cpu_why_can: why::THERMAL | why::POWER, pl1_w: Some(125.0), pl2_w: Some(253.0), board_chip: "Nuvoton NCT6798D".into(), fans: vec![Some(900.0), Some(0.0), None], fan_ctl: vec![1, 2], ..Default::default() };
         let f = facts(intel.clone());
-        assert_eq!(f.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [FanControl]);
+        assert_eq!(f.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), []);
         assert_eq!((f.cpu_limit_c, f.fans.as_slice(), f.board_chip.as_str()), (Some(100.0), &[1, 2, 3][..], "Nuvoton NCT6798D"));
         // a reading that failed this pass (None) is not a reading the processor is without: the table stays as it is
         assert_eq!(facts(Status { cpu_w: None, cpu_temp_c: None, core_temp_c: vec![None; 4], ..intel.clone() }).gaps, f.gaps);
@@ -1956,26 +1985,31 @@ mod tests {
         // this processor" for it. The same document without that word is a processor that has none of them
         let empty = Status { core_temp_c: Vec::new(), core_mv: Vec::new(), cpu_why_can: 0, pl1_w: None, pl2_w: None, ..intel.clone() };
         assert_eq!(facts(Status { cpu_missed: true, ..empty.clone() }).gaps, f.gaps);
-        assert_eq!(facts(empty.clone()).gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CoreTemp, CoreVoltage, LimitReasons, PowerLimits, FanControl]);
+        assert_eq!(facts(empty.clone()).gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CoreTemp, CoreVoltage, LimitReasons, PowerLimits]);
         // a processor whose registers don't answer at all (a virtual machine): the reader says it has settled that
         // there is no temperature and no power, and both are missing with that reason, not blank beside a source
         let vm = facts(Status { cpu_no_temp: true, cpu_no_power: true, cpu_limit_c: None, ..empty.clone() });
-        assert_eq!(vm.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CpuTemp, CpuPower, CoreTemp, CoreVoltage, LimitReasons, PowerLimits, FanControl]);
+        assert_eq!(vm.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CpuTemp, CpuPower, CoreTemp, CoreVoltage, LimitReasons, PowerLimits]);
         assert_eq!(gap(&vm, CpuTemp), Some(Gap::Unsupported("The hardware service gets no temperature from this processor's registers.".into())));
         assert_eq!(gap(&vm, CpuPower), Some(Gap::Unsupported("The hardware service gets no power reading from this processor's registers.".into())));
         // settled, so said of a pass that missed reads too (which still says nothing of the rest)
         let missed = facts(Status { cpu_no_temp: true, cpu_no_power: true, cpu_missed: true, ..empty });
-        assert_eq!(missed.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CpuTemp, CpuPower, FanControl]);
+        assert_eq!(missed.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CpuTemp, CpuPower]);
         // one without the other: power on a processor that gives no temperature
-        assert_eq!(facts(Status { cpu_no_temp: true, ..intel.clone() }).gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CpuTemp, FanControl]);
+        assert_eq!(facts(Status { cpu_no_temp: true, ..intel.clone() }).gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CpuTemp]);
         // and a board pass that was skipped (every input without a reading) is still a chip with those fan inputs
         assert_eq!(facts(Status { fans: vec![None; 3], ..intel.clone() }), f);
         // a service from before voltages were read: they alone are missing, and updating it is what helps. One of this
         // version without any has a chip that measures none
         let old = facts(Status { version: "0.21.0-pre.2".into(), ..intel.clone() });
-        assert_eq!(old.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [BoardVolts, FanControl]);
+        assert_eq!(old.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [BoardVolts]);
         assert!(matches!(gap(&old, BoardVolts), Some(Gap::Restricted(why)) if why.contains("set up by Cinder 0.21.0-pre.2") && why.contains("Settings → Hardware sensors")));
         assert_eq!(facts(Status { version: ours.into(), ..intel.clone() }).gaps, f.gaps);
+        // one from before case fans could be set, and a chip that is only read
+        let old = facts(Status { version: "0.21.1".into(), fan_ctl: Vec::new(), board_volts: vec![(0, 1.0)], ..intel.clone() });
+        assert!(matches!(gap(&old, FanControl), Some(Gap::Restricted(why)) if why.contains("set up by Cinder 0.21.1") && why.contains("Settings → Hardware sensors")));
+        let ite = facts(Status { version: ours.into(), fan_ctl: Vec::new(), board_chip: "ITE IT8689E".into(), ..intel.clone() });
+        assert!(matches!(gap(&ite, FanControl), Some(Gap::Unsupported(why)) if why.contains("It just reads this board's chip (ITE IT8689E).")) && ite.fan_ctl.is_empty());
         // an AMD processor: what it has no register for is missing, the board (switched off) for the service's reason
         let amd = facts(Status { cpu_source: "AMD temperature and energy registers".into(), cpu_temp_c: Some(60.0), ccd_temp_c: vec![58.0], board_note: "Reading the motherboard's sensor chip is switched off.".into(), ..Default::default() });
         assert_eq!(amd.gaps.iter().map(|g| g.0).collect::<Vec<_>>(), [CoreTemp, CoreVoltage, LimitReasons, PowerLimits, BoardTemps, CaseFans, FanControl]);

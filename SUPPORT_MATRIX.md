@@ -35,6 +35,7 @@ Nothing is compiled for a specific CPU model.
 | An MSI laptop: Windows 11 Home, Beta 0.21.0 (builds of the source, before it was published) | Intel Core i7-12800HX, Intel graphics only, board MS-1545, a 95 Wh battery (plugged in, at about 97%), a wired Killer E3100G 2.5G | The automatic tests. The developer checks in TESTING.md: the event logs, 30 days back, also from a task without administrator rights; the battery, the same two ways, and for half a minute as with its page on screen; the sensor log and a real report; ten pings to the router, the latency monitor for 12 seconds, the counters, the same download, and the frame counter beside it. Pictures of the Tuning tabs and the Stress test page, drawn in software from made-up data. | Automatic tests: 834 of 834 passed, 26 left out because they need a person or real use of the PC. Logs: 16 firmware speed limits, listed as 2 events, and 7 program crashes, the same counts as PowerShell's `Get-WinEvent`; no blue screen, hardware error, unexpected shutdown, driver reset or drive error in them; about 0.5 s for a scan, and a second one added nothing. Battery: design 95.0 Wh, full charge 72.762 Wh, 70.422 Wh left, 16.22 V, not charging, the same as Windows' own figures and `powercfg /batteryreport`; wear 23.4%; it reports no temperature and no charge cycles. Report: no name of a crashed program and not the PC's name. Network: 10 of 10 pings, 0.50 ms on average as administrator and 0.32 ms without; 12 asks in 12 seconds; counters equal to `Get-NetAdapterStatistics`; the download counted as 20,000,206 bytes, as administrator and as an ordinary program of an account with the FPS permission; the frame counter still recorded frames. Not run here: the new pages in Cinder's own window; charging, unplugging and time left (nobody was at the laptop); Wi-Fi (not connected); a pulled cable; a sleep; a game with this version; the motherboard's sensor chip (its switch is off). |
 | SteamOS PC, the published Beta 0.21.0 files | The PC above; its real installation was left alone | The tarball's checksum; Beta 0.20.0's `install.sh`, then 0.21.0's over it, in a throwaway home folder; `--version` and `--self-test`. | Pass; the settings file was unchanged. Not run: the published build's window, Set up again for the background service, or the update from inside Cinder on Linux. |
 | Windows 11 VM, the published Beta 0.21.0 files | Virtual machine without a graphics card or sensors | Checksums; the setup program over Beta 0.20.0; `--version` and `--self-test` of the installed and the portable program; the window; then the published Beta 0.20.0 updating itself to 0.21.0 from Settings → Updates. | Pass. One entry in the list of installed apps, the settings unchanged, and the new version opened by itself. |
+| Windows 11 VM, Beta 0.21.2 (builds of the source, not yet released) | The same, with PawnIO 2.2.0 | The automatic tests (863). The setup program over Beta 0.21.1 and over itself, and the uninstaller from Cinder's Settings. The Settings and Tuning pages on the screen. The hardware service with case fan control on, as far as a PC without a sensor chip goes: docs/windows-driver/testing.md, "Results". | Pass. No fan was set: the machine has none. |
 | Windows 11 VM, Beta 0.21.1 (a build of the source, before it was published) | The same virtual machine, with PawnIO and the hardware service | The automatic tests. Then **Uninstall…** in Settings → Troubleshooting, with the setup program run as an ordinary user and as administrator, and the portable copy's row. | Pass: 835 tests. Cinder closed by itself first; the program, its shortcuts, Open at login, the logs and, after Windows' permission prompt, the hardware service were gone; settings, recorded data and PawnIO stayed. Installed as administrator, Windows asked before the uninstaller started, and saying no left everything in place. Not run here: a tuned graphics card, or NVIDIA tuning's background task. |
 | The MSI laptop above, Beta 0.21.1 (the same build) | Same | The setup program over Beta 0.21.0 as an ordinary user, the hardware service updated, then **Uninstall…** by its owner, by hand. | Pass: settings unchanged by the update, and the service read the processor. The owner reports that uninstalling works. |
 | Windows 11 VM and SteamOS PC, the published Beta 0.21.1 files | As above; the PC's real installation was left alone | Checksums; Beta 0.21.0, then 0.21.1 over it (on the PC in a throwaway home folder); `--version` and `--self-test`; on the VM also the window, then **Uninstall…** without the hardware service. | Pass; settings unchanged by the update, and nothing of the program left after uninstalling. Not run: the update from inside Cinder. |
@@ -127,12 +128,13 @@ run.
 | Core complex die temperatures, read by the service; the app shows only the hottest of them, as "hottest die" | The AMD models listed in support.md | Written, not yet run on real hardware; testers wanted |
 | Processor power | AMD processors of those families that report energy counters | Written, not yet run on real hardware; testers wanted |
 | Case fan speeds, board temperatures and, since Beta 0.21.0 itself, voltages (experimental, off by default) | Boards with a Nuvoton NCT6791D, NCT6792D, NCT6793D, NCT6795D, NCT6796D, NCT6797D, NCT6798D or NCT6799D, or an ITE IT8620E, IT8628E, IT8686E, IT8688E or IT8689E, as the first sensor chip | Written, not yet run on real hardware; testers wanted |
+| Case fan control (beta, off by default, since Beta 0.21.2) | Boards with one of those Nuvoton chips; ITE chips are only read | Written, not yet run on real hardware; testers wanted |
 | The hardware service itself: set-up, update and removal through Windows' permission prompt, starting with Cinder and stopping after it, removal by the uninstaller | Any Windows PC with PawnIO 2.2.0 or newer | Set up and started with Cinder on one laptop; updating and removing it only in a virtual machine or not at all: docs/windows-driver/testing.md, "Results"; testers wanted |
 | PawnIO loading with Memory Integrity on | | It loaded in the one virtual machine it was tried in (Windows 11, Secure Boot on); not known beyond that. Cinder needs no Windows protection off and never asks for it |
 
 Not read on Windows, with or without the service: AMD core voltage, power limits and limit reasons; Intel
 families other than 6 and AMD families before 17h; any other sensor chip, a board's second chip, fans on a laptop's
-embedded controller. Nothing is set: no fan speed, no power limit.
+embedded controller. Nothing is set but case fan speeds, once case fan control is on: no power limit, no voltage.
 
 ## Beta 0.21.0's new parts
 
@@ -370,7 +372,8 @@ These have code paths but have never been run on the real thing:
   0.21.0-pre.2) over two Direct3D games, one from Steam and one from the rebuilt Epic Games launcher that runs with
   anti-cheat. The overlay showed over both, with FPS and frame times, and each game's session recorded its frame
   rates. Only after the FPS permission was given and Windows signed in again: before that the line shows a dash.
-  Nothing checked the numbers against another counter. Exclusive fullscreen is still expected to cover the overlay,
+  Nothing checked the numbers against another counter. A Direct3D 11 game in exclusive fullscreen, and Counter-Strike 2 in
+  fullscreen, hid the overlay on that laptop later; borderless and Direct3D 9 fullscreen showed it,
   and Vulkan and OpenGL games use a different Windows record (the graphics kernel's) that nothing has exercised.
 - **Intel graphics** on real Linux (i915 and xe) and Windows. Beta 0.19.0 corrected which files Linux reads, from the
   drivers' source, and added Intel's driver library (IGCL) on Windows; all of it ran only against simulated cards
@@ -676,8 +679,8 @@ These have code paths but have never been run on the real thing:
 
 - 32-bit and ARM computers, macOS.
 - Tuning Intel graphics cards, on Linux and Windows. On Linux also tuning graphics built into an AMD processor.
-- On Windows: setting processor power limits and controlling case fans (boost and maximum clock are set through
-  the power plan; with the hardware service the power limits and the fans' speeds are shown). Core voltage, power
+- On Windows: setting processor power limits (boost and maximum clock are set through the power plan; with the
+  hardware service the limits are shown), and controlling case fans on ITE chips or while Cinder is closed. Core voltage, power
   limits and limit reasons of AMD processors.
 - On Windows: the game overlay over games in exclusive fullscreen (Cinder draws it from outside the game), and FPS
   for web browsers (they draw from a helper program).

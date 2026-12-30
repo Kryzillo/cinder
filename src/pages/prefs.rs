@@ -334,11 +334,13 @@ const PORTABLE_REMOVE: &str = "This is the portable copy, so you remove it by de
     Your settings stay in %APPDATA%\\Cinder and the logs in %LOCALAPPDATA%\\Cinder: delete those too if you want everything gone.";
 
 const HW_ABOUT: &str = "Windows only gives the processor's temperature and power, and the fan speeds, to a kernel driver. \
-    Cinder uses PawnIO for that, a signed driver you install yourself from pawnio.eu, and a small background service of its own that reads the sensors, sets no fan speed, power limit or voltage, and runs while Cinder is open. \
+    Cinder uses PawnIO for that, a signed driver you install yourself from pawnio.eu, and a small background service of its own that reads the sensors and runs while Cinder is open. It sets case fan speeds only with Case fan control on, below, and never a power limit or voltage. \
     Nothing is installed or set up until you click a button here. \
     These readings are new and have been run on one Intel laptop so far. \
     Before updating or removing PawnIO, close Cinder: its service keeps PawnIO open until about 15 seconds after Cinder closes.";
 const HW_BOARD: &str = "Motherboard sensors (beta)";
+const HW_FANS: &str = "Case fan control (beta)";
+const HW_FANS_ABOUT: &str = "Fixed speeds and curves for case fans while Cinder is open. Not yet tried on a real board. Don't use it on a pump or together with other fan software. Windows asks for permission when you change this.";
 const HW_BOARD_WARNING: &str = "Reads fan speeds, temperatures and voltages from the motherboard's sensor chip. Not yet tried on a real board. Don't use it together with the board maker's fan software.";
 
 /// Everything in Cinder that is still being tested, with its switches, in one box. A graphics card's switch is there only
@@ -349,8 +351,8 @@ fn experimental_card(app: &mut App, ui: &mut Ui, data: &mut Shared) -> bool {
     let amd = cfg!(windows) && (amd || app.settings.amd_tuning);
     let nvidia = nvidia || app.settings.nvidia_tuning;
     // (only Windows ever looks at the hardware service)
-    let hw = app.hw.lock().unwrap().0.clone();
-    let board = app.hw.lock().unwrap().1 != 0;
+    let (hw, at) = app.hw.lock().unwrap().clone();
+    let board = at != 0;
     if !(amd || nvidia || board) {
         return false;
     }
@@ -373,7 +375,9 @@ fn experimental_card(app: &mut App, ui: &mut Ui, data: &mut Shared) -> bool {
             let desc = "Power limit, clocks, voltage and fan curve for Radeon cards. Applying a tune first resets AMD Software's Tuning page. Before you turn this off, click Stock settings, then Apply.";
             row(ui, "AMD GPU tuning (beta)", desc, |ui| {
                 if toggle(ui, &mut app.settings.amd_tuning, "AMD GPU tuning (beta)").changed() {
+                    let was = crate::app::gpu_tuning();
                     crate::app::WIN_TUNING.store(app.settings.amd_tuning && app.safe.is_none(), std::sync::atomic::Ordering::Relaxed);
+                    crate::pages::tuning::gpu_switched_on(app, data, was);
                     app.ctl.refresh_tune.store(true, std::sync::atomic::Ordering::Release);
                     changed = true;
                 }
@@ -403,13 +407,24 @@ fn experimental_card(app: &mut App, ui: &mut Ui, data: &mut Shared) -> bool {
             row(ui, HW_BOARD, &format!("{HW_BOARD_WARNING} {note}"), |ui| {
                 if ui.add_enabled_ui(app.busy.is_none(), |ui| toggle(ui, &mut on, HW_BOARD)).inner.changed() {
                     if set_up {
-                        app.hw_job(&ctx, HwJob::SetUp, on);
+                        // (the case fans can't be set without the chip)
+                        app.hw_job(&ctx, HwJob::SetUp, on, hw.fans.clone().filter(|_| on));
                     } else {
                         app.settings.hw_board = on;
                         changed = true;
                     }
                 }
             });
+            let mut on = crate::hw::setup::fans_mine(hw.fans.as_deref());
+            if on || fans_can(&hw, at) {
+                next(ui);
+                row(ui, HW_FANS, HW_FANS_ABOUT, |ui| {
+                    if ui.add_enabled_ui(app.busy.is_none(), |ui| toggle(ui, &mut on, HW_FANS)).inner.changed() {
+                        let tune = settings::tune_path().to_string_lossy().into_owned();
+                        app.hw_job(&ctx, HwJob::SetUp, true, on.then_some(tune));
+                    }
+                });
+            }
         }
     })).response;
     // over a few frames, as the Updates card does
@@ -419,6 +434,12 @@ fn experimental_card(app: &mut App, ui: &mut Ui, data: &mut Shared) -> bool {
         ctx.request_repaint();
     }
     changed
+}
+
+/// Whether case fan control can be offered: the service reads a chip it can set fans on, or hasn't been asked to look for
+/// one. Not before the service is set up, and not on a PC where it found none (most laptops).
+fn fans_can(found: &Found, at: u64) -> bool {
+    found.service.is_some() && found.status.as_ref().is_some_and(|st| st.live(at) && (!st.fan_ctl.is_empty() || found.board != Some(true)))
 }
 
 /// What the motherboard switch shows: once the service is set up, what the service does (its config.json, the same
@@ -506,7 +527,7 @@ pub fn hw_card(app: &mut App, ui: &mut Ui) {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.add_enabled_ui(idle, |ui| {
                 if found.service.is_some() && button(ui, None, "Remove", Kind::Secondary).on_hover_text("Stops and removes Cinder's hardware service. Windows asks for permission. PawnIO stays: remove it from Windows' list of apps.").clicked() {
-                    app.hw_job(&ctx, HwJob::Remove, board);
+                    app.hw_job(&ctx, HwJob::Remove, board, None);
                 }
                 if let Some(action) = hw_action(&state) {
                     // PawnIO is the user's to install: its button only opens its site
@@ -516,7 +537,7 @@ pub fn hw_card(app: &mut App, ui: &mut Ui) {
                             sys::open(std::path::Path::new(crate::hw::setup::PAWNIO_SITE));
                         } else {
                             // (Update… keeps what the service does; Set up… takes this account's choice)
-                            app.hw_job(&ctx, HwJob::SetUp, board);
+                            app.hw_job(&ctx, HwJob::SetUp, board, found.fans.clone());
                         }
                     }
                 }
@@ -537,13 +558,13 @@ pub fn hw_demo(app: &mut App, data: &mut Shared, state: usize) {
         core_temp_c: vec![Some(64.0); data.now.cores.len()], core_mv: vec![1215; data.now.cores.len()],
         cpu_why_can: why::THERMAL | why::POWER | why::CURRENT, cpu_why: why::POWER,
         pl1_w: Some(125.0), pl2_w: Some(253.0), pl_tau_s: Some(56.0), pl_locked: Some(true), pl1_on: Some(true), pl2_on: Some(true),
-        board_chip: "Nuvoton NCT6798D".into(), fans: vec![Some(1150.0), Some(0.0)], board_temps: vec![("SYSTIN".into(), 38.0)], board_volts: vec![(3, 3.3)],
+        board_chip: "Nuvoton NCT6798D".into(), fans: vec![Some(1150.0), Some(0.0)], board_temps: vec![("SYSTIN".into(), 38.0)], board_volts: vec![(3, 3.3)], fan_ctl: vec![1, 2],
         ..Default::default()
     };
     let driver = (state > 0).then(|| "2.2.0".to_string());
-    let found = if state > 1 { Found { driver, service: Some(env!("CARGO_PKG_VERSION").into()), status: Some(status.clone()), board: Some(true) } } else { Found { driver, ..Default::default() } };
+    let found = if state > 1 { Found { driver, service: Some(env!("CARGO_PKG_VERSION").into()), status: Some(status.clone()), board: Some(true), fans: None } } else { Found { driver, ..Default::default() } };
     let facts = crate::sampler::hw_found(&found, at, false);
-    (data.info.gaps, data.info.fan_headers) = (facts.gaps, facts.fans);
+    (data.info.gaps, data.info.fan_headers, data.info.fan_ctl) = (facts.gaps, facts.fans, facts.fan_ctl);
     // the processor's readings as the sampler files them: none without the service, the document's with it
     let s = &mut data.now;
     s.cores.iter_mut().for_each(|c| (c.temp, c.mv) = (f32::NAN, f32::NAN));
@@ -805,6 +826,26 @@ fn experimental_features_share_one_box_and_name_only_what_the_pc_has() {
 }
 
 #[test]
+fn case_fan_control_is_offered_only_where_it_could_work_and_can_always_be_turned_off() {
+    let can = |fan_ctl: Vec<u8>, board| fans_can(&Found { service: Some("x".into()), board, status: Some(Status { hw: crate::hw::status::LAYOUT, at: 5, fan_ctl, ..Default::default() }), ..Default::default() }, 5);
+    assert!(can(vec![1], Some(true)));
+    assert!(can(vec![], Some(false)) && can(vec![], None), "nothing has looked for a chip yet");
+    assert!(!can(vec![], Some(true)), "no chip it can set, as on most laptops");
+    assert!(!fans_can(&Found { board: Some(false), ..Default::default() }, 5), "the service comes first");
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, false, None);
+    fn page<const STATE: usize, const ON: bool>(app: &mut App, ui: &mut Ui, data: &mut Shared) {
+        hw_demo(app, data, STATE);
+        if ON {
+            app.hw.lock().unwrap().0.fans = Some(settings::tune_path().to_string_lossy().into_owned());
+        }
+        show(app, ui, data);
+    }
+    let mut shown = |page: fn(&mut App, &mut Ui, &mut Shared)| crate::pages::tests::texts(&ctx, &mut app, page).iter().any(|t| t == HW_FANS);
+    assert_eq!([shown(page::<1, false>), shown(page::<2, false>), shown(page::<1, true>)], [false, true, true]);
+}
+
+#[test]
 fn the_updates_card_has_a_switch_for_each_thing_cinder_asks_the_internet_for_by_itself() {
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, false, None);
@@ -824,7 +865,7 @@ fn the_hardware_service_has_words_and_one_action_for_every_state() {
     use crate::hw::{setup::state, status::LAYOUT};
     let ours = env!("CARGO_PKG_VERSION");
     let live = Status { hw: LAYOUT, at: 1000, cpu_source: "Intel thermal and energy registers".into(), board_note: "Reading the motherboard's sensor chip is switched off.".into(), ..Default::default() };
-    let found = |driver: Option<&str>, service: Option<&str>, status: Option<&Status>| Found { driver: driver.map(String::from), service: service.map(String::from), status: status.cloned(), board: None };
+    let found = |driver: Option<&str>, service: Option<&str>, status: Option<&Status>| Found { driver: driver.map(String::from), service: service.map(String::from), status: status.cloned(), board: None, fans: None };
     let said = |f: Found| {
         let st = state(&f, 1001);
         let (title, body) = hw_words(&st, &f, f.status.as_ref().filter(|s| s.live(1001)), false);
@@ -896,7 +937,7 @@ fn the_hardware_sensors_card_offers_only_what_the_state_allows() {
     let (cards, pages): ([Page; 3], [Page; 3]) = ([card_of::<0>, card_of::<1>, card_of::<2>], [page::<0>, page::<1>, page::<2>]);
     let cards = cards.map(|page| crate::pages::tests::texts(&ctx, &mut app, page));
     for (d, (state, action)) in cards.iter().zip([("PawnIO isn't installed", "Get PawnIO…"), ("Not set up", "Set up…"), ("Running", "Remove")]) {
-        assert!(has(d, "Hardware sensors") && has(d, "a signed driver you install yourself from pawnio.eu") && has(d, "sets no fan speed, power limit or voltage"), "{d:?}");
+        assert!(has(d, "Hardware sensors") && has(d, "a signed driver you install yourself from pawnio.eu") && has(d, "sets case fan speeds only with Case fan control on, below, and never a power limit or voltage"), "{d:?}");
         // no more than is true: nothing here ran on real hardware, the service does write one lock bit on Nuvoton
         // chips (so no "only reads"), and PawnIO can't be updated under an open Cinder
         assert!(has(d, "have been run on one Intel laptop so far") && has(d, "Before updating or removing PawnIO, close Cinder") && !has(d, "only reads"), "{d:?}");

@@ -456,7 +456,7 @@ fn io_row(ui: &mut Ui, data: &Shared, names: &crate::settings::Settings, adapter
 fn fan_parts(data: &Shared, names: &crate::settings::Settings) -> (Vec<Part>, Vec<String>) {
     let v = &data.now.v;
     // (name, RPM, the custom curve's duty when Cinder drives that fan)
-    let custom = data.helper.as_ref().and_then(|h| h["fans"].as_object());
+    let custom = data.fans().and_then(|h| h["fans"].as_object());
     let mut fans: Vec<(String, f32, Option<i64>)> = Vec::new();
     if v[m::GPU_FAN].is_finite() || v[m::GPU_FAN_PCT].is_finite() {
         fans.push(("GPU fan".into(), v[m::GPU_FAN], v[m::GPU_FAN_PCT].is_finite().then(|| v[m::GPU_FAN_PCT].round() as i64)));
@@ -495,7 +495,7 @@ fn fan_grid(p: &egui::Painter, parts: &[Part], widest: &[String], width: f32) ->
 }
 
 fn cooling_card(ui: &mut Ui, data: &Shared, fans: &[Part], col: f32, n: usize) {
-    let panic = data.helper.as_ref().is_some_and(|h| h["fan_panic"].as_bool() == Some(true) && h["fans"].as_object().is_some_and(|c| !c.is_empty()));
+    let panic = data.fans().is_some_and(|h| h["fan_panic"].as_bool() == Some(true) && h["fans"].as_object().is_some_and(|c| !c.is_empty()));
     let chip = "Fans at 100%";
     let reserve = if panic { chip_width(ui.painter(), chip) + 12.0 } else { 0.0 };
     let ty = card_title_beside(ui, icon::FAN, "Cooling", "", reserve);

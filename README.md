@@ -40,7 +40,7 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 | Thermal throttling history | Yes, where the hardware reports it (see [Thermal history](#thermal-history)) | Graphics cards through their drivers; for the processor a firmware thermal zone that is limiting, and on Intel the processor's own reasons once the hardware service reads them (run on one laptop) |
 | Processor and graphics stress tests | Yes | Yes. Cinder can stop a processor test for heat only where it reads the processor's temperature (the hardware service) |
 | Variable refresh rate diagnostics | Yes; the setting itself only on KDE Plasma | NVIDIA and AMD through their drivers; Intel from the monitor's data only |
-| Controlling case fans | Yes, on boards with a Nuvoton fan chip (`nct6775`) | No: on Windows Cinder only reads their speeds |
+| Controlling case fans | Yes, on boards with a Nuvoton fan chip (`nct6775`) | Beta, off by default, not yet run on a real board: 8 Nuvoton chips, with PawnIO and the hardware service, while Cinder is open |
 | Crashes and errors from the system's logs | Yes, with systemd's journal and an account that may read it. Run on one PC, whose log held program crashes only | Yes. Run on one laptop, whose logs held program crashes and speed limits only |
 | Battery diagnostics | Simulated only: no Linux laptop has run it | Run on one laptop, plugged in; charging and running from the battery not yet |
 | Performance over time, per game | Without frame rates. No real game has had enough sessions yet | With frame rates. Made-up sessions only |
@@ -53,7 +53,7 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 | Game sessions | Yes, without frame rates; not yet tested with a real game | Two real games on one laptop (one from Steam, one from the rebuilt Epic Games launcher with anti-cheat): sessions with frame rates, after the one-time FPS permission; otherwise a VM with a stand-in for a game |
 
 **Beta** and **experimental** parts stay off until you turn them on in **Settings → Experimental Features**. AMD tuning on
-Windows has worked on one tester's card. NVIDIA tuning, and the motherboard's sensor chip on Windows, have not run on
+Windows has worked on one tester's card. NVIDIA tuning, and the motherboard's sensor chip and case fan control on Windows, have not run on
 real hardware yet. **Written, not yet run on real hardware** means the code is there and is checked against
 simulated hardware only. Testers are wanted; [docs/windows-driver/testing.md](docs/windows-driver/testing.md) says what
 to check. No connected Wi-Fi or real hardware error has been seen by the new parts on either system, and a blue
@@ -151,13 +151,13 @@ processors and every motherboard chip are written and checked against simulated 
   install yourself from [pawnio.eu](https://pawnio.eu/), and Cinder's **hardware service**, which you set up in
   **Settings → Hardware sensors** with one click and one Windows permission prompt. Without them Cinder works as
   before and says what is missing.
-- The service runs with system rights only while Cinder is open. It sets no fan speed, power limit or voltage, and
-  takes no commands from anyone. Cinder switches no Windows protection off and needs none off.
+- The service runs with system rights only while Cinder is open. It sets case fan speeds only after you turn **Case fan
+  control** on, never a power limit or voltage, and takes no commands from other programs. Cinder switches no Windows protection off and needs none off.
 - Intel: the processor's and each core's temperature, power, the processor's power limits, what is holding the
   processor back, and the voltage each core requests. AMD (Ryzen and its relatives): the processor's temperature and
   power.
 - The motherboard's sensor chip (fan speeds, temperatures, voltages; 13 Nuvoton and ITE chips) is a separate switch,
-  off at first and experimental.
+  off at first, under **Settings → Experimental Features**. So is [case fan control](#tuning).
 - [docs/windows-driver/install.md](docs/windows-driver/install.md) says how to set it up, update it and remove it,
   [support.md](docs/windows-driver/support.md) what is read on which processor and chip, and
   [limits.md](docs/windows-driver/limits.md) what is known not to work, with the open security concerns.
@@ -524,7 +524,7 @@ All changes are a draft until you click **Apply**.
   the minute after; **Profiles compared** lists each profile's newest full-load stress test with score per watt,
   comparing only tests of the same length.
 
-**Case fans** (Linux, boards with a Nuvoton `nct6775` fan chip)
+**Case fans** (Linux: boards with a Nuvoton `nct6775` fan chip; Windows, beta: the differences are below)
 
 - Each fan header the motherboard can control can follow the motherboard, run at a fixed speed, or follow a curve on
   the processor's temperature, the graphics card's, or whichever is hotter. On some older boards a header only shows
@@ -534,6 +534,14 @@ All changes are a draft until you click **Apply**.
   the background service stops. One that had a fixed speed before Cinder (set in the BIOS or by another program) goes to
   full speed instead, until the PC restarts. If the fan driver refuses to take a fan back, that fan runs at full speed
   until the PC restarts too, and the page says so.
+- **On Windows** this is in beta, off until you turn on **Case fan control** in Settings → Experimental Features, and
+  has not run on a real board yet. It needs PawnIO, the hardware service and one of 8 Nuvoton chips. What differs:
+  - Fans follow your settings only while Cinder is open, minimized included. Within about 20 seconds of closing it they
+    are back on the motherboard's control.
+  - The slowest speed is 20%. A fan that stands still for 10 seconds goes back to the motherboard.
+  - A fan that isn't turning, or that the BIOS runs at a fixed speed, is left alone.
+  - Of the graphics cards only an NVIDIA card's temperature can be followed.
+  - After a crash or a power cut the fans stay with the motherboard until you click Apply again.
 
 ### Stress test
 

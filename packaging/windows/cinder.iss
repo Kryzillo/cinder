@@ -135,6 +135,9 @@ begin
         if Code = 0 then
           ShellExec('runas', ExpandConstant('{app}\cinder.exe'), '--nvidia-remove', '', SW_HIDE, ewWaitUntilTerminated, Code);
     if FileExists(ExpandConstant('{commonpf64}\Cinder\Hardware\cinder.exe')) then
-      ShellExec('runas', ExpandConstant('{app}\cinder.exe'), '--hw-remove', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      if ShellExec('runas', ExpandConstant('{app}\cinder.exe'), '--hw-remove', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+        // (not a suppressible one: Cinder's own Uninstall button starts this with /SUPPRESSMSGBOXES)
+        if Code = 19 then
+          MsgBox('The motherboard did not take a case fan back. Restart the PC now to put it back on the motherboard''s control.', mbError, MB_OK);
   end;
 end;

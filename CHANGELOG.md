@@ -3,6 +3,32 @@
 Version numbers: before 1.0.0 the releases are called **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before 0.19.0 were numbered 3.0.0-beta.N.
 
+## Beta 0.21.2
+
+Not released yet.
+
+**Added**
+
+- Windows: **case fan control**, in beta and off by default. Fixed speeds and curves in Tuning → Case fans, on boards
+  with one of 8 Nuvoton chips, with PawnIO and the hardware service. It has not run on a real board yet. The fans follow your
+  settings while Cinder is open and go back to the motherboard when it closes. Turn it on in Settings → Experimental
+  Features.
+- Settings → Updates: **pre-releases** can be offered too, so testing one no longer means installing by hand.
+- Tuning → Graphics says how to turn GPU tuning on while it's off, with a button that opens that setting.
+- Windows: the Overlay page says so when a game's fullscreen mode is hiding the overlay.
+
+**Changed**
+
+- Settings: everything still being tested is in one box, **Experimental Features**: AMD tuning (Windows), NVIDIA tuning,
+  motherboard sensors and case fan control. AMD and NVIDIA tuning are now called beta, and each is there only on a PC
+  with such a card.
+- Windows: the uninstaller is called `uninstall.exe` instead of `unins000.exe`.
+- Windows: if you use the hardware service, click **Update…** in Settings → Hardware sensors after updating.
+
+**Known limits**
+
+- Windows: a Direct3D 11 game in exclusive fullscreen hides the overlay. Use the game's borderless mode.
+
 ## Beta 0.21.1
 
 Released 2026-12-29.

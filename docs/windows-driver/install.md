@@ -1,14 +1,15 @@
 # Hardware sensors on Windows: setting up, updating and removing
 
-For Cinder Beta 0.21.0. This page is for people who use Cinder on Windows.
+For Cinder Beta 0.21.2. This page is for people who use Cinder on Windows.
 
 Windows does not let an ordinary program read the processor's temperature and power, or the speeds of the case fans.
-It gives them only to a kernel driver. From this version on Cinder can read them through one, if you want it to:
+It gives them only to a kernel driver. Since Beta 0.21.0 Cinder can read them through one, if you want it to:
 
 - **Processor**: temperature (the whole processor's, and each core's on Intel), power, and on Intel also the power
   limits the processor holds, what is holding the processor back, and the voltage each core requests.
 - **Motherboard** (experimental, switched on separately): fan speeds, temperatures and voltages from the board's
   sensor chip.
+- **Case fan control** (in beta, switched on separately): fixed speeds and curves on boards with a Nuvoton chip.
 
 Two things are needed, and Cinder installs neither by itself: the **PawnIO** driver, which you install, and
 **Cinder's hardware service**, which you set up with one click. Without them Cinder works as before, and the pages
@@ -16,7 +17,7 @@ say what is missing.
 
 **Please read this first:** on a real Windows PC only the Intel processor readings have run, on one laptop. Everything
 else was written from public documentation and other programs' source, and tested against simulated hardware only. It
-sets no fan speed, power limit or voltage. If you try it, a test report is very welcome, whether it worked or not (see
+sets case fan speeds only once you turn that on, and never a power limit or voltage. If you try it, a test report is very welcome, whether it worked or not (see
 "What to send in a bug report").
 
 ## What PawnIO is, and where to get it
@@ -52,7 +53,7 @@ What the set-up does, and nothing more:
 - The service runs only while Cinder is open. Cinder asks Windows to start it when Cinder opens, and it stops by
   itself about 15 seconds after the last Cinder window closed. It does not start with Windows.
 - The service reads the sensors once a second and writes what it read into a small file that Cinder shows. It sets
-  nothing, and takes no commands from anyone.
+  nothing unless case fan control is on, and takes no commands from other programs.
 
 ## What Windows' permission prompts show
 
@@ -66,16 +67,15 @@ Setting up, updating and removing the service each bring up Windows' own permiss
 - If you say no, nothing is changed. Cinder says "Windows didn't get permission, so the hardware service isn't set
   up." ("…stays as it was." when a service was set up before, "…is still installed." for a removal).
 
-You see the box when you click **Set up…**, **Update…** or **Remove**, when you change the motherboard switch after
-the service is set up, and once when you uninstall Cinder. PawnIO's own installer has a prompt of its own, which
+You see the box when you click **Set up…**, **Update…** or **Remove**, when you change **Motherboard sensors** (once
+the service is set up) or **Case fan control**, and once when you uninstall Cinder. PawnIO's own installer has a prompt of its own, which
 names PawnIO.
 
 ## The motherboard's sensor chip, and what "experimental" means
 
-On the Hardware sensors card there is a switch: **Also read the motherboard's sensor chip (fan speeds, temperatures,
-voltages) — experimental**. It is off at first. Under it Cinder says: "It hasn't been run on real boards yet. Don't use
-it alongside the board maker's own fan software, which talks to the same chip. It sets no fan speed. On Nuvoton chips
-it opens the lock on the sensor registers when the firmware closed it, as other monitoring tools do."
+Under **Settings → Experimental Features** there is a switch, **Motherboard sensors (beta)**. It is off at first. Under
+it Cinder says: "Reads fan speeds, temperatures and voltages from the motherboard's sensor chip. Not yet tried on a real
+board. Don't use it together with the board maker's fan software."
 
 - Switch it on **before** you click **Set up…**, or afterwards. Afterwards, the service is set up again with the
   new choice, so Windows asks for permission once more.
@@ -92,7 +92,7 @@ it opens the lock on the sensor registers when the firmware closed it, as other 
 - It knows **13 chips**: Nuvoton NCT6791D, NCT6792D, NCT6793D, NCT6795D, NCT6796D, NCT6797D, NCT6798D and NCT6799D,
   and ITE IT8620E, IT8628E, IT8686E, IT8688E and IT8689E. On any other chip it reads nothing and says which chip it
   found.
-- It sets no fan speed and changes no fan setting. But a chip like this can't be read without writing a few bytes
+- This switch alone sets no fan speed and changes no fan setting. But a chip like this can't be read without writing a few bytes
   to it first, to open it and to pick what to read, and on Nuvoton chips Cinder opens the lock on the sensor
   registers when the board's firmware closed it. `support.md` lists every byte.
 - After the PC wakes from sleep, the fans can show no reading for a while. On a Nuvoton chip the service then looks
@@ -106,6 +106,29 @@ it opens the lock on the sensor registers when the firmware closed it, as other 
 
 Compare what Cinder shows with the hardware monitor page of your PC's firmware (BIOS), or with another monitoring
 program you trust, run one after the other. A difference is exactly what a bug report should say.
+
+## Case fan control
+
+**Settings → Experimental Features → Case fan control (beta)** lets **Tuning → Case fans** set the fans. It is off at
+first, and changing it asks for Windows' permission. It turns **Motherboard sensors** on too. The switch is there once
+the service is set up, except when the service found no chip it can set. **It has never run on a real board**: it was written
+from the Linux kernel's driver for these chips and tested against a simulated one.
+
+- It works with the Nuvoton chips in the list above. ITE chips are only read.
+- The fans follow your settings **only while Cinder is open**, minimized included. The service stops about 15 seconds
+  after the last Cinder window closes, and gives every fan back to the motherboard as it does.
+- One Windows account's settings count: the one that turned it on. Another account can take it over with the switch.
+- Fans you control go to 100% when the processor or an NVIDIA graphics card reaches 90 °C, or when a temperature they
+  follow can't be read for more than a few seconds. AMD and Intel cards' temperatures can't be followed.
+- 20% is the slowest. A fan that stands still for 10 seconds goes back to the motherboard, and the page says so.
+- A header whose fan isn't turning, or that the BIOS runs at a fixed speed, is left alone.
+- Before the first change, the service notes in the registry (`HKEY_LOCAL_MACHINE\SOFTWARE\CinderHardware`) how the
+  motherboard ran each fan. If the service crashes, Windows starts it again and it gives the fans back from that note.
+  They then stay with the motherboard until you click Apply again.
+- What is left: if the service crashes and Windows can't start it again, a fan keeps its last speed until Cinder is
+  opened or the PC restarts.
+- Don't use it for a pump, or while another fan program runs.
+- If a fan behaves oddly: turn the switch off, restart the PC, and please send a bug report.
 
 ## Updating after a Cinder update
 
@@ -127,7 +150,7 @@ only administrators can change it.
 | File | What it is |
 |---|---|
 | `cinder.exe` | The service's copy of Cinder. |
-| `config.json` | One setting: whether to read the motherboard's chip. |
+| `config.json` | Two settings: whether to read the motherboard's chip, and whose tune file the case fans follow (none when case fan control is off). |
 | `version.txt` | Which Cinder version set the service up. |
 | `status.json` | What the service read in the last second, and anything that went wrong. Rewritten every second while the service runs. |
 | `service.log`, `service.old.log` | The service's log: when it started and stopped, what it opened, which chip it found, each new problem once, and why a set-up failed. Small (two files of at most 64 kilobytes). |
@@ -224,7 +247,7 @@ What the **Running** card can say instead of a source:
 | "Processor: Cinder doesn't know this Intel processor family yet (family …)." / "…this AMD processor family yet (family …)." / "Cinder reads Intel's and AMD's processors; this one is neither." | The processor is not one the service can read (`support.md`). |
 | "Processor: … registers, which give no temperature and no power on this processor." (or only "no temperature", or "no power reading") | The service runs, but the processor's registers for that aren't there. Usual in a virtual machine. |
 | "Processor: no readings." / "Motherboard: no readings." | The service has nothing from that part yet and no reason to give. If it stays, please send a bug report. |
-| "Motherboard: Motherboard sensors are switched off." | The experimental switch is off. |
+| "Motherboard: Motherboard sensors are switched off." | **Motherboard sensors** is off in Settings → Experimental Features. |
 | "Motherboard: No sensor chip found." | No chip answered where Cinder looks. Usual on laptops. |
 | "Motherboard: A chip Cinder doesn't know (id 0x….)." | The board has a chip that is not on the list. The id in a bug report helps. |
 | "Motherboard: An ITE chip that must be left alone (id 0x….)." | A chip that reading could disturb. Cinder stops as soon as it knows the id. |

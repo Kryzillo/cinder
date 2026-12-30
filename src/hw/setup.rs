@@ -30,6 +30,8 @@ pub struct Found {
     /// Whether the service is set to read the motherboard's chip (its config.json, the same for every account);
     /// None when that file isn't there, which the service takes as off.
     pub board: Option<bool>,
+    /// The tune file whose fan rules it follows: case fan control is on, for the account whose file that is.
+    pub fans: Option<String>,
 }
 
 /// The hardware service, as the pages see it.
@@ -96,14 +98,15 @@ pub fn status() -> Option<Status> {
 }
 
 /// Set up (or update) the service: Windows asks for permission. `board`: also read the motherboard's sensor chip.
-pub fn set_up(board: bool) -> Result<(), String> {
+/// `fans`: and set the case fans by the rules in this tune file.
+pub fn set_up(board: bool, fans: Option<String>) -> Result<(), String> {
     #[cfg(windows)]
     {
-        win::set_up(board)
+        win::set_up(board, fans)
     }
     #[cfg(not(windows))]
     {
-        let _ = board;
+        let _ = (board, fans);
         Err("The hardware service is for Windows.".into())
     }
 }
@@ -127,7 +130,36 @@ pub fn start() {
     win::start();
 }
 
-/// The modes cinder.exe runs in for the service: `--hw-setup [board]` and `--hw-remove` (through Windows' permission
+/// Whether the case fans follow this account's tune file.
+pub fn fans_mine(fans: Option<&str>) -> bool {
+    // (Windows doesn't care about case in file names)
+    fans.is_some_and(|f| f.eq_ignore_ascii_case(&crate::settings::tune_path().to_string_lossy()))
+}
+
+/// Apply, for the case fans: waits until the service goes by the tune file as it is now. The service watches that file
+/// and takes nothing else from anyone.
+pub fn apply_fans() -> Result<(), String> {
+    let path = crate::settings::tune_path();
+    // after a hold the service waits for a change, and applying the same tune again is one
+    if status().is_some_and(|st| st.fan_held && st.fan_stamp == super::fans::stamp(&path))
+        && let Ok(bytes) = std::fs::read(&path)
+    {
+        crate::settings::save_atomic(&path, &bytes).map_err(|e| e.to_string())?;
+    }
+    start();
+    let stamp = super::fans::stamp(&path);
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if status().is_some_and(|st| st.live(crate::tune::unix_now()) && st.fan_stamp == stamp) {
+            // the first pass notes what the motherboard had set, the next takes the fan: then its problems are known
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            return Ok(());
+        }
+    }
+    Err("Cinder's hardware service didn't answer, so the case fans may still follow the settings from before. Look at Settings → Hardware sensors".into())
+}
+
+/// The modes cinder.exe runs in for the service: `--hw-setup [board | fans <tune.json>]` and `--hw-remove` (through Windows' permission
 /// prompt) and `--hw-service` (started by Windows' service manager). None for any other start.
 pub fn run_mode(args: &[String]) -> Option<i32> {
     #[cfg(windows)]
@@ -165,20 +197,22 @@ pub fn command(exe: &str) -> String {
 /// The starts of cinder.exe that belong to the service.
 #[derive(Debug, PartialEq)]
 pub enum Mode {
-    /// Elevated: set the service up; true to read the board's chip as well.
-    SetUp(bool),
+    /// Elevated: set the service up; `board` to read the board's chip as well, `fans` to set its fans by this tune file.
+    SetUp { board: bool, fans: Option<String> },
     /// Elevated: remove it.
     Remove,
     /// The service itself, started by Windows.
     Service,
 }
 
-/// Exact matches only: nothing here takes a path, a number or anything else a caller could shape.
+/// Exact matches only. The one thing a caller can shape is the tune file's path (as an argument: whoever gives Windows
+/// permission may be another account), and that has to be one `nvtask::tune_arg_ok` lets through.
 pub fn mode(args: &[String]) -> Option<Mode> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        ["--hw-setup"] => Some(Mode::SetUp(false)),
-        ["--hw-setup", "board"] => Some(Mode::SetUp(true)),
+        ["--hw-setup"] => Some(Mode::SetUp { board: false, fans: None }),
+        ["--hw-setup", "board"] => Some(Mode::SetUp { board: true, fans: None }),
+        ["--hw-setup", "fans", tune] if crate::nvtask::tune_arg_ok(tune) => Some(Mode::SetUp { board: true, fans: Some(tune.into()) }),
         ["--hw-remove"] => Some(Mode::Remove),
         ["--hw-service"] => Some(Mode::Service),
         _ => None,
@@ -202,6 +236,7 @@ pub fn set_up_error(code: u32, before: bool) -> String {
         15 => "Windows refused the rules that let Cinder start the hardware service. Try again.".into(),
         16 => "Windows is still removing an older hardware service. Close the Services window if it's open, or restart the PC, and set it up again.".into(),
         18 => "Setting up the hardware service didn't finish in 2 minutes and was stopped. Another program may be keeping one of its files in Program Files busy. Try again.".into(),
+        20 => "Windows refused the rule that restarts the hardware service if it breaks off, so case fan control isn't on.".into(),
         c => format!("Setting up the hardware service stopped (code {c})."),
     }
 }
@@ -213,6 +248,7 @@ pub fn remove_error(code: u32) -> String {
         13 => "Windows' service manager wouldn't remove the hardware service.".into(),
         17 => "The hardware service is removed, but its folder in Program Files couldn't be deleted.".into(),
         18 => "Removing the hardware service didn't finish in 2 minutes and was stopped. Another program may be keeping one of its files in Program Files busy. Try again.".into(),
+        19 => "The hardware service is removed, but the motherboard's sensor chip didn't take a case fan back. Restart the PC to put it back on the motherboard's control.".into(),
         c => format!("Couldn't remove the hardware service (code {c})."),
     }
 }
@@ -253,8 +289,9 @@ mod win {
         let driver = crate::sys::reg_str(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO", "DisplayVersion");
         let note = dir().and_then(|d| small(&d.join("version.txt")));
         let service = note.map(|b| String::from_utf8_lossy(&b).trim().to_string()).filter(|v| !v.is_empty());
-        let board = dir().and_then(|d| small(&d.join("config.json"))).map(|b| crate::hw::service::board_on(&b));
-        Found { driver, service, status: status(), board }
+        let config = dir().and_then(|d| small(&d.join("config.json")));
+        let board = config.as_ref().map(|b| crate::hw::service::board_on(b));
+        Found { driver, service, status: status(), board, fans: config.and_then(|b| crate::hw::service::fans_path(&b)) }
     }
 
     pub fn status() -> Option<Status> {
@@ -266,10 +303,16 @@ mod win {
         manager(SC_MANAGER_CONNECT).is_ok_and(|scm| service(&scm, SERVICE_QUERY_STATUS).is_ok())
     }
 
-    pub fn set_up(board: bool) -> Result<(), String> {
+    pub fn set_up(board: bool, fans: Option<String>) -> Result<(), String> {
+        let arguments = match &fans {
+            Some(tune) if !crate::nvtask::tune_arg_ok(tune) => return Err("Case fan control can't be set up for a settings folder in this place.".into()),
+            Some(tune) => format!("--hw-setup fans \"{tune}\""),
+            None if board => "--hw-setup board".into(),
+            None => "--hw-setup".into(),
+        };
         // (asked before the prompt: what a refusal leaves is what was there)
         let before = registered();
-        run_elevated(if board { "--hw-setup board" } else { "--hw-setup" }).map_err(|code| set_up_error(code, before))
+        run_elevated(&arguments).map_err(|code| set_up_error(code, before))
     }
 
     pub fn remove() -> Result<(), String> {
@@ -316,7 +359,7 @@ mod win {
             });
         }
         Some(match mode {
-            Mode::SetUp(board) => set_up_now(board),
+            Mode::SetUp { board, fans } => set_up_now(board, fans),
             Mode::Remove => remove_now(),
             Mode::Service => crate::hw::service::run(),
         })
@@ -374,9 +417,39 @@ mod win {
         })
     }
 
+    /// What Windows does when the service ends without having stopped properly, or with an error: with `fans` it starts it
+    /// again after 1 s, 10 s and then a minute, to give back the fans that ran at a speed of Cinder's; else nothing.
+    fn restarts(svc: &Sc, fans: bool) -> Result<(), u32> {
+        let mut again = [1_000, 10_000, 60_000].map(|ms| SC_ACTION { Type: SC_ACTION_RESTART, Delay: ms });
+        // (no actions, with a list that isn't null: takes earlier ones away)
+        let actions = SERVICE_FAILURE_ACTIONSW { dwResetPeriod: 86_400, lpRebootMsg: null_mut(), lpCommand: null_mut(), cActions: if fans { 3 } else { 0 }, lpsaActions: again.as_mut_ptr() };
+        let flag = SERVICE_FAILURE_ACTIONS_FLAG { fFailureActionsOnNonCrashFailures: fans.into() };
+        // SAFETY: the structs and the list outlive the calls; the error is read right after the call that failed
+        unsafe {
+            if ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_FAILURE_ACTIONS, (&raw const actions).cast()) == 0 || ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, (&raw const flag).cast()) == 0 {
+                return Err(GetLastError());
+            }
+        }
+        Ok(())
+    }
+
+    /// Elevated: `set_up_files`, and when that fails over a service that was set up before, its settings go back: the app
+    /// then says that it wasn't changed.
+    fn set_up_now(board: bool, fans: Option<String>) -> i32 {
+        let config = dir().map(|dir| dir.join("config.json")).unwrap_or_default();
+        let was = fs::read(&config);
+        let code = set_up_files(board, fans);
+        if matches!(code, 12 | 13 | 15 | 16 | 20)
+            && let Ok(was) = was
+        {
+            let _ = crate::settings::save_atomic(&config, &was);
+        }
+        code
+    }
+
     /// Elevated: copy this exe into the admin-only folder, register the service (or bring an older registration up
     /// to date), limit who may do what to it, and start it.
-    fn set_up_now(board: bool) -> i32 {
+    fn set_up_files(board: bool, fans: Option<String>) -> i32 {
         let (Some(dir), Ok(me)) = (dir(), std::env::current_exe()) else { return 11 };
         let exe = dir.join("cinder.exe");
         // What went wrong goes in the service's log, for the test report: the exit code alone names neither the call
@@ -395,10 +468,20 @@ mod win {
             Err(ERROR_SERVICE_DOES_NOT_EXIST) => None,
             Err(e) => return fail(13, "OpenService", e),
         };
-        // the service's only setting, which it reads once, as it starts. In place before the old copy is stopped: an
+        // a fan is never set by a service that nothing would start again, so that comes before the setting: whatever ends
+        // the set-up half way, the old service may start with it
+        if let (Some(svc), true) = (&old, fans.is_some())
+            && let Err(e) = restarts(svc, true)
+        {
+            return fail(20, "ChangeServiceConfig2 (failure actions)", e);
+        }
+        // the service's settings, which it reads once, as it starts. In place before the old copy is stopped: an
         // open Cinder may start the service again at any moment from then on
-        let config: &[u8] = if board { br#"{"board":true}"# } else { br#"{"board":false}"# };
-        if fs::create_dir_all(&dir).is_err() || crate::settings::save_atomic(&dir.join("config.json"), config).is_err() {
+        let config = match &fans {
+            Some(tune) => serde_json::json!({ "board": true, "fans": tune }),
+            None => serde_json::json!({ "board": board }),
+        };
+        if fs::create_dir_all(&dir).is_err() || crate::settings::save_atomic(&dir.join("config.json"), config.to_string().as_bytes()).is_err() {
             return 12;
         }
         // a running copy must stop before its file can be replaced; again on each try, as an open Cinder may have
@@ -451,6 +534,16 @@ mod win {
             }
             return fail(15, what, e);
         }
+        // (for a new service, and off again without fan control, where a failure doesn't matter)
+        if let Err(e) = restarts(&svc, fans.is_some())
+            && fans.is_some()
+        {
+            if fresh {
+                // SAFETY: our own handle
+                unsafe { DeleteService(svc.0) };
+            }
+            return fail(20, "ChangeServiceConfig2 (failure actions)", e);
+        }
         // last of the files: from here on the app takes the service to be set up
         if let Err(e) = fs::write(dir.join("version.txt"), env!("CARGO_PKG_VERSION")) {
             return fail(12, "writing the version note", e.raw_os_error().unwrap_or(0) as u32);
@@ -476,13 +569,19 @@ mod win {
             Err(ERROR_SERVICE_DOES_NOT_EXIST) => {}
             Err(_) => return 13,
         }
-        let Some(dir) = dir() else { return 0 };
+        // (it gave the fans back as it stopped, unless it couldn't)
+        let back = crate::hw::service::give_back_now();
+        let Some(dir) = dir() else { return if back { 0 } else { 19 } };
         // the exe can stay locked for a moment after the service stopped
         let gone = retry(|| !dir.exists() || fs::remove_dir_all(&dir).is_ok());
         if let Some(parent) = dir.parent() {
             let _ = fs::remove_dir(parent); // only if it's empty
         }
-        if gone { 0 } else { 17 }
+        match (back, gone) {
+            (false, _) => 19,
+            (true, false) => 17,
+            (true, true) => 0,
+        }
     }
 }
 
@@ -492,7 +591,7 @@ mod tests {
     use crate::hw::status::LAYOUT;
 
     fn found(driver: bool, service: Option<&str>, status: Option<Status>) -> Found {
-        Found { driver: driver.then(|| "2.2.0".to_string()), service: service.map(str::to_string), status, board: None }
+        Found { driver: driver.then(|| "2.2.0".to_string()), service: service.map(str::to_string), status, board: None, fans: None }
     }
 
     #[test]
@@ -515,14 +614,22 @@ mod tests {
     #[test]
     fn only_the_four_exact_starts_are_the_services() {
         let m = |args: &[&str]| mode(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
-        assert_eq!(m(&["--hw-setup"]), Some(Mode::SetUp(false)));
-        assert_eq!(m(&["--hw-setup", "board"]), Some(Mode::SetUp(true)));
+        assert_eq!(m(&["--hw-setup"]), Some(Mode::SetUp { board: false, fans: None }));
+        assert_eq!(m(&["--hw-setup", "board"]), Some(Mode::SetUp { board: true, fans: None }));
+        let tune = r"C:\Users\a\AppData\Roaming\Cinder\tune.json";
+        assert_eq!(m(&["--hw-setup", "fans", tune]), Some(Mode::SetUp { board: true, fans: Some(tune.into()) }));
         assert_eq!(m(&["--hw-remove"]), Some(Mode::Remove));
         assert_eq!(m(&["--hw-service"]), Some(Mode::Service));
         for other in [
             &[][..],
             &["--hw-setup", "Board"],
             &["--hw-setup", "board", "x"],
+            &["--hw-setup", "fans"],
+            &["--hw-setup", "fans", r"\\server\share\tune.json"],
+            &["--hw-setup", "fans", r"C:\Windows\win.ini"],
+            &["--hw-setup", "fans", r"C:\a\..\tune.json"],
+            &["--hw-setup", "fans", r"C:\a\tune.json", "x"],
+            &["--hw-setup", "board", r"C:\a\tune.json"],
             &["--hw-setup", ""],
             &["--hw-setup board"],
             &["--hw-remove", "x"],
@@ -580,7 +687,7 @@ mod tests {
         // new one; an already running service counts as started at the end
         in_order("fn set_up_now(", &["save_atomic(&dir.join(\"config.json\")", "is_none_or(stop)", "fs::copy(", "StartServiceW("]);
         // marked as deleted before it is stopped: Windows won't start it again while its folder is removed
-        in_order("fn remove_now(", &["DeleteService(", "stop(&svc)", "remove_dir_all("]);
+        in_order("fn remove_now(", &["DeleteService(", "stop(&svc)", "give_back_now()", "remove_dir_all("]);
     }
 
     #[test]
@@ -602,8 +709,8 @@ mod tests {
 
     #[test]
     fn each_way_setting_up_or_removing_stops_has_its_own_sentence() {
-        let said: std::collections::HashSet<String> = [1223, 12, 13, 14, 15, 16, 18, 99].map(|code| set_up_error(code, false)).into_iter().chain([1223, 13, 17, 18, 99].map(remove_error)).collect();
-        assert_eq!(said.len(), 13);
+        let said: std::collections::HashSet<String> = [1223, 12, 13, 14, 15, 16, 18, 20, 99].map(|code| set_up_error(code, false)).into_iter().chain([1223, 13, 17, 18, 19, 99].map(remove_error)).collect();
+        assert_eq!(said.len(), 15);
         assert_eq!(set_up_error(11, false), set_up_error(12, false));
         assert!(set_up_error(99, false).contains("code 99") && remove_error(5).contains("code 5"));
         assert!(said.iter().all(|s| s.ends_with('.') && s.contains("hardware service")), "{said:?}");
@@ -633,7 +740,7 @@ mod tests {
         let code = include_str!("setup.rs");
         let body = &code[code.find("    pub fn run_mode(").unwrap()..];
         let at = |step: &str| body.find(step).expect(step);
-        assert!(at("mode != Mode::Service") < at("std::process::exit(18)") && at("std::process::exit(18)") < at("set_up_now(board)") && at("set_up_now(board)") < at("remove_now()"));
+        assert!(at("mode != Mode::Service") < at("std::process::exit(18)") && at("std::process::exit(18)") < at("set_up_now(board, fans)") && at("set_up_now(board, fans)") < at("remove_now()"));
         // code 18 says what was stopped and what to do, and claims nothing about what is left
         for said in [set_up_error(18, false), remove_error(18)] {
             assert!(said.contains("didn't finish in 2 minutes and was stopped") && said.ends_with("Try again.") && !said.contains("is set up") && !said.contains("is removed"), "{said}");

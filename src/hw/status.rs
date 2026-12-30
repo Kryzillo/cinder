@@ -3,6 +3,7 @@
 //! the app's `merge_helper` takes both.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The layout's number: the app ignores a document with another one (an older or newer service still running).
 pub const LAYOUT: u32 = 2;
@@ -81,12 +82,34 @@ pub struct Status {
     /// The chip's voltage inputs by number, as Linux counts them, in V. What the chip halves inside itself is doubled
     /// again; a divider on the board isn't undone (`boards::BOARDS` has those). Empty from a service before 0.21.0.
     pub board_volts: Vec<(u8, f32)>,
+
+    /// The headers whose fan Cinder could set, also while case fan control is off. Empty from a service before 0.21.2.
+    pub fan_ctl: Vec<u8>,
+    /// Case fan control is on.
+    pub fans_on: bool,
+    /// The headers Cinder runs now, with their speed in %.
+    pub fan_set: BTreeMap<u8, i64>,
+    /// What keeps a header with a rule from being run, as the Linux helper words it ("case fan 2: …").
+    pub fan_errors: Vec<String>,
+    /// Nothing is set until the user applies the tune again: the PC or the service broke off while Cinder ran the fans.
+    pub fan_held: bool,
+    /// The change time of the tune file these go by (`fans::Tune::stamp`).
+    pub fan_stamp: u64,
+    /// Everything Cinder runs is at full speed: a part is very hot, or a temperature is gone.
+    pub fan_full: bool,
+    /// The NVIDIA card's temperature the fans go by, in °C.
+    pub gpu_c: Option<f32>,
 }
 
 impl Status {
     /// Written lately by a service with this app's layout.
     pub fn live(&self, now: u64) -> bool {
         self.hw == LAYOUT && now.abs_diff(self.at) <= FRESH_S
+    }
+
+    /// The case fans as the Linux helper's status file has them, for the pages that show both; None while control is off.
+    pub fn fan_value(&self) -> Option<serde_json::Value> {
+        self.fans_on.then(|| serde_json::json!({ "at": self.at, "fans": self.fan_set, "errors": self.fan_errors, "fan_panic": self.fan_full, "gpu_c": self.gpu_c, "held": self.fan_held }))
     }
 }
 

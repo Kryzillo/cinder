@@ -24,8 +24,8 @@ On Windows, with PawnIO installed and Cinder's hardware service set up (both opt
 Without the driver or the service Cinder runs as before, and each page says which of the two is missing instead of
 leaving a reading blank.
 
-Nothing is set on Windows through the driver in this pre-release: no fan speed, no power limit, no voltage. See
-"Left out, and why". Reading the sensor chip and AMD's temperature does write a few index and key bytes, and on
+Since Beta 0.21.2 case fans can be set on the Nuvoton chips, after a switch of its own ("Case fan control", below).
+Nothing else is set on Windows through the driver: no power limit, no voltage. See "Left out, and why". Reading the sensor chip and AMD's temperature does write a few index and key bytes, and on
 Nuvoton chips one bit that opens the lock on the sensor registers; `support.md` lists every one.
 
 ## Parts
@@ -78,10 +78,11 @@ the code the Linux helper already uses (`tune::msr_plan_for`, `tune::read_regs_w
 
 The kernel surface is PawnIO's, not Cinder's. What Cinder controls is who can reach it through Cinder.
 
-1. **No input channel.** The service reads no file, pipe, socket or argument that a normal user can write. Windows
+1. **No input channel**, with one exception: with case fan control on, the service reads the tune file of the account
+   that turned it on (rule 9). Otherwise it reads no file, pipe, socket or argument that a normal user can write. Windows
    passes it one fixed argument; start arguments from anyone else are ignored. Its behavior is fixed by its own
    program and by `config.json` in its folder, written by the elevated setup and read once as the service starts
-   (one true-or-false: read the board's chip or not; anything unreadable counts as "not"). What a normal user's
+   (read the board's chip or not, and the tune file's path; anything unreadable counts as "not"). What a normal user's
    program can still do to it, none of which gains rights: start it and ask whether it runs; read its files; keep
    it running (any program called `cinder.exe` in a user's session counts as a Cinder window); make it miss
    readings by holding the locks or the status file it shares; and hold up **Update…** and **Remove** by keeping
@@ -95,7 +96,8 @@ The kernel surface is PawnIO's, not Cinder's. What Cinder controls is who can re
 3. **Fixed operations.** The service asks the modules for a fixed list of registers (`support.md`:
    `INTEL_MSRS`, `AMD_MSRS`, `AMD_SMN`) and never for a register, address or port that came from outside its own
    code. Tests hold a full pass to those lists. The board reader only writes key, index, device-select and bank
-   bytes, and it never writes a chip's fan, mode, limit or alarm registers. Before any chip is identified, the keys
+   bytes, and never a chip's limit or alarm registers. A fan's mode and speed registers are written in one place
+   (`superio::Chip::set_reg`), only with case fan control on. Before any chip is identified, the keys
    of both chip families, the id's two register numbers and the exits go to ports 0x2E and 0x2F: that is how a chip
    is identified. Everything after that, the device select and the monitoring ports, is written only for a chip
    whose id is on the list. Three reads are not pure reads, and all three are what monitoring tools do: an AMD
@@ -118,6 +120,11 @@ The kernel surface is PawnIO's, not Cinder's. What Cinder controls is who can re
 8. **Shared buses.** The AMD management network and the sensor chip's ports are shared with other monitoring
    programs, so the service holds the named locks those programs use (`pawnio::PCI`, `pawnio::ISA`) around each
    batch. It waits at most 10 ms for a lock and skips that reading for the second otherwise.
+
+9. **What a tune file can do.** With case fan control on, any program running as the account that turned it on can
+   change that tune file, and so the fans. All it can say is a rule per header; every speed is held to 20 to 100%
+   (`fans::MIN_PCT`), and 90 °C means 100% whatever the file says. The path is written by the elevated set-up, has to
+   be a local `tune.json` (`service::fans_path`), and the service never writes to it.
 
 What this does not give is in `limits.md`, "Outstanding security concerns".
 
@@ -159,6 +166,23 @@ available on this PC, needs more rights, could not be read). Both systems fill i
 testing which system they were built for, so "needs the hardware service" on Windows and "this processor's sensor
 driver doesn't give one" on Linux come from the same place.
 
+## Case fan control
+
+`src/hw/fans.rs` decides, once a second; `superio::Chip::{take, set, give_back}` do it; the service keeps the note.
+
+- **Noted first.** Each header's mode and speed as the firmware had them are saved under
+  `HKLM\SOFTWARE\CinderHardware` before the first write. Whatever ends the service, its next start gives the fans back
+  from the note, before it touches any file.
+- **Then on hold.** After such an end nothing is set until the tune file changes or is applied again, so that a tune
+  that froze the PC isn't put back by itself.
+- **Taken only from the firmware.** A header is taken only from one of the chip's automatic modes, with its fan turning
+  and the processor's temperature known. A header at a fixed speed is left alone: it can't be told from one another
+  program runs.
+- **Given back** when the rule goes, the fan stands still for 10 s, the header can't be read for 10 s, something else
+  changes it three times, the PC goes to sleep, or the service stops. The mode is written first and the old speed only once it
+  took. If it doesn't take, the fan goes to full speed and is tried again every 10 s.
+- **Restarts.** With case fan control on, Windows starts a failed service again after 1 s, 10 s, then 60 s.
+
 ## Lifecycle
 
 | Step | How |
@@ -169,7 +193,7 @@ driver doesn't give one" on Linux come from the same place.
 | Start | The app asks Windows to start the service when it opens and after a set-up (no prompt), and at no other time. Not in safe mode. |
 | Stop | The service stops itself 15 s after the last Cinder window closes; Windows stops it at shutdown; its watchdog ends it when its loop stands still. |
 | Update | After a Cinder update the versions differ: the card offers **Update…** (one prompt). Until then the old service keeps reading if its layout number matches. |
-| Motherboard chip | A switch on the card, off at first. Once the service is set up the switch shows the service's own setting (`config.json`, the same for every account), and changing it sets the service up again (one prompt). |
+| Motherboard chip, case fans | Two switches under Settings → Experimental Features, off at first. Once the service is set up the switch shows the service's own setting (`config.json`, the same for every account), and changing one sets the service up again (one prompt). |
 | Remove | **Remove** on the card (one prompt), and the uninstaller asks the same. Removing PawnIO is the user's, from Windows' list of apps. |
 | Failure | Any failure to read is a sentence in the status file's `errors`, shown on the card and in test reports; the app keeps working without those readings. A set-up or a start that fails goes into a log with the call and Windows' error code. |
 
@@ -177,8 +201,9 @@ driver doesn't give one" on Linux come from the same place.
 
 ## Left out, and why
 
-- **Fan control on Windows.** No Windows PC with a known sensor chip can be tested from here, and a fan left at a
-  manual speed by a crashed service stays there. Read-only first; control only on chips that have been run.
+- **Fan control on ITE chips, and fans that go on while Cinder is closed.** Left out of Beta 0.21.2. The first design
+  left all fan control out until a chip had been run on a real board; the owner asked for it on 2026-12-29, so it is
+  in, in beta and off by default.
 - **Power limits (PL1/PL2) on Windows.** Needs a request channel into the service and a tested processor. The
   limits are shown.
 - **AMD PBO limits and Curve Optimizer.** The commands are undocumented and their numbers differ between Ryzen

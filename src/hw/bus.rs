@@ -27,7 +27,8 @@ pub trait Smn {
 }
 
 /// Byte ports, for the motherboard's sensor chip. Reading a chip register takes a write of its index first, so this
-/// trait can write; the readers in `superio` only ever write index, bank and configuration-key bytes.
+/// trait can write; the readers in `superio` only ever write index, bank and configuration-key bytes, and
+/// `superio::Chip::set_reg` alone a fan's mode and speed.
 pub trait Ports {
     fn inb(&mut self, port: u16) -> Res<u8>;
     fn outb(&mut self, port: u16, value: u8) -> Res<()>;

@@ -789,4 +789,10 @@ fn experimental_pictures() {
         h.render().expect("render").save(dir.join(format!("{name}.png"))).unwrap();
     }
     *crate::hud::COVERED.lock().unwrap() = None;
+    // Windows' Case fans tab, on
+    let tune = crate::settings::tune_path().to_string_lossy().into_owned();
+    h.state_mut().hw.lock().unwrap().0.fans = Some(tune);
+    (h.state_mut().page, h.state_mut().tuning.tab) = (Page::Tuning, 2);
+    h.run_steps(8);
+    h.render().expect("render").save(dir.join("tuning-fans.png")).unwrap();
 }

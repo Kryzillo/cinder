@@ -818,8 +818,7 @@ impl Sampler {
             dimms,
             dimm_slots,
             fan_headers: hw.fans.clone(),
-            // (read only: Cinder sets no fan speed on Windows)
-            fan_ctl: Vec::new(),
+            fan_ctl: hw.fan_ctl.clone(),
             missing,
             gaps: hw.gaps.clone(),
             throttle_notes: Default::default(),

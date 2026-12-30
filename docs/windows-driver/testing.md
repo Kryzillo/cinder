@@ -89,7 +89,7 @@ Simulated results are not a hardware test, and nothing in Cinder's documents pre
 
 ## 3. Manual plan for people with real hardware
 
-Every case is useful by itself. None of them sets a fan speed, a power limit or a voltage. Do only what you are
+Every case is useful by itself. Only case C2 sets a fan speed; none sets a power limit or a voltage. Do only what you are
 comfortable with, and never switch off a Windows protection for a test: if something doesn't work with Secure Boot
 or Memory Integrity on, that is the result.
 
@@ -143,17 +143,23 @@ IT8686E, IT8688E, IT8689E. This is the part marked experimental.
 |---|---|---|
 | 1. In the firmware's hardware monitor page, before starting Windows | Each fan's speed, each board temperature | Photograph it. |
 | 2. Close the board maker's fan program and any other fan-control program | | |
-| 3. Switch on "Also read the motherboard's sensor chip", say yes to Windows | The card | "Motherboard:" followed by the chip's name, for example "Nuvoton NCT6798D". |
+| 3. Switch on "Motherboard sensors" under Settings → Experimental Features, say yes to Windows | The card | "Motherboard:" followed by the chip's name, for example "Nuvoton NCT6798D". |
 | 4. Sensors page, "Motherboard (chip)" | Fans | One row for each fan that is plugged in and turning, at about the speed the firmware showed (fans vary by a few percent). No rows for empty headers. No row that jumps to impossible speeds. |
 | 5. Same | Temperatures | Nuvoton: SYSTIN, CPUTIN, AUXTIN0 to AUXTIN3, each either a believable temperature or absent. ITE: "Temperature 1" to "Temperature 6". CPUTIN can be wrong on some boards; say what it shows. |
 | 5a. Same, "Voltages · measured" | Voltages | +3.3V and standby (Nuvoton; on most ITE chips standby only) within a few percent of 3.3 V, the clock battery about 3 V. On a board in Cinder's list +12V and +5V too, close to the firmware's page. On any other board "Voltage N", which may be a fraction of the supply. Please send the firmware's voltages with the report. |
 | 6. Overview and Performance | Case fans | The same speeds as on Sensors. |
-| 7. Leave it for 10 minutes, with some load in between | Fans, by ear and on screen | The fans behave as they always do. Cinder sets no fan speed. |
+| 7. Leave it for 10 minutes, with some load in between | Fans, by ear and on screen | The fans behave as they always do. This switch sets no fan speed. |
 | 8. Close Cinder, wait 20 seconds, restart the PC into the firmware | The hardware monitor page | As in step 1. Fan settings unchanged. |
 | 9. If the PC also runs Linux | `sensors` | The same fans and temperatures as Cinder showed on Windows. |
 
 If the card names a chip Cinder doesn't know, or says anything else, the sentence and the test report are the
 result. If a fan ever behaves oddly: switch the option off, restart, and report it.
+
+### Case C2: case fan control (Nuvoton only)
+
+Only after case C went well, and only on a case fan, never a pump or the processor's cooler. The steps are in
+[TESTING.md](../../TESTING.md) under "Case fans (Windows)". Please send a test report made while a fan is under
+Cinder's control: `hardware-status.json` and the service's log in it say which registers took.
 
 ### Case D: laptop
 
@@ -356,12 +362,26 @@ through its energy meter counters, without any driver.
   pre-release 2's, with the motherboard switch off, so no chip was looked for or read.
 - **Voltages on Windows**: simulated chips only.
 
+### Beta 0.21.2: case fan control
+
+Builds of the source on 2026-12-29. **No fan has been set on a real board.**
+
+- Automatic tests: 960 for Cinder and 64 for the Linux service on Linux, 863 on Windows. The new ones run the fan code
+  against a simulated chip, make every port operation of a take-over and a hand-back fail in turn, and compare which
+  headers count as fan outputs with the Linux driver's own code, for all 8 Nuvoton chips.
+- In the Windows 11 virtual machine, which has no sensor chip, with a made-up note of a fan under Cinder's control: set-up with
+  fan control; a set-up that a held file stops leaves the old setting; the killed service was running again within 5
+  seconds, kept the note, and stopped for good once no Cinder window was open; removal took the service, its folder and the note
+  away and said that a fan wasn't given back; the uninstaller, started from Cinder's Settings, showed the same as a
+  warning. The switch, its permission prompt and the Case fans tab were looked at on the screen.
+
 ### Not run
 
+- Case C2, and with it every write to a fan register of a real chip.
 - Anything else on real hardware: no sensor chip, no fan, no AMD processor, no other Intel model, no desktop.
 - The cases of section 3 (A to K), except the parts of E, F, G and J that the table above covers.
-- Clicking Yes at Windows' prompt from the window: set-up and removal were run directly from an administrator's
-  session, which is the same program the prompt starts.
+- Before Beta 0.21.2, clicking Yes at Windows' prompt from the window: set-up and removal were run directly from an
+  administrator's session, which is the same program the prompt starts.
 - Updating from an older Cinder's service (both builds had the same version).
 - The watchdog, the 2-minute limit, a busy shared lock, sleep and wake, another monitoring program at the same time.
 - Pre-release 1's Linux changes on real hardware: the helper's fixes are unit-tested against a made-up system only, and

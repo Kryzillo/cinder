@@ -142,6 +142,14 @@ cards' "No fan speeds: see Settings" were not.
 ## 3. Motherboard sensor chip
 
 - **Experimental and off by default.** No chip on the list has been read by this code on a real board.
+- **Case fan control has never moved a real fan.** The registers are the Linux driver's, and which headers a board has
+  is worked out as that driver does; both were checked against its source and a simulated chip only.
+- **A crash can leave a fan at its last speed** until the service runs again. Windows restarts it after 1, 10 and then 60 seconds;
+  if it can't, the fan stays so until Cinder is opened or the PC restarts.
+- **The hold after a crash ends when the tune file changes**, which switching NVIDIA tuning on or off also does. The
+  fans then follow the saved settings again without a click on Apply.
+- **A fixed speed set in the BIOS right after a crash** can be taken for Cinder's own, and the fan put back to automatic
+  control when Cinder next opens. Restarting the PC once more brings the BIOS setting back.
 - **Thirteen chips, by exact id** (`superio::SUPPORTED`). Ids the references disagree about (0xD806, 0xD42A, 0xC913)
   are treated as unknown chips and not read. Where the references disagree on the number of fan inputs (NCT6796D,
   IT8620E) the smaller number is read. The IT8688E is not known to the mainline Linux kernel; it is on the list from
@@ -331,7 +339,7 @@ None is fully met: on Windows only the Intel processor's registers have been rea
 | 5 | Motherboard and case fan RPM | Partly. Thirteen chips, opt-in, experimental, never run on a board. A read that fails is "no reading", never 0. |
 | 6 | Supported CPU tuning on Windows | Not met through the driver, by design: boost and maximum clock through the power plan as before, the power limits shown and not set. The app and the documents say so. |
 | 7 | Better AMD and Intel compatibility | Partly. Families Cinder doesn't know get a sentence; nothing is called supported that was not at least written and unit-tested. |
-| 8 | Windows/Linux feature parity | Partly. Parity in reading temperature, power, limit reasons, requested voltage and fan speeds; no fan control, power limits or AMD extras on Windows (`support.md`, section 5). |
+| 8 | Windows/Linux feature parity | Partly. Parity in reading temperature, power, limit reasons, requested voltage and fan speeds; case fan control in beta, on Nuvoton chips and while Cinder is open; no power limits or AMD extras on Windows (`support.md`, section 5). |
 | 9 | Standardized hardware data | Mostly. One table of readings and of why one is missing, filled on both systems, and shared decoding. The holes are the readings that stay blank without a reason (sections 2 and 3). |
 | 10 | Install, update, stop, uninstall safely | Partly. Set up, Update and Remove are buttons with one permission prompt each, and the service stops itself. The update path, the installer's and the uninstaller's part have not been run. |
 
