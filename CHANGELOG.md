@@ -10,6 +10,7 @@ Not released yet.
 - Linux: game sessions keep **frame rates**: average FPS, 1% and 0.1% lows and frame-time graphs, for games started by
   Steam (not its Flatpak or Snap) and for Epic and GOG games in Heroic's Flatpak. Click **Set up FPS** on the Games
   page's Sessions tab once, then restart the PC. They count in performance over time and on the Display page too.
+- Linux: Epic games installed with Heroic show their **covers**; GOG games do where Heroic saved a picture.
 - Updates are **signed**: before it installs one, Cinder checks that the release's checksum list was signed with Cinder's
   own key, which isn't kept on GitHub. A release without that signature is shown but not installed. Beta 0.21.2 and older
   don't check it yet, so this protects every update after this one.

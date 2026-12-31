@@ -79,9 +79,20 @@ fn read(scan: &mut Scan, file: &Path, games: impl FnOnce(&Value) -> Vec<Game>) {
 pub fn scan(env: &Env) -> Scan {
     let mut scan = Scan::default();
     for config in [env.config.join("heroic"), env.home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic")] {
+        let before = scan.games.len();
         read(&mut scan, &config.join("legendaryConfig").join("legendary").join("installed.json"), epic);
         let library = json(&config.join("store_cache").join("gog_library.json")).ok().flatten();
         read(&mut scan, &config.join("gog_store").join("installed.json"), |v| gog(v, library.as_ref()));
+        // the covers Heroic keeps for the shortcuts it makes, by the game's own name there. Watched: they come a little
+        // after the lists name the game.
+        // shortcut: none for GOG games that bring an icon file of their own, which Heroic then uses; read the address in its
+        // library cache if testers miss them
+        let icons = config.join("icons");
+        let covers: Vec<PathBuf> = std::fs::read_dir(&icons).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "jpg" || e == "png")).collect();
+        for g in &mut scan.games[before..] {
+            g.art = g.id.split_once(':').and_then(|(_, app)| covers.iter().find(|p| p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(app)))).cloned();
+        }
+        scan.watch.push(icons);
         // Heroic without a game installed has written neither list yet
         if scan.state == State::NotInstalled && config.join("config.json").is_file() {
             scan.state = State::Found;
@@ -142,7 +153,12 @@ mod tests {
             {"install_path": dir("Example Tactics")}
         ]}).to_string());
         put(&heroic.join("store_cache/gog_library.json"), json!({"games": [{"app_name": "1234567890", "title": "Example Tactics: Gold"}, {"app_name": "5", "title": "Example Other"}], "__timestamp": {"games": "x"}}).to_string());
+        // Heroic's own cover of one of them, named as Heroic writes the game (the id here is in small letters)
+        put(&heroic.join("icons/0A1B2C3D4E5F60718293A4B5C6D7E8F9.jpg"), "x");
+        put(&heroic.join("icons/untitled.svg"), "x");
         let found = scan(&env);
+        assert_eq!(found.games.iter().filter_map(|g| Some((g.name.as_str(), g.art.clone()?))).collect::<Vec<_>>(), [("Example Quest", heroic.join("icons/0A1B2C3D4E5F60718293A4B5C6D7E8F9.jpg"))]);
+        assert!(found.watch.contains(&heroic.join("icons")), "a cover that comes later is seen");
         let mut got: Vec<(&str, &str, Source)> = found.games.iter().map(|g| (g.id.as_str(), g.name.as_str(), g.source)).collect();
         got.sort();
         assert_eq!(got, [
@@ -155,7 +171,7 @@ mod tests {
         let quest = found.games.iter().find(|g| g.name == "Example Quest").unwrap();
         assert_eq!((quest.dir.clone(), quest.exe.clone()), (games.join("ExampleQuest"), Some(games.join("ExampleQuest").join("Binaries/Win64/ExampleQuest.exe"))));
         assert_eq!(found.games.iter().find(|g| g.id == "gog:1234567890").unwrap().exe, None, "no program named");
-        assert_eq!(found.watch.len(), 5, "both lists of both Heroics, and the folder that isn't there");
+        assert_eq!(found.watch.len(), 7, "both lists and the covers of both Heroics, and the folder that isn't there");
         assert!(found.watch.contains(&games.join("Example Removed")), "it may be on a drive that isn't there now: {:?}", found.watch);
 
         // Legendary on its own keeps the same file elsewhere; the Flatpak Heroic keeps its own under ~/.var

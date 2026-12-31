@@ -191,7 +191,7 @@ processors and every motherboard chip are written and checked against simulated 
   drive), Epic Games (the launcher as it has been for years, and the rebuilt one that installs per user), GOG
   Galaxy and the Xbox app on Windows, Heroic and Legendary on Linux. Tools, add-ons and other software are left out, and an install two launchers know is listed once. The same game installed twice,
   in two folders, stays two entries, each labeled with its launcher and drive.
-- A tile for each game, with its cover where the launcher keeps one on the PC (Steam, Xbox games with a PNG
+- A tile for each game, with its cover where the launcher keeps one on the PC (Steam, Heroic, Xbox games with a PNG
   logo, and the rebuilt Epic Games launcher) and its name where not. An Epic Games cover that isn't on the PC is
   downloaded from Epic's server when Cinder next starts, never on a rescan, and kept in
   `%LOCALAPPDATA%\Cinder\covers`; **Settings → Updates → Download Epic Games covers** switches that off (see
@@ -229,8 +229,8 @@ processors and every motherboard chip are written and checked against simulated 
   - On Linux, click **Set up FPS** on the Sessions tab once and restart the PC. Games started by Steam are counted by
     Steam's own overlay, which has to be on for the game; Valve doesn't document that log, so a Steam update could end
     it. Epic and GOG games are counted in [Heroic](https://heroicgameslauncher.com)'s **Flatpak** (the one in Discover),
-    by MangoHud, for games that use Vulkan or Direct3D; the Sessions tab gives you the command that adds MangoHud to
-    Heroic if it's missing. MangoHud stays hidden there; Right Shift+F12 shows it. The Epic Games launcher itself
+    by MangoHud, for games that use Vulkan or Direct3D; the Sessions tab has an **Install MangoHud** button while
+    Heroic lacks it (a download from Flathub). MangoHud stays hidden there, unless it was on for all of Heroic's games before. The Epic Games launcher itself
     works too when Steam starts it, once its games are in Cinder's library (**Add game**). A
     MangoHud.conf of yours then counts for all of Heroic's games. Not counted: Steam's Flatpak and Snap, Heroic's other
     packages, Lutris and Bottles. Your desktop has to pass on `~/.config/environment.d`, as KDE Plasma does.

@@ -111,12 +111,13 @@ impl Places {
 
     /// The command that adds MangoHud to Heroic, while it's missing: the branch has to be that of Heroic's runtime.
     fn layer_missing(&self) -> Option<String> {
-        let roots = [self.home.join(".local/share/flatpak"), sys("/var/lib/flatpak")];
-        let metadata = roots.iter().find_map(|r| fs::read_to_string(r.join("app").join(HEROIC).join("current/active/metadata")).ok())?;
+        let roots = [(self.home.join(".local/share/flatpak"), "--user"), (sys("/var/lib/flatpak"), "--system")];
+        // where Heroic is, its shop is known too
+        let (metadata, place) = roots.iter().find_map(|(r, place)| Some((fs::read_to_string(r.join("app").join(HEROIC).join("current/active/metadata")).ok()?, place)))?;
         let branch = metadata.lines().find_map(|l| l.strip_prefix("runtime="))?.rsplit('/').next()?.trim();
         let plain = !branch.is_empty() && branch.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.');
-        let there = roots.iter().any(|r| r.join("runtime").join(LAYER).join(std::env::consts::ARCH).join(branch).exists());
-        (plain && !there).then(|| format!("flatpak install flathub {LAYER}//{branch}"))
+        let there = roots.iter().any(|(r, _)| r.join("runtime").join(LAYER).join(std::env::consts::ARCH).join(branch).exists());
+        (plain && !there).then(|| format!("flatpak install {place} flathub {LAYER}//{branch}"))
     }
 }
 
@@ -147,7 +148,8 @@ fn with_ours(text: &str, frames: &Path, shown: bool) -> Option<String> {
         return None;
     }
     // `read_cfg`: the user's own MangoHud.conf still counts, but for a time limit on logs
-    let hidden = if shown { "" } else { ",no_display" };
+    // hidden by being see-through: with `no_display` MangoHud 0.8.4 never starts its log (its issue #1782)
+    let hidden = if shown { "" } else { ",no_display=0,alpha=0" };
     let ours = format!("MANGOHUD=1\nMANGOHUD_CONFIG=read_cfg{hidden},output_folder={},autostart_log=1,log_interval=0,log_duration=0\n", frames.display());
     let mut out = String::new();
     let mut placed = false;
@@ -215,6 +217,20 @@ pub fn check() {
 /// The command that adds MangoHud to Heroic, if that is what is missing, as `check` last saw it.
 pub fn layer_missing() -> Option<String> {
     MISSING.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Runs that command, asked for by the user. Takes as long as the download does.
+pub fn install_layer() -> Result<(), String> {
+    let Some(command) = layer_missing() else { return Ok(()) };
+    let mut words = command.split(' ');
+    let said = |e: String| format!("MangoHud couldn't be installed: {e}");
+    let out = std::process::Command::new(words.next().unwrap_or_default()).args(words).arg("-y").stdin(std::process::Stdio::null()).output().map_err(|e| said(e.to_string()))?;
+    check();
+    if out.status.success() {
+        return Ok(());
+    }
+    let why = String::from_utf8_lossy(&out.stderr);
+    Err(said(why.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("flatpak gave no reason").trim().into()))
 }
 
 static MISSING: Mutex<Option<String>> = Mutex::new(None);
@@ -610,7 +626,7 @@ mod tests {
     #[test]
     fn heroics_flatpak_settings_keep_what_is_the_users() {
         let frames = Path::new("/home/alex/.var/app/x/cache/cinder-frames");
-        let ours = "MANGOHUD=1\nMANGOHUD_CONFIG=read_cfg,no_display,output_folder=/home/alex/.var/app/x/cache/cinder-frames,autostart_log=1,log_interval=0,log_duration=0\n";
+        let ours = "MANGOHUD=1\nMANGOHUD_CONFIG=read_cfg,no_display=0,alpha=0,output_folder=/home/alex/.var/app/x/cache/cinder-frames,autostart_log=1,log_interval=0,log_duration=0\n";
         for (before, after) in [
             ("", format!("[Environment]\n{ours}")),
             ("[Context]\nfilesystems=/games;\n", format!("[Context]\nfilesystems=/games;\n\n[Environment]\n{ours}")),
@@ -621,7 +637,7 @@ mod tests {
             assert!(has_ours(&with, frames) && !has_ours(before, frames));
             assert_eq!(without_ours(&with, frames).trim_end(), before.trim_end());
         }
-        assert!(!with_ours("", frames, true).unwrap().contains("no_display"), "MangoHud was showing");
+        assert!(!with_ours("", frames, true).unwrap().contains("alpha=0"), "MangoHud was showing");
         assert_eq!(with_ours("[Environment]\nMANGOHUD=0\n", frames, false), None, "set by hand");
     }
 
@@ -641,7 +657,7 @@ mod tests {
         fs::create_dir_all(p.heroic()).unwrap();
         p.set_up_heroic().unwrap();
         assert!(p.frames().is_dir() && has_ours(&fs::read_to_string(p.overrides()).unwrap(), &p.frames()));
-        assert_eq!(p.layer_missing().as_deref(), Some("flatpak install flathub org.freedesktop.Platform.VulkanLayer.MangoHud//26.08"));
+        assert_eq!(p.layer_missing().as_deref(), Some("flatpak install --user flathub org.freedesktop.Platform.VulkanLayer.MangoHud//26.08"));
         fs::create_dir_all(d.join(".local/share/flatpak/runtime").join(LAYER).join(std::env::consts::ARCH).join("26.08")).unwrap();
         assert_eq!(p.layer_missing(), None);
         // taken out by hand: not put back, until it is set up anew
@@ -653,7 +669,7 @@ mod tests {
         fs::create_dir_all(p.heroic().join("config/heroic")).unwrap();
         fs::write(p.heroic().join("config/heroic/config.json"), r#"{"defaultSettings":{"showMangohud":true}}"#).unwrap();
         p.allow().unwrap();
-        assert!(!fs::read_to_string(p.overrides()).unwrap().contains("no_display"));
+        assert!(!fs::read_to_string(p.overrides()).unwrap().contains("alpha=0"));
         p.undo().unwrap();
         let global = p.overrides().with_file_name("global");
         fs::write(&global, "[Environment]\nMANGOHUD=1\n").unwrap();
