@@ -518,6 +518,8 @@ The **Games** page, **Library** tab. It only reads the launchers' files.
       installed as a Flatpak or Snap.
 - [ ] Roblox (on Linux: Sober): is it listed once, and is a session recorded while you play? On Windows, close it so that it
       stays in the background: does the session end within about half a minute?
+- [ ] Minecraft launcher: is Java Edition listed once it was started from the launcher, and recorded only while the game itself
+      runs, not the launcher alone?
 - [ ] Windows: are Escape from Tarkov and Arena from the Battlestate Games launcher listed, and is a raid recorded as a
       session with frame rates?
 - [ ] Games on a drive you plug in or mount after Cinder started: do they appear within about a minute?

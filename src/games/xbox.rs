@@ -94,6 +94,10 @@ fn game(title: &Path) -> Option<Game> {
     let dir = [title.join("Content"), title.to_path_buf()].into_iter().find(|d| d.join("MicrosoftGame.config").is_file())?;
     let file = dir.join("MicrosoftGame.config");
     let c = config(&text(&super::read_small(&file, 1 << 20)?));
+    // the Minecraft launcher comes as a game of its own: minecraft.rs has what it starts
+    if c.identity.as_deref().is_some_and(|i| i.eq_ignore_ascii_case("Microsoft.4297127D64EC6")) {
+        return None;
+    }
     let folder = title.file_name()?.to_string_lossy().into_owned();
     let join = |rel: &str| rel.split(['/', '\\']).fold(dir.clone(), |p, piece| p.join(piece));
     // only the plain file: the scaled variants beside it go by other names
@@ -141,7 +145,7 @@ pub fn scan_drives(drives: &[PathBuf]) -> Scan {
 
 /// The roots of the drives fixed in this PC ("C:\").
 #[cfg(windows)]
-fn drives() -> Vec<PathBuf> {
+pub fn drives() -> Vec<PathBuf> {
     use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
     // SAFETY: no arguments; the answer is a bit per letter
     let mask = unsafe { GetLogicalDrives() };
@@ -151,7 +155,7 @@ fn drives() -> Vec<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn drives() -> Vec<PathBuf> {
+pub fn drives() -> Vec<PathBuf> {
     Vec::new()
 }
 
@@ -227,6 +231,7 @@ mod tests {
         put(&quest.join("Art/Logo150.png"), "");
         put(&quest.join("bin/ExampleQuest.exe"), "");
         // a second drive, a config beside the files rather than in Content, and a name from the folder
+        put(&d.join("Games/Xbox/Minecraft Launcher/Content/MicrosoftGame.config"), r#"<Game><Identity Name="Microsoft.4297127D64EC6"/><ShellVisuals DefaultDisplayName="Minecraft Launcher"/></Game>"#);
         put(&d.join("Games/Xbox/Example Rogue/MicrosoftGame.config"), r#"<Game><Identity Name="Example.Rogue"/><ShellVisuals DefaultDisplayName="ms-resource:AppName" StoreLogo="Store.jpg"/></Game>"#);
         put(&d.join("Games/Xbox/Example Rogue/Store.jpg"), "");
         // not games: a Store app without the config, a stray file, a folder the marker doesn't name

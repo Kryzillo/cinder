@@ -1,5 +1,5 @@
-//! The game library: the games installed on this PC, from Steam, Epic, GOG, the Xbox app, Roblox and the
-//! Battlestate Games launcher (Steam, Heroic, Legendary and Sober on Linux), plus the ones the user adds. `settings::games_path` holds only what a rescan can't rebuild
+//! The game library: the games installed on this PC, from Steam, Epic, GOG, the Xbox app, Roblox, the
+//! Battlestate Games and the Minecraft launcher (Steam, Heroic, Legendary, Sober and Minecraft on Linux), plus the ones the user adds. `settings::games_path` holds only what a rescan can't rebuild
 //! (added games, renames, hidden ones, programs tied to a game). Scanned on a worker thread, never by the window or
 //! the sampler: both only ever take the lock for arithmetic on what the worker left.
 //!
@@ -20,6 +20,7 @@ pub mod covers;
 mod epic;
 mod gog;
 mod heroic;
+pub mod minecraft;
 #[cfg(windows)]
 mod reg;
 pub mod roblox;
@@ -36,6 +37,7 @@ pub enum Source {
     Xbox,
     Roblox,
     Battlestate,
+    Minecraft,
     /// Added by the user.
     #[default]
     Manual,
@@ -50,6 +52,7 @@ impl Source {
             Source::Xbox => "Xbox app",
             Source::Roblox => "Roblox",
             Source::Battlestate => "Battlestate Games",
+            Source::Minecraft => "Minecraft Launcher",
             Source::Manual => "Added by you",
         }
     }
@@ -154,9 +157,9 @@ pub struct Launcher {
 /// under.
 pub fn launchers() -> &'static [Launcher] {
     if cfg!(windows) {
-        &[Launcher { name: "Steam", scan: steam::scan }, Launcher { name: "Epic Games", scan: epic::scan }, Launcher { name: "GOG Galaxy", scan: gog::scan }, Launcher { name: "Xbox app", scan: xbox::scan }, Launcher { name: "Roblox", scan: roblox::scan }, Launcher { name: "Battlestate Games", scan: bsg::scan }]
+        &[Launcher { name: "Steam", scan: steam::scan }, Launcher { name: "Epic Games", scan: epic::scan }, Launcher { name: "GOG Galaxy", scan: gog::scan }, Launcher { name: "Xbox app", scan: xbox::scan }, Launcher { name: "Roblox", scan: roblox::scan }, Launcher { name: "Battlestate Games", scan: bsg::scan }, Launcher { name: "Minecraft Launcher", scan: minecraft::scan }]
     } else if cfg!(target_os = "linux") {
-        &[Launcher { name: "Steam", scan: steam::scan }, Launcher { name: "Heroic", scan: heroic::scan }, Launcher { name: "Legendary", scan: heroic::scan_legendary }, Launcher { name: "Sober (Roblox)", scan: roblox::scan_sober }]
+        &[Launcher { name: "Steam", scan: steam::scan }, Launcher { name: "Heroic", scan: heroic::scan }, Launcher { name: "Legendary", scan: heroic::scan_legendary }, Launcher { name: "Sober (Roblox)", scan: roblox::scan_sober }, Launcher { name: "Minecraft Launcher", scan: minecraft::scan_linux }]
     } else {
         &[]
     }
@@ -228,13 +231,15 @@ pub fn canonical(path: &Path) -> PathBuf {
     }
 }
 
-/// The keys an install folder answers for: as the launcher wrote it, resolved, and as Steam's Flatpak sees it (its
-/// home is ~/.var/app/com.valvesoftware.Steam, so a program in it reports paths without that part).
+/// The keys an install folder answers for: as the launcher wrote it, resolved, and as Steam's or Minecraft's
+/// Flatpak sees it (its home is ~/.var/app/com.valvesoftware.Steam, so a program in it reports paths without that part).
 fn keys(written: &Path, resolved: &Path) -> Vec<String> {
-    let resolved = key_of(resolved);
-    let sandbox = resolved.split_once("/.var/app/com.valvesoftware.Steam/").map(|(home, rest)| format!("{home}/{rest}"));
-    let mut out = vec![resolved];
-    for k in [key_of(written)].into_iter().chain(sandbox) {
+    let own = [key_of(resolved), key_of(written)];
+    // (as written too: the app's folder can be a link to another drive)
+    let inside = |k: &String| ["/.var/app/com.valvesoftware.Steam/", "/.var/app/com.mojang.Minecraft/"].iter().find_map(|app| k.split_once(app)).map(|(home, rest)| format!("{home}/{rest}"));
+    let sandbox: Vec<String> = own.iter().filter_map(inside).collect();
+    let mut out = Vec::new();
+    for k in own.into_iter().chain(sandbox) {
         if !out.contains(&k) {
             out.push(k);
         }
@@ -336,6 +341,10 @@ fn parse(bytes: &[u8]) -> Result<Overlay, String> {
     o.manual.retain(|m| !m.id.is_empty() && m.dir.is_absolute() && !clamp(&m.name).is_empty());
     o.manual.truncate(MAX_MANUAL);
     o.links.retain(|l| !l.id.is_empty() && l.path.is_absolute());
+    // the Minecraft launcher was a game of the Xbox app's until Beta 0.21.6: what was tied to it is the game's
+    for l in o.links.iter_mut().filter(|l| l.id == "xbox:microsoft.4297127d64ec6") {
+        l.id = "minecraft:java".into();
+    }
     o.links.truncate(MAX_MANUAL);
     for name in o.manual.iter_mut().map(|m| &mut m.name).chain(o.names.values_mut()) {
         *name = clamp(name);
@@ -680,7 +689,9 @@ impl Library {
             // GoldSrc game in common/Half-Life).
             // (Roblox Studio, added by hand, is in the game's folder without being the game.)
             let studio = g.manual && g.exe.as_deref().and_then(Path::file_name).is_some_and(|n| roblox::studio(&n.to_string_lossy()));
-            let same = |x: &Game| x.id == g.id || g.paths.first().is_some_and(|k| (x.paths.first() == Some(k) && g.source != x.source) || (g.manual && !x.manual && !studio && x.paths.iter().any(|d| holds(d, k, win))));
+            // (Minecraft's folder is only its Java: added by hand, it was the one around that.)
+            let around = |x: &Game, k: &str| x.source == Source::Minecraft && x.paths.iter().any(|d| holds(k, d, win));
+            let same = |x: &Game| x.id == g.id || g.paths.first().is_some_and(|k| (x.paths.first() == Some(k) && g.source != x.source) || (g.manual && !x.manual && !studio && (around(x, k) || x.paths.iter().any(|d| holds(d, k, win)))));
             match games.iter_mut().find(|x| same(x)) {
                 Some(x) => {
                     if x.id != g.id {
@@ -777,7 +788,7 @@ fn scan_all(env: &Env) -> (Vec<Game>, Vec<Status>, Vec<PathBuf>, Vec<covers::Wan
     let (mut found, mut status, mut watch, mut wanted) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for l in launchers() {
         let scan = (l.scan)(env);
-        // (Roblox is one game in several folders)
+        // (Roblox and Minecraft are one game in several folders)
         let found_here = scan.games.iter().map(|g| &g.id).collect::<BTreeSet<_>>().len();
         status.push(Status { name: l.name, state: scan.state, found: found_here });
         watch.extend(scan.watch);
@@ -1015,6 +1026,8 @@ pub(crate) mod tests {
         let mut lib = Library {
             games: vec![
                 entry("linked", "/home/alex/.steam/steam/steamapps/common/Example Game", "/home/alex/.local/share/Steam/steamapps/common/Example Game"),
+                entry("moved", "/home/kim/.var/app/com.mojang.Minecraft/.minecraft/runtime", "/mnt/games/minecraft/.minecraft/runtime"),
+                entry("minecraft", "/home/alex/.var/app/com.mojang.Minecraft/.minecraft/runtime", "/home/alex/.var/app/com.mojang.Minecraft/.minecraft/runtime"),
                 entry("flatpak", "/home/alex/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Example Quest", "/home/alex/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Example Quest"),
                 entry("outer", "/games/Example Outer", "/games/Example Outer"),
                 entry("inner", "/games/Example Outer/Launcher/Example Inner", "/games/Example Outer/Launcher/Example Inner"),
@@ -1029,6 +1042,10 @@ pub(crate) mod tests {
             (r"Z:\home\alex\.local\share\Steam\steamapps\common\Example Game\Game.exe", Some("linked")),
             // inside Steam's Flatpak the home is the app's own folder: both views find the game
             ("/home/alex/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Example Quest/quest", Some("flatpak")),
+            ("/home/alex/.minecraft/runtime/jre/bin/java", Some("minecraft")),
+            ("/home/alex/.minecraft/launcher/minecraft-launcher", None),
+            ("/home/kim/.minecraft/runtime/jre/bin/java", Some("moved")),
+            ("/mnt/games/minecraft/.minecraft/runtime/jre/bin/java", Some("moved")),
             ("/home/alex/.local/share/Steam/steamapps/common/Example Quest/quest", Some("flatpak")),
             ("/games/Example Outer/bin/outer", Some("outer")),
             ("/games/Example Outer/Launcher/Example Inner/inner", Some("inner")),

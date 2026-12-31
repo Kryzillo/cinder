@@ -190,7 +190,8 @@ processors and every motherboard chip are written and checked against simulated 
 - Read from the launchers' own files on this PC: Steam on Linux and Windows (every library folder, on every
   drive), Epic Games (the launcher as it has been for years, and the rebuilt one that installs per user), GOG
   Galaxy, the Xbox app, Roblox (also with Bloxstrap and its relatives) and the Battlestate Games launcher (Escape from
-  Tarkov, Arena) on Windows; Heroic, Legendary and Sober (Roblox) on Linux. Tools, add-ons and other software are left out, and an install two launchers know is listed once. The same game installed twice,
+  Tarkov, Arena) on Windows; Heroic, Legendary and Sober (Roblox) on Linux; and the Minecraft launcher's Java Edition on
+  both. Tools, add-ons and other software are left out, and an install two launchers know is listed once. The same game installed twice,
   in two folders, stays two entries, each labeled with its launcher and drive.
 - A tile for each game, with its cover where the launcher keeps one on the PC (Steam, Heroic, Xbox games with a PNG
   logo, and the rebuilt Epic Games launcher) and its name where not. An Epic Games cover that isn't on the PC is
@@ -229,7 +230,7 @@ processors and every motherboard chip are written and checked against simulated 
     counter needs (the Sessions tab offers it) and signing out and back in.
   - On Linux, click **Set up FPS** on the Sessions tab once and restart the PC. Games started by Steam are counted by
     Steam's own overlay, which has to be on for the game; Valve doesn't document that log, so a Steam update could end
-    it. Games from other launchers (Heroic, Sober, Lutris, Bottles) and from Steam's Flatpak and Snap aren't counted: that
+    it. Games from other launchers (Heroic, Sober, the Minecraft launcher, Lutris, Bottles) and from Steam's Flatpak and Snap aren't counted: that
     would take a program loaded into the game, which Cinder doesn't do. Your desktop has to pass on
     `~/.config/environment.d`, as KDE Plasma does.
   - The setup is one file, `~/.config/environment.d/60-cinder-fps.conf`. Switching off **Settings → Frame rates in game
@@ -876,7 +877,7 @@ minus that start with a symbolizer (a tool that turns addresses into function na
 - `src/storage.rs`: the drive activity history: per-minute lines in monthly files, slow periods, and reading a
   range back. `src/procio.rs`: what each program read and wrote.
 - `src/games.rs`: the game library, scanned on a thread of its own, with one file per launcher in `src/games/`
-  (`steam.rs`, `epic.rs`, `gog.rs`, `xbox.rs`, `roblox.rs`, `bsg.rs`, `heroic.rs`), `art.rs` for covers as pixels and `covers.rs` for the
+  (`steam.rs`, `epic.rs`, `gog.rs`, `xbox.rs`, `roblox.rs`, `bsg.rs`, `minecraft.rs`, `heroic.rs`), `art.rs` for covers as pixels and `covers.rs` for the
   Epic Games covers that are downloaded.
 - `src/sessions.rs`: game sessions: which library game is running, and the recorder that keeps its readings.
   `src/sys/linux/gameprocs.rs` and `src/sys/windows/gameprocs.rs`: the running programs.

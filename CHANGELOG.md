@@ -3,6 +3,17 @@
 Version numbers: before 1.0.0 the releases are called **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before 0.19.0 were numbered 3.0.0-beta.N.
 
+## Beta 0.21.6
+
+Not released yet.
+
+- The game library finds **Minecraft: Java Edition** from the Minecraft launcher, on Windows and on Linux (also the
+  launcher's Flatpak). The launcher alone doesn't count as playing. The game is known by the launcher's own
+  Java: set to use another one, it isn't noticed, and a mod installer or (on Linux) a server run with it counts too. On
+  Linux it has no frame rates.
+- Windows: the Minecraft launcher from the Xbox app is no longer listed as a game.
+- Windows: the small program that starts an Xbox app game no longer keeps its session open.
+
 ## Beta 0.21.5
 
 Not released yet.

@@ -570,7 +570,7 @@ pub struct Seen {
 /// Programs that come with a game without being it: crash reporters, anti-cheat services, installers of what the
 /// game needs. A game with only these running isn't being played. (From their makers' file names; matched without
 /// ".exe" and whatever the case.)
-const HELPERS: [&str; 18] = ["unitycrashhandler64", "unitycrashhandler32", "crashreportclient", "crashpad_handler", "crashhandler", "crashhandler64", "crashreporter", "easyanticheat", "easyanticheat_eos", "beservice", "dxsetup", "unins000", "robloxcrashhandler", "robloxplayerinstaller", "bsglauncher", "escapefromtarkov_be", "escapefromtarkovarena_be", "sober_services"];
+const HELPERS: [&str; 19] = ["unitycrashhandler64", "unitycrashhandler32", "crashreportclient", "crashpad_handler", "crashhandler", "crashhandler64", "crashreporter", "easyanticheat", "easyanticheat_eos", "beservice", "dxsetup", "unins000", "robloxcrashhandler", "robloxplayerinstaller", "bsglauncher", "escapefromtarkov_be", "escapefromtarkovarena_be", "sober_services", "gamelaunchhelper"];
 
 fn helper(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
@@ -609,7 +609,12 @@ fn matched(procs: &[Running], lib: &Library, own: Option<&Path>, steam: Option<u
             Some(s) => s,
             None => game,
         };
-        if game.source == crate::games::Source::Roblox && crate::games::roblox::studio(&p.name) {
+        let other = match game.source {
+            crate::games::Source::Roblox => crate::games::roblox::studio(&p.name),
+            crate::games::Source::Minecraft => crate::games::minecraft::console(&p.name),
+            _ => false,
+        };
+        if other {
             continue;
         }
         let helper = p.steam_app.is_none() && helper(&p.name);
@@ -1686,6 +1691,14 @@ mod tests {
         let of = |procs: &[Running]| matched(procs, &lib, None, None).into_iter().map(|f| (f.exe, f.pids)).collect::<Vec<_>>();
         assert_eq!(of(&[running(80, "/games/Roblox/v1/RobloxCrashHandler.exe"), running(81, "/games/Roblox/v1/RobloxPlayerBeta.exe"), running(82, "/games/Roblox/v1/RobloxStudioBeta.exe")]), [("RobloxPlayerBeta.exe".to_string(), vec![80, 81])]);
         assert!(of(&[running(82, "/games/Roblox/v1/RobloxStudioBeta.exe")]).is_empty());
+        // Minecraft: on Windows the launcher's console Java is a server or a tool; on Linux both go by one name
+        let mut lib = Library::default();
+        lib.games.push(Game { id: "minecraft:java".into(), name: "Minecraft".into(), dir: "/games/runtime".into(), source: crate::games::Source::Minecraft, ..Default::default() });
+        let played = |file: &str| {
+            let p = Running { pid: 90, name: file.into(), exe: Some(format!("/games/runtime/jre/bin/{file}").into()), ..Default::default() };
+            !matched(&[p], &lib, None, None).is_empty()
+        };
+        assert_eq!((played("javaw"), played("java")), (true, !cfg!(windows)));
         assert!(helper("crashpad_handler") && helper("BEService.exe") && !helper("racing.exe") && !helper("launcher"));
         // what a throttling event is tagged with before a session is open (or with recording off): the library
         // game that is seen, else a game Steam started that the library doesn't have; a helper alone, or nothing
