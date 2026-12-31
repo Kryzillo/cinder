@@ -544,9 +544,7 @@ The **Games** page, **Sessions** tab, and each game's own view.
 - [ ] Linux: click **Set up FPS** on the Sessions tab, restart the PC, and play a Steam game and a game in Heroic's
       Flatpak, on the desktop and in Game Mode. Is each session's average FPS close to another counter's? Then switch
       **Frame rates in game sessions** off in Settings: is `~/.config/environment.d/60-cinder-fps.conf` gone?
-- [ ] Linux: was a Proton game detected at all? (No
-      Proton game has been tried yet, so either answer helps.) And a Windows game you start through Heroic, or added
-      by hand?
+- [ ] Linux: was a Windows game you start through Heroic, or added by hand, detected at all?
 - [ ] Windows: the Sessions tab offers **Allow FPS…** if you haven't allowed it for the overlay already; say yes
       to Windows, sign out and back in, and play. Are the session's average FPS and 1% low close to the game's own
       counter or another tool's?

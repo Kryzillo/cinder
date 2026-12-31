@@ -51,7 +51,7 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 | Drive benchmark | Yes, on a temporary file | Tested on a VM only |
 | Drive activity history | Yes; per program for your own programs only | Tested on a VM only; per program it counts all reading and writing, not only drives |
 | Game library | Steam; Heroic and Legendary too, not yet tested on real installs | Tested on a VM only, with made-up Steam and Epic Games installs; the rebuilt Epic Games launcher's games were read on one real PC with one game; GOG Galaxy and the Xbox app not yet tested |
-| Game sessions | Yes, with frame rates after a one-time setup (Steam's games, and Heroic's Flatpak); not yet tested with a real game | Two real games on one laptop (one from Steam, one from the rebuilt Epic Games launcher with anti-cheat): sessions with frame rates, after the one-time FPS permission; otherwise a VM with a stand-in for a game |
+| Game sessions | Yes, with frame rates after a one-time setup (Steam's games, and Heroic's Flatpak); two real Steam games had them, Heroic isn't tested on a real install | Two real games on one laptop (one from Steam, one from the rebuilt Epic Games launcher with anti-cheat): sessions with frame rates, after the one-time FPS permission; otherwise a VM with a stand-in for a game |
 
 **Beta** and **experimental** parts stay off until you turn them on in **Settings → Experimental Features**. AMD tuning on
 Windows has worked on one tester's card. NVIDIA tuning, and the motherboard's sensor chip and case fan control on Windows, have not run on
