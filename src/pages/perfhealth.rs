@@ -302,7 +302,7 @@ fn page(state: &mut PerfUi, ui: &mut Ui, data: &Shared, env: &Env, limits: &mut 
         }
         para(ui, "Cinder can't read a game's own settings. After you change its resolution, quality or frame limit, press \"I changed this game's settings\" under that game, and the comparison starts over.");
         if env.linux && data.sessions.list.iter().all(|s| s.fps.is_none()) {
-            para(ui, "Frame rates aren't recorded on Linux, as there is no reliable way to count another program's frames. Clocks, temperatures, power, fans and throttling under load are compared instead.");
+            para(ui, "None of the saved sessions has frame rates; the Games page's Sessions tab says how to get them. Clocks, temperatures, power, fans and throttling under load are compared instead.");
         }
         fold(ui, limits_open, "What counts as a change", |ui| {
             para(ui, "The median of the newest 3 sessions, and each of them, has to be past these, and the change bigger than your earlier sessions differ among themselves.");
@@ -554,7 +554,7 @@ mod tests {
                 assert!(has(&t, what), "{width}: {what} in {t:?}");
             }
             // never a verdict on a part, never what isn't known on this system
-            assert!(!t.iter().any(|x| x.to_lowercase().contains("failing") || x.contains("NaN") || x.contains("inf")) && !has(&t, "recorded on Linux") && !has(&t, "ffective"), "{t:?}");
+            assert!(!t.iter().any(|x| x.to_lowercase().contains("failing") || x.contains("NaN") || x.contains("inf")) && !has(&t, "None of the saved sessions") && !has(&t, "ffective"), "{t:?}");
         }
         // in Fahrenheit a difference has no 32° in it
         let t = draw(1100.0, &mut state, &data, &Env { fahrenheit: true, ..ENV });
@@ -563,7 +563,7 @@ mod tests {
         demo_data(&mut state, &mut data, false);
         let t = draw(624.0, &mut state, &data, &Env { linux: true, ..ENV });
         assert!(has(&t, "Performance drop") && has(&t, "Temperature rise"), "{t:?}");
-        assert!(has(&t, "Frame rates aren't recorded on Linux") && has(&t, "% lower clock in this game") && has(&t, "The clocks under load are where they were.") && !has(&t, "FPS"), "{t:?}");
+        assert!(has(&t, "None of the saved sessions has frame rates") && has(&t, "% lower clock in this game") && has(&t, "The clocks under load are where they were.") && !has(&t, "FPS"), "{t:?}");
     }
 
     #[test]

@@ -44,14 +44,14 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 | Controlling case fans | Yes, on boards with a Nuvoton fan chip (`nct6775`) | Beta, off by default, not yet run on a real board: 8 Nuvoton chips, with PawnIO and the hardware service, while Cinder is open |
 | Crashes and errors from the system's logs | Yes, with systemd's journal and an account that may read it. Run on one PC, whose log held program crashes only | Yes. Run on one laptop, whose logs held program crashes and speed limits only |
 | Battery diagnostics | Simulated only: no Linux laptop has run it | Run on one laptop, plugged in; charging and running from the battery not yet |
-| Performance over time, per game | Without frame rates. No real game has had enough sessions yet | With frame rates. Made-up sessions only |
+| Performance over time, per game | With frame rates once they are set up. No real game has had enough sessions yet | With frame rates. Made-up sessions only |
 | Network diagnostics | Yes, run on one wired PC; traffic per program for your own programs' TCP only | Yes, run on one wired laptop; traffic per program needs the one-time FPS permission |
 | Drive health | Yes, through the system's UDisks2 service; without it, temperature and its limits only | Tested on a VM only: a SATA drive, without administrator rights. NVMe drives not yet tested |
 | Memory errors | Only with error-correcting (ECC) memory; not yet tested on a PC that has it | Tested on a VM only, with no errors to count: only with ECC memory, and only errors the memory corrected |
 | Drive benchmark | Yes, on a temporary file | Tested on a VM only |
 | Drive activity history | Yes; per program for your own programs only | Tested on a VM only; per program it counts all reading and writing, not only drives |
 | Game library | Steam; Heroic and Legendary too, not yet tested on real installs | Tested on a VM only, with made-up Steam and Epic Games installs; the rebuilt Epic Games launcher's games were read on one real PC with one game; GOG Galaxy and the Xbox app not yet tested |
-| Game sessions | Yes, without frame rates; not yet tested with a real game | Two real games on one laptop (one from Steam, one from the rebuilt Epic Games launcher with anti-cheat): sessions with frame rates, after the one-time FPS permission; otherwise a VM with a stand-in for a game |
+| Game sessions | Yes, with frame rates after a one-time setup (Steam's games, and Heroic's Flatpak); not yet tested with a real game | Two real games on one laptop (one from Steam, one from the rebuilt Epic Games launcher with anti-cheat): sessions with frame rates, after the one-time FPS permission; otherwise a VM with a stand-in for a game |
 
 **Beta** and **experimental** parts stay off until you turn them on in **Settings → Experimental Features**. AMD tuning on
 Windows has worked on one tester's card. NVIDIA tuning, and the motherboard's sensor chip and case fan control on Windows, have not run on
@@ -222,10 +222,23 @@ processors and every motherboard chip are written and checked against simulated 
   without drive figures.
 - On a PC with more than one graphics card, a session is of the card shown when it opened. While another one is
   picked in Settings, its graphics readings have a gap.
-- **Frame rates on Windows only**: average FPS, 1% low, 0.1% low and frame-time percentiles, from Windows' own record
-  of every frame, counted from about 20 seconds into the session. They need the one-time permission the overlay's FPS
-  counter needs (the Sessions tab offers it) and signing out and back in. Linux has no reliable way to count another
-  program's frames, so sessions there say "FPS not recorded" and why. Nothing missing is ever shown as 0.
+- **Frame rates**: average FPS, 1% low, 0.1% low and frame-time percentiles, counted from about 20 seconds into the
+  session. Where there are none, a session says "FPS not recorded" and why. Nothing missing is ever shown as 0.
+  - On Windows they come from Windows' own record of every frame. They need the one-time permission the overlay's FPS
+    counter needs (the Sessions tab offers it) and signing out and back in.
+  - On Linux, click **Set up FPS** on the Sessions tab once and restart the PC. Games started by Steam are counted by
+    Steam's own overlay, which has to be on for the game; Valve doesn't document that log, so a Steam update could end
+    it. Epic and GOG games are counted in [Heroic](https://heroicgameslauncher.com)'s **Flatpak** (the one in Discover),
+    by MangoHud, for games that use Vulkan or Direct3D; the Sessions tab gives you the command that adds MangoHud to
+    Heroic if it's missing. MangoHud stays hidden there; Right Shift+F12 shows it. The Epic Games launcher itself
+    works too when Steam starts it, once its games are in Cinder's library (**Add game**). A
+    MangoHud.conf of yours then counts for all of Heroic's games. Not counted: Steam's Flatpak and Snap, Heroic's other
+    packages, Lutris and Bottles. Your desktop has to pass on `~/.config/environment.d`, as KDE Plasma does.
+  - The setup is one file, `~/.config/environment.d/60-cinder-fps.conf`, and two lines in your Flatpak settings for
+    Heroic. Switching off **Settings → Frame rates in game sessions**, or uninstalling Cinder, takes both back. While
+    it's set up, Steam's log is written to memory (`/tmp`) whether or not Cinder runs, up to about 40 MB for an hour at
+    144 FPS, and MangoHud's for Heroic to `~/.var/app/com.heroicgameslauncher.hgl/cache/cinder-frames`; Cinder clears
+    both while it runs.
 - Open a game for its total time played and its sessions; open a session for its figures and graphs, or put two
   sessions side by side. The Sessions tab lists every session, sorted by newest, longest, game or highest FPS.
 - A game still running when Cinder closes is kept up to that moment and marked cut short; if Cinder crashes or is
@@ -257,8 +270,8 @@ processors and every motherboard chip are written and checked against simulated 
   Linux the desktop's request to the driver, counted only when the driver and the mode in use don't rule it out;
   NVIDIA's driver on Windows. AMD's Windows driver reports supported and switched on but not active, and Cinder says
   it can't verify the rest. With it: the range, the refresh rate now, low framerate compensation, the frame rate
-  against the range (Windows, while Cinder's frame counter runs: with the overlay showing FPS or frame times, or
-  during a game session that records frame rates), and the reason when variable refresh isn't in use. It names
+  against the range (during a game session that records frame rates; on Windows also with the overlay showing FPS or
+  frame times), and the reason when variable refresh isn't in use. It names
   FreeSync, G-SYNC, G-SYNC Compatible, HDMI VRR and DisplayPort Adaptive-Sync.
 - This page only reads. It changes no display settings, and never shows, saves or reports a monitor's serial number.
 
@@ -376,8 +389,8 @@ Performance in the sidebar.)
 - For each game, the newest 3 [sessions](#games) against up to 10 before them. Only sessions that can be compared
   count: 10 minutes or longer, with the same processor, graphics card, screen mode, tune and power source. It takes 6
   of them before Cinder says anything.
-- Compared: average FPS, 1% and 0.1% lows (Windows), clocks, use, power, temperatures, fans, time held back by heat or
-  a power limit, how long the game's drive takes to answer, and memory. Linux has no frame rates, so there a slower
+- Compared: average FPS, 1% and 0.1% lows, clocks, use, power, temperatures, fans, time held back by heat or
+  a power limit, how long the game's drive takes to answer, and memory. Without frame rates a slower
   game shows only in clocks, temperatures and power.
 - A change counts when all 3 newest sessions are past your threshold and it is bigger than the earlier sessions differ
   among themselves. **What counts as a change** sets the thresholds: 10% performance and 8 °C to begin with.
@@ -580,7 +593,7 @@ All changes are a draft until you click **Apply**.
 
 - Light, dark or the system's appearance; Celsius or Fahrenheit; readings every 0.5, 1 or 2 seconds; open at login.
 - **History and recording**: how long drive activity is kept (off, 30 days, 90 days or a year), and switches for
-  the names of the programs using the drives, game sessions, their frame rates (Windows), the sensor log and health
+  the names of the programs using the drives, game sessions, their frame rates, the sensor log and health
   alerts. All are on to begin with, and Cinder never sends what they keep anywhere.
 - Choose which graphics card to show on a PC with more than one.
 - **Updates**: Cinder asks GitHub once each time it starts whether a newer stable version is out (or a

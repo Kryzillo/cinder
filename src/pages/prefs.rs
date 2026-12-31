@@ -191,11 +191,19 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         row(ui, "Game sessions", "Keeps when each game ran and how hot, loaded and fast the PC was while it did. Cinder never sends it anywhere.", |ui| {
             changed |= toggle(ui, &mut s.games_record, "Game sessions").changed();
         });
-        // Linux has no frame counter Cinder can rely on, so there's nothing to switch there
-        if cfg!(windows) && s.games_record {
+        if s.games_record {
             divider(ui);
-            row(ui, "Frame rates in game sessions", "Keeps each session's frame rates, once Windows lets Cinder count frames: the Games page's Sessions tab offers that one-time step. Cinder never sends them anywhere.", |ui| {
-                changed |= toggle(ui, &mut s.games_fps, "Frame rates in game sessions").changed();
+            let about = if cfg!(windows) { "Keeps each session's frame rates, once Windows lets Cinder count frames: the Games page's Sessions tab offers that one-time step. Cinder never sends them anywhere." } else { "Keeps each session's frame rates, once that is set up: the Games page's Sessions tab offers that one-time step. Off takes the setup back. Cinder never sends them anywhere." };
+            row(ui, "Frame rates in game sessions", about, |ui| {
+                if toggle(ui, &mut s.games_fps, "Frame rates in game sessions").changed() {
+                    changed = true;
+                    #[cfg(target_os = "linux")]
+                    if !s.games_fps
+                        && let Err(e) = crate::fps::undo()
+                    {
+                        toast = Some((e, false));
+                    }
+                }
             });
         }
         divider(ui);
@@ -771,11 +779,7 @@ fn the_history_and_recording_card_has_every_switch() {
     let mut app = App::build(&ctx, false, None);
     app.settings = settings::Settings::default();
     let drawn = crate::pages::tests::texts(&ctx, &mut app, show);
-    let mut want = vec!["History and recording", "Drive activity", "90 days", "Programs using the drives", "Game sessions", "Health alerts"];
-    if cfg!(windows) {
-        want.push("Frame rates in game sessions");
-    }
-    for title in want {
+    for title in ["History and recording", "Drive activity", "90 days", "Programs using the drives", "Game sessions", "Frame rates in game sessions", "Health alerts"] {
         assert!(drawn.iter().any(|t| t == title), "{title}: {drawn:?}");
     }
     // each says that what it keeps goes nowhere. (Not that it stays on this PC: Windows copies a roaming profile to others)

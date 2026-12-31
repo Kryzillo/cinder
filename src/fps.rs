@@ -1,4 +1,6 @@
-//! Windows: frames per second for the game overlay, without putting anything inside the game. Windows records
+//! Frames per second. Linux: src/fps/linux.rs, for game sessions only (MangoHud draws the overlay there).
+//!
+//! Windows: for the game overlay and game sessions, without putting anything inside the game. Windows records
 //! every frame a program presents in its event trace (the way Intel's PresentMon reads them); Cinder listens for
 //! those records and counts them for the program in front.
 //!
@@ -54,6 +56,8 @@ pub fn sid_ok(s: &str) -> bool {
 /// (5: this account may not listen yet).
 pub static STATE: AtomicU32 = AtomicU32::new(0);
 pub const RUNNING: u32 = u32::MAX;
+/// Linux: the user hasn't set the counter up (`allow`). 0 there: set up, and it starts with the next session.
+pub const NOT_SET_UP: u32 = u32::MAX - 1;
 /// Windows' ERROR_ACCESS_DENIED.
 pub const DENIED: u32 = 5;
 /// How the last try to start the counter went, kept after the counter is stopped again: 0 never tried, else as
@@ -94,6 +98,11 @@ pub fn intervals(last: Option<i64>, new: &[i64], freq: i64) -> Vec<f32> {
     let ms = |a: i64, b: i64| (b - a) as f32 * 1000.0 / freq as f32;
     last.iter().zip(new.first()).map(|(a, b)| ms(*a, *b)).chain(new.windows(2).map(|w| ms(w[0], w[1]))).filter(|ms| *ms > 0.0 && *ms <= MAX_FRAME_MS).collect()
 }
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::*;
 
 #[cfg(windows)]
 pub use win::*;

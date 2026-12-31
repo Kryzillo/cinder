@@ -68,6 +68,22 @@ fn program(pid: u32, dir: &Path) -> Option<Running> {
     Some(Running { pid, name, exe, ..Default::default() })
 }
 
+/// The programs among `pids` that run under one of `reapers` (Steam's, one for each game it started), and which: what
+/// a game's processes leave behind goes to its reaper, so all of them stay below it.
+pub fn under(reapers: &[u32], pids: &[u32]) -> Vec<(u32, u32)> {
+    under_in(&sys("/proc"), reapers, pids)
+}
+
+fn under_in(proc: &Path, reapers: &[u32], pids: &[u32]) -> Vec<(u32, u32)> {
+    if reapers.is_empty() {
+        return Vec::new();
+    }
+    // "123 (name) S 45 …": the name can hold anything, a bracket too
+    let parent = |pid: u32| -> Option<u32> { fs::read_to_string(proc.join(pid.to_string()).join("stat")).ok()?.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok() };
+    let top = |pid: u32| std::iter::successors(Some(pid), |p| parent(*p)).skip(1).take(64).find(|p| reapers.contains(p));
+    pids.iter().filter_map(|pid| Some((*pid, top(*pid)?))).collect()
+}
+
 /// Wine's own program files: a process running one of these is a Windows program, whatever its command line says.
 const WINE_LOADERS: [&str; 4] = ["wine", "wine64", "wine-preloader", "wine64-preloader"];
 
@@ -103,6 +119,18 @@ pub use super::volumes::drive_of;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_steam_games_programs_are_those_under_its_reaper() {
+        let d = std::env::temp_dir().join(format!("cinder-test-{}-under", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        for (pid, name, parent) in [(1, "init", 0), (10, "reaper", 1), (11, "sh (x) S 7", 10), (12, "game", 11), (20, "reaper", 1), (21, "other", 20), (30, "desktop", 1)] {
+            fs::create_dir_all(d.join(pid.to_string())).unwrap();
+            fs::write(d.join(pid.to_string()).join("stat"), format!("{pid} ({name}) S {parent} 1 1 0")).unwrap();
+        }
+        assert_eq!(under_in(&d, &[10, 20], &[11, 12, 21, 30, 99]), [(11, 10), (12, 10), (21, 20)]);
+        fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn steam_launch_lines_give_the_app_id() {

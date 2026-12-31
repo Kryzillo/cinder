@@ -27,7 +27,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 }
 
 /// The frame rate to hold against a monitor's range: on Windows, from Cinder's frame counter while the game overlay or
-/// a game session has it running (this never starts it); Linux has no source.
+/// a game session has it running (this never starts it); on Linux, the game session's own.
 fn frame_rate(ui: &Ui) -> Fps {
     #[cfg(windows)]
     {
@@ -45,10 +45,10 @@ fn frame_rate(ui: &Ui) -> Fps {
             code => Fps::stopped(code),
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
         let _ = ui;
-        Fps::NoSource
+        if crate::fps::STATE.load(Relaxed) == crate::fps::NOT_SET_UP { Fps::NoSource } else { crate::fps::latest().map_or(Fps::Quiet, |(fps, name)| Fps::Rate(fps, name)) }
     }
 }
 
@@ -402,7 +402,7 @@ mod tests {
                 assert!(has(&texts, verdict.label()), "{verdict:?} at {width}");
             }
             // the range with the refresh rate on it, the reasons, and why there's no frame rate
-            for what in ["48–165 Hz", "Refresh rate 165 Hz", "Why it isn't in use", "Why it can't be verified", "Can't be verified", "no frame-rate source on Linux"] {
+            for what in ["48–165 Hz", "Refresh rate 165 Hz", "Why it isn't in use", "Why it can't be verified", "Can't be verified", "counting frames isn't set up"] {
                 assert!(has(&texts, what), "{what} at {width}");
             }
             assert!(!has(&texts, "FPS,"), "no frame rate was given");
@@ -421,7 +421,7 @@ mod tests {
         let slow = Monitor { mode: Some((2560, 1440, 60.0)), ..crate::vrr::demo().remove(0) };
         let texts = drawn(1024.0, &[slow], false, &Fps::Rate(100.0, "game.exe".into()));
         assert!(has(&texts, "100 FPS, above the refresh rate") && has(&texts, "Not at this refresh rate"), "{texts:#?}");
-        for (fps, what) in [(Fps::Off, "frame counter is off"), (Fps::Denied, "Allow FPS"), (Fps::Failed(1450), "code 1450"), (Fps::Quiet, "No program other than Cinder")] {
+        for (fps, what) in [(Fps::Off, "frame counter is off"), (Fps::Denied, "Allow FPS"), (Fps::Failed(1450), "code 1450"), (Fps::Quiet, if cfg!(windows) { "No program other than Cinder" } else { "during a game session" })] {
             assert!(has(&drawn(1024.0, &crate::vrr::demo()[..1], false, &fps), what), "{what}");
         }
         // a monitor that says nothing at all still gets its card, with unknowns

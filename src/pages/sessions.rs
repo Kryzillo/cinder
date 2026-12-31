@@ -61,6 +61,8 @@ struct Env {
     /// Whether frames can be counted now, and whether the "Allow FPS" step was done in this run.
     fps: FpsWhy,
     fps_allowed: bool,
+    /// Linux: the command that adds MangoHud to Heroic, while it's missing there.
+    layer: Option<String>,
     fahrenheit: bool,
     /// The sessions were recorded by Windows: what holds its processor back is known from thermal zones only.
     windows: bool,
@@ -85,7 +87,8 @@ enum Act {
 const RANGES: [(&str, u64); 4] = [("All", u64::MAX), ("30 days", 30 * 86400), ("7 days", 7 * 86400), ("24 hours", 86400)];
 const RECORD_OFF: &str = "Game sessions aren't being recorded. Turn on Game sessions in Settings, under History and recording, to keep when each game runs and how the PC does while it runs.";
 const ONLY_WHILE_RUNNING: &str = "Sessions are recorded only while Cinder is running: a game played with Cinder closed leaves no session. A game still running when Cinder is closed is kept up to that moment and marked cut short. If Cinder crashes or is ended by the system, the last minute at most is lost.";
-const LINUX_FPS: &str = "Frame rates aren't recorded on Linux: there is no reliable way to count another program's frames here, so sessions keep temperatures, load, clocks and power only.";
+const LINUX_FPS: &str = "Sessions are being recorded without frame rates. Cinder can keep them for games started by Steam (not its Flatpak or Snap), and for Epic and GOG games in Heroic's Flatpak. Steam's own overlay then notes each frame's time, MangoHud does the same in Heroic, and Cinder reads those notes; nothing of Cinder's is put inside a game. This adds one small settings file, and two lines to Heroic's Flatpak settings. Switching off Settings → Frame rates in game sessions takes both back.";
+const LINUX_HEROIC: &str = "In Heroic, MangoHud is then loaded in every game, and a MangoHud.conf of yours counts for all of them, a frame limit too. Its display stays hidden unless it was on for all games before; Right Shift+F12 shows it.";
 
 /// "42 s", "6 min", "1 h 29 min".
 fn span(secs: u64) -> String {
@@ -255,7 +258,7 @@ fn held_text(h: &Held, secs: u64, missing: &str) -> String {
 /// Why a session has no frame rates.
 pub fn fps_missing(why: FpsWhy) -> String {
     let because = match why {
-        FpsWhy::Linux => "Linux has no reliable way to count another program's frames.".into(),
+        FpsWhy::Linux => "frame rates weren't set up yet.".into(),
         FpsWhy::Off => "Settings → Frame rates in game sessions was off.".into(),
         FpsWhy::Waiting => "the frame counter hadn't started.".into(),
         FpsWhy::Denied => "Windows hadn't been told to let Cinder count frames.".into(),
@@ -361,14 +364,18 @@ impl SessionsUi {
 fn env(app: &App) -> Env {
     use std::sync::atomic::Ordering::Relaxed;
     let s = &app.settings;
-    let fps = crate::sessions::fps_why(cfg!(windows), s.games_fps, crate::fps::STATE.load(Relaxed), crate::fps::TRIED.load(Relaxed));
+    let fps = crate::sessions::fps_why(s.games_fps, crate::fps::STATE.load(Relaxed), crate::fps::TRIED.load(Relaxed));
     // asking for the running programs keeps the process pass going, so only while their list is open
     let seen = if app.sessions_ui.adding { crate::sessions::Detector::seen() } else { Vec::new() };
     #[cfg(windows)]
     let fps_allowed = app.overlay.fps_allowed;
     #[cfg(not(windows))]
     let fps_allowed = false;
-    Env { record: s.games_record, fps, fps_allowed, fahrenheit: s.fahrenheit, windows: cfg!(windows), seen, now: crate::tune::unix_now(), today: crate::sys::local_time() }
+    #[cfg(target_os = "linux")]
+    let layer = crate::fps::layer_missing();
+    #[cfg(not(target_os = "linux"))]
+    let layer = None;
+    Env { record: s.games_record, fps, fps_allowed, layer, fahrenheit: s.fahrenheit, windows: cfg!(windows), seen, now: crate::tune::unix_now(), today: crate::sys::local_time() }
 }
 
 /// Buttons at the right of the page's title while this tab, or a game's history, is open.
@@ -428,6 +435,11 @@ fn run(app: &mut App, ui: &Ui, acts: Vec<Act>) {
             Act::AllowFps => {
                 #[cfg(windows)]
                 app.allow_fps(&ui.ctx().clone());
+                #[cfg(target_os = "linux")]
+                match crate::fps::allow() {
+                    Ok(()) => app.toast("FPS is set up. Restart the PC to start it.", true),
+                    Err(e) => app.toast(e, false),
+                }
             }
             Act::Add(seen) => {
                 // the library checks the program on the disk, on a thread of its own, before it takes its lock
@@ -715,8 +727,18 @@ fn about_card(ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
         let small = |ui: &mut Ui, text: &str, color: Color32| _ = ui.add(egui::Label::new(RichText::new(text).font(regular(BODY)).color(color)).wrap());
         match env.fps {
             FpsWhy::Unknown => {}
-            FpsWhy::Linux => small(ui, LINUX_FPS, pal().text2),
+            FpsWhy::Linux => {
+                crate::pages::prefs::divider(ui);
+                ui.label(RichText::new("Frame rates need a one-time setup").font(medium(BODY)).color(pal().text));
+                small(ui, LINUX_FPS, pal().text3);
+                small(ui, LINUX_HEROIC, pal().text3);
+                if button(ui, None, "Set up FPS", Kind::Primary).clicked() {
+                    acts.push(Act::AllowFps);
+                }
+            }
             FpsWhy::Off => small(ui, "Frame rates aren't being recorded: Settings → Frame rates in game sessions is off.", pal().text2),
+            FpsWhy::Waiting if !env.windows => small(ui, "FPS is set up. Restart the PC once so Steam starts counting. For games in Heroic, restarting Heroic is enough. If this still shows after a restart, your desktop doesn't pass on ~/.config/environment.d, and Steam's games can't be counted.", pal().text2),
+            FpsWhy::Ran if !env.windows => small(ui, "Frame rates are recorded for games started by Steam (not its Flatpak or Snap), as its overlay notes them (the overlay has to be on for the game), and for Vulkan and Direct3D games in Heroic's Flatpak, as MangoHud does.", pal().text2),
             FpsWhy::Waiting => small(ui, "Frame rates are recorded once Windows' frame counter starts, which it does when a game is seen.", pal().text2),
             FpsWhy::Ran => small(ui, "Frame rates are recorded from Windows' own record of every frame; nothing is put inside the game.", pal().text2),
             FpsWhy::Denied if env.fps_allowed => small(ui, "FPS is allowed. Sign out of Windows and back in to start it; until then sessions are recorded without frame rates.", pal().text2),
@@ -730,6 +752,14 @@ fn about_card(ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
                 }
             }
             FpsWhy::Failed(code) => small(ui, &format!("Windows refused to count frames (code {code}), so sessions are recorded without frame rates."), pal().warn),
+        }
+        if let Some(command) = env.layer.as_ref().filter(|_| matches!(env.fps, FpsWhy::Waiting | FpsWhy::Ran)) {
+            crate::pages::prefs::divider(ui);
+            small(ui, &format!("Games in Heroic need MangoHud added to it first. Run this in a terminal, then restart Heroic: {command}"), pal().warn);
+            if button(ui, Some(icon::COPY), "Copy command", Kind::Secondary).clicked() {
+                ui.ctx().copy_text(command.clone());
+                acts.push(Act::Toast("Copied".into()));
+            }
         }
     });
 }
@@ -755,7 +785,7 @@ fn now_card(state: &mut SessionsUi, ui: &mut Ui, data: &Shared, env: &Env, acts:
             let v = &data.now.v;
             let fps = live.detail.frames.stats().map(|f| f.avg);
             let figures = [
-                ("Average FPS so far", fps, Unit::Fps, if live.s.fps_why == FpsWhy::Linux { "Not recorded on Linux" } else { "Not recorded" }),
+                ("Average FPS so far", fps, Unit::Fps, "Not recorded"),
                 ("Graphics card usage", Some(v[m::GPU_USE]), Unit::Pct, "Not reported"),
                 ("Graphics card temperature", Some(v[m::GPU_EDGE]), Unit::Temp, "Not reported"),
                 ("Graphics card power", Some(v[m::GPU_W]), Unit::Watt, "Not reported"),
@@ -1336,7 +1366,7 @@ mod tests {
     use egui::Pos2;
 
     fn env(record: bool, fps: FpsWhy) -> Env {
-        Env { record, fps, fps_allowed: false, fahrenheit: false, windows: false, seen: Vec::new(), now: crate::tune::unix_now(), today: crate::sys::local_time() }
+        Env { record, fps, fps_allowed: false, layer: None, fahrenheit: false, windows: false, seen: Vec::new(), now: crate::tune::unix_now(), today: crate::sys::local_time() }
     }
 
     /// Every text a view draws at this width (two passes: egui sizes things on the first), after checking that each
@@ -1399,7 +1429,7 @@ mod tests {
     fn nothing_missing_reads_as_zero() {
         // no frames: every frame-rate line says so, and the reason is the session's own
         assert!(fps_lines(None).iter().all(|l| l.value.is_none() && l.missing == "Not recorded"));
-        assert_eq!(fps_missing(FpsWhy::Linux), "FPS not recorded: Linux has no reliable way to count another program's frames.");
+        assert_eq!(fps_missing(FpsWhy::Linux), "FPS not recorded: frame rates weren't set up yet.");
         assert!(fps_missing(FpsWhy::Failed(1450)).contains("code 1450") && fps_missing(FpsWhy::Unknown) == "FPS not recorded.");
         // some frames, too few for the lows
         let few = FpsStats { frames: 150, avg: 60.0, p50_ms: 16.6, p95_ms: 18.0, p99_ms: 20.0, p999_ms: 21.0, ..Default::default() };
@@ -1508,8 +1538,13 @@ mod tests {
             }
             // on, nothing yet, on Linux: the empty state says when a session starts, and why there are no frame rates
             let t = tab(&mut state, &mut data, &env(true, FpsWhy::Linux));
-            assert!(has(&t, "No sessions recorded yet. One starts once a game in the library has been running for 15 seconds") && has(&t, "No game from the library is running.") && has(&t, "Frame rates aren't recorded on Linux"), "{width}: {t:?}");
+            assert!(has(&t, "No sessions recorded yet. One starts once a game in the library has been running for 15 seconds") && has(&t, "No game from the library is running.") && has(&t, "Frame rates need a one-time setup") && has(&t, "Set up FPS"), "{width}: {t:?}");
             assert!(!has(&t, "aren't being recorded. Turn on") && !has(&t, "Allow FPS"), "{width}: {t:?}");
+            // set up, before and after the restart it takes, and with MangoHud missing in Heroic
+            let t = tab(&mut state, &mut data, &env(true, FpsWhy::Waiting));
+            assert!(has(&t, "Restart the PC once") && !has(&t, "Windows") && !has(&t, "Set up FPS") && !has(&t, "Copy command"), "{width}: {t:?}");
+            let t = tab(&mut state, &mut data, &Env { layer: Some("flatpak install example//26.08".into()), ..env(true, FpsWhy::Ran) });
+            assert!(has(&t, "as its overlay notes them") && !has(&t, "Windows") && has(&t, "flatpak install example//26.08") && has(&t, "Copy command"), "{width}: {t:?}");
             // Windows, not allowed yet: the one-time permission, with its button; allowed but not signed in again; refused
             let t = tab(&mut state, &mut data, &env(true, FpsWhy::Denied));
             assert!(has(&t, "Frame rates need a one-time permission") && has(&t, "Allow FPS…") && has(&t, "Performance Log Users") && has(&t, "until you take it out, also after uninstalling Cinder."), "{width}: {t:?}");
@@ -1517,17 +1552,17 @@ mod tests {
             assert!(has(&t, "FPS is allowed. Sign out of Windows and back in") && !has(&t, "Allow FPS…"), "{width}: {t:?}");
             assert!(has(&tab(&mut state, &mut data, &env(true, FpsWhy::Failed(1450))), "Windows refused to count frames (code 1450)"));
             assert!(has(&tab(&mut state, &mut data, &env(true, FpsWhy::Off)), "Settings → Frame rates in game sessions is off"));
-            assert!(has(&tab(&mut state, &mut data, &env(true, FpsWhy::Ran)), "Windows' own record of every frame"));
+            assert!(has(&tab(&mut state, &mut data, &Env { windows: true, ..env(true, FpsWhy::Ran) }), "Windows' own record of every frame"));
             // files that couldn't be read or written are said at the top
             data.sessions.load_error = Some("The list of saved game sessions couldn't be read (it was damaged) and is left out.".into());
             assert!(has(&tab(&mut state, &mut data, &env(true, FpsWhy::Linux)), "couldn't be read (it was damaged)"));
 
             // two games' sessions, one running now
             let (mut state, mut data) = (SessionsUi::default(), Shared::default());
-            // as Linux records them: the picture that says frame rates aren't recorded here shows none
+            // as Linux records them before FPS is set up: the picture shows no frame rate
             crate::sessions::demo_on(&mut data, false);
             let t = tab(&mut state, &mut data, &env(true, FpsWhy::Linux));
-            assert!(has(&t, "Frame rates aren't recorded on Linux") && has(&t, "7 sessions") && has(&t, "Not recorded on Linux") && has(&t, "Not recorded"), "{width}: {t:?}");
+            assert!(has(&t, "Frame rates need a one-time setup") && has(&t, "7 sessions") && has(&t, "Not recorded"), "{width}: {t:?}");
             assert!(!fps_figure(&t) && !t.iter().any(|t| t == "0"), "{width}: {t:?}");
             state.with_fps = true;
             assert!(has(&tab(&mut state, &mut data, &env(true, FpsWhy::Linux)), "No sessions match these filters."));
@@ -1597,7 +1632,7 @@ mod tests {
             state.open = data.sessions.list.iter().rev().find(|s| s.game == "example-racing-4").map(|s| s.id);
             *state.details.lock().unwrap() = details.into_iter().map(|d| (d.id, Some(Ok(Arc::new(d))))).collect();
             let t = view(&mut state, &mut data, &env(true, FpsWhy::Linux), "example-racing-4", Some("Example Racing 4"));
-            assert!(has(&t, "FPS not recorded: Linux has no reliable way") && has(&t, "Averages and peaks") && has(&t, "Throttling") && !has(&t, "from 6,000 frames") && !fps_figure(&t), "{width}: {t:?}");
+            assert!(has(&t, "FPS not recorded: frame rates weren't set up") && has(&t, "Averages and peaks") && has(&t, "Throttling") && !has(&t, "from 6,000 frames") && !fps_figure(&t), "{width}: {t:?}");
 
             let (mut state, mut data) = (SessionsUi::default(), Shared::default());
             let details = crate::sessions::demo_on(&mut data, true);
@@ -1647,7 +1682,7 @@ mod tests {
             let t = view(&mut state, &mut data, &Env { windows: true, ..env(true, FpsWhy::Ran) }, "example-bare", Some("Example Bare"));
             assert!(has(&t, "Limited by a thermal zone of this PC") && !has(&t, "Processor held back") && has(&t, "Graphics card held back"), "{width}: {t:?}");
             let t = view(&mut state, &mut data, &on, "example-bare", Some("Example Bare"));
-            for what in ["Cut short: Cinder stopped while the game was running", "FPS not recorded: Linux has no reliable way", "Not reported", "Can't be told on this PC", "Not reported during this session.", "Not recorded", "Not known", "Not reported on this PC", "This game has no other session to compare with yet.", "Processor held back"] {
+            for what in ["Cut short: Cinder stopped while the game was running", "FPS not recorded: frame rates weren't set up", "Not reported", "Can't be told on this PC", "Not reported during this session.", "Not recorded", "Not known", "Not reported on this PC", "This game has no other session to compare with yet.", "Processor held back"] {
                 assert!(has(&t, what), "{width}: no {what:?} in {t:?}");
             }
             // a PC that reports no per-thread usage has no card for it; one whose thread went silent says so, never 0%

@@ -183,7 +183,7 @@ pub enum FpsWhy {
     /// An older file, or one edited by hand, doesn't say.
     #[default]
     Unknown,
-    /// Linux has no reliable way to count another program's frames.
+    /// Linux: frame rates weren't set up. (Named for sessions from before Beta 0.21.3, which had no way to.)
     Linux,
     /// Settings → Frame rates in game sessions was off.
     Off,
@@ -198,10 +198,10 @@ pub enum FpsWhy {
 }
 
 /// The frame counter's state as a session files it. `state` and `tried` are `fps::STATE` and `fps::TRIED`.
-pub fn fps_why(windows: bool, wanted: bool, state: u32, tried: u32) -> FpsWhy {
+pub fn fps_why(wanted: bool, state: u32, tried: u32) -> FpsWhy {
     match if state != 0 { state } else { tried } {
-        _ if !windows => FpsWhy::Linux,
         _ if !wanted => FpsWhy::Off,
+        crate::fps::NOT_SET_UP => FpsWhy::Linux,
         0 => FpsWhy::Waiting,
         crate::fps::RUNNING => FpsWhy::Ran,
         crate::fps::DENIED => FpsWhy::Denied,
@@ -350,6 +350,9 @@ pub struct Live {
     disk_last: [Option<u64>; 2],
     /// Frames since the last sample, and how long they took.
     frames_new: (u32, f32),
+    /// Seconds of frames in the point being filled, and seconds between the last two samples.
+    drawn: f32,
+    dt: f32,
     /// Still to be taken in: the samples kept back since the game was first seen, at this unix time.
     early: Option<u64>,
     /// A pass has seen the game since the last sample.
@@ -364,7 +367,7 @@ pub struct Live {
 impl Live {
     fn new(p: &Playing, labels: &[String; 2], tune_ids: [u64; 2], id: u64) -> Self {
         let s = Session { id, game: p.id.clone(), name: p.name.clone(), exe: p.exe.clone(), start: p.start, end: p.seen.max(p.start), when: p.when, labels: labels.clone(), tune_ids, ..Default::default() };
-        Live { s, detail: Detail { id, step: 1, ..Default::default() }, gpu_key: String::new(), points: 0, acc: vec![(0.0, 0); keys().count()], in_step: 0, core_n: Vec::new(), loaded: BTreeMap::new(), disk_acc: Default::default(), battery: Stat::default(), last_t: None, thermal_ms0: None, drive: None, drive_key: None, disk_last: [None; 2], frames_new: (0, 0.0), early: Some(p.start), seen: true, gone: false, sure: None }
+        Live { s, detail: Detail { id, step: 1, ..Default::default() }, gpu_key: String::new(), points: 0, acc: vec![(0.0, 0); keys().count()], in_step: 0, core_n: Vec::new(), loaded: BTreeMap::new(), disk_acc: Default::default(), battery: Stat::default(), last_t: None, thermal_ms0: None, drive: None, drive_key: None, disk_last: [None; 2], frames_new: (0, 0.0), drawn: 0.0, dt: 0.0, early: Some(p.start), seen: true, gone: false, sure: None }
     }
 
     fn frames(&mut self, ms: &[f32]) {
@@ -388,6 +391,8 @@ impl Live {
         let other = self.gpu_key != info.gpu_key;
         self.s.samples += 1;
         let (frames, took) = std::mem::take(&mut self.frames_new);
+        self.drawn += took / 1000.0;
+        self.dt = dt;
         let fps = if frames > 0 && took > 0.0 { frames as f32 * 1000.0 / took } else { f32::NAN };
         let busiest = s.cores.iter().map(|c| c.usage).filter(|u| u.is_finite()).fold(f32::NAN, f32::max);
         let values = METRICS.iter().enumerate().map(|(n, (_, i))| if other && n < GPU_METRICS { f32::NAN } else { s.v[*i] }).chain([busiest, fps]);
@@ -482,6 +487,10 @@ impl Live {
 
     /// Finishes the point being filled: each reading's average over it.
     fn point(&mut self) {
+        // Linux hands frames over some 70 at a time: those of this point were drawn during the empty ones before it too, as
+        // far back as they took
+        let secs = self.dt * self.detail.step.max(1) as f32;
+        let back = if secs > 0.0 { (std::mem::take(&mut self.drawn) / secs).ceil() as usize } else { 0 };
         for (key, acc) in keys().zip(&mut self.acc) {
             let (sum, n) = std::mem::take(acc);
             if n == 0 {
@@ -493,6 +502,10 @@ impl Live {
             let row = self.detail.traces.get_mut(key).unwrap();
             row.resize(self.points, None);
             row.push(Some(sum / n as f32));
+            if key == FPS {
+                let v = row[self.points];
+                row.iter_mut().rev().take(back).skip(1).take_while(|v| v.is_none()).for_each(|gap| *gap = v);
+            }
         }
         (self.points, self.in_step) = (self.points + 1, 0);
         if self.points >= TRACE_POINTS {
@@ -612,6 +625,20 @@ fn matched(procs: &[Running], lib: &Library, own: Option<&Path>, steam: Option<u
     }
     found.retain(|f| !f.only_helpers);
     found
+}
+
+/// Linux: adds to each game Steam started the programs that run under its reaper and that no path gave to a game (two
+/// Steam games in one folder, a program outside the game's folder): their frames are the game's.
+#[cfg_attr(windows, allow(dead_code))]
+fn adopt(found: &mut [Found], procs: &[Running], under: impl Fn(&[u32], &[u32]) -> Vec<(u32, u32)>) {
+    let claimed = |pid: u32| found.iter().any(|f| f.pids.contains(&pid));
+    let (reapers, rest): (Vec<&Running>, Vec<&Running>) = procs.iter().filter(|p| p.steam_app.is_none() != claimed(p.pid)).partition(|p| p.steam_app.is_some());
+    let pids = |list: Vec<&Running>| list.iter().map(|p| p.pid).collect::<Vec<u32>>();
+    for (pid, reaper) in under(&pids(reapers), &pids(rest)) {
+        if let Some(f) = found.iter_mut().find(|f| f.pids.contains(&reaper)) {
+            f.pids.push(pid);
+        }
+    }
 }
 
 /// The game a throttling event is tagged with while no session is open: a library game whose programs are seen (its
@@ -760,6 +787,9 @@ pub struct Detector {
     found: Vec<Found>,
     /// Each watched program's newest frame stamp.
     stamps: BTreeMap<u32, i64>,
+    /// Linux: which program each game's frames are counted from.
+    #[cfg_attr(windows, allow(dead_code))]
+    main: Main,
     on: bool,
 }
 
@@ -784,6 +814,11 @@ impl Detector {
         let tags = record || cfg!(target_os = "linux");
         if (tags || looked) && self.scanned.is_none_or(|t| mono - t >= SCAN_S) {
             self.scanned = Some(mono);
+            #[cfg(target_os = "linux")]
+            {
+                crate::fps::check();
+                crate::fps::sweep();
+            }
             let procs = self.scanner.running();
             let own = std::env::current_exe().ok();
             #[cfg(windows)]
@@ -792,7 +827,10 @@ impl Detector {
             let steam = None;
             // the library is held only for the matching: text against text
             let lib = ctl.lib.lock().unwrap_or_else(|e| e.into_inner());
-            let found = matched(&procs, &lib, own.as_deref(), steam);
+            #[cfg_attr(windows, allow(unused_mut))]
+            let mut found = matched(&procs, &lib, own.as_deref(), steam);
+            #[cfg(target_os = "linux")]
+            adopt(&mut found, &procs, crate::sys::gameprocs::under);
             let seen = offered(&procs, &found, &lib, own.as_deref());
             let mut game = seen_game(&procs, &found, &lib);
             drop(lib);
@@ -807,6 +845,7 @@ impl Detector {
                 self.found = found;
                 let pids: Vec<u32> = self.found.iter().flat_map(|f| f.pids.iter().copied()).collect();
                 self.stamps.retain(|pid, _| pids.contains(pid));
+                self.main.0.retain(|(_, pid), _| pids.contains(pid));
                 let playing = self.machine.playing();
                 game = playing.first().map(|p| p.name.clone()).or(game);
                 pass.scan = Some(playing);
@@ -821,15 +860,22 @@ impl Detector {
         }
         // the frame counter runs from the moment a game is seen, so it is counting by the time the session opens
         crate::fps::WANTED.store(want_fps && !self.machine.tracks.is_empty(), Relaxed);
-        pass.fps = fps_why(cfg!(windows), want_fps, crate::fps::STATE.load(Relaxed), crate::fps::TRIED.load(Relaxed));
+        pass.fps = fps_why(want_fps, crate::fps::STATE.load(Relaxed), crate::fps::TRIED.load(Relaxed));
         pass.facts = std::mem::take(&mut *FACTS.lock().unwrap_or_else(|e| e.into_inner()));
         pass.early = if self.machine.waiting() { unix } else { 0 };
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             let freq = crate::fps::freq();
-            for f in self.found.iter().filter(|f| pass.fps == FpsWhy::Ran && self.machine.tracks.get(&f.id).is_some_and(|t| t.open)) {
+            // (Linux: a Heroic that was started again counts before the PC was)
+            let counts = pass.fps == FpsWhy::Ran || (cfg!(target_os = "linux") && pass.fps == FpsWhy::Waiting);
+            for f in self.found.iter().filter(|f| counts && self.machine.tracks.get(&f.id).is_some_and(|t| t.open)) {
+                #[cfg(windows)]
                 let ms = new_frames(&f.pids, &mut self.stamps, crate::fps::since, freq);
+                #[cfg(target_os = "linux")]
+                let ms = self.main.pick(&f.id, each_frames(&f.pids, &mut self.stamps, crate::fps::since, freq));
                 if !ms.is_empty() {
+                    #[cfg(target_os = "linux")]
+                    crate::fps::drew(&f.name, &ms);
                     pass.frames.push((f.id.clone(), ms));
                 }
             }
@@ -864,18 +910,45 @@ fn look_up(id: String, dir: PathBuf) {
 /// `last` keeps each program's newest. The first look at a program only marks where to count from.
 #[cfg(any(windows, test))]
 fn new_frames(pids: &[u32], last: &mut BTreeMap<u32, i64>, since: impl Fn(u32, i64) -> Vec<i64>, freq: i64) -> Vec<f32> {
-    let mut most = Vec::new();
-    for pid in pids {
+    each_frames(pids, last, since, freq).into_iter().map(|(_, ms)| ms).fold(Vec::new(), |most, ms| if ms.len() > most.len() { ms } else { most })
+}
+
+/// Each program's frame times since the last look.
+fn each_frames(pids: &[u32], last: &mut BTreeMap<u32, i64>, since: impl Fn(u32, i64) -> Vec<i64>, freq: i64) -> Vec<(u32, Vec<f32>)> {
+    let look = |pid: &u32| {
         let before = last.get(pid).copied();
         let new = since(*pid, before.unwrap_or(i64::MIN));
-        let Some(newest) = new.last() else { continue };
-        last.insert(*pid, *newest);
-        let ms = if before.is_some() { crate::fps::intervals(before, &new, freq) } else { Vec::new() };
-        if ms.len() > most.len() {
-            most = ms;
+        if let Some(newest) = new.last() {
+            last.insert(*pid, *newest);
         }
+        (*pid, if before.is_some() { crate::fps::intervals(before, &new, freq) } else { Vec::new() })
+    };
+    pids.iter().map(look).collect()
+}
+
+/// Linux: which of a game's programs is the one whose frames count. Steam's overlay hands frames over some 70 at a time,
+/// so in a single look the launcher may have some and the game none: it goes by the last twenty looks or so. By game and
+/// process id: how much it drew lately, and whether it is the one.
+#[derive(Default)]
+struct Main(BTreeMap<(String, u32), (f32, bool)>);
+
+#[cfg_attr(windows, allow(dead_code))]
+impl Main {
+    fn pick(&mut self, game: &str, programs: Vec<(u32, Vec<f32>)>) -> Vec<f32> {
+        for (pid, ms) in &programs {
+            let p = self.0.entry((game.into(), *pid)).or_default();
+            p.0 = p.0 * 0.95 + ms.len() as f32;
+        }
+        let of = |pid: u32| self.0[&(game.to_string(), pid)];
+        let Some(most) = programs.iter().map(|p| p.0).max_by(|a, b| of(*a).0.total_cmp(&of(*b).0)) else { return Vec::new() };
+        let was = programs.iter().map(|p| p.0).find(|pid| of(*pid).1);
+        // clearly more: two that draw alike would take turns
+        let main = was.filter(|w| of(most).0 <= 1.5 * of(*w).0).unwrap_or(most);
+        for (pid, _) in &programs {
+            self.0.get_mut(&(game.to_string(), *pid)).unwrap().1 = *pid == main;
+        }
+        programs.into_iter().find(|p| p.0 == main).map(|p| p.1).unwrap_or_default()
     }
-    most
 }
 
 // ---------------------------------------------------------------- the recorder
@@ -1515,13 +1588,13 @@ mod tests {
 
     #[test]
     fn the_frame_counters_state_is_filed_honestly() {
-        use crate::fps::{DENIED, RUNNING};
-        assert_eq!(fps_why(false, true, RUNNING, RUNNING), FpsWhy::Linux);
-        assert_eq!(fps_why(true, false, RUNNING, RUNNING), FpsWhy::Off);
-        assert_eq!(fps_why(true, true, 0, 0), FpsWhy::Waiting);
-        assert_eq!(fps_why(true, true, RUNNING, DENIED), FpsWhy::Ran, "what it is now counts over what it was");
-        assert_eq!(fps_why(true, true, 0, DENIED), FpsWhy::Denied, "stopped since: how the last try went");
-        assert_eq!((fps_why(true, true, DENIED, RUNNING), fps_why(true, true, 1450, 0)), (FpsWhy::Denied, FpsWhy::Failed(1450)));
+        use crate::fps::{DENIED, NOT_SET_UP, RUNNING};
+        assert_eq!(fps_why(true, NOT_SET_UP, 0), FpsWhy::Linux);
+        assert_eq!((fps_why(false, RUNNING, RUNNING), fps_why(false, NOT_SET_UP, 0)), (FpsWhy::Off, FpsWhy::Off));
+        assert_eq!(fps_why(true, 0, 0), FpsWhy::Waiting);
+        assert_eq!(fps_why(true, RUNNING, DENIED), FpsWhy::Ran, "what it is now counts over what it was");
+        assert_eq!(fps_why(true, 0, DENIED), FpsWhy::Denied, "stopped since: how the last try went");
+        assert_eq!((fps_why(true, DENIED, RUNNING), fps_why(true, 1450, 0)), (FpsWhy::Denied, FpsWhy::Failed(1450)));
     }
 
     #[test]
@@ -1537,6 +1610,33 @@ mod tests {
         assert_eq!(new_frames(&[7, 8, 9], &mut last, since(200), 1000), [10.0, 10.0], "the game's two frames, not the launcher's one");
         assert_eq!(last, BTreeMap::from([(7, 130), (8, 150)]));
         assert_eq!(new_frames(&[7, 8, 9], &mut last, since(200), 1000), Vec::<f32>::new(), "nothing new, nothing counted twice");
+    }
+
+    #[test]
+    fn a_launchers_burst_isnt_the_games() {
+        // the game at 60 FPS and its launcher at 10, a sample a second, 70 frames at a time
+        let mut main = Main::default();
+        let burst = |fps: u32, look: u32| if (look * fps) / 70 > ((look - 1) * fps) / 70 { vec![1000.0 / fps as f32; 70] } else { Vec::new() };
+        let counted: Vec<f32> = (1..=120).flat_map(|i| main.pick("a", vec![(8, burst(10, i)), (7, burst(60, i))])).collect();
+        assert!(counted.len() > 6900 && counted.iter().all(|ms| *ms < 17.0), "{}", counted.len());
+        // the launcher drew first, alone and for long: the game takes over, and for good
+        let mut main = Main::default();
+        (1..=300).for_each(|i| assert_eq!(main.pick("a", vec![(8, burst(60, i))]), burst(60, i)));
+        let after: Vec<Vec<f32>> = (1..=60).map(|i| main.pick("a", vec![(8, Vec::new()), (7, burst(100, i))])).collect();
+        assert!((20..60).all(|i| after[i] == burst(100, i as u32 + 1)));
+        assert!(main.pick("a", Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_shared_folders_game_gets_its_programs_from_steams_reaper() {
+        let reaper = |pid, app| Running { pid, name: "reaper".into(), steam_app: Some(app), ..Default::default() };
+        let procs = [reaper(1, 1001), running(2, "/games/Shared/hl"), reaper(3, 9), running(4, "/usr/bin/tool"), running(5, "/usr/bin/desktop")];
+        let mut found = vec![Found { id: "a".into(), name: "A".into(), exe: String::new(), dir: PathBuf::new(), pids: vec![1], only_helpers: false }];
+        adopt(&mut found, &procs, |reapers, rest| {
+            assert_eq!((reapers, rest), (&[1][..], &[2, 4, 5][..]), "a game that isn't in the library has nothing to add to");
+            vec![(2, 1)]
+        });
+        assert_eq!(found[0].pids, [1, 2]);
     }
 
     fn library() -> Library {

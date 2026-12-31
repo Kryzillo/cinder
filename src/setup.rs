@@ -598,6 +598,7 @@ exit 0"#;
             result(&with_agent(NO_AGENT, || pkexec(UNINSTALL, &[], &[]))?, "Uninstall")?;
         }
         crate::overlay::remove().map_err(|e| format!("Couldn't remove the game overlay: {e}"))?;
+        let fps = crate::fps::undo();
         let dir = install_dir();
         for f in [dir.join("cinder"), dir.join("cinder-helper"), menu_entry(), icon_path(), crate::sys::autostart_path()] {
             match fs::remove_file(&f) {
@@ -608,7 +609,7 @@ exit 0"#;
         let _ = fs::remove_dir(&dir);
         refresh_menus();
         crate::diag::log("uninstalled");
-        Ok(())
+        fps
     }
 
     #[cfg(test)]

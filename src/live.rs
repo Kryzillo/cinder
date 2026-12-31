@@ -675,8 +675,8 @@ fn a_game_session_from_start_to_end() {
     for key in ["ram", "vram", "cpu_clock"] {
         assert!(stat(key).min > 0.0, "{key}");
     }
-    assert!(s.fps.is_none() && s.stat(crate::sessions::FPS).is_none() && s.fps_why == FpsWhy::Linux, "no frame rates on Linux, and it says why");
-    assert_eq!(crate::pages::sessions::fps_missing(s.fps_why), "FPS not recorded: Linux has no reliable way to count another program's frames.");
+    assert!(s.fps.is_none() && s.stat(crate::sessions::FPS).is_none() && s.fps_why == FpsWhy::Linux, "no frame rates before they are set up, and it says why");
+    assert_eq!(crate::pages::sessions::fps_missing(s.fps_why), "FPS not recorded: frame rates weren't set up yet.");
     // (the screens' modes come from the desktop session, which a test run from a bare shell has none of)
     assert!(!s.hw.cpu.is_empty() && !s.hw.gpu.is_empty() && !s.hw.kernel.is_empty() && !s.drive.is_empty(), "the PC it ran on and the game's drive");
     assert!(s.read_bytes.is_some() && s.write_bytes.is_some());

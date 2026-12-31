@@ -192,7 +192,7 @@ pub fn amd_entry(name: &str, alone: bool, list: &[AmdDisplay]) -> Option<(Option
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fps {
-    /// Linux: Cinder has no frame-rate source of its own.
+    /// Linux: counting frames isn't set up.
     NoSource,
     /// Windows: the frame counter isn't running, or this account may not run it yet.
     Off,
@@ -605,10 +605,11 @@ pub fn diagnose(m: &Monitor, fps: &Fps) -> Diagnosis {
         _ => (None, None),
     };
     let fps_line = match fps {
-        Fps::NoSource => "Not available: Cinder has no frame-rate source on Linux, so it can't say whether a game's frame rate is inside the range. An in-game overlay such as MangoHud shows it.".into(),
+        Fps::NoSource => "Not counted: counting frames isn't set up. The Games page's Sessions tab offers it.".into(),
         Fps::Off => "Not counted: Cinder's frame counter is off. It runs while the game overlay shows FPS or frame times (Game overlay page), and during a game session that records frame rates.".into(),
         Fps::Denied => "Not counted: Windows hasn't let this account count frames yet. That takes Allow FPS… on the Game overlay page once, then signing out of Windows and back in.".into(),
         Fps::Failed(code) => format!("Not counted: Windows refused to count frames (code {code})."),
+        Fps::Quiet if !cfg!(windows) => "No game whose frames Cinder counts is drawing right now. It counts during a game session.".into(),
         Fps::Quiet => "No program other than Cinder is drawing frames right now.".into(),
         Fps::Rate(f, name) => {
             let against = match (place, &range) {
@@ -617,7 +618,7 @@ pub fn diagnose(m: &Monitor, fps: &Fps) -> Diagnosis {
                 (Some(Place::Above), Some(g)) => capped.map_or_else(|| format!("above the range's {} Hz", hz(g.hi)), |r| format!("above the {} Hz the monitor is set to", hz(r))),
                 _ => "no range to compare it with".into(),
             };
-            format!("{f:.0} FPS, {against}. Measured by Cinder's frame counter for {name}, the program drawing the most frames; Cinder can't tell which monitor it's on.")
+            format!("{f:.0} FPS, {against}. Measured {} for {name}{}; Cinder can't tell which monitor it's on.", if cfg!(windows) { "by Cinder's frame counter" } else { "in its game session" }, if cfg!(windows) { ", the program drawing the most frames" } else { "" })
         }
     };
     let at = if range.as_ref().is_some_and(|g| top < g.hi) { " at this refresh rate" } else { "" };
@@ -926,7 +927,7 @@ mod tests {
         assert!(d.fps_line.starts_with("87 FPS, inside the 48–165 Hz range") && d.fps_line.contains("game.exe"), "{}", d.fps_line);
         assert_eq!((d.fps, d.refresh), (Some(87.4), Some(165.0)));
         // no rate: the line says why, and how to get one
-        for (fps, word) in [(Fps::NoSource, "Linux"), (Fps::stopped(0), "Game overlay page"), (Fps::Off, "during a game session"), (Fps::stopped(5), "Allow FPS… on the Game overlay page once, then signing out of Windows and back in"), (Fps::stopped(1450), "refused to count frames (code 1450)"), (Fps::Quiet, "No program")] {
+        for (fps, word) in [(Fps::NoSource, "Sessions tab"), (Fps::stopped(0), "Game overlay page"), (Fps::Off, "during a game session"), (Fps::stopped(5), "Allow FPS… on the Game overlay page once, then signing out of Windows and back in"), (Fps::stopped(1450), "refused to count frames (code 1450)"), (Fps::Quiet, "drawing")] {
             let d = diagnose(&m, &fps);
             assert!(d.fps.is_none() && d.place.is_none() && d.fps_line.contains(word), "{}", d.fps_line);
         }
