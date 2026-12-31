@@ -51,7 +51,7 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 | Drive benchmark | Yes, on a temporary file | Tested on a VM only |
 | Drive activity history | Yes; per program for your own programs only | Tested on a VM only; per program it counts all reading and writing, not only drives |
 | Game library | Steam; Heroic and Legendary too, not yet tested on real installs | Tested on a VM only, with made-up Steam and Epic Games installs; the rebuilt Epic Games launcher's games were read on one real PC with one game; GOG Galaxy and the Xbox app not yet tested |
-| Game sessions | Yes, with frame rates after a one-time setup (Steam's games, and Heroic's Flatpak); two real Steam games had them, Heroic isn't tested on a real install | Two real games on one laptop (one from Steam, one from the rebuilt Epic Games launcher with anti-cheat): sessions with frame rates, after the one-time FPS permission; otherwise a VM with a stand-in for a game |
+| Game sessions | Yes, with frame rates after a one-time setup (games started by Steam only); two real Steam games had them, and a game from Heroic was recorded without | Two real games on one laptop (one from Steam, one from the rebuilt Epic Games launcher with anti-cheat): sessions with frame rates, after the one-time FPS permission; otherwise a VM with a stand-in for a game |
 
 **Beta** and **experimental** parts stay off until you turn them on in **Settings → Experimental Features**. AMD tuning on
 Windows has worked on one tester's card. NVIDIA tuning, and the motherboard's sensor chip and case fan control on Windows, have not run on
@@ -228,17 +228,12 @@ processors and every motherboard chip are written and checked against simulated 
     counter needs (the Sessions tab offers it) and signing out and back in.
   - On Linux, click **Set up FPS** on the Sessions tab once and restart the PC. Games started by Steam are counted by
     Steam's own overlay, which has to be on for the game; Valve doesn't document that log, so a Steam update could end
-    it. Epic and GOG games are counted in [Heroic](https://heroicgameslauncher.com)'s **Flatpak** (the one in Discover),
-    by MangoHud, for games that use Vulkan or Direct3D; the Sessions tab has an **Install MangoHud** button while
-    Heroic lacks it (a download from Flathub). MangoHud stays hidden there, unless it was on for all of Heroic's games before. The Epic Games launcher itself
-    works too when Steam starts it, once its games are in Cinder's library (**Add game**). A
-    MangoHud.conf of yours then counts for all of Heroic's games. Not counted: Steam's Flatpak and Snap, Heroic's other
-    packages, Lutris and Bottles. Your desktop has to pass on `~/.config/environment.d`, as KDE Plasma does.
-  - The setup is one file, `~/.config/environment.d/60-cinder-fps.conf`, and two lines in your Flatpak settings for
-    Heroic. Switching off **Settings → Frame rates in game sessions**, or uninstalling Cinder, takes both back. While
-    it's set up, Steam's log is written to memory (`/tmp`) whether or not Cinder runs, up to about 40 MB for an hour at
-    144 FPS, and MangoHud's for Heroic to `~/.var/app/com.heroicgameslauncher.hgl/cache/cinder-frames`; Cinder clears
-    both while it runs.
+    it. Games from other launchers (Heroic, Lutris, Bottles) and from Steam's Flatpak and Snap aren't counted: that
+    would take a program loaded into the game, which Cinder doesn't do. Your desktop has to pass on
+    `~/.config/environment.d`, as KDE Plasma does.
+  - The setup is one file, `~/.config/environment.d/60-cinder-fps.conf`. Switching off **Settings → Frame rates in game
+    sessions**, or uninstalling Cinder, removes it. While it's set up, Steam's log is written to memory (`/tmp`) whether
+    or not Cinder runs, up to about 40 MB for an hour at 144 FPS; Cinder clears it while it runs.
 - Open a game for its total time played and its sessions; open a session for its figures and graphs, or put two
   sessions side by side. The Sessions tab lists every session, sorted by newest, longest, game or highest FPS.
 - A game still running when Cinder closes is kept up to that moment and marked cut short; if Cinder crashes or is

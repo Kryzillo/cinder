@@ -541,8 +541,8 @@ The **Games** page, **Sessions** tab, and each game's own view.
       starting? After you close it, is there exactly one session, of about the right length?
 - [ ] Open the session: do the temperatures, usage and power look like what you saw? Does anything read 0 that
       should say "Not reported"?
-- [ ] Linux: click **Set up FPS** on the Sessions tab, restart the PC, and play a Steam game and a game in Heroic's
-      Flatpak, on the desktop and in Game Mode. Is each session's average FPS close to another counter's? Then switch
+- [ ] Linux: click **Set up FPS** on the Sessions tab, restart the PC, and play a Steam game,
+      on the desktop and in Game Mode. Is the session's average FPS close to another counter's? Then switch
       **Frame rates in game sessions** off in Settings: is `~/.config/environment.d/60-cinder-fps.conf` gone?
 - [ ] Linux: was a Windows game you start through Heroic, or added by hand, detected at all?
 - [ ] Windows: the Sessions tab offers **Allow FPS…** if you haven't allowed it for the overlay already; say yes

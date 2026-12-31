@@ -61,12 +61,6 @@ struct Env {
     /// Whether frames can be counted now, and whether the "Allow FPS" step was done in this run.
     fps: FpsWhy,
     fps_allowed: bool,
-    /// Linux: the command that adds MangoHud to Heroic, while it's missing there.
-    layer: Option<String>,
-    /// …and it is being installed.
-    adding_layer: bool,
-    /// Another job of Cinder's is running: the button waits.
-    busy: bool,
     fahrenheit: bool,
     /// The sessions were recorded by Windows: what holds its processor back is known from thermal zones only.
     windows: bool,
@@ -83,8 +77,6 @@ enum Act {
     /// Open this event on the Thermal history page.
     Event((u64, u8, bool)),
     AllowFps,
-    /// Linux: MangoHud is to be added to Heroic.
-    AddMangoHud,
     /// Add this running program to the library.
     Add(Seen),
     Toast(String),
@@ -93,8 +85,7 @@ enum Act {
 const RANGES: [(&str, u64); 4] = [("All", u64::MAX), ("30 days", 30 * 86400), ("7 days", 7 * 86400), ("24 hours", 86400)];
 const RECORD_OFF: &str = "Game sessions aren't being recorded. Turn on Game sessions in Settings, under History and recording, to keep when each game runs and how the PC does while it runs.";
 const ONLY_WHILE_RUNNING: &str = "Sessions are recorded only while Cinder is running: a game played with Cinder closed leaves no session. A game still running when Cinder is closed is kept up to that moment and marked cut short. If Cinder crashes or is ended by the system, the last minute at most is lost.";
-const LINUX_FPS: &str = "Sessions are being recorded without frame rates. Cinder can keep them for games started by Steam (not its Flatpak or Snap), and for Epic and GOG games in Heroic's Flatpak. Steam's own overlay then notes each frame's time, MangoHud does the same in Heroic, and Cinder reads those notes; nothing of Cinder's is put inside a game. This adds one small settings file, and two lines to Heroic's Flatpak settings. Switching off Settings → Frame rates in game sessions takes both back.";
-const LINUX_HEROIC: &str = "In Heroic, MangoHud is then loaded in every game, and a MangoHud.conf of yours counts for all of them, a frame limit too. Its display stays hidden unless it was on for all of Heroic's games before.";
+const LINUX_FPS: &str = "Sessions are being recorded without frame rates. Cinder can keep them for games started by Steam (not its Flatpak or Snap): the overlay Steam puts in its games then notes each frame's time, and Cinder reads those notes. Nothing more is put inside a game, so games from other launchers aren't counted. This adds one small settings file, which switching off Settings → Frame rates in game sessions takes back.";
 
 /// "42 s", "6 min", "1 h 29 min".
 fn span(secs: u64) -> String {
@@ -275,10 +266,10 @@ pub fn fps_missing(why: FpsWhy) -> String {
     format!("FPS not recorded: {because}")
 }
 
-/// The same for this session: an Epic or GOG game on Linux is Heroic's, and what counts there can be missing by itself.
+/// The same for this session: on Linux only Steam's games are counted.
 fn no_fps(a: &Session, env: &Env) -> String {
-    if matches!(a.fps_why, FpsWhy::Ran | FpsWhy::Waiting) && !env.windows && (a.game.starts_with("epic:") || a.game.starts_with("gog:")) {
-        return "FPS not recorded: only Vulkan and Direct3D games in Heroic's Flatpak are counted, by MangoHud, and it noted no frames. MangoHud has to be installed there, and Heroic closed and opened again after that.".into();
+    if matches!(a.fps_why, FpsWhy::Ran | FpsWhy::Waiting | FpsWhy::Linux) && !env.windows && a.game.split_once(':').is_some_and(|(launcher, _)| launcher != "steam") {
+        return "FPS not recorded: on Linux only games started by Steam are counted.".into();
     }
     fps_missing(a.fps_why)
 }
@@ -385,11 +376,7 @@ fn env(app: &App) -> Env {
     let fps_allowed = app.overlay.fps_allowed;
     #[cfg(not(windows))]
     let fps_allowed = false;
-    #[cfg(target_os = "linux")]
-    let (layer, adding_layer) = (crate::fps::layer_missing(), app.busy == Some(crate::app::ADDING_MANGOHUD));
-    #[cfg(not(target_os = "linux"))]
-    let (layer, adding_layer) = (None, false);
-    Env { record: s.games_record, fps, fps_allowed, layer, adding_layer, busy: app.busy.is_some(), fahrenheit: s.fahrenheit, windows: cfg!(windows), seen, now: crate::tune::unix_now(), today: crate::sys::local_time() }
+    Env { record: s.games_record, fps, fps_allowed, fahrenheit: s.fahrenheit, windows: cfg!(windows), seen, now: crate::tune::unix_now(), today: crate::sys::local_time() }
 }
 
 /// Buttons at the right of the page's title while this tab, or a game's history, is open.
@@ -455,10 +442,6 @@ fn run(app: &mut App, ui: &Ui, acts: Vec<Act>) {
                     Err(e) => app.toast(e, false),
                 }
             }
-            Act::AddMangoHud => {
-                #[cfg(target_os = "linux")]
-                app.add_mangohud(&ui.ctx().clone());
-            }
             Act::Add(seen) => {
                 // the library checks the program on the disk, on a thread of its own, before it takes its lock
                 let answer = Answer(app.sessions_ui.added.clone(), ui.ctx().clone(), None);
@@ -501,29 +484,13 @@ fn note(ui: &mut Ui, mark: &str, color: Color32, text: &str) {
 }
 
 /// What went wrong with the saved sessions, and that recording is off: at the top of both views.
-fn notices(ui: &mut Ui, data: &Shared, env: &Env, acts: &mut Vec<Act>) {
+fn notices(ui: &mut Ui, data: &Shared, env: &Env) {
     for problem in data.sessions.load_error.iter().cloned().chain(data.sessions.save_error()) {
         card(ui, |ui| note(ui, icon::WARNING, pal().warn, &problem));
         ui.add_space(GAP);
     }
     if !env.record {
         card(ui, |ui| note(ui, icon::INFO, pal().text2, RECORD_OFF));
-        ui.add_space(GAP);
-    } else if let Some(command) = env.layer.as_ref().filter(|_| matches!(env.fps, FpsWhy::Waiting | FpsWhy::Ran)) {
-        card(ui, |ui| {
-            note(ui, icon::WARNING, pal().warn, "Games in Heroic have no FPS yet: MangoHud, which counts their frames, isn't installed. Cinder can install it from Flathub, where Heroic comes from (a download of about 12 MB). Then close Heroic completely and open it again.");
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                let label = if env.adding_layer { "Installing…" } else { "Install MangoHud" };
-                if ui.add_enabled_ui(!env.busy, |ui| button(ui, Some(icon::DOWNLOAD_SIMPLE), label, Kind::Primary)).inner.clicked() {
-                    acts.push(Act::AddMangoHud);
-                }
-                if button(ui, Some(icon::COPY), "Copy command", Kind::Secondary).on_hover_text(command).clicked() {
-                    ui.ctx().copy_text(command.clone());
-                    acts.push(Act::Toast("Copied".into()));
-                }
-            });
-        });
         ui.add_space(GAP);
     }
 }
@@ -676,7 +643,7 @@ fn dialog(state: &mut SessionsUi, ui: &Ui, data: &mut Shared, acts: &mut Vec<Act
 
 fn page(state: &mut SessionsUi, ui: &mut Ui, data: &mut Shared, env: &Env) -> Vec<Act> {
     let mut acts = Vec::new();
-    notices(ui, data, env, &mut acts);
+    notices(ui, data, env);
     about_card(ui, env, &mut acts);
     ui.add_space(GAP);
     if env.record {
@@ -765,14 +732,13 @@ fn about_card(ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
                 crate::pages::prefs::divider(ui);
                 ui.label(RichText::new("Frame rates need a one-time setup").font(medium(BODY)).color(pal().text));
                 small(ui, LINUX_FPS, pal().text3);
-                small(ui, LINUX_HEROIC, pal().text3);
                 if button(ui, None, "Set up FPS", Kind::Primary).clicked() {
                     acts.push(Act::AllowFps);
                 }
             }
             FpsWhy::Off => small(ui, "Frame rates aren't being recorded: Settings → Frame rates in game sessions is off.", pal().text2),
-            FpsWhy::Waiting if !env.windows => small(ui, "FPS is set up. Restart the PC once so Steam starts counting. For games in Heroic, restarting Heroic is enough. If this still shows after a restart, your desktop doesn't pass on ~/.config/environment.d, and Steam's games can't be counted.", pal().text2),
-            FpsWhy::Ran if !env.windows => small(ui, "Frame rates are recorded for games started by Steam (not its Flatpak or Snap), as its overlay notes them (the overlay has to be on for the game), and for Vulkan and Direct3D games in Heroic's Flatpak, as MangoHud does.", pal().text2),
+            FpsWhy::Waiting if !env.windows => small(ui, "FPS is set up. Restart the PC once so Steam starts counting. If this still shows after a restart, your desktop doesn't pass on ~/.config/environment.d, and Steam's games can't be counted.", pal().text2),
+            FpsWhy::Ran if !env.windows => small(ui, "Frame rates are recorded for games started by Steam (not its Flatpak or Snap), as its overlay notes them (the overlay has to be on for the game). Games from other launchers aren't counted.", pal().text2),
             FpsWhy::Waiting => small(ui, "Frame rates are recorded once Windows' frame counter starts, which it does when a game is seen.", pal().text2),
             FpsWhy::Ran => small(ui, "Frame rates are recorded from Windows' own record of every frame; nothing is put inside the game.", pal().text2),
             FpsWhy::Denied if env.fps_allowed => small(ui, "FPS is allowed. Sign out of Windows and back in to start it; until then sessions are recorded without frame rates.", pal().text2),
@@ -886,7 +852,7 @@ fn add_card(state: &mut SessionsUi, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>)
 
 fn game_page(state: &mut SessionsUi, ui: &mut Ui, data: &mut Shared, env: &Env, id: &str, name: Option<&str>) -> Vec<Act> {
     let mut acts = Vec::new();
-    notices(ui, data, env, &mut acts);
+    notices(ui, data, env);
     let sessions = &data.sessions;
     let live = sessions.open.iter().find(|l| l.s.game == id);
     // newest first
@@ -1392,7 +1358,7 @@ mod tests {
     use egui::Pos2;
 
     fn env(record: bool, fps: FpsWhy) -> Env {
-        Env { record, fps, fps_allowed: false, layer: None, adding_layer: false, busy: false, fahrenheit: false, windows: false, seen: Vec::new(), now: crate::tune::unix_now(), today: crate::sys::local_time() }
+        Env { record, fps, fps_allowed: false, fahrenheit: false, windows: false, seen: Vec::new(), now: crate::tune::unix_now(), today: crate::sys::local_time() }
     }
 
     /// Every text a view draws at this width (two passes: egui sizes things on the first), after checking that each
@@ -1457,9 +1423,8 @@ mod tests {
         assert!(fps_lines(None).iter().all(|l| l.value.is_none() && l.missing == "Not recorded"));
         assert_eq!(fps_missing(FpsWhy::Linux), "FPS not recorded: frame rates weren't set up yet.");
         let of = |game: &str| Session { game: game.into(), fps_why: FpsWhy::Ran, ..Default::default() };
-        assert!(no_fps(&of("epic:x"), &env(true, FpsWhy::Ran)).contains("MangoHud") && no_fps(&of("steam:1"), &env(true, FpsWhy::Ran)).contains("saw no frames"));
-        assert!(no_fps(&Session { fps_why: FpsWhy::Waiting, ..of("gog:1") }, &env(true, FpsWhy::Waiting)).contains("MangoHud"));
-        assert!(!no_fps(&of("epic:x"), &Env { windows: true, ..env(true, FpsWhy::Ran) }).contains("MangoHud"));
+        assert!(no_fps(&of("epic:x"), &env(true, FpsWhy::Ran)).contains("only games started by Steam") && no_fps(&of("steam:1"), &env(true, FpsWhy::Ran)).contains("saw no frames"));
+        assert!(no_fps(&of("epic:x"), &Env { windows: true, ..env(true, FpsWhy::Ran) }).contains("saw no frames"));
         assert!(fps_missing(FpsWhy::Failed(1450)).contains("code 1450") && fps_missing(FpsWhy::Unknown) == "FPS not recorded.");
         // some frames, too few for the lows
         let few = FpsStats { frames: 150, avg: 60.0, p50_ms: 16.6, p95_ms: 18.0, p99_ms: 20.0, p999_ms: 21.0, ..Default::default() };
@@ -1570,13 +1535,11 @@ mod tests {
             let t = tab(&mut state, &mut data, &env(true, FpsWhy::Linux));
             assert!(has(&t, "No sessions recorded yet. One starts once a game in the library has been running for 15 seconds") && has(&t, "No game from the library is running.") && has(&t, "Frame rates need a one-time setup") && has(&t, "Set up FPS"), "{width}: {t:?}");
             assert!(!has(&t, "aren't being recorded. Turn on") && !has(&t, "Allow FPS"), "{width}: {t:?}");
-            // set up, before and after the restart it takes, and with MangoHud missing in Heroic
+            // set up, before and after the restart it takes
             let t = tab(&mut state, &mut data, &env(true, FpsWhy::Waiting));
-            assert!(has(&t, "Restart the PC once") && !has(&t, "Windows") && !has(&t, "Set up FPS") && !has(&t, "Copy command"), "{width}: {t:?}");
-            let t = tab(&mut state, &mut data, &Env { layer: Some("flatpak install example//26.08".into()), ..env(true, FpsWhy::Ran) });
-            assert!(has(&t, "as its overlay notes them") && !has(&t, "Windows") && has(&t, "MangoHud, which counts their frames, isn't installed") && has(&t, "Install MangoHud") && has(&t, "Copy command"), "{width}: {t:?}");
-            let t = tab(&mut state, &mut data, &Env { layer: Some("x".into()), adding_layer: true, busy: true, ..env(true, FpsWhy::Ran) });
-            assert!(has(&t, "Installing…") && !has(&t, "Install MangoHud"), "{width}: {t:?}");
+            assert!(has(&t, "Restart the PC once") && !has(&t, "Windows") && !has(&t, "Set up FPS"), "{width}: {t:?}");
+            let t = tab(&mut state, &mut data, &env(true, FpsWhy::Ran));
+            assert!(has(&t, "as its overlay notes them") && !has(&t, "Windows"), "{width}: {t:?}");
             // Windows, not allowed yet: the one-time permission, with its button; allowed but not signed in again; refused
             let t = tab(&mut state, &mut data, &env(true, FpsWhy::Denied));
             assert!(has(&t, "Frame rates need a one-time permission") && has(&t, "Allow FPS…") && has(&t, "Performance Log Users") && has(&t, "until you take it out, also after uninstalling Cinder."), "{width}: {t:?}");

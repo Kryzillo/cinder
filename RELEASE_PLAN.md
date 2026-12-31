@@ -100,7 +100,7 @@ SUPPORT_MATRIX.md has the full list under "Known limits". The ones people are mo
   works only while Cinder is open and has not run on a real board.
 - Two graphics cards of the same model can't always be told apart. The graphics stress test then doesn't start (on
   Linux only with two NVIDIA cards).
-- Linux: frame rates only for Steam's own package and Heroic's Flatpak, after a one-time setup. Nothing keeps the PC awake during a long test.
+- Linux: frame rates only for games started by Steam's own package, after a one-time setup. Nothing keeps the PC awake during a long test.
 - Windows: the game overlay doesn't show over games in exclusive fullscreen.
 - Linux PCs with two processors: the overall temperature, power and power limits are the first processor's only.
 

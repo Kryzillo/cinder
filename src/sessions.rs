@@ -866,9 +866,7 @@ impl Detector {
         #[cfg(any(windows, target_os = "linux"))]
         {
             let freq = crate::fps::freq();
-            // (Linux: a Heroic that was started again counts before the PC was)
-            let counts = pass.fps == FpsWhy::Ran || (cfg!(target_os = "linux") && pass.fps == FpsWhy::Waiting);
-            for f in self.found.iter().filter(|f| counts && self.machine.tracks.get(&f.id).is_some_and(|t| t.open)) {
+            for f in self.found.iter().filter(|f| pass.fps == FpsWhy::Ran && self.machine.tracks.get(&f.id).is_some_and(|t| t.open)) {
                 #[cfg(windows)]
                 let ms = new_frames(&f.pids, &mut self.stamps, crate::fps::since, freq);
                 #[cfg(target_os = "linux")]

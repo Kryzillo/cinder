@@ -62,9 +62,6 @@ pub fn section(page: Page) -> &'static str {
 
 const WAITING_PASSWORD: &str = "Waiting for your password…";
 const INSTALLING: &str = "Installing…";
-/// Linux: MangoHud is being added to Heroic.
-#[cfg(target_os = "linux")]
-pub const ADDING_MANGOHUD: &str = "Installing MangoHud…";
 /// A drive is being formatted. (Windows: its Format window is open, maybe still waiting for Start.)
 const FORMATTING: &str = if cfg!(windows) { "Windows' Format is open" } else { "Formatting…" };
 /// Why the window doesn't close while one is.
@@ -111,9 +108,6 @@ pub enum Job {
     /// Windows: the overlay's frame counter was allowed (this account joined Performance Log Users).
     #[cfg(windows)]
     Fps(Result<(), String>),
-    /// Linux: MangoHud was added to Heroic.
-    #[cfg(target_os = "linux")]
-    MangoHud(Result<(), String>),
     /// Windows: the hardware service was set up or removed, or not: what was asked, and how it went.
     Hw(HwJob, Result<(), String>),
 }
@@ -616,14 +610,6 @@ impl App {
         }
     }
 
-    /// Linux: adds MangoHud to Heroic's Flatpak, on a thread: it is a download.
-    #[cfg(target_os = "linux")]
-    pub fn add_mangohud(&mut self, ctx: &egui::Context) {
-        if self.busy.is_none() {
-            self.spawn_job(ctx, ADDING_MANGOHUD, || Job::MangoHud(crate::fps::install_layer()));
-        }
-    }
-
     /// `applying`: Apply's restart was refused, so this setup stands in for it.
     pub fn run_setup(&mut self, ctx: &egui::Context, applying: bool) {
         if self.busy.is_none() {
@@ -771,11 +757,6 @@ impl App {
                 #[cfg(windows)]
                 Job::Nvidia(on, r) => match r {
                     Ok(()) => self.toast(if on { "NVIDIA tuning is set up" } else { "NVIDIA tuning is off" }, true),
-                    Err(e) => self.toast(e, false),
-                },
-                #[cfg(target_os = "linux")]
-                Job::MangoHud(r) => match r {
-                    Ok(()) => self.toast("MangoHud is installed. Close Heroic completely and open it again.", true),
                     Err(e) => self.toast(e, false),
                 },
                 Job::Hw(what, Ok(())) => {

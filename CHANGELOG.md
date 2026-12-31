@@ -8,8 +8,9 @@ counts changes made between releases. The betas before 0.19.0 were numbered 3.0.
 Not released yet.
 
 - Linux: game sessions keep **frame rates**: average FPS, 1% and 0.1% lows and frame-time graphs, for games started by
-  Steam (not its Flatpak or Snap) and for Epic and GOG games in Heroic's Flatpak. Click **Set up FPS** on the Games
-  page's Sessions tab once, then restart the PC. They count in performance over time and on the Display page too.
+  Steam (not its Flatpak or Snap). Click **Set up FPS** on the Games page's Sessions tab once, then restart the PC.
+  They count in performance over time and on the Display page too. Games from other launchers aren't counted, because
+  that would take a program loaded into the game.
 - Linux: Epic games installed with Heroic show their **covers**; GOG games do where Heroic saved a picture.
 - Updates are **signed**: before it installs one, Cinder checks that the release's checksum list was signed with Cinder's
   own key, which isn't kept on GitHub. A release without that signature is shown but not installed. Beta 0.21.2 and older
