@@ -61,7 +61,7 @@ jobs:
         run: ./target/release/cinder --self-test
       - name: Package
         run: packaging/package-linux.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cinder-linux
           path: dist/*.tar.gz
@@ -114,7 +114,7 @@ jobs:
       - name: Unsigned programs
         id: programs
         if: env.SIGN == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-programs
           path: dist/sign/*
@@ -146,7 +146,7 @@ jobs:
       - name: Unsigned setup program
         id: setup
         if: env.SIGN == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-setup
           path: dist/*.exe
@@ -176,7 +176,7 @@ jobs:
             "$($f.Name): $($s.Status), $($s.SignerCertificate.Subject)"
             if ($s.Status -ne 'Valid') { throw "$($f.Name) isn't signed" }
           }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cinder-windows
           path: |
