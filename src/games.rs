@@ -1,5 +1,5 @@
-//! The game library: the games installed on this PC, from Steam, Epic, GOG and the Xbox app (and Heroic and
-//! Legendary on Linux), plus the ones the user adds. `settings::games_path` holds only what a rescan can't rebuild
+//! The game library: the games installed on this PC, from Steam, Epic, GOG, the Xbox app, Roblox and the
+//! Battlestate Games launcher (Steam, Heroic, Legendary and Sober on Linux), plus the ones the user adds. `settings::games_path` holds only what a rescan can't rebuild
 //! (added games, renames, hidden ones, programs tied to a game). Scanned on a worker thread, never by the window or
 //! the sampler: both only ever take the lock for arithmetic on what the worker left.
 //!
@@ -15,12 +15,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 pub mod art;
+mod bsg;
 pub mod covers;
 mod epic;
 mod gog;
 mod heroic;
 #[cfg(windows)]
 mod reg;
+pub mod roblox;
 mod steam;
 mod vdf;
 mod xbox;
@@ -32,6 +34,8 @@ pub enum Source {
     Epic,
     Gog,
     Xbox,
+    Roblox,
+    Battlestate,
     /// Added by the user.
     #[default]
     Manual,
@@ -44,6 +48,8 @@ impl Source {
             Source::Epic => "Epic Games",
             Source::Gog => "GOG",
             Source::Xbox => "Xbox app",
+            Source::Roblox => "Roblox",
+            Source::Battlestate => "Battlestate Games",
             Source::Manual => "Added by you",
         }
     }
@@ -148,9 +154,9 @@ pub struct Launcher {
 /// under.
 pub fn launchers() -> &'static [Launcher] {
     if cfg!(windows) {
-        &[Launcher { name: "Steam", scan: steam::scan }, Launcher { name: "Epic Games", scan: epic::scan }, Launcher { name: "GOG Galaxy", scan: gog::scan }, Launcher { name: "Xbox app", scan: xbox::scan }]
+        &[Launcher { name: "Steam", scan: steam::scan }, Launcher { name: "Epic Games", scan: epic::scan }, Launcher { name: "GOG Galaxy", scan: gog::scan }, Launcher { name: "Xbox app", scan: xbox::scan }, Launcher { name: "Roblox", scan: roblox::scan }, Launcher { name: "Battlestate Games", scan: bsg::scan }]
     } else if cfg!(target_os = "linux") {
-        &[Launcher { name: "Steam", scan: steam::scan }, Launcher { name: "Heroic", scan: heroic::scan }, Launcher { name: "Legendary", scan: heroic::scan_legendary }]
+        &[Launcher { name: "Steam", scan: steam::scan }, Launcher { name: "Heroic", scan: heroic::scan }, Launcher { name: "Legendary", scan: heroic::scan_legendary }, Launcher { name: "Sober (Roblox)", scan: roblox::scan_sober }]
     } else {
         &[]
     }
@@ -672,7 +678,9 @@ impl Library {
             // one entry per install: the same id, the same folder from another launcher, or a folder added by hand
             // inside a launcher's. One launcher's games that share a folder are different games (Steam keeps every
             // GoldSrc game in common/Half-Life).
-            let same = |x: &Game| x.id == g.id || g.paths.first().is_some_and(|k| x.paths.first().is_some_and(|d| (d == k && g.source != x.source) || (g.manual && !x.manual && holds(d, k, win))));
+            // (Roblox Studio, added by hand, is in the game's folder without being the game.)
+            let studio = g.manual && g.exe.as_deref().and_then(Path::file_name).is_some_and(|n| roblox::studio(&n.to_string_lossy()));
+            let same = |x: &Game| x.id == g.id || g.paths.first().is_some_and(|k| (x.paths.first() == Some(k) && g.source != x.source) || (g.manual && !x.manual && !studio && x.paths.iter().any(|d| holds(d, k, win))));
             match games.iter_mut().find(|x| same(x)) {
                 Some(x) => {
                     if x.id != g.id {
@@ -769,7 +777,9 @@ fn scan_all(env: &Env) -> (Vec<Game>, Vec<Status>, Vec<PathBuf>, Vec<covers::Wan
     let (mut found, mut status, mut watch, mut wanted) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for l in launchers() {
         let scan = (l.scan)(env);
-        status.push(Status { name: l.name, state: scan.state, found: scan.games.len() });
+        // (Roblox is one game in several folders)
+        let found_here = scan.games.iter().map(|g| &g.id).collect::<BTreeSet<_>>().len();
+        status.push(Status { name: l.name, state: scan.state, found: found_here });
         watch.extend(scan.watch);
         wanted.extend(scan.covers);
         for mut g in scan.games {
@@ -806,8 +816,8 @@ fn spawn_with(lib: Lib, env: Env, path: PathBuf, every: Duration, mut get: Optio
             (l.overlay, l.load_error, l.path, l.worker, l.scan) = (overlay, load_error, path, Some(std::thread::current()), true);
             (l.scanning, l.rev) = (true, l.rev + 1);
         }
-        // what a scan would read differently: the watched files' dates, and GOG's list in the registry
-        let look = |watch: &[PathBuf]| (fingerprint(watch), gog::stamp(&env));
+        // what a scan would read differently: the watched files' dates, and GOG's and Battlestate's lists in the registry
+        let look = |watch: &[PathBuf]| (fingerprint(watch), gog::stamp(&env), bsg::stamp(&env));
         let (mut watch, mut print) = (Vec::new(), look(&[]));
         loop {
             let scan = std::mem::take(&mut lock(&lib).scan);

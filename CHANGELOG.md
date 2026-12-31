@@ -3,6 +3,19 @@
 Version numbers: before 1.0.0 the releases are called **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before 0.19.0 were numbered 3.0.0-beta.N.
 
+## Beta 0.21.4
+
+Not released yet.
+
+- The game library finds **Roblox**: its own app on Windows (also from the Microsoft Store, and with Bloxstrap, Fishstrap,
+  Froststrap or Voidstrap in their usual folders), and **Sober** on Linux. Playing it is recorded as a session. On Windows,
+  Roblox waiting in the background without a window doesn't count, and Roblox Studio isn't the game. Sober's sessions have
+  no frame rates.
+- Windows: the library finds **Escape from Tarkov** and **Arena** installed with the Battlestate Games launcher.
+- Windows: a game whose anti-cheat keeps other programs from looking into it could be missed by sessions. When
+  Windows refuses Cinder's usual question about a program, it now asks only where the program's file is.
+- A session's program is no longer named after a crash reporter that started before the game.
+
 ## Beta 0.21.3
 
 Released 2026-12-31.

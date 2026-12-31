@@ -516,6 +516,10 @@ The **Games** page, **Library** tab. It only reads the launchers' files.
 - [ ] Windows: does an Epic Games, a GOG Galaxy and an Xbox app game each show with the right name and folder
       (open a game's options, the three dots)? Linux: the same for Heroic or Legendary games, and for Steam
       installed as a Flatpak or Snap.
+- [ ] Roblox (on Linux: Sober): is it listed once, and is a session recorded while you play? On Windows, close it so that it
+      stays in the background: does the session end within about half a minute?
+- [ ] Windows: are Escape from Tarkov and Arena from the Battlestate Games launcher listed, and is a raid recorded as a
+      session with frame rates?
 - [ ] Games on a drive you plug in or mount after Cinder started: do they appear within about a minute?
 - [ ] Windows, with a drive locked by BitLocker: does the page stay free of a warning about the Xbox app?
 - [ ] Does the page name the launchers it found? With a launcher it doesn't read (the EA app, Ubisoft Connect,

@@ -570,7 +570,7 @@ pub struct Seen {
 /// Programs that come with a game without being it: crash reporters, anti-cheat services, installers of what the
 /// game needs. A game with only these running isn't being played. (From their makers' file names; matched without
 /// ".exe" and whatever the case.)
-const HELPERS: [&str; 12] = ["unitycrashhandler64", "unitycrashhandler32", "crashreportclient", "crashpad_handler", "crashhandler", "crashhandler64", "crashreporter", "easyanticheat", "easyanticheat_eos", "beservice", "dxsetup", "unins000"];
+const HELPERS: [&str; 16] = ["unitycrashhandler64", "unitycrashhandler32", "crashreportclient", "crashpad_handler", "crashhandler", "crashhandler64", "crashreporter", "easyanticheat", "easyanticheat_eos", "beservice", "dxsetup", "unins000", "robloxcrashhandler", "robloxplayerinstaller", "bsglauncher", "sober_services"];
 
 fn helper(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
@@ -609,10 +609,16 @@ fn matched(procs: &[Running], lib: &Library, own: Option<&Path>, steam: Option<u
             Some(s) => s,
             None => game,
         };
+        if game.source == crate::games::Source::Roblox && crate::games::roblox::studio(&p.name) {
+            continue;
+        }
         let helper = p.steam_app.is_none() && helper(&p.name);
         match found.iter_mut().find(|f| f.id == game.id) {
             Some(f) => {
                 f.pids.push(p.pid);
+                if f.only_helpers && !helper && game.exe.is_none() && p.steam_app.is_none() {
+                    f.exe = p.name.clone();
+                }
                 f.only_helpers &= helper;
             }
             None => {
@@ -658,7 +664,7 @@ fn seen_game(procs: &[Running], found: &[Found], lib: &Library) -> Option<String
 /// again. The AppImage's own process is in the list, and adding that one lasts.
 fn system_path(path: &str) -> bool {
     let p = path.to_ascii_lowercase().replace('\\', "/");
-    ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/nix/", "/snap/", "/proc/", "/app/"].iter().any(|dir| p.starts_with(dir)) || p.contains("/drive_c/windows/") || p.contains("/.mount_") || p.get(1..).is_some_and(|rest| rest.starts_with(":/windows/"))
+    ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/nix/", "/snap/", "/proc/", "/app/"].iter().any(|dir| p.starts_with(dir)) || p.contains("/drive_c/windows/") || p.contains("/flatpak/app/") || p.contains("/.mount_") || p.get(1..).is_some_and(|rest| rest.starts_with(":/windows/"))
 }
 
 /// The programs the window may offer to add: one line for each program file that no library game claims, by name.
@@ -1674,6 +1680,12 @@ mod tests {
         lib.games.push(Game { id: "tools".into(), name: "Example Tools".into(), dir: "/opt/cinder".into(), ..Default::default() });
         assert!(matched(&[running(70, "/opt/cinder/cinder"), running(71, "/opt/cinder/cinder")], &lib, Some(own), None).is_empty());
         assert_eq!(matched(&[running(72, "/opt/cinder/other")], &lib, Some(own), None).len(), 1);
+        // Roblox: its crash handler, listed first, doesn't name the session; Studio, in the same folder, isn't the game
+        let mut lib = Library::default();
+        lib.games.push(Game { id: "roblox:player".into(), name: "Roblox".into(), dir: "/games/Roblox".into(), source: crate::games::Source::Roblox, ..Default::default() });
+        let of = |procs: &[Running]| matched(procs, &lib, None, None).into_iter().map(|f| (f.exe, f.pids)).collect::<Vec<_>>();
+        assert_eq!(of(&[running(80, "/games/Roblox/v1/RobloxCrashHandler.exe"), running(81, "/games/Roblox/v1/RobloxPlayerBeta.exe"), running(82, "/games/Roblox/v1/RobloxStudioBeta.exe")]), [("RobloxPlayerBeta.exe".to_string(), vec![80, 81])]);
+        assert!(of(&[running(82, "/games/Roblox/v1/RobloxStudioBeta.exe")]).is_empty());
         assert!(helper("crashpad_handler") && helper("BEService.exe") && !helper("racing.exe") && !helper("launcher"));
         // what a throttling event is tagged with before a session is open (or with recording off): the library
         // game that is seen, else a game Steam started that the library doesn't have; a helper alone, or nothing
@@ -1732,7 +1744,7 @@ mod tests {
         // one line a program file, by name; no system programs, nothing a library game claims, not Cinder itself;
         // nothing the library has without claiming it either: adding it would be refused
         assert_eq!(offered, [(7, "Arena.exe".to_string()), (1, "indie.x86_64".to_string())]);
-        for (path, system) in [(r"C:\Windows\System32\svchost.exe", true), (r"c:\windows\explorer.exe", true), (r"D:\Games\Example\game.exe", false), ("/usr/lib/firefox/firefox", true), ("/home/alex/Games/x", false), ("/tmp/.mount_ExamplXyZ123/usr/bin/example", true), ("/home/alex/Applications/Example.AppImage", false), ("", false)] {
+        for (path, system) in [(r"C:\Windows\System32\svchost.exe", true), (r"c:\windows\explorer.exe", true), (r"D:\Games\Example\game.exe", false), ("/usr/lib/firefox/firefox", true), ("/var/lib/flatpak/app/org.example.App/x86_64/stable/1f/files/bin/example", true), ("/home/alex/Games/x", false), ("/tmp/.mount_ExamplXyZ123/usr/bin/example", true), ("/home/alex/Applications/Example.AppImage", false), ("", false)] {
             assert_eq!(system_path(path), system, "{path}");
         }
         assert_eq!((drive_letter(r"d:\Games\Example").as_deref(), drive_letter(r"\\?\C:\x").as_deref(), drive_letter(r"\\server\share\x"), drive_letter("")), (Some("D:\\"), Some("C:\\"), None, None));

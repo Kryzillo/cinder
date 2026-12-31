@@ -50,7 +50,7 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 | Memory errors | Only with error-correcting (ECC) memory; not yet tested on a PC that has it | Tested on a VM only, with no errors to count: only with ECC memory, and only errors the memory corrected |
 | Drive benchmark | Yes, on a temporary file | Tested on a VM only |
 | Drive activity history | Yes; per program for your own programs only | Tested on a VM only; per program it counts all reading and writing, not only drives |
-| Game library | Steam; Heroic and Legendary too, not yet tested on real installs | Tested on a VM only, with made-up Steam and Epic Games installs; the rebuilt Epic Games launcher's games were read on one real PC with one game; GOG Galaxy and the Xbox app not yet tested |
+| Game library | Steam, Heroic (two Epic games) and Sober on one real PC; Legendary not yet tested on a real install | Tested on a VM only, with made-up Steam and Epic Games installs; the rebuilt Epic Games launcher's games were read on one real PC with one game; GOG Galaxy, the Xbox app, the real Roblox and the Battlestate Games launcher not yet tested |
 | Game sessions | Yes, with frame rates after a one-time setup (games started by Steam only); two real Steam games had them, and a game from Heroic was recorded without | Two real games on one laptop (one from Steam, one from the rebuilt Epic Games launcher with anti-cheat): sessions with frame rates, after the one-time FPS permission; otherwise a VM with a stand-in for a game |
 
 **Beta** and **experimental** parts stay off until you turn them on in **Settings → Experimental Features**. AMD tuning on
@@ -189,7 +189,8 @@ processors and every motherboard chip are written and checked against simulated 
 
 - Read from the launchers' own files on this PC: Steam on Linux and Windows (every library folder, on every
   drive), Epic Games (the launcher as it has been for years, and the rebuilt one that installs per user), GOG
-  Galaxy and the Xbox app on Windows, Heroic and Legendary on Linux. Tools, add-ons and other software are left out, and an install two launchers know is listed once. The same game installed twice,
+  Galaxy, the Xbox app, Roblox (also with Bloxstrap and its relatives) and the Battlestate Games launcher (Escape from
+  Tarkov, Arena) on Windows; Heroic, Legendary and Sober (Roblox) on Linux. Tools, add-ons and other software are left out, and an install two launchers know is listed once. The same game installed twice,
   in two folders, stays two entries, each labeled with its launcher and drive.
 - A tile for each game, with its cover where the launcher keeps one on the PC (Steam, Heroic, Xbox games with a PNG
   logo, and the rebuilt Epic Games launcher) and its name where not. An Epic Games cover that isn't on the PC is
@@ -228,7 +229,7 @@ processors and every motherboard chip are written and checked against simulated 
     counter needs (the Sessions tab offers it) and signing out and back in.
   - On Linux, click **Set up FPS** on the Sessions tab once and restart the PC. Games started by Steam are counted by
     Steam's own overlay, which has to be on for the game; Valve doesn't document that log, so a Steam update could end
-    it. Games from other launchers (Heroic, Lutris, Bottles) and from Steam's Flatpak and Snap aren't counted: that
+    it. Games from other launchers (Heroic, Sober, Lutris, Bottles) and from Steam's Flatpak and Snap aren't counted: that
     would take a program loaded into the game, which Cinder doesn't do. Your desktop has to pass on
     `~/.config/environment.d`, as KDE Plasma does.
   - The setup is one file, `~/.config/environment.d/60-cinder-fps.conf`. Switching off **Settings → Frame rates in game
@@ -875,7 +876,7 @@ minus that start with a symbolizer (a tool that turns addresses into function na
 - `src/storage.rs`: the drive activity history: per-minute lines in monthly files, slow periods, and reading a
   range back. `src/procio.rs`: what each program read and wrote.
 - `src/games.rs`: the game library, scanned on a thread of its own, with one file per launcher in `src/games/`
-  (`steam.rs`, `epic.rs`, `gog.rs`, `xbox.rs`, `heroic.rs`), `art.rs` for covers as pixels and `covers.rs` for the
+  (`steam.rs`, `epic.rs`, `gog.rs`, `xbox.rs`, `roblox.rs`, `bsg.rs`, `heroic.rs`), `art.rs` for covers as pixels and `covers.rs` for the
   Epic Games covers that are downloaded.
 - `src/sessions.rs`: game sessions: which library game is running, and the recorder that keeps its readings.
   `src/sys/linux/gameprocs.rs` and `src/sys/windows/gameprocs.rs`: the running programs.

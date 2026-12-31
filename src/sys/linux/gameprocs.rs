@@ -64,8 +64,17 @@ fn program(pid: u32, dir: &Path) -> Option<Running> {
         let cwd = cwd.filter(|_| !found(&exe));
         return Some(Running { pid, name: name(&given)?, exe, cwd, steam_app: None });
     }
+    let exe = exe.map(|e| flatpak_path(&e, dir).unwrap_or(e));
     let name = exe.as_deref().and_then(name).or_else(|| name(Path::new(&first)))?;
     Some(Running { pid, name, exe, ..Default::default() })
+}
+
+/// Where a Flatpak's own program is on this PC: inside, every app is /app, and which one it is stands in the
+/// `.flatpak-info` Flatpak puts at the top of its file system.
+fn flatpak_path(exe: &Path, dir: &Path) -> Option<PathBuf> {
+    let rest = exe.strip_prefix("/app").ok()?;
+    let info = fs::read_to_string(dir.join("root/.flatpak-info")).ok()?;
+    Some(Path::new(info.lines().find_map(|l| l.strip_prefix("app-path="))?).join(rest))
 }
 
 /// The programs among `pids` that run under one of `reapers` (Steam's, one for each game it started), and which: what
@@ -200,6 +209,11 @@ mod tests {
         put(208, &[&format!("Z:{}", tool.to_string_lossy().replace('/', "\\"))], Some("/usr/bin/wine64-preloader"), Some("/games/Example Tactics"), &[]);
         put(209, &[tool.to_str().unwrap()], Some("/usr/bin/wine"), Some("/games/Example Tactics"), &[]);
         put(300, &["/usr/bin/editor", "notes.txt"], Some("/usr/bin/editor"), Some("/home/alex"), &[]);
+        // two Flatpaks' programs: one says which app it is, one can't be looked into
+        put(301, &["/proc/self/exe"], Some("/app/bin/sober"), Some("/home/alex"), &[]);
+        fs::create_dir_all(proc.join("301/root")).unwrap();
+        fs::write(proc.join("301/root/.flatpak-info"), "[Application]\nname=org.vinegarhq.Sober\n\n[Instance]\napp-path=/var/lib/flatpak/app/org.vinegarhq.Sober/x86_64/stable/1f/files\n").unwrap();
+        put(302, &["/app/bin/example"], Some("/app/bin/example"), Some("/home/alex"), &[]);
         put(2, &[], None, None, &[]);
         fs::write(proc.join("uptime"), "1 1").unwrap();
         let uid = fs::metadata(&proc).unwrap().uid();
@@ -224,6 +238,8 @@ mod tests {
             plain(208, "other.exe", tool.to_str().unwrap()),
             plain(209, "other.exe", tool.to_str().unwrap()),
             plain(300, "editor", "/usr/bin/editor"),
+            plain(301, "sober", "/var/lib/flatpak/app/org.vinegarhq.Sober/x86_64/stable/1f/files/bin/sober"),
+            plain(302, "example", "/app/bin/example"),
         ];
         assert_eq!(got, want);
         // nobody else's programs: this user owns none of these
