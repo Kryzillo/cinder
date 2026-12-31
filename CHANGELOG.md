@@ -5,7 +5,7 @@ counts changes made between releases. The betas before 0.19.0 were numbered 3.0.
 
 ## Beta 0.21.3
 
-Not released yet.
+Released 2026-12-31.
 
 - Linux: game sessions keep **frame rates**: average FPS, 1% and 0.1% lows and frame-time graphs, for games started by
   Steam (not its Flatpak or Snap). Click **Set up FPS** on the Games page's Sessions tab once, then restart the PC.
