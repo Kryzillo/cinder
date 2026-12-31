@@ -74,8 +74,8 @@ impl Covers {
         }
     }
 
-    /// The cover in `file`, once it's decoded. Asking is what starts the decode, so only tiles on screen ask.
-    fn get(&mut self, ctx: &egui::Context, file: &Path) -> Option<TextureHandle> {
+    /// The cover in `file` (`crop`: see `art::decode`), once it's decoded. Asking is what starts the decode, so only tiles on screen ask.
+    fn get(&mut self, ctx: &egui::Context, file: &Path, crop: bool) -> Option<TextureHandle> {
         match self.slots.get_mut(file) {
             Some(Cover::Ready(texture, used)) => {
                 *used = ctx.cumulative_frame_nr();
@@ -90,7 +90,7 @@ impl Covers {
         }
         let (tx, ctx, path) = (self.done.0.clone(), ctx.clone(), file.to_path_buf());
         let work = move || {
-            let img = games::art::decode(&path);
+            let img = games::art::decode(&path, crop);
             let _ = tx.send((path, img));
             ctx.request_repaint();
         };
@@ -300,9 +300,9 @@ fn tile(ui: &mut Ui, covers: &mut Covers, rect: Rect, g: &Game, place: &str, his
     menu.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Options for {}", g.name)));
     let p = ui.painter().clone();
     p.rect(cover, 10, pal().raised, Stroke::new(1.0, if resp.hovered() { pal().border_hi } else { pal().border }), StrokeKind::Inside);
-    match g.art.as_deref().and_then(|file| covers.get(ui.ctx(), file)) {
+    match g.art.as_deref().and_then(|file| covers.get(ui.ctx(), file, g.source == games::Source::Battlestate)) {
         Some(texture) => {
-            // whole and undistorted: an upright cover fills the tile, a wide header or a square logo sits in its middle
+            // whole and undistorted (a square or wide picture was made upright when it was read)
             let size = texture.resolution_vec2();
             let fit = size * (cover.width() / size.x).min(cover.height() / size.y);
             egui::Image::from_texture(&texture).corner_radius(10).paint_at(ui, Rect::from_center_size(cover.center(), fit));
@@ -1250,7 +1250,7 @@ mod tests {
         for n in 0..MAX_DECODING {
             covers.slots.insert(PathBuf::from(format!("{n}")), Cover::Loading);
         }
-        assert!(covers.get(&ctx, &root.join("cover.png")).is_none() && covers.slots.len() == MAX_DECODING);
+        assert!(covers.get(&ctx, &root.join("cover.png"), false).is_none() && covers.slots.len() == MAX_DECODING);
         let _ = std::fs::remove_dir_all(&root);
     }
 

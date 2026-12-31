@@ -1436,7 +1436,7 @@ pub(crate) mod tests {
             assert_eq!(*asked.lock().unwrap(), std::slice::from_ref(&want.url));
             let l = lock(&lib);
             assert_eq!(l.games.iter().map(|g| (g.name.as_str(), g.art.clone())).collect::<Vec<_>>(), [("Example Quest", Some(want.file.clone()))], "the tile asked for this file all along");
-            assert!(art::decode(&want.file).is_some());
+            assert!(art::decode(&want.file, false).is_some());
         }
         // a rescan asks nobody, whether the cover is there or not
         let _ = fs::remove_file(&want.file);
@@ -1579,7 +1579,7 @@ pub(crate) mod tests {
         lib.rebuild();
         let drives: BTreeSet<usize> = lib.games.iter().map(|g| g.drive.len()).collect();
         let covers: Vec<_> = lib.games.iter().filter_map(|g| g.art.as_ref()).collect();
-        let decoded: Vec<[usize; 2]> = covers.iter().filter_map(|p| art::decode(p)).map(|i| i.resolution()).collect();
+        let decoded: Vec<[usize; 2]> = covers.iter().filter_map(|p| art::decode(p, false)).map(|i| i.resolution()).collect();
         println!("{} entries, {} with a cover file, {} covers decode (sizes {:?}), {} drives (label lengths {drives:?})", lib.games.len(), covers.len(), decoded.len(), decoded, drives.len());
         // every entry answers for a program inside its own folder, and for nothing above it
         for g in &lib.games {

@@ -86,7 +86,17 @@ fn path_of(pid: u32) -> Option<PathBuf> {
     }
 }
 
-/// Whether a program has a window that is shown (a minimized one is).
+/// Whether a window has any size (a minimized one does). Roblox from the Xbox app keeps one without "visible" while it
+/// waits in the background.
+fn sized(window: HWND) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: plain calls on a window handle; the rectangle is a local
+    unsafe { GetWindowRect(window, &mut r) != 0 && r.right > r.left && r.bottom > r.top }
+}
+
+/// Whether a program has a window that is shown.
 fn has_window(pid: u32) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
     unsafe extern "system" fn look(window: HWND, wanted: isize) -> i32 {
@@ -95,7 +105,7 @@ fn has_window(pid: u32) -> bool {
         unsafe {
             GetWindowThreadProcessId(window, &mut pid);
             let wanted = &mut *(wanted as *mut (u32, bool));
-            wanted.1 |= pid == wanted.0 && IsWindowVisible(window) != 0;
+            wanted.1 |= pid == wanted.0 && IsWindowVisible(window) != 0 && sized(window);
             !wanted.1 as i32
         }
     }
@@ -103,6 +113,23 @@ fn has_window(pid: u32) -> bool {
     // SAFETY: the callback only runs during the call
     unsafe { EnumWindows(Some(look), &mut wanted as *mut (u32, bool) as isize) };
     wanted.1
+}
+
+#[test]
+fn a_minimized_window_has_a_size_and_an_empty_one_none() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, SW_SHOWMINNOACTIVE, ShowWindow, WS_POPUP};
+    let class = crate::sys::wide("STATIC");
+    // SAFETY: windows of a class Windows has, made and destroyed on this thread
+    unsafe {
+        let make = |size| CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, size, size, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+        let (empty, plain) = (make(0), make(200));
+        assert!(!empty.is_null() && !plain.is_null());
+        assert_eq!((sized(empty), sized(plain)), (false, true));
+        ShowWindow(plain, SW_SHOWMINNOACTIVE);
+        assert!(sized(plain));
+        DestroyWindow(empty);
+        DestroyWindow(plain);
+    }
 }
 
 #[test]

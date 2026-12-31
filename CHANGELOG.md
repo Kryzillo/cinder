@@ -3,6 +3,17 @@
 Version numbers: before 1.0.0 the releases are called **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before 0.19.0 were numbered 3.0.0-beta.N.
 
+## Beta 0.21.5
+
+Not released yet.
+
+- Windows: Escape from Tarkov: Arena from the Battlestate Games launcher wasn't found, because the launcher's entry for it
+  has another name than expected. Arena and Tarkov also show the launcher's own drawings as covers.
+- Windows: a Roblox session didn't end when Roblox from the Xbox app was closed but stayed in the background.
+- Sober shows its icon in the library, and so does Roblox installed from its own website.
+- The library's square and wide pictures are made into upright covers: a logo's color fills the tile, an icon without a
+  background gets a dark shade of its own color, and anything else a blurred copy of itself behind it.
+
 ## Beta 0.21.4
 
 Not released yet.

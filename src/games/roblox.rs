@@ -5,8 +5,9 @@ use super::{Env, Game, Scan, Source, State};
 use std::path::PathBuf;
 
 /// One entry for each of `dirs` with a player in it, all under one id: the library makes one game of them.
-fn found(id: &str, dirs: Vec<PathBuf>, installed: impl Fn(&PathBuf) -> bool) -> Scan {
-    let games: Vec<Game> = dirs.iter().filter(|d| installed(d)).map(|d| Game { id: id.into(), name: "Roblox".into(), source: Source::Roblox, dir: d.clone(), ..Default::default() }).collect();
+/// `installed` gives where its logo would be.
+fn found(id: &str, dirs: Vec<PathBuf>, installed: impl Fn(&PathBuf) -> Option<PathBuf>) -> Scan {
+    let games: Vec<Game> = dirs.iter().filter_map(|d| Some((d, installed(d)?))).map(|(d, logo)| Game { id: id.into(), name: "Roblox".into(), source: Source::Roblox, dir: d.clone(), art: Some(logo).filter(|l| l.is_file()), ..Default::default() }).collect();
     let state = if games.is_empty() { State::NotInstalled } else { State::Found };
     // watched whether or not they are there: installing makes them
     Scan { games, state, watch: dirs, ..Default::default() }
@@ -26,7 +27,10 @@ pub fn scan(env: &Env) -> Scan {
     // where its installer puts it when run as administrator
     let system = std::env::var_os("ProgramFiles(x86)").filter(|_| env.system).map(|p| PathBuf::from(p).join("Roblox").join("Versions"));
     let versions = |d: &PathBuf| std::fs::read_dir(d).into_iter().flatten().flatten().map(|v| v.path()).collect::<Vec<_>>();
-    let mut scan = found("roblox:player", own.into_iter().chain(system).collect(), |d| versions(d).iter().any(|v| v.join("RobloxPlayerBeta.exe").is_file()));
+    let mut scan = found("roblox:player", own.into_iter().chain(system).collect(), |d| {
+        let version = versions(d).into_iter().find(|v| v.join("RobloxPlayerBeta.exe").is_file())?;
+        Some(["content", "textures", "loading", "robloxTilt.png"].iter().fold(version, |p, piece| p.join(piece)))
+    });
     // a version being unpacked changes only its own folder's date
     let inner: Vec<PathBuf> = scan.watch.iter().flat_map(versions).collect();
     scan.watch.extend(inner);
@@ -37,7 +41,10 @@ pub fn scan(env: &Env) -> Scan {
 pub fn scan_sober(env: &Env) -> Scan {
     let system = env.system.then(|| PathBuf::from("/var/lib/flatpak"));
     let dirs = [env.home.join(".local/share/flatpak")].into_iter().chain(system).map(|d| d.join("app/org.vinegarhq.Sober")).collect();
-    found("roblox:sober", dirs, |d| d.join("current/active/files/bin/sober").is_file())
+    found("roblox:sober", dirs, |d| {
+        let files = d.join("current/active/files");
+        files.join("bin/sober").is_file().then(|| files.join("share/app-info/icons/flatpak/128x128@2/org.vinegarhq.Sober.png"))
+    })
 }
 
 #[cfg(test)]
@@ -62,7 +69,10 @@ mod tests {
         put(&versions.join("version-2").join("RobloxPlayerBeta.exe"), "x");
         let bloxstrap = env.local_data.join("Bloxstrap").join("Versions");
         put(&bloxstrap.join("version-2").join("RobloxPlayerBeta.exe"), "x");
+        let logo = versions.join("version-2").join("content").join("textures").join("loading").join("robloxTilt.png");
+        put(&logo, "x");
         let both = scan(&env);
+        assert_eq!(both.games.iter().map(|g| g.art.clone()).collect::<Vec<_>>(), [Some(logo), None]);
         assert_eq!(both.games.iter().map(|g| (g.id.as_str(), g.dir.clone())).collect::<Vec<_>>(), [("roblox:player", versions.clone()), ("roblox:player", bloxstrap.clone())]);
         // one game in the library, and a program of either folder is it, in a version that came after the scan too
         let lib = crate::games::demo(both.games, Vec::new());
@@ -79,6 +89,10 @@ mod tests {
         assert_eq!(lib.by_path(&versions.join("version-1").join("RobloxStudioBeta.exe")).map(|g| g.id.as_str()), Some("manual:studio"));
         let sober = env.home.join(".local/share/flatpak/app/org.vinegarhq.Sober");
         put(&sober.join("current/active/files/bin/sober"), "x");
+        assert_eq!(scan_sober(&env).games[0].art, None);
+        let icon = sober.join("current/active/files/share/app-info/icons/flatpak/128x128@2/org.vinegarhq.Sober.png");
+        put(&icon, "x");
+        assert_eq!(scan_sober(&env).games[0].art, Some(icon));
         assert_eq!(scan_sober(&env).games.iter().map(|g| (g.id.as_str(), g.dir.clone())).collect::<Vec<_>>(), [("roblox:sober", sober)]);
         let _ = std::fs::remove_dir_all(&tmp);
     }

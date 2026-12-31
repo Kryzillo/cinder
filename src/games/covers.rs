@@ -51,7 +51,7 @@ pub fn allowed(url: &str) -> bool {
 fn keep(file: &Path, bytes: &[u8]) -> bool {
     let part = file.with_extension("part");
     let written = file.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) && std::fs::write(&part, bytes).is_ok();
-    let kept = written && super::art::decode(&part).is_some() && std::fs::rename(&part, file).is_ok();
+    let kept = written && super::art::decode(&part, false).is_some() && std::fs::rename(&part, file).is_ok();
     if !kept {
         let _ = std::fs::remove_file(&part);
     }
@@ -218,7 +218,7 @@ pub(crate) mod tests {
         let wanted = vec![refused.clone(), there.clone(), quest.clone(), elsewhere.clone(), text.clone(), quest.clone()];
         run(&lib, wanted.clone(), &get, &[0]);
         assert_eq!(*asked.lock().unwrap(), [quest.url.clone(), text.url.clone(), refused.url.clone()], "not the one that's there, nor the one that isn't Epic's");
-        assert!(crate::games::art::decode(&quest.file).is_some(), "the picture is kept under the name the game's tile asks for");
+        assert!(crate::games::art::decode(&quest.file, false).is_some(), "the picture is kept under the name the game's tile asks for");
         let kept: Vec<String> = std::fs::read_dir(tmp.join("covers")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(kept.len(), 2, "what isn't a picture is thrown away, and nothing half-written stays: {kept:?}");
         {
