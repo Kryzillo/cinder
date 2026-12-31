@@ -109,7 +109,8 @@ SUPPORT_MATRIX.md has the full list under "Known limits". The ones people are mo
 [docs/release-signing.md](docs/release-signing.md) has both, with the steps only the owner can do.
 
 1. **Release key.** Written: since Beta 0.21.3 the updater installs nothing whose checksum list isn't signed with Cinder's key, so
-   a stolen GitHub account isn't enough to push a bad update. Left to do: sign a real release and update from it (check 8).
+   a stolen GitHub account isn't enough to push a bad update. Beta 0.21.3 is the first signed
+   release, and its updater accepted the signature on Linux. Left to do: 0.21.3 as published updating to the version after it (check 8).
    Copies older than 0.21.3 don't check signatures.
 2. **Windows code signing** through SignPath Foundation, which is free for open-source projects. The build, the uninstaller
    and CI are prepared and were run with a certificate made for the test. Left to do: the owner applies, SignPath accepts,
