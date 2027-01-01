@@ -5,11 +5,10 @@ counts changes made between releases. The betas before 0.19.0 were numbered 3.0.
 
 ## Beta 0.21.4
 
-Not released yet.
+Released 2026-12-31.
 
 - Pointing at a game in the library shows its **last session** (average FPS, 1% low, and the average GPU and CPU usage and
-  temperature)
-  over a blurred copy of its cover, with a green **Play** button. Play asks the game's launcher to start it. GOG
+  temperature) over a blurred copy of its cover, with a green **Play** button. Play asks the game's launcher to start it. GOG
   games on Windows, Roblox's own app and games you added yourself are started directly. For Minecraft: Java Edition,
   Escape from Tarkov and Arena it opens their launcher.
 - A game's own page has its **cover** and a **Play** button, beside its time played, sessions and last time played.
