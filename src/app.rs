@@ -50,6 +50,20 @@ pub const PAGES: [(Page, &str, &str); 15] = [
     (Page::Settings, icon::GEAR_SIX, "Settings"),
 ];
 
+/// A version as the sidebar shows it: "0.21.4", or "0.22.0 Pre-release 1".
+fn version_label(version: &str) -> String {
+    match version.split_once("-pre.") {
+        Some((version, n)) => format!("{version} Pre-release {n}"),
+        None => version.into(),
+    }
+}
+
+/// The size a version is written at to fit `room`: a pre-release's is long.
+fn version_size(p: &egui::Painter, version: &str, room: f32) -> f32 {
+    let wide = p.layout_no_wrap(version.into(), regular(SMALL), Color32::WHITE).size().x;
+    SMALL * (room / wide).min(1.0)
+}
+
 /// The sidebar section a page is listed under (each section's pages sit together in PAGES).
 pub fn section(page: Page) -> &'static str {
     match page {
@@ -266,6 +280,8 @@ pub struct App {
     pub key_edit: Option<Action>,
     pub key_note: Option<String>,
     pub query: String,
+    /// The page goes to its top with the next frame.
+    to_top: bool,
     pub busy: Option<&'static str>,
     pub setup_needed: bool,
     /// Windows: the hardware service as a thread last found it, every 2 s. The pages are drawn under the lock on
@@ -436,6 +452,7 @@ impl App {
             closing_for_update: false,
             update_failed: None,
             settings_error,
+            to_top: false,
             show_update: 0,
             show_experimental: 0,
             hud,
@@ -942,10 +959,29 @@ impl App {
     }
 
     /// Goes to a page. Health opens on the part its mark in the sidebar is about, when that is the system's log.
+    /// Asked for again while it's open, a page goes back to how it starts: out of a game or a drive, on its first tab and
+    /// at its top. What was being edited stays.
     fn open(&mut self, page: Page, data: &Shared) {
+        let again = self.page == page;
         self.page = page;
         self.query.clear(); // Processes and Sensors each search their own list
-        if page == Page::Health && data.health.alarm() != Some(crate::health::Verdict::Critical) && data.crashes.alarm(crate::tune::unix_now()) {
+        if again {
+            self.to_top = true;
+            match page {
+                Page::Games => {
+                    self.games = Default::default();
+                    self.library_ui.restart();
+                    self.sessions_ui.unask();
+                }
+                Page::Drives => self.drives_tab = 0,
+                Page::Health => (self.health_ui.section, self.health_ui.open) = Default::default(),
+                Page::History => self.history = Default::default(),
+                Page::Stress => (self.stress_ui.tab, self.stress_ui.open) = Default::default(),
+                // (the dialog that names a profile saves the tab it was opened on)
+                Page::Tuning if !self.tuning.naming => self.tuning.tab = 0,
+                _ => {}
+            }
+        } else if page == Page::Health && data.health.alarm() != Some(crate::health::Verdict::Critical) && data.crashes.alarm(crate::tune::unix_now()) {
             self.health_ui.section = pages::health::Section::Crashes;
         }
     }
@@ -966,7 +1002,10 @@ impl App {
         let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         p.image(crate::chrome::logo(ui.ctx()).id(), logo.expand(3.0), uv, Color32::WHITE);
         if !compact {
-            p.text(pos2(logo.right() + 11.0, r.center().y - 8.0), Align2::LEFT_CENTER, "Cinder", semibold(TITLE), pal().text);
+            let name = p.text(pos2(logo.right() + 11.0, r.center().y - 8.0), Align2::LEFT_CENTER, "Cinder", semibold(TITLE), pal().text);
+            let (at, version) = (pos2(name.right() + 7.0, name.center().y + 1.0), version_label(env!("CARGO_PKG_VERSION")));
+            let size = version_size(p, &version, r.right() - at.x);
+            p.text(at, Align2::LEFT_CENTER, version, regular(size), pal().text3);
             p.text(pos2(logo.right() + 11.0, r.center().y + 9.0), Align2::LEFT_CENTER, "Hardware monitor", regular(SMALL), pal().text3);
         }
         ui.add_space(10.0);
@@ -1583,6 +1622,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        pages::games::say_failed(self);
         let ctx = ui.ctx().clone();
         self.poll_jobs(&ctx);
         self.drawn.get_or_insert_with(std::time::Instant::now);
@@ -1620,7 +1660,11 @@ impl eframe::App for App {
                 pages::overlay::footer(self, ui, &data);
                 pages::overlay::preview(self, ui, &data);
             }
-            egui::ScrollArea::vertical().id_salt(self.page).auto_shrink([false, false]).show(ui, |ui| {
+            let mut area = egui::ScrollArea::vertical().id_salt(self.page).auto_shrink([false, false]);
+            if std::mem::take(&mut self.to_top) {
+                area = area.vertical_scroll_offset(0.0);
+            }
+            area.show(ui, |ui| {
                 egui::Frame::new().inner_margin(egui::Margin { left: 32, right: 32, top: 6, bottom: 32 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -1658,6 +1702,46 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_version_beside_the_name_fits() {
+        assert_eq!((version_label("0.21.4"), version_label("0.22.0-pre.1")), ("0.21.4".into(), "0.22.0 Pre-release 1".into()));
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut sizes = Vec::new();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            // the room beside the name in the sidebar's 208 px
+            let room = 208.0 - 47.0 - 7.0 - ui.painter().layout_no_wrap("Cinder".into(), semibold(TITLE), Color32::WHITE).size().x;
+            sizes = ["0.21.4", "0.22.10-pre.12"].map(|v| version_size(ui.painter(), &version_label(v), room)).to_vec();
+        });
+        out.textures_delta.clear(); // (dropped unapplied, it asserts)
+        assert!(sizes[0] == SMALL && sizes[1] >= 9.5, "{sizes:?}");
+    }
+
+    #[test]
+    fn a_page_asked_for_again_goes_back_to_its_start() {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, false, None);
+        let data = Shared::default();
+        app.page = Page::Overview;
+        (app.games.tab, app.games.open) = (1, Some("steam:1".into()));
+        app.open(Page::Games, &data);
+        assert_eq!((app.games.tab, app.games.open.as_deref()), (1, Some("steam:1")), "coming back finds it as it was left");
+        app.open(Page::Games, &data);
+        assert_eq!((app.page, app.games.tab, app.games.open.as_deref(), app.to_top), (Page::Games, 0, None, true));
+        for page in [Page::Drives, Page::Health, Page::Stress, Page::Tuning] {
+            app.open(page, &data);
+            (app.drives_tab, app.stress_ui.tab, app.stress_ui.open, app.tuning.tab) = (2, 1, Some(5), 1);
+            (app.health_ui.section, app.health_ui.open) = (pages::health::Section::Crashes, Some("drive".into()));
+            app.open(page, &data);
+            match page {
+                Page::Drives => assert_eq!(app.drives_tab, 0),
+                Page::Stress => assert_eq!((app.stress_ui.tab, app.stress_ui.open), (0, None)),
+                Page::Tuning => assert_eq!(app.tuning.tab, 0),
+                _ => assert_eq!((app.health_ui.section, app.health_ui.open.as_deref()), (pages::health::Section::Drives, None)),
+            }
+        }
+    }
 
     #[test]
     fn the_pages_are_in_order() {
@@ -2247,7 +2331,7 @@ mod tests {
         let now = crate::tune::unix_now();
         let mut data = Shared::default();
         let mut opened = |data: &Shared, page: Page| {
-            app.health_ui.section = Section::Drives;
+            (app.health_ui.section, app.page) = (Section::Drives, Page::Overview);
             app.open(page, data);
             app.health_ui.section == Section::Crashes
         };

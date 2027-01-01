@@ -1739,17 +1739,45 @@ fn is_link(p: &Path) -> bool {
     p.to_str().is_some_and(|s| s.starts_with("https://"))
 }
 
+/// A web page. Call it on a thread of its own.
+fn open_link(url: &str) {
+    if let Err(e) = shell_open(url, "", None) {
+        crate::diag::log(&format!("the browser didn't open: {e}"));
+    }
+}
+
+/// Starts a game, or asks its launcher to, on a thread of its own; `done` hears whether that worked. (Safe mode sets
+/// nothing here that a game would inherit.)
+pub fn start(what: crate::games::start::Start, _safe: bool, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    use crate::games::start::{Start, folder};
+    std::thread::spawn(move || {
+        let r = match what {
+            Start::Link(link) => shell_open(&link, "", None),
+            Start::App(app) => shell_open(&format!("shell:AppsFolder\\{app}"), "", None),
+            Start::Program(program, args) => shell_open(&program.to_string_lossy(), &args, folder(&program)),
+            Start::In(dir, program, args) => shell_open(&program.to_string_lossy(), &args, Some(&dir)),
+        };
+        done(match r {
+            // the user said no to Windows' own question
+            Err(e) if e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_CANCELLED as i32) => Ok(()),
+            r => r.map_err(|e| e.to_string()),
+        });
+    });
+}
+
 /// Through the shell: explorer.exe opens the Documents folder instead when a link has a "=" in it. Call it on a
 /// thread of its own.
-fn open_link(url: &str) {
+fn shell_open(file: &str, args: &str, dir: Option<&Path>) -> std::io::Result<()> {
     use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
     use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
-    let (verb, file) = (wide("open"), wide(url));
+    let (verb, file, args, dir) = (wide("open"), wide(file), wide(args), dir.map(|d| wide(&d.to_string_lossy())));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI, // done before the thread ends
         lpVerb: verb.as_ptr(),
         lpFile: file.as_ptr(),
+        lpParameters: args.as_ptr(),
+        lpDirectory: dir.as_ref().map_or(null(), |d| d.as_ptr()),
         nShow: windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
         ..Default::default()
     };
@@ -1758,9 +1786,7 @@ fn open_link(url: &str) {
         CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _);
         ShellExecuteExW(&mut info) != 0
     };
-    if !opened {
-        crate::diag::log(&format!("the browser didn't open: {}", std::io::Error::last_os_error()));
-    }
+    if opened { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 /// When the process that has this pid now started (`Proc::start`; 0 for one Windows won't open, there too).
@@ -2177,5 +2203,26 @@ mod tests {
         assert_eq!(gpu["LUID_0X00000000_0X0000AAAA"], 5.0);
         let procs = engine_busy(&rows, true);
         assert_eq!((procs["100"], procs["200"], procs["400"]), (40.0, 40.0, 30.0));
+    }
+
+    #[test]
+    fn a_game_is_started_and_one_that_cant_be_says_so() {
+        use crate::games::start::Start;
+        let run = |what| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            super::start(what, false, move |r| drop(tx.send(r)));
+            rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap()
+        };
+        let mark = std::env::temp_dir().join(format!("cinder-start-{}", std::process::id()));
+        let _ = std::fs::remove_file(&mark);
+        assert_eq!(run(Start::In(std::env::temp_dir(), r"C:\Windows\System32\cmd.exe".into(), format!("/c type nul > cinder-start-{}", std::process::id()))), Ok(()));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !mark.is_file() {
+            assert!(std::time::Instant::now() < until, "the program didn't run");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = std::fs::remove_file(&mark);
+        assert!(run(Start::Program(std::env::temp_dir().join("cinder-no-such-game.exe"), String::new())).is_err());
+        assert!(run(Start::App("Example.NoSuchGame_8wekyb3d8bbwe!Game".into())).is_err());
     }
 }

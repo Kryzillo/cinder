@@ -1,13 +1,14 @@
 //! Roblox: its own app on Windows, also as the Microsoft Store and the Bloxstrap family install it, and Sober, which runs
 //! it on Linux (a Flatpak). One library entry, whichever experience is played: the app is the only program there is.
 
+use super::start::Start;
 use super::{Env, Game, Scan, Source, State};
 use std::path::PathBuf;
 
 /// One entry for each of `dirs` with a player in it, all under one id: the library makes one game of them.
-/// `installed` gives where its logo would be.
-fn found(id: &str, dirs: Vec<PathBuf>, installed: impl Fn(&PathBuf) -> Option<PathBuf>) -> Scan {
-    let games: Vec<Game> = dirs.iter().filter_map(|d| Some((d, installed(d)?))).map(|(d, logo)| Game { id: id.into(), name: "Roblox".into(), source: Source::Roblox, dir: d.clone(), art: Some(logo).filter(|l| l.is_file()), ..Default::default() }).collect();
+/// `installed` gives where its logo would be, and what starts it.
+fn found(id: &str, dirs: Vec<PathBuf>, installed: impl Fn(&PathBuf) -> Option<(PathBuf, Start)>) -> Scan {
+    let games: Vec<Game> = dirs.iter().filter_map(|d| Some((d, installed(d)?))).map(|(d, (logo, start))| Game { start: Some(start), id: id.into(), name: "Roblox".into(), source: Source::Roblox, dir: d.clone(), art: Some(logo).filter(|l| l.is_file()), ..Default::default() }).collect();
     let state = if games.is_empty() { State::NotInstalled } else { State::Found };
     // watched whether or not they are there: installing makes them
     Scan { games, state, watch: dirs, ..Default::default() }
@@ -28,9 +29,19 @@ pub fn scan(env: &Env) -> Scan {
     let system = std::env::var_os("ProgramFiles(x86)").filter(|_| env.system).map(|p| PathBuf::from(p).join("Roblox").join("Versions"));
     let versions = |d: &PathBuf| std::fs::read_dir(d).into_iter().flatten().flatten().map(|v| v.path()).collect::<Vec<_>>();
     let mut scan = found("roblox:player", own.into_iter().chain(system).collect(), |d| {
-        let version = versions(d).into_iter().find(|v| v.join("RobloxPlayerBeta.exe").is_file())?;
-        Some(["content", "textures", "loading", "robloxTilt.png"].iter().fold(version, |p, piece| p.join(piece)))
+        let version = versions(d).into_iter().filter(|v| v.join("RobloxPlayerBeta.exe").is_file()).max_by_key(|v| v.metadata().and_then(|m| m.modified()).ok())?;
+        // a Bloxstrap and its like start Roblox themselves, with the user's settings (2026: Bloxstrap's program became Corestrap.exe)
+        let strap = d.parent().and_then(|p| [p.file_name()?.to_str()?, "Corestrap"].map(|n| p.join(format!("{n}.exe"))).into_iter().find(|e| e.is_file()));
+        let start = strap.map_or_else(|| Start::Program(version.join("RobloxPlayerBeta.exe"), String::new()), |e| Start::Program(e, "-player".into()));
+        Some((["content", "textures", "loading", "robloxTilt.png"].iter().fold(version, |p, piece| p.join(piece)), start))
     });
+    // one entry, so one way to start it: a Bloxstrap rather than the plain app, else the newest
+    let rank = |g: &Game| match &g.start {
+        Some(Start::Program(e, args)) => Some((!args.is_empty(), e.parent()?.metadata().and_then(|m| m.modified()).ok())),
+        _ => None,
+    };
+    let best = scan.games.iter().max_by_key(|g| rank(g)).and_then(|g| g.start.clone());
+    scan.games.iter_mut().for_each(|g| g.start = best.clone());
     // a version being unpacked changes only its own folder's date
     let inner: Vec<PathBuf> = scan.watch.iter().flat_map(versions).collect();
     scan.watch.extend(inner);
@@ -43,7 +54,7 @@ pub fn scan_sober(env: &Env) -> Scan {
     let dirs = [env.home.join(".local/share/flatpak")].into_iter().chain(system).map(|d| d.join("app/org.vinegarhq.Sober")).collect();
     found("roblox:sober", dirs, |d| {
         let files = d.join("current/active/files");
-        files.join("bin/sober").is_file().then(|| files.join("share/app-info/icons/flatpak/128x128@2/org.vinegarhq.Sober.png"))
+        files.join("bin/sober").is_file().then(|| (files.join("share/app-info/icons/flatpak/128x128@2/org.vinegarhq.Sober.png"), super::start::flatpak("org.vinegarhq.Sober")))
     })
 }
 
@@ -74,6 +85,9 @@ mod tests {
         let both = scan(&env);
         assert_eq!(both.games.iter().map(|g| g.art.clone()).collect::<Vec<_>>(), [Some(logo), None]);
         assert_eq!(both.games.iter().map(|g| (g.id.as_str(), g.dir.clone())).collect::<Vec<_>>(), [("roblox:player", versions.clone()), ("roblox:player", bloxstrap.clone())]);
+        put(&env.local_data.join("Bloxstrap").join("Bloxstrap.exe"), "x");
+        let strap = Some(Start::Program(env.local_data.join("Bloxstrap").join("Bloxstrap.exe"), "-player".into()));
+        assert!(scan(&env).games.iter().all(|g| g.start == strap), "the one the user set up, also with the plain app there");
         // one game in the library, and a program of either folder is it, in a version that came after the scan too
         let lib = crate::games::demo(both.games, Vec::new());
         assert_eq!(lib.games.len(), 1);

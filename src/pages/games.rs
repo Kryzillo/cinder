@@ -1,6 +1,7 @@
 //! The Games page's Library tab: the games found on this PC (`App::lib`) as a grid of tiles, with their covers where
 //! the launcher keeps one on this PC or Cinder downloaded one (Epic Games), and the controls to add, rename, hide, and tie a program to a game or untie
-//! it. Clicking a game opens its history: `app.games.open` is set to its id.
+//! it. Clicking a game opens its history: `app.games.open` is set to its id. Under the pointer a cover turns into the
+//! game's last session and a Play button (`hover_panel`).
 //!
 //! The window only ever copies the library (when it changed) and paints: scanning, checking a typed path and
 //! decoding covers each happen on a thread of their own.
@@ -16,11 +17,20 @@ use egui::{Align, Color32, ColorImage, CursorIcon, FontId, Layout, Painter, Pos2
 use egui_phosphor::regular as icon;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// A game's history, from the session store: seconds played in all, and when it was last played (Unix seconds).
 pub type Played = (u64, u64);
+
+/// What a tile shows under the pointer.
+#[derive(Clone, Copy, Default)]
+struct Recent {
+    /// The last finished session: average FPS, 1% low, and the average use of the graphics card and the processor (%).
+    last: Option<[Option<f32>; 4]>,
+    /// A session of it is open now.
+    playing: bool,
+}
 
 /// The narrowest a tile gets; a row holds as many as fit.
 const TILE_W: f32 = 150.0;
@@ -34,17 +44,19 @@ const MAX_DECODING: usize = 4;
 const REFRESH: Duration = Duration::from_secs(15);
 /// How often the open "Add a game" dialog asks which programs are running.
 const RUNNING: Duration = Duration::from_secs(2);
+/// How long a game's Play button rests after it was pressed.
+const STARTING: Duration = Duration::from_secs(10);
 
 enum Cover {
     Loading,
     /// Not a picture Cinder can show: the tile shows the name instead.
     Failed,
-    /// With the frame it was last drawn in.
-    Ready(TextureHandle, u64),
+    /// The cover and its blurred copy, with the frame it was last drawn in.
+    Ready([TextureHandle; 2], u64),
 }
 
 /// A decoder's answer: the file, and its picture if it is one.
-type Decoded = (PathBuf, Option<ColorImage>);
+type Decoded = (PathBuf, Option<[ColorImage; 2]>);
 
 /// The covers decoded so far, by file.
 struct Covers {
@@ -63,7 +75,7 @@ impl Covers {
     fn collect(&mut self, ctx: &egui::Context) {
         let frame = ctx.cumulative_frame_nr();
         while let Ok((path, img)) = self.done.1.try_recv() {
-            let cover = img.map_or(Cover::Failed, |img| Cover::Ready(ctx.load_texture("cover", img, egui::TextureOptions::LINEAR), frame));
+            let cover = img.map_or(Cover::Failed, |img| Cover::Ready(img.map(|img| ctx.load_texture("cover", img, egui::TextureOptions::LINEAR)), frame));
             self.slots.insert(path, cover);
         }
         while self.slots.values().filter(|c| matches!(c, Cover::Ready(..))).count() > MAX_COVERS {
@@ -75,7 +87,7 @@ impl Covers {
     }
 
     /// The cover in `file` (`crop`: see `art::decode`), once it's decoded. Asking is what starts the decode, so only tiles on screen ask.
-    fn get(&mut self, ctx: &egui::Context, file: &Path, crop: bool) -> Option<TextureHandle> {
+    fn get(&mut self, ctx: &egui::Context, file: &Path, crop: bool) -> Option<[TextureHandle; 2]> {
         match self.slots.get_mut(file) {
             Some(Cover::Ready(texture, used)) => {
                 *used = ctx.cumulative_frame_nr();
@@ -90,7 +102,10 @@ impl Covers {
         }
         let (tx, ctx, path) = (self.done.0.clone(), ctx.clone(), file.to_path_buf());
         let work = move || {
-            let img = games::art::decode(&path, crop);
+            let img = games::art::decode(&path, crop).map(|img| {
+                let soft = games::art::blurred(&img);
+                [img, soft]
+            });
             let _ = tx.send((path, img));
             ctx.request_repaint();
         };
@@ -152,9 +167,21 @@ pub struct LibraryUi {
     add: Option<Add>,
     edit: Option<Edit>,
     refreshed: Option<Instant>,
+    /// The game Play was last pressed for, and when.
+    started: Option<(String, Instant)>,
+    /// A game that didn't start and what to say about it, from its thread.
+    failed: Arc<Mutex<Option<(String, String)>>>,
     /// Play history for the fixture's games, where the session store has none.
     #[cfg(test)]
     fake_played: HashMap<String, Played>,
+}
+
+impl LibraryUi {
+    /// Back to the library itself, whole.
+    pub fn restart(&mut self) {
+        self.hidden = 0;
+        self.search.clear();
+    }
 }
 
 /// The running programs to offer in the "Add a game" dialog: those with a program file the library doesn't know,
@@ -172,6 +199,8 @@ fn unknown(lib: &Lib, seen: Vec<Seen>) -> Vec<(String, PathBuf)> {
 struct Out {
     /// The game whose history to open.
     open: Option<String>,
+    /// The game to start.
+    play: Option<String>,
     toast: Option<(String, bool)>,
 }
 
@@ -184,6 +213,36 @@ fn history(data: &Shared) -> HashMap<&str, Played> {
         *e = (e.0 + s.secs(), e.1.max(s.end));
     }
     out
+}
+
+/// A game's last session and whether it's running now.
+fn recent(data: &Shared, id: &str) -> Recent {
+    let avg = |s: &crate::sessions::Session, key| s.stat(key).map(|s| s.avg);
+    let last = data.sessions.list.iter().filter(|s| s.game == id).max_by_key(|s| s.end);
+    Recent { last: last.map(|s| [s.fps.map(|f| f.avg), s.fps.and_then(|f| f.low1), avg(s, "gpu_use"), avg(s, "cpu_use")]), playing: data.sessions.open.iter().any(|l| l.s.game == id) }
+}
+
+/// Starts a game of the library.
+fn play(app: &mut App, ctx: &egui::Context, id: &str) {
+    let Some((name, start)) = games::lock(&app.lib).get(id).and_then(|g| Some((g.name.clone(), g.starts()?))) else { return };
+    app.toast(format!("Starting “{name}”…"), true);
+    app.library_ui.started = Some((id.to_string(), Instant::now()));
+    let (failed, ctx, id) = (app.library_ui.failed.clone(), ctx.clone(), id.to_string());
+    crate::sys::start(start, app.safe.is_some(), move |r| {
+        if let Err(why) = r {
+            *failed.lock().unwrap() = Some((id, format!("“{name}” couldn't be started: {why}")));
+            ctx.request_repaint();
+        }
+    });
+}
+
+/// Says that a game didn't start, on whichever page that is heard.
+pub fn say_failed(app: &mut App) {
+    let failed = app.library_ui.failed.lock().unwrap().take();
+    if let Some((id, why)) = failed {
+        app.library_ui.started.take_if(|s| s.0 == id);
+        app.toast_unlogged(why); // it names a game
+    }
 }
 
 /// Buttons at the right of the page's title while this tab is open.
@@ -208,7 +267,10 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         let found = found.or(fake.get(id).copied());
         found
     };
-    let out = page(&mut app.library_ui, ui, &app.lib, &played, &crate::sessions::Detector::seen, crate::tune::unix_now());
+    let out = page(&mut app.library_ui, ui, &app.lib, &played, &|id| recent(data, id), &crate::sessions::Detector::seen, crate::tune::unix_now());
+    if let Some(id) = &out.play {
+        play(app, ui.ctx(), id);
+    }
     if let Some((text, ok)) = out.toast {
         app.toast(text, ok);
     }
@@ -287,26 +349,107 @@ fn combo(ui: &mut Ui, id: &str, width: f32, selected: &str, options: impl FnOnce
     egui::ComboBox::from_id_salt(id).width(width).icon(caret).selected_text(RichText::new(selected).font(regular(BODY))).show_ui(ui, options);
 }
 
+/// What was done to a tile.
+#[derive(PartialEq)]
+enum Hit {
+    Open,
+    Options,
+    Play,
+}
+
+/// Over a cover the pointer is on: the last session's figures in its upper half and Play in its lower one, on the
+/// cover out of focus. Returns whether Play was pressed.
+fn hover_panel(ui: &mut Ui, cover: Rect, soft: Option<&TextureHandle>, g: &Game, recent: Recent, starting: bool, id: egui::Id) -> bool {
+    // the same in both themes: the picture is darkened until white reads on any of them
+    const TEXT: Color32 = Color32::WHITE;
+    let p = ui.painter().clone();
+    if let Some(soft) = soft {
+        egui::Image::from_texture(soft).corner_radius(10).paint_at(ui, cover);
+    }
+    p.rect_filled(cover, 10, Color32::from_black_alpha(if soft.is_some() { 140 } else { 200 }));
+    let (top, bottom) = cover.split_top_bottom_at_fraction(0.5);
+    let top = Rect::from_min_max(top.min + vec2(12.0, 10.0), top.max - vec2(12.0, 2.0));
+    let Some(last) = recent.last else {
+        let mut job = LayoutJob::simple("No sessions yet".into(), medium(BODY), TEXT, top.width());
+        job.halign = Align::Center;
+        let text = p.layout_job(job);
+        p.galley(pos2(top.center().x, top.center().y - text.size().y / 2.0), text, TEXT);
+        return play_button(ui, bottom, g, recent, starting, id);
+    };
+    let whole = |v: Option<f32>, unit: &str| v.filter(|v| v.is_finite()).map_or("—".to_string(), |v| format!("{v:.0}{unit}"));
+    let rows = [("Average FPS", whole(last[0], "")), ("1% low", whole(last[1], "")), ("GPU usage", whole(last[2], "%")), ("CPU usage", whole(last[3], "%"))];
+    let step = (top.height() / 5.0).min(26.0);
+    let y = |n: usize| top.top() + step * (n as f32 + 0.5);
+    p.text(pos2(top.left(), y(0)), egui::Align2::LEFT_CENTER, "Last session", medium(SMALL), TEXT.gamma_multiply(0.75));
+    for (n, (name, value)) in rows.iter().enumerate() {
+        p.text(pos2(top.left(), y(n + 1)), egui::Align2::LEFT_CENTER, *name, regular(SMALL), TEXT);
+        p.text(pos2(top.right(), y(n + 1)), egui::Align2::RIGHT_CENTER, value, semibold(BODY), TEXT);
+    }
+    play_button(ui, bottom, g, recent, starting, id)
+}
+
+/// The Play button that fills `half` of a cover, or why there is none.
+fn play_button(ui: &mut Ui, half: Rect, g: &Game, recent: Recent, starting: bool, id: egui::Id) -> bool {
+    let p = ui.painter().clone();
+    let rect = Rect::from_min_max(half.min + vec2(10.0, 4.0), half.max - vec2(10.0, 10.0));
+    if g.starts().is_none() {
+        let mut job = LayoutJob::simple("Cinder doesn't know how to start this game".into(), regular(SMALL), Color32::WHITE, rect.width());
+        job.halign = Align::Center;
+        let text = p.layout_job(job);
+        p.galley(pos2(rect.center().x, rect.center().y - text.size().y / 2.0), text, Color32::WHITE);
+        return false;
+    }
+    let (label, ready) = match (recent.playing, starting) {
+        (true, _) => ("Playing", false),
+        (_, true) => ("Starting…", false),
+        _ => ("Play", true),
+    };
+    // (it takes the clicks while it rests too: a double click's second one isn't for the tile under it)
+    let resp = ui.interact(rect, id, Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ready, format!("{label} {}", g.name)));
+    let (fill, _, fg) = button_colors(pal(), Kind::Go, true, resp.hovered() && ready, resp.is_pointer_button_down_on());
+    p.rect_filled(rect, 10, if ready { fill } else { fill.gamma_multiply(0.5) });
+    if focus_visible(&resp) {
+        p.rect_stroke(rect.expand(2.0), 12, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
+    }
+    let fg = if ready { fg } else { Color32::WHITE };
+    let c = rect.center();
+    if ready {
+        let tip = c - vec2(0.0, 13.0);
+        p.add(egui::Shape::convex_polygon(vec![tip + vec2(-10.0, -14.0), tip + vec2(15.0, 0.0), tip + vec2(-10.0, 14.0)], fg, Stroke::NONE));
+    }
+    p.text(c + vec2(0.0, if ready { 18.0 } else { 0.0 }), egui::Align2::CENTER_CENTER, label, semibold(TITLE), fg);
+    if !ready {
+        return false;
+    }
+    let pressed = resp.clicked();
+    resp.on_hover_cursor(CursorIcon::PointingHand);
+    pressed
+}
+
 /// One game's tile in `rect`: its cover, or its name where there's no cover to show, then its name, launcher and
-/// playtime. Returns whether the tile, and whether its options button, was clicked.
-fn tile(ui: &mut Ui, covers: &mut Covers, rect: Rect, g: &Game, place: &str, history: Option<Played>, now: u64) -> (bool, bool) {
+/// playtime. `recent` is asked only for the tile that shows it.
+#[allow(clippy::too_many_arguments)]
+fn tile(ui: &mut Ui, covers: &mut Covers, rect: Rect, g: &Game, place: &str, history: Option<Played>, recent: &dyn Fn(&str) -> Recent, starting: bool, now: u64) -> Option<Hit> {
     let id = ui.scope_id().with(("game", &g.id));
+    // by the keyboard the tile, Play and the options follow each other. Read first: Tab has moved on once they're added
+    let ids = [id, id.with("play"), id.with("options")];
+    let keyed = ids.iter().any(|id| ui.ctx().read_response(*id).is_some_and(|r| focus_visible(&r)));
     let resp = ui.interact(rect, id, Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &g.name));
     let cover = Rect::from_min_size(rect.min, vec2(rect.width(), rect.height() - TEXT_H));
-    // on top of the tile, so a click on it is its own
-    let dots = Rect::from_min_size(pos2(rect.right() - 26.0, cover.bottom() + 5.0), vec2(26.0, 26.0));
-    let menu = ui.interact(dots, id.with("options"), Sense::click());
-    menu.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Options for {}", g.name)));
+    let over = resp.contains_pointer() || keyed || focus_visible(&resp);
     let p = ui.painter().clone();
     p.rect(cover, 10, pal().raised, Stroke::new(1.0, if resp.hovered() { pal().border_hi } else { pal().border }), StrokeKind::Inside);
-    match g.art.as_deref().and_then(|file| covers.get(ui.ctx(), file, g.source == games::Source::Battlestate)) {
-        Some(texture) => {
+    let art = g.art.as_deref().and_then(|file| covers.get(ui.ctx(), file, g.source == games::Source::Battlestate));
+    match &art {
+        Some([texture, _]) => {
             // whole and undistorted (a square or wide picture was made upright when it was read)
             let size = texture.resolution_vec2();
             let fit = size * (cover.width() / size.x).min(cover.height() / size.y);
-            egui::Image::from_texture(&texture).corner_radius(10).paint_at(ui, Rect::from_center_size(cover.center(), fit));
+            egui::Image::from_texture(texture).corner_radius(10).paint_at(ui, Rect::from_center_size(cover.center(), fit));
         }
+        None if over => {} // the panel's text is there
         None => {
             let mut job = LayoutJob::simple(g.name.clone(), semibold(TITLE), pal().text2, cover.width() - 28.0);
             (job.halign, job.wrap.max_rows) = (Align::Center, 5);
@@ -314,6 +457,11 @@ fn tile(ui: &mut Ui, covers: &mut Covers, rect: Rect, g: &Game, place: &str, his
             p.galley(pos2(cover.center().x, cover.center().y - galley.size().y / 2.0), galley, pal().text2);
         }
     }
+    let play = over && hover_panel(ui, cover, art.as_ref().map(|a| &a[1]), g, recent(&g.id), starting, ids[1]);
+    // on top of the tile, so a click on it is its own
+    let dots = Rect::from_min_size(pos2(rect.right() - 26.0, cover.bottom() + 5.0), vec2(26.0, 26.0));
+    let menu = ui.interact(dots, ids[2], Sense::click());
+    menu.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Options for {}", g.name)));
     if focus_visible(&resp) {
         p.rect_stroke(cover.expand(2.0), 12, Stroke::new(2.0, pal().accent_fg), StrokeKind::Outside);
     }
@@ -336,13 +484,20 @@ fn tile(ui: &mut Ui, covers: &mut Covers, rect: Rect, g: &Game, place: &str, his
     let (open, options) = (resp.clicked(), menu.clicked());
     menu.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Rename, hide or remove");
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    match (cut, history) {
+    // (not over the figures)
+    let below = resp.hover_pos().is_some_and(|at| at.y > cover.bottom());
+    match (cut, history.filter(|_| below)) {
         (true, Some((_, full))) => resp.on_hover_text(format!("{}\n{full}", g.name)),
-        (true, None) => resp.on_hover_text(g.name.as_str()),
+        (true, None) if below => resp.on_hover_text(g.name.as_str()),
         (false, Some((_, full))) => resp.on_hover_text(full),
-        (false, None) => resp,
+        _ => resp,
     };
-    (open && !options, options)
+    match (play, options, open) {
+        (true, ..) => Some(Hit::Play),
+        (_, true, _) => Some(Hit::Options),
+        (.., true) => Some(Hit::Open),
+        _ => None,
+    }
 }
 
 /// How each launcher's scan went, and which launchers aren't read at all.
@@ -384,7 +539,7 @@ fn nothing(ui: &mut Ui, status: &[Status]) -> bool {
     })
 }
 
-fn page(state: &mut LibraryUi, ui: &mut Ui, lib: &Lib, history: &dyn Fn(&str) -> Option<Played>, seen: &dyn Fn() -> Vec<Seen>, now: u64) -> Out {
+fn page(state: &mut LibraryUi, ui: &mut Ui, lib: &Lib, history: &dyn Fn(&str) -> Option<Played>, recent: &dyn Fn(&str) -> Recent, seen: &dyn Fn() -> Vec<Seen>, now: u64) -> Out {
     let mut out = Out::default();
     // before the library's changes are looked at: a decode that found no file just before its download landed is then
     // dropped with the other failures, and tried again
@@ -515,6 +670,11 @@ fn page(state: &mut LibraryUi, ui: &mut Ui, lib: &Lib, history: &dyn Fn(&str) ->
     let w = ((width - GAP * (cols as f32 - 1.0)) / cols as f32).floor();
     let h = (w * 1.5).round() + TEXT_H;
     let mut options = None;
+    // a launcher takes a while to bring its game up
+    let starting = state.started.as_ref().filter(|(_, at)| at.elapsed() < STARTING).map(|(id, _)| id.clone());
+    if starting.is_some() {
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
     for line in shown.chunks(cols) {
         let (row, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
         for (n, (g, p)) in line.iter().enumerate() {
@@ -524,10 +684,11 @@ fn page(state: &mut LibraryUi, ui: &mut Ui, lib: &Lib, history: &dyn Fn(&str) ->
                 continue;
             }
             let place = if view.twins.contains(&games::name_key(&g.name)) { g.drive.as_str() } else { "" };
-            match tile(ui, &mut state.covers, rect, g, place, *p, now) {
-                (true, _) => out.open = Some(g.id.clone()),
-                (_, true) => options = Some(Edit { id: g.id.clone(), name: g.name.clone() }),
-                _ => {}
+            match tile(ui, &mut state.covers, rect, g, place, *p, recent, starting.as_ref() == Some(&g.id), now) {
+                Some(Hit::Open) => out.open = Some(g.id.clone()),
+                Some(Hit::Options) => options = Some(Edit { id: g.id.clone(), name: g.name.clone() }),
+                Some(Hit::Play) => out.play = Some(g.id.clone()),
+                None => {}
             }
         }
         ui.add_space(GAP);
@@ -798,7 +959,8 @@ pub fn demo(app: &mut App, ctx: &egui::Context, phase: usize) {
             let tint = [Color32::from_rgb(190, 70, 60), Color32::from_rgb(60, 120, 190), Color32::from_rgb(70, 160, 110), Color32::from_rgb(170, 130, 60), Color32::from_rgb(130, 90, 180)][n as usize % 5];
             let pixels = (0..w * h).map(|i| mix(tint, Color32::BLACK, (i / w) as f32 / h as f32 * 0.6)).collect();
             let img = ColorImage::new([w, h], pixels);
-            ui_state.covers.slots.insert(PathBuf::from(format!("example-cover-{n}")), Cover::Ready(ctx.load_texture("cover", img, egui::TextureOptions::LINEAR), u64::MAX - 1));
+            let soft = games::art::blurred(&img);
+            ui_state.covers.slots.insert(PathBuf::from(format!("example-cover-{n}")), Cover::Ready([img, soft].map(|img| ctx.load_texture("cover", img, egui::TextureOptions::LINEAR)), u64::MAX - 1));
         }
     }
     match phase {
@@ -853,6 +1015,79 @@ mod tests {
         }
     }
 
+    fn played_before(id: &str) -> Recent {
+        Recent { last: (id == "steam:1").then_some([Some(142.4), Some(97.6), Some(88.2), None]), playing: id == "steam:2" }
+    }
+
+    #[test]
+    fn a_game_under_the_pointer_shows_its_last_session_and_can_be_started() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let (mut state, lib): (_, Lib) = (LibraryUi::default(), Arc::new(Mutex::new(library())));
+        games::lock(&lib).games.iter_mut().find(|g| g.id == "steam:1").unwrap().steam_app = Some(1);
+        games::lock(&lib).games.iter_mut().find(|g| g.id == "steam:2").unwrap().steam_app = Some(2);
+        let d = draw(&ctx, 1100.0, &mut state, &lib);
+        assert!(!d.texts.contains(&"Play".into()) && !d.has("Last session"), "{:?}", d.texts);
+        let tile = |d: &Drawn, launcher: &str| {
+            let at = d.placed.iter().filter(|(t, _)| t == "Example Racing 4").map(|t| t.1).find(|r| d.placed.iter().any(|(t, l)| t.starts_with(launcher) && (l.left() - r.left()).abs() < 3.0 && l.top() > r.top() && l.top() < r.bottom() + 12.0));
+            let at = at.unwrap_or_else(|| panic!("no {launcher} tile: {:?}", d.placed));
+            *d.covers.iter().find(|c| (c.left() - at.left()).abs() < 6.0 && at.top() > c.bottom() && at.top() < c.bottom() + 30.0).unwrap()
+        };
+        let cover = tile(&d, "Steam");
+        frame(&ctx, 1100.0, &mut state, &lib, vec![Event::PointerMoved(cover.center_top() + vec2(0.0, 30.0))]);
+        let d = frame(&ctx, 1100.0, &mut state, &lib, Vec::new());
+        for text in ["Last session", "Average FPS", "142", "1% low", "98", "GPU usage", "88%", "CPU usage", "—", "Play"] {
+            assert!(cover.shrink(8.0).contains_rect(d.at(text)), "{text:?} at {:?} in {cover:?}", d.at(text));
+        }
+        assert!(d.at("Play").top() > cover.center().y && d.at("CPU usage").bottom() < cover.center().y, "figures above, Play below");
+        // the upper half still opens the game's history, the lower one starts it
+        let d = click(&ctx, 1100.0, &mut state, &lib, cover.center_top() + vec2(0.0, 30.0));
+        assert_eq!((d.out.open.as_deref(), d.out.play), (Some("steam:1"), None));
+        let d = click(&ctx, 1100.0, &mut state, &lib, cover.center_bottom() - vec2(0.0, 30.0));
+        assert_eq!((d.out.open, d.out.play.as_deref()), (None, Some("steam:1")));
+        // pressed: it rests for a while, and a click there does nothing else
+        state.started = Some(("steam:1".into(), Instant::now()));
+        let d = click(&ctx, 1100.0, &mut state, &lib, cover.center_bottom() - vec2(0.0, 30.0));
+        assert!(d.has("Starting…") && d.out.play.is_none() && d.out.open.is_none() && !d.texts.contains(&"Play".into()), "{:?}", d.texts);
+        // one Cinder can't start says so, and one never played has no figures
+        let cover = tile(&d, "Epic");
+        frame(&ctx, 1100.0, &mut state, &lib, vec![Event::PointerMoved(cover.center())]);
+        let d = frame(&ctx, 1100.0, &mut state, &lib, Vec::new());
+        assert!(d.has("No sessions yet") && d.has("doesn't know how to start") && !d.has("Last session"), "{:?}", d.texts);
+        // running already
+        let name = d.at("Example Tactics");
+        frame(&ctx, 1100.0, &mut state, &lib, vec![Event::PointerMoved(name.center())]);
+        let d = frame(&ctx, 1100.0, &mut state, &lib, Vec::new());
+        assert!(d.has("Playing") && !d.texts.contains(&"Play".into()), "{:?}", d.texts);
+    }
+
+    #[test]
+    fn play_is_reached_with_the_keyboard() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let (mut state, lib): (_, Lib) = (LibraryUi::default(), Arc::new(Mutex::new(library())));
+        games::lock(&lib).games.iter_mut().for_each(|g| g.start = crate::games::start::legendary("Example"));
+        draw(&ctx, 1100.0, &mut state, &lib);
+        let key = |key, shift| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers { shift, ..Default::default() } };
+        let mut press = |k, shift| {
+            frame(&ctx, 1100.0, &mut state, &lib, vec![key(k, shift)]).out.play.or(frame(&ctx, 1100.0, &mut state, &lib, Vec::new()).out.play)
+        };
+        // Tab through the page, trying Enter's stand-in (Space) only where Play has the focus
+        let at_play = |ctx: &egui::Context| ctx.memory(|m| m.focused()).is_some_and(|id| ctx.read_response(id).is_some_and(|r| r.rect.height() > 60.0 && r.rect.width() > r.rect.height()));
+        let mut met = 0;
+        for _ in 0..40 {
+            press(egui::Key::Tab, false);
+            met += at_play(&ctx) as u32;
+        }
+        assert!(met >= 3, "{met}: Play of each game is on the way");
+        while !at_play(&ctx) {
+            press(egui::Key::Tab, true);
+            met += 1;
+            assert!(met < 100, "backwards too");
+        }
+        assert!(press(egui::Key::Space, false).is_some());
+    }
+
     /// Two drives' folders as this system writes them, and what the page calls each drive.
     const DRIVES: [(&str, &str); 2] = if cfg!(windows) { [(r"D:\games", "D:"), (r"C:\Users\alex", "C:")] } else { [("/games", "/"), ("/home/alex", "/home")] };
 
@@ -875,7 +1110,7 @@ mod tests {
     fn frame(ctx: &egui::Context, width: f32, state: &mut LibraryUi, lib: &Lib, events: Vec<Event>) -> Drawn {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 4000.0))), events, ..Default::default() };
         let mut result = Out::default();
-        let mut out = ctx.run_ui(input, |ui| result = page(state, ui, lib, &history, &running, NOW));
+        let mut out = ctx.run_ui(input, |ui| result = page(state, ui, lib, &history, &played_before, &running, NOW));
         // dropping an output with its font upload unapplied asserts in debug builds
         out.textures_delta.clear();
         let mut drawn = Drawn { texts: Vec::new(), placed: Vec::new(), cards: Vec::new(), covers: Vec::new(), out: result };
@@ -1213,7 +1448,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let kind = |state: &LibraryUi, art: &str| match state.covers.slots.get(&root.join(art)) {
-            Some(Cover::Ready(texture, _)) => format!("ready {:?}", texture.resolution()),
+            Some(Cover::Ready(texture, _)) => format!("ready {:?}", texture[0].resolution()),
             Some(Cover::Failed) => "failed".into(),
             Some(Cover::Loading) => "loading".into(),
             None => "none".into(),
@@ -1233,16 +1468,16 @@ mod tests {
         let texture = |n: usize| ctx.load_texture("cover", ColorImage::new([2, 3], vec![Color32::from_gray(n as u8); 6]), egui::TextureOptions::LINEAR);
         let now = ctx.cumulative_frame_nr();
         for n in 0..MAX_COVERS + 10 {
-            covers.slots.insert(PathBuf::from(format!("{n}")), Cover::Ready(texture(n), if n < 20 { now } else { 0 }));
+            covers.slots.insert(PathBuf::from(format!("{n}")), Cover::Ready([texture(n), texture(n)], if n < 20 { now } else { 0 }));
         }
         covers.collect(&ctx);
         assert_eq!(covers.slots.len(), MAX_COVERS);
         assert!((0..20).all(|n| covers.slots.contains_key(Path::new(&n.to_string()))));
         // all of them on screen: none is dropped under the page
         for cover in covers.slots.values_mut() {
-            *cover = Cover::Ready(texture(0), now);
+            *cover = Cover::Ready([texture(0), texture(0)], now);
         }
-        covers.slots.insert("one more".into(), Cover::Ready(texture(1), now));
+        covers.slots.insert("one more".into(), Cover::Ready([texture(1), texture(1)], now));
         covers.collect(&ctx);
         assert_eq!(covers.slots.len(), MAX_COVERS + 1);
         // only a few are decoded at once: the rest wait their turn

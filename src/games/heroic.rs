@@ -1,6 +1,7 @@
 //! Heroic and Legendary on Linux: Epic games (Legendary's installed.json, which Heroic keeps a copy of its own of)
 //! and GOG games (Heroic's gog_store/installed.json, with the titles from its library cache).
 
+use super::start::{self, Start};
 use super::{Env, Game, Scan, Source, State};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ fn json(path: &Path) -> Result<Option<Value>, String> {
 }
 
 /// The Epic games in a Legendary installed.json: an object of installs by app name. DLC is not a game of its own.
-fn epic(file: &Value) -> Vec<Game> {
+fn epic(file: &Value, start: impl Fn(&str) -> Option<Start>) -> Vec<Game> {
     let installs = file.as_object().into_iter().flat_map(|o| o.iter());
     let game = |(app, v): (&String, &Value)| {
         let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
@@ -29,16 +30,17 @@ fn epic(file: &Value) -> Vec<Game> {
             return None;
         }
         // the same id the Epic launcher's own records give on Windows
-        let id = format!("epic:{}", text("app_name").unwrap_or(app).to_lowercase());
+        let app = text("app_name").unwrap_or(app);
+        let id = format!("epic:{}", app.to_lowercase());
         let name = text("title").map(String::from).or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))?;
-        Some(Game { id, name, source: Source::Epic, exe: text("executable").map(|e| dir.join(e)), dir, ..Default::default() })
+        Some(Game { id, name, source: Source::Epic, exe: text("executable").map(|e| dir.join(e)), dir, start: start(app), ..Default::default() })
     };
     installs.filter_map(game).collect()
 }
 
 /// The GOG games in Heroic's installed list. It has no titles: they come from Heroic's library cache, and a game
 /// the cache doesn't know goes by its folder's name.
-fn gog(installed: &Value, library: Option<&Value>) -> Vec<Game> {
+fn gog(installed: &Value, library: Option<&Value>, flatpak: bool) -> Vec<Game> {
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     let title = |app: &str| library?.get("games")?.as_array()?.iter().find(|g| g.get("app_name").and_then(Value::as_str) == Some(app)).and_then(|g| text(g, "title"));
     let game = |v: &Value| {
@@ -47,7 +49,7 @@ fn gog(installed: &Value, library: Option<&Value>) -> Vec<Game> {
             return None;
         }
         let name = title(&app).or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))?;
-        Some(Game { id: format!("gog:{app}"), name, source: Source::Gog, exe: text(v, "executable").map(|e| dir.join(e)), dir, ..Default::default() })
+        Some(Game { id: format!("gog:{app}"), name, source: Source::Gog, exe: text(v, "executable").map(|e| dir.join(e)), dir, start: start::heroic(&app, "gog", flatpak), ..Default::default() })
     };
     installed.get("installed").and_then(Value::as_array).into_iter().flatten().filter_map(game).collect()
 }
@@ -78,11 +80,11 @@ fn read(scan: &mut Scan, file: &Path, games: impl FnOnce(&Value) -> Vec<Game>) {
 /// Heroic, as installed by the distribution or its own package, and as a Flatpak.
 pub fn scan(env: &Env) -> Scan {
     let mut scan = Scan::default();
-    for config in [env.config.join("heroic"), env.home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic")] {
+    for (config, flatpak) in [(env.config.join("heroic"), false), (env.home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic"), true)] {
         let before = scan.games.len();
-        read(&mut scan, &config.join("legendaryConfig").join("legendary").join("installed.json"), epic);
+        read(&mut scan, &config.join("legendaryConfig").join("legendary").join("installed.json"), |v| epic(v, |app| start::heroic(app, "legendary", flatpak)));
         let library = json(&config.join("store_cache").join("gog_library.json")).ok().flatten();
-        read(&mut scan, &config.join("gog_store").join("installed.json"), |v| gog(v, library.as_ref()));
+        read(&mut scan, &config.join("gog_store").join("installed.json"), |v| gog(v, library.as_ref(), flatpak));
         // the covers Heroic keeps for the shortcuts it makes, by the game's own name there. Watched: they come a little
         // after the lists name the game.
         // shortcut: none for GOG games that bring an icon file of their own, which Heroic then uses; read the address in its
@@ -104,7 +106,7 @@ pub fn scan(env: &Env) -> Scan {
 /// Legendary on its own.
 pub fn scan_legendary(env: &Env) -> Scan {
     let mut scan = Scan::default();
-    read(&mut scan, &env.config.join("legendary").join("installed.json"), epic);
+    read(&mut scan, &env.config.join("legendary").join("installed.json"), |v| epic(v, start::legendary));
     if scan.state == State::NotInstalled && env.config.join("legendary").join("config.ini").is_file() {
         scan.state = State::Found;
     }

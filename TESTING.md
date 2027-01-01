@@ -518,6 +518,8 @@ The **Games** page, **Library** tab. It only reads the launchers' files.
       installed as a Flatpak or Snap.
 - [ ] Roblox (on Linux: Sober): is it listed once, and is a session recorded while you play? On Windows, close it so that it
       stays in the background: does the session end within about half a minute?
+- [ ] Point at a game: do its last session's figures match the game's page? Does **Play** start it, for each launcher you
+      have? (Minecraft: Java Edition and Tarkov open their launcher.)
 - [ ] Minecraft launcher: is Java Edition listed once it was started from the launcher, and recorded only while the game itself
       runs, not the launcher alone?
 - [ ] Windows: are Escape from Tarkov and Arena from the Battlestate Games launcher listed, and is a raid recorded as a

@@ -89,6 +89,13 @@ fn text(b: &[u8]) -> String {
     }
 }
 
+/// What starts the game, from its package's `appxmanifest.xml`: Windows starts it as the Start menu does.
+fn app(xml: &str) -> Option<super::start::Start> {
+    let tags = tags(xml);
+    let of = |tag: &str, key: &str| tags.iter().find(|t| t.0 == tag)?.1.iter().find(|a| a.0 == key).map(|a| a.1.as_str());
+    super::start::package(of("Identity", "Name")?, of("Identity", "Publisher")?, of("Application", "Id")?)
+}
+
 /// The game in one folder of a games folder: the Xbox app puts a game's files in `<Title>\Content`.
 fn game(title: &Path) -> Option<Game> {
     let dir = [title.join("Content"), title.to_path_buf()].into_iter().find(|d| d.join("MicrosoftGame.config").is_file())?;
@@ -103,7 +110,8 @@ fn game(title: &Path) -> Option<Game> {
     // only the plain file: the scaled variants beside it go by other names
     let art = c.logos.iter().map(|l| join(l)).find(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")));
     let exe = c.exe.as_deref().map(join);
-    Some(Game { id: format!("xbox:{}", c.identity.unwrap_or_else(|| folder.clone()).to_lowercase()), name: c.name.unwrap_or(folder), source: Source::Xbox, dir, exe, art, ..Default::default() })
+    let start = super::read_small(&dir.join("appxmanifest.xml"), 1 << 20).and_then(|b| app(&text(&b)));
+    Some(Game { start, id: format!("xbox:{}", c.identity.unwrap_or_else(|| folder.clone()).to_lowercase()), name: c.name.unwrap_or(folder), source: Source::Xbox, dir, exe, art, ..Default::default() })
 }
 
 /// The games on these drives.
@@ -231,6 +239,7 @@ mod tests {
         put(&quest.join("Art/Logo150.png"), "");
         put(&quest.join("bin/ExampleQuest.exe"), "");
         // a second drive, a config beside the files rather than in Content, and a name from the folder
+        put(&quest.join("appxmanifest.xml"), r#"<?xml version="1.0"?><Package><Identity Name="ExampleStudio.ExampleQuest" Publisher="CN=6FEF9772-62F8-4C8B-8DE0-70F628846515" Version="1.0.0.0"/><Applications><Application Id="Game" Executable="GameLaunchHelper.exe"/></Applications></Package>"#);
         put(&d.join("Games/Xbox/Minecraft Launcher/Content/MicrosoftGame.config"), r#"<Game><Identity Name="Microsoft.4297127D64EC6"/><ShellVisuals DefaultDisplayName="Minecraft Launcher"/></Game>"#);
         put(&d.join("Games/Xbox/Example Rogue/MicrosoftGame.config"), r#"<Game><Identity Name="Example.Rogue"/><ShellVisuals DefaultDisplayName="ms-resource:AppName" StoreLogo="Store.jpg"/></Game>"#);
         put(&d.join("Games/Xbox/Example Rogue/Store.jpg"), "");
@@ -249,6 +258,7 @@ mod tests {
         assert_eq!(got, [("xbox:examplestudio.examplequest", "Example Quest & Friends"), ("xbox:example.rogue", "Example Rogue")]);
         let g = &found.games[0];
         assert_eq!((g.source, g.dir.clone(), g.exe.clone(), g.art.clone()), (Source::Xbox, quest.clone(), Some(quest.join("bin").join("ExampleQuest.exe")), Some(quest.join("Art").join("Logo150.png"))), "the largest logo that is there");
+        assert_eq!((g.start.clone(), found.games[1].start.clone()), (Some(crate::games::start::Start::App("ExampleStudio.ExampleQuest_55nm5eh3cm0pr!Game".into())), None));
         assert_eq!((found.games[1].exe.clone(), found.games[1].art.clone()), (None, None), "a logo Cinder can't decode is no cover");
         // a drive without the marker is watched for one too: the app's first install there is seen
         assert_eq!(found.watch, [c.join(".GamingRoot"), c.join("XboxGames"), d.join(".GamingRoot"), d.join("Games").join("Xbox"), e.join(".GamingRoot")]);

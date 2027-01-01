@@ -1258,6 +1258,44 @@ pub fn open(path: &Path) {
     std::thread::spawn(move || std::process::Command::new("xdg-open").arg(p).status()); // reaped, so no zombie
 }
 
+/// Starts a game, or asks its launcher to, on a thread of its own; `done` hears whether that worked, which takes a few
+/// seconds to tell. `safe`: Cinder is in safe mode, and the game isn't handed what that set.
+pub fn start(what: crate::games::start::Start, safe: bool, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    use crate::games::start::{Start, folder};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    std::thread::spawn(move || {
+        let (program, args) = match what {
+            Start::Link(link) => ("xdg-open".into(), link),
+            Start::Program(program, args) => (program, args),
+            Start::App(_) | Start::In(..) => return done(Err("that is a Windows game".into())),
+        };
+        let mut c = Command::new(&program);
+        // a group of its own: what ends Cinder in a terminal doesn't end the game
+        c.args(args.split_whitespace()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+        if safe {
+            crate::app::SOFTWARE_VARS.iter().for_each(|v| _ = c.env_remove(v));
+        }
+        if let Some(dir) = folder(&program) {
+            c.current_dir(dir);
+        }
+        let mut child = match c.spawn() {
+            Ok(child) => child,
+            Err(e) => return done(Err(format!("{}: {e}", program.display()))),
+        };
+        // one that fails does so soon; a game that fails later isn't one that didn't start
+        for _ in 0..50 {
+            match child.try_wait() {
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+                Ok(Some(s)) if !s.success() => return done(Err(format!("{} gave up ({s})", program.display()))),
+                _ => break,
+            }
+        }
+        done(Ok(()));
+        let _ = child.wait(); // reaped, so no zombie
+    });
+}
+
 /// Ask a process to quit (SIGTERM). `start`: when it started, as the list had it. Its pid may be another program's by
 /// now, and that one is left alone.
 pub fn end_process(pid: u32, start: u64) -> std::io::Result<()> {
@@ -2948,5 +2986,26 @@ mod tests {
         assert_eq!(super::hypot(0.0, -0.0), 0.0);
         assert!(super::hypot(f64::NAN, 1.0).is_nan());
         assert_eq!(super::hypot(f64::INFINITY, f64::NAN), f64::INFINITY);
+    }
+
+    #[test]
+    fn a_game_is_started_and_one_that_cant_be_says_so() {
+        use crate::games::start::Start;
+        let run = |what| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            super::start(what, false, move |r| drop(tx.send(r)));
+            rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap()
+        };
+        let mark = std::env::temp_dir().join(format!("cinder-start-{}", std::process::id()));
+        let _ = std::fs::remove_file(&mark);
+        assert_eq!(run(Start::Program("/usr/bin/touch".into(), mark.to_string_lossy().into_owned())), Ok(()));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !mark.is_file() {
+            assert!(std::time::Instant::now() < until, "the program didn't run");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = std::fs::remove_file(&mark);
+        assert!(run(Start::Program(std::env::temp_dir().join("cinder-no-such-game.exe"), String::new())).is_err());
+        assert!(run(Start::Program("false".into(), String::new())).is_err(), "one that gives up at once");
     }
 }

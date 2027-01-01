@@ -3,37 +3,31 @@
 Version numbers: before 1.0.0 the releases are called **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before 0.19.0 were numbered 3.0.0-beta.N.
 
-## Beta 0.21.6
-
-Not released yet.
-
-- The game library finds **Minecraft: Java Edition** from the Minecraft launcher, on Windows and on Linux (also the
-  launcher's Flatpak). The launcher alone doesn't count as playing. The game is known by the launcher's own
-  Java: set to use another one, it isn't noticed, and a mod installer or (on Linux) a server run with it counts too. On
-  Linux it has no frame rates.
-- Windows: the Minecraft launcher from the Xbox app is no longer listed as a game.
-- Windows: the small program that starts an Xbox app game no longer keeps its session open.
-
-## Beta 0.21.5
-
-Not released yet.
-
-- Windows: Escape from Tarkov: Arena from the Battlestate Games launcher wasn't found, because the launcher's entry for it
-  has another name than expected. Arena and Tarkov also show the launcher's own drawings as covers.
-- Windows: a Roblox session didn't end when Roblox from the Xbox app was closed but stayed in the background.
-- Sober shows its icon in the library, and so does Roblox installed from its own website.
-- The library's square and wide pictures are made into upright covers: a logo's color fills the tile, an icon without a
-  background gets a dark shade of its own color, and anything else a blurred copy of itself behind it.
-
 ## Beta 0.21.4
 
 Not released yet.
 
+- Pointing at a game in the library shows its **last session** (average FPS, 1% low, and the average GPU and CPU usage)
+  over a blurred copy of its cover, with a large green **Play** button. Play asks the game's launcher to start it. GOG
+  games on Windows, Roblox's own app and games you added yourself are started directly. For Minecraft: Java Edition,
+  Escape from Tarkov and Arena it opens their launcher.
+- Clicking the page you're on in the sidebar takes you **back to its start**: out of a game, a drive or another tab, and up
+  to the top.
+- The **version** is shown beside Cinder's name at the top left.
 - The game library finds **Roblox**: its own app on Windows (also from the Microsoft Store, and with Bloxstrap, Fishstrap,
   Froststrap or Voidstrap in their usual folders), and **Sober** on Linux. Playing it is recorded as a session. On Windows,
   Roblox waiting in the background without a window doesn't count, and Roblox Studio isn't the game. Sober's sessions have
   no frame rates.
-- Windows: the library finds **Escape from Tarkov** and **Arena** installed with the Battlestate Games launcher.
+- The game library finds **Minecraft: Java Edition** from the Minecraft launcher, on Windows and on Linux (also the
+  launcher's Flatpak). The launcher alone doesn't count as playing. The game is known by the launcher's own
+  Java: set to use another one, it isn't noticed, and a mod installer or (on Linux) a server run with it counts too. On
+  Linux it has no frame rates.
+- Windows: the library finds **Escape from Tarkov** and **Arena** installed with the Battlestate Games launcher, with the
+  launcher's own drawings as covers.
+- Windows: the Minecraft launcher from the Xbox app is no longer listed as a game, and the small program that starts an
+  Xbox app game no longer keeps its session open.
+- The library's square and wide pictures are made into upright covers: a logo's color fills the tile, an icon without a
+  background gets a dark shade of its own color, and anything else a blurred copy of itself behind it.
 - Windows: a game whose anti-cheat keeps other programs from looking into it could be missed by sessions. When
   Windows refuses Cinder's usual question about a program, it now asks only where the program's file is.
 - A session's program is no longer named after a crash reporter that started before the game.

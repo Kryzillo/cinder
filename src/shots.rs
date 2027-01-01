@@ -585,6 +585,18 @@ fn feature_shots() {
         h.set_size(size);
         shoot(&mut h, name);
     }
+    // a game under the pointer
+    for (name, game, appearance) in [("library-hover", "Example Quest II", 2), ("library-hover-light", "Example Quest II", 1), ("library-hover-playing", "Example Racing 4", 2), ("library-hover-never", "Example Rogue", 2)] {
+        crate::pages::games::demo(h.state_mut(), &ctx, 0);
+        crate::pages::sessions::demo(h.state_mut(), &mut shared.lock().unwrap(), false);
+        (h.state_mut().games.open, h.state_mut().games.tab, h.state_mut().settings.appearance) = (None, 0, appearance);
+        h.set_size(vec2(1320.0, 900.0));
+        h.run_steps(3);
+        let at = egui_kittest::kittest::Queryable::get_all_by_label(&h, game).next().unwrap().rect().center();
+        h.event(egui::Event::PointerMoved(at));
+        shoot(&mut h, name);
+        h.event(egui::Event::PointerGone);
+    }
     // one game's history, two of its sessions side by side, and the Sessions tab
     crate::pages::games::demo(h.state_mut(), &ctx, 0);
     h.state_mut().settings.appearance = 2;

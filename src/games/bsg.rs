@@ -14,7 +14,10 @@ fn scan_records(records: Vec<(String, String)>) -> Scan {
     let mut scan = Scan::default();
     let folder = |dir: &str| Some(PathBuf::from(dir.trim().trim_matches('"'))).filter(|d| d.is_absolute());
     // the launcher's own drawings of its games: neither has a cover
-    let drawings = records.iter().find(|(key, _)| key.eq_ignore_ascii_case(LAUNCHER)).and_then(|(_, dir)| folder(dir)).map(|d| d.join("Content").join("img"));
+    let launcher = records.iter().find(|(key, _)| key.eq_ignore_ascii_case(LAUNCHER)).and_then(|(_, dir)| folder(dir));
+    let drawings = launcher.as_ref().map(|d| d.join("Content").join("img"));
+    // the games only run when the launcher starts them, and it takes no order to: Play opens it
+    let start = launcher.map(|d| super::start::Start::Program(d.join("BsgLauncher.exe"), String::new()));
     for (key, dir) in records {
         let key = key.to_lowercase();
         let (Some(rest), Some(dir)) = (key.strip_prefix("escapefromtarkov"), folder(&dir)) else { continue };
@@ -32,7 +35,7 @@ fn scan_records(records: Vec<(String, String)>) -> Scan {
         scan.watch.push(exe.clone());
         if exe.is_file() {
             let art = drawings.as_ref().map(|d| d.join(drawing)).filter(|f| f.is_file());
-            scan.games.push(Game { id: format!("bsg:{id}"), name, source: Source::Battlestate, dir, exe: Some(exe), art, ..Default::default() });
+            scan.games.push(Game { id: format!("bsg:{id}"), name, source: Source::Battlestate, dir, exe: Some(exe), art, start: start.clone(), ..Default::default() });
         }
     }
     scan

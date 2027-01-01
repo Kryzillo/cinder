@@ -24,6 +24,7 @@ pub mod minecraft;
 #[cfg(windows)]
 mod reg;
 pub mod roblox;
+pub mod start;
 mod steam;
 mod vdf;
 mod xbox;
@@ -69,6 +70,8 @@ pub struct Game {
     /// The program the launcher starts, where the launcher says which.
     pub exe: Option<PathBuf>,
     pub steam_app: Option<u32>,
+    /// How its launcher is asked to start it, where that isn't told by the fields above (`starts`).
+    pub start: Option<start::Start>,
     /// A cover image on this PC (Steam's library cache, an Xbox game's logo, an Epic game's from its launcher), if there
     /// is one, or the file in Cinder's own folder an Epic game's cover is downloaded to (covers.rs), there yet or not.
     pub art: Option<PathBuf>,
@@ -341,7 +344,7 @@ fn parse(bytes: &[u8]) -> Result<Overlay, String> {
     o.manual.retain(|m| !m.id.is_empty() && m.dir.is_absolute() && !clamp(&m.name).is_empty());
     o.manual.truncate(MAX_MANUAL);
     o.links.retain(|l| !l.id.is_empty() && l.path.is_absolute());
-    // the Minecraft launcher was a game of the Xbox app's until Beta 0.21.6: what was tied to it is the game's
+    // the Minecraft launcher was a game of the Xbox app's until Beta 0.21.4: what was tied to it is the game's
     for l in o.links.iter_mut().filter(|l| l.id == "xbox:microsoft.4297127d64ec6") {
         l.id = "minecraft:java".into();
     }
@@ -712,7 +715,7 @@ impl Library {
                             x.paths.push(k);
                         }
                     }
-                    (x.exe, x.art, x.steam_app) = (x.exe.take().or(g.exe), x.art.take().or(g.art), x.steam_app.or(g.steam_app));
+                    (x.exe, x.art, x.steam_app, x.start) = (x.exe.take().or(g.exe), x.art.take().or(g.art), x.steam_app.or(g.steam_app), x.start.take().or(g.start));
                 }
                 None => games.push(g),
             }

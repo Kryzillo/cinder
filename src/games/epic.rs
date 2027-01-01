@@ -105,7 +105,7 @@ fn item(text: &str, windows: bool) -> Option<(Game, Option<String>)> {
     }
     let name = text("DisplayName").map(String::from).or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))?;
     let exe = text("LaunchExecutable").map(|e| program(&dir, e));
-    Some((Game { id: format!("epic:{}", app.to_lowercase()), name, source: Source::Epic, dir, exe, ..Default::default() }, text("CatalogItemId").map(String::from)))
+    Some((Game { id: format!("epic:{}", app.to_lowercase()), name, source: Source::Epic, dir, exe, start: super::start::epic(text("CatalogNamespace"), text("CatalogItemId"), app), ..Default::default() }, text("CatalogItemId").map(String::from)))
 }
 
 /// The old launcher's games: the manifests in its Data\Manifests.
@@ -185,7 +185,7 @@ fn install(v: &Value, entry: Option<&Value>, windows: bool) -> Option<Game> {
     let title = of("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
     let name = title.map(String::from).or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()))?;
     let exe = text("launchExecutable").map(|e| program(&dir, e));
-    Some(Game { id: format!("epic:{}", app.to_lowercase()), name, source: Source::Epic, dir, exe, ..Default::default() })
+    Some(Game { id: format!("epic:{}", app.to_lowercase()), name, source: Source::Epic, dir, exe, start: super::start::epic(text("namespace"), text("itemId"), app), ..Default::default() })
 }
 
 /// The rebuilt launcher's games: the installs in its list.

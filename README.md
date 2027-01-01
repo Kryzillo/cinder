@@ -187,6 +187,9 @@ processors and every motherboard chip are written and checked against simulated 
 
 **Library**: the games installed on this PC, in one place.
 
+- Point at a game for its last session's average FPS, 1% low, and average GPU and CPU usage, and a **Play** button. Play
+  asks the game's launcher to start it; GOG games on Windows, Roblox's own app and games you added yourself are started
+  directly.
 - Read from the launchers' own files on this PC: Steam on Linux and Windows (every library folder, on every
   drive), Epic Games (the launcher as it has been for years, and the rebuilt one that installs per user), GOG
   Galaxy, the Xbox app, Roblox (also with Bloxstrap and its relatives) and the Battlestate Games launcher (Escape from

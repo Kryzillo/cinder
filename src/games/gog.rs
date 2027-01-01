@@ -1,6 +1,7 @@
 //! GOG Galaxy on Windows: one registry key per installed product (HKLM, the 32-bit view, `GOG.com\Games\<id>`),
 //! and the `goggame-<id>.info` file in each install folder, which says what is DLC and which program starts the game.
 
+use super::start::Start;
 use super::{Env, Game, Scan, Source, State};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -18,11 +19,12 @@ pub struct Record {
 }
 
 /// What an install's `goggame-<id>.info` says: DLC (it names another product as its root, or starts nothing), or a
-/// game with its name and, where a primary task names a file, its program relative to the folder.
+/// game with its name and, where a primary task names a file, its program with its arguments and the folder it runs in, both relative to
+/// the install's.
 #[derive(Debug, PartialEq)]
 enum Info {
     Dlc,
-    Game(Option<String>, Option<String>),
+    Game(Option<String>, Option<(String, String, Option<String>)>),
 }
 
 fn info(text: &str, id: &str) -> Option<Info> {
@@ -33,7 +35,7 @@ fn info(text: &str, id: &str) -> Option<Info> {
         return Some(Info::Dlc);
     }
     let primary = tasks.into_iter().flatten().find(|t| t.get("isPrimary").and_then(Value::as_bool) == Some(true));
-    Some(Info::Game(text(&v, "name"), primary.and_then(|t| text(t, "path"))))
+    Some(Info::Game(text(&v, "name"), primary.and_then(|t| Some((text(t, "path")?, text(t, "arguments").unwrap_or_default(), text(t, "workingDir"))))))
 }
 
 /// The games among the registry's products.
@@ -50,16 +52,22 @@ pub fn scan_records(records: Vec<Record>) -> Scan {
             continue;
         }
         let file = dir.join(format!("goggame-{}.info", r.id));
-        let (name, exe) = match super::read_small(&file, 4 << 20).and_then(|b| info(&String::from_utf8_lossy(&b), &r.id)) {
+        let inside = |path: &str| path.split(['/', '\\']).fold(dir.clone(), |p, piece| p.join(piece));
+        let (name, program) = match super::read_small(&file, 4 << 20).and_then(|b| info(&String::from_utf8_lossy(&b), &r.id)) {
             Some(Info::Dlc) => continue,
-            Some(Info::Game(name, exe)) => (name, exe.map(|e| e.split(['/', '\\']).fold(dir.clone(), |p, piece| p.join(piece)))),
+            Some(Info::Game(name, program)) => (name, program.map(|(e, args, cwd)| (inside(&e), args, cwd.map(|d| inside(&d)).filter(|d| d.is_dir())))),
             // no file to say more: the registry's own word
             None => (None, None),
         };
-        let exe = exe.or_else(|| r.exe.as_deref().map(PathBuf::from).filter(|e| e.is_file()));
+        // (a game in DOSBox is what its arguments say)
+        let start = program.clone().map(|(e, args, cwd)| match cwd {
+            Some(cwd) => Start::In(cwd, e, args),
+            None => Start::Program(e, args),
+        });
+        let exe = program.map(|p| p.0).or_else(|| r.exe.as_deref().map(PathBuf::from).filter(|e| e.is_file()));
         let Some(name) = r.name.or(name).or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned())) else { continue };
         scan.watch.push(dir.clone());
-        scan.games.push(Game { id: format!("gog:{}", r.id), name, source: Source::Gog, dir, exe, ..Default::default() });
+        scan.games.push(Game { id: format!("gog:{}", r.id), name, source: Source::Gog, dir, exe, start, ..Default::default() });
     }
     scan
 }
@@ -111,12 +119,12 @@ mod tests {
             "buildId": "55555555555555555", "clientId": "44444444444444444", "gameId": "1234567890", "language": "English", "languages": ["en-US"], "name": "Example Quest",
             "playTasks": [
                 {"category": "launcher", "languages": ["*"], "name": "Settings", "path": "Launcher.exe", "type": "FileTask"},
-                {"category": "game", "isPrimary": true, "languages": ["*"], "name": "Example Quest", "path": "bin\\ExampleQuest.exe", "workingDir": "bin", "type": "FileTask"},
+                {"category": "game", "isPrimary": true, "languages": ["*"], "name": "Example Quest", "path": "bin\\ExampleQuest.exe", "arguments": "-conf \"a b\"", "workingDir": "bin", "type": "FileTask"},
                 {"category": "document", "link": "http://example.invalid/manual", "name": "Manual", "type": "URLTask"}
             ],
             "rootGameId": "1234567890", "version": 1
         });
-        assert_eq!(info(&game.to_string(), "1234567890"), Some(Info::Game(Some("Example Quest".into()), Some("bin\\ExampleQuest.exe".into()))));
+        assert_eq!(info(&game.to_string(), "1234567890"), Some(Info::Game(Some("Example Quest".into()), Some(("bin\\ExampleQuest.exe".into(), "-conf \"a b\"".into(), Some("bin".into()))))));
         assert_eq!(info(&json!({"gameId": "1234567891", "rootGameId": "1234567890", "name": "Example Quest: More", "playTasks": []}).to_string(), "1234567891"), Some(Info::Dlc));
         assert_eq!(info(&json!({"gameId": "1234567891", "name": "Starts nothing", "playTasks": []}).to_string(), "1234567891"), Some(Info::Dlc));
         // a primary task that opens a link names no program; a file without tasks says nothing about them
@@ -134,7 +142,7 @@ mod tests {
             d
         };
         let (quest, rogue, bare) = (dir("Example Quest"), dir("Example Rogue"), dir("Example Bare"));
-        put(&quest.join("goggame-1234567890.info"), json!({"gameId": "1234567890", "rootGameId": "1234567890", "name": "Example Quest (info)", "playTasks": [{"isPrimary": true, "path": "bin\\ExampleQuest.exe", "type": "FileTask"}]}).to_string());
+        put(&quest.join("goggame-1234567890.info"), json!({"gameId": "1234567890", "rootGameId": "1234567890", "name": "Example Quest (info)", "playTasks": [{"isPrimary": true, "path": "bin\\ExampleQuest.exe", "workingDir": "bin", "type": "FileTask"}]}).to_string());
         put(&quest.join("goggame-1234567891.info"), json!({"gameId": "1234567891", "rootGameId": "1234567890", "name": "Example Quest: More"}).to_string());
         put(&rogue.join("goggame-1234567892.info"), json!({"gameId": "1234567892", "name": "Example Rogue", "playTasks": [{"isPrimary": true, "path": "rogue.exe"}]}).to_string());
         put(&bare.join("bare.exe"), "");

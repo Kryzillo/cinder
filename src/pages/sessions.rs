@@ -45,6 +45,13 @@ pub struct SessionsUi {
     probed: bool,
 }
 
+impl SessionsUi {
+    /// Drops a question that is open.
+    pub fn unask(&mut self) {
+        self.asking = None;
+    }
+}
+
 #[derive(Clone, PartialEq)]
 enum Ask {
     /// One session, by id.

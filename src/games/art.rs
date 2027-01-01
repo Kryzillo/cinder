@@ -29,6 +29,16 @@ pub fn decode(path: &Path, crop: bool) -> Option<egui::ColorImage> {
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
+/// A cover out of focus, for what is written over it: small, as it is drawn stretched.
+pub fn blurred(cover: &egui::ColorImage) -> egui::ColorImage {
+    let [w, h] = cover.size();
+    let bytes = cover.pixels().iter().flat_map(|p| p.to_array()).collect();
+    let Some(img) = RgbaImage::from_raw(w as u32, h as u32, bytes) else { return cover.clone() };
+    let soft = imageops::blur(&imageops::resize(&img, 40, 60, FilterType::Triangle), 3.0);
+    let soft = imageops::resize(&soft, 120, 180, FilterType::CatmullRom);
+    egui::ColorImage::from_rgba_premultiplied([120, 180], soft.as_raw())
+}
+
 /// A square or wide picture in the middle of a cover's 2:3, whole: on its own color when its edge is all one, on a dark
 /// shade of itself when it has no background, else on a blurred copy of itself.
 fn upright(img: RgbaImage) -> RgbaImage {
@@ -108,6 +118,15 @@ mod tests {
         let cut = decode(&tmp.join("art.png"), true).unwrap();
         assert_eq!((cut.resolution(), cut.pixels()[0].to_array(), cut.pixels()[300 * 450 - 1].to_array()), ([300, 450], BLUE.0, BLUE.0));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_blurred_cover_keeps_its_colors_and_loses_its_edges() {
+        let halves = egui::ColorImage::new([300, 450], (0..300 * 450).map(|i| if i % 300 < 150 { egui::Color32::BLACK } else { egui::Color32::WHITE }).collect());
+        let soft = blurred(&halves);
+        let row: Vec<u8> = soft.pixels()[90 * 120..91 * 120].iter().map(|p| p.r()).collect();
+        assert!(row[0] < 12 && row[119] > 243 && (60..200).contains(&row[60]), "{row:?}");
+        assert!(row.windows(2).all(|w| w[0].abs_diff(w[1]) < 20), "no edge: {row:?}");
     }
 
     #[test]

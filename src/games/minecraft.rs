@@ -7,6 +7,7 @@
 //! arguments, which hold a sign-in token. An older launcher in a folder the user picked isn't found, and an Xbox games
 //! folder by another name has no picture; read the installer's registry key and `.GamingRoot` if testers miss either.
 
+use super::start::{self, Start};
 use super::{Env, Game, Scan, Source, State};
 use std::path::PathBuf;
 
@@ -18,8 +19,8 @@ pub fn console(name: &str) -> bool {
     cfg!(windows) && name.eq_ignore_ascii_case("java")
 }
 
-/// The game under `data` (each a `.minecraft`), run by the Java in one of `javas`, with the first of `logos` there is.
-fn found(data: Vec<PathBuf>, javas: Vec<PathBuf>, logos: Vec<PathBuf>) -> Scan {
+/// The game under `data` (each a `.minecraft`), run by the Java in one of `javas` (with what starts that one's launcher), with the first of `logos` there is.
+fn found(data: Vec<PathBuf>, javas: Vec<(PathBuf, Option<Start>)>, logos: Vec<PathBuf>) -> Scan {
     let mut scan = Scan::default();
     let mut installed = false;
     for versions in data.iter().map(|d| d.join("versions")) {
@@ -34,21 +35,22 @@ fn found(data: Vec<PathBuf>, javas: Vec<PathBuf>, logos: Vec<PathBuf>) -> Scan {
         scan.state = State::Found;
     }
     let art = logos.into_iter().find(|l| l.is_file());
-    let game = |dir: &PathBuf| Game { id: "minecraft:java".into(), name: "Minecraft: Java Edition".into(), source: Source::Minecraft, dir: dir.clone(), art: art.clone(), ..Default::default() };
+    let game = |(dir, start): &(PathBuf, Option<Start>)| Game { start: start.clone(), id: "minecraft:java".into(), name: "Minecraft: Java Edition".into(), source: Source::Minecraft, dir: dir.clone(), art: art.clone(), ..Default::default() };
     if installed {
-        scan.games = javas.iter().filter(|j| j.is_dir()).map(game).collect();
+        scan.games = javas.iter().filter(|j| j.0.is_dir()).map(game).collect();
     }
-    scan.watch.extend(javas);
+    scan.watch.extend(javas.into_iter().map(|j| j.0));
     scan
 }
 
 pub fn scan(env: &Env) -> Scan {
     let data = env.config.join(".minecraft");
-    let mut javas = vec![PACKAGE.iter().fold(env.local_data.clone(), |p, piece| p.join(piece))];
+    let store = Start::App("Microsoft.4297127D64EC6_8wekyb3d8bbwe!Minecraft".into());
+    let mut javas = vec![(PACKAGE.iter().fold(env.local_data.clone(), |p, piece| p.join(piece)), Some(store))];
     if let Some(programs) = std::env::var_os("ProgramFiles(x86)").filter(|_| env.system).map(PathBuf::from) {
-        javas.extend(["Minecraft Launcher", "Minecraft"].map(|d| programs.join(d).join("runtime")));
+        javas.extend(["Minecraft Launcher", "Minecraft"].map(|d| programs.join(d)).map(|d| (d.join("runtime"), Some(Start::Program(d.join("MinecraftLauncher.exe"), String::new())))));
     }
-    javas.push(data.join("runtime"));
+    javas.push((data.join("runtime"), None));
     let drives = if env.system { super::xbox::drives() } else { vec![env.home.clone()] };
     let logos = drives.iter().map(|d| d.join("XboxGames").join("Minecraft Launcher").join("Content").join("SmallLogo.altform-unplated_targetsize-256.png")).collect();
     found(vec![data], javas, logos)
@@ -56,7 +58,8 @@ pub fn scan(env: &Env) -> Scan {
 
 pub fn scan_linux(env: &Env) -> Scan {
     let data = vec![env.home.join(".minecraft"), env.home.join(".var/app/com.mojang.Minecraft/.minecraft")];
-    let javas = data.iter().map(|d| d.join("runtime")).collect();
+    let starts = [Start::Program("minecraft-launcher".into(), String::new()), start::flatpak("com.mojang.Minecraft")];
+    let javas = data.iter().map(|d| d.join("runtime")).zip(starts.map(Some)).collect();
     let system = env.system.then(|| PathBuf::from("/var/lib/flatpak"));
     let icon = "app/com.mojang.Minecraft/current/active/files/share/app-info/icons/flatpak/128x128@2/com.mojang.Minecraft.png";
     let mut logos: Vec<PathBuf> = [env.home.join(".local/share/flatpak")].into_iter().chain(system).map(|d| d.join(icon)).collect();
