@@ -87,7 +87,7 @@ fn apply(app: &mut App, data: &Shared, o: Overlay) {
         Ok(aside) => {
             app.overlay.written = Some(true);
             let kept = if aside { ". Your own MangoHud file is set aside until you click Remove" } else { "" };
-            app.toast(format!("Overlay set: level {} in Game Mode, mangohud %command% on the desktop{kept}", o.level), true);
+            app.toast(format!("Overlay set: level {} in Game Mode, the launch option on the desktop{kept}", o.level), true);
             app.settings.overlay = o;
             app.settings.overlay_lost = false;
             app.sync_settings();
@@ -277,9 +277,9 @@ fn where_card(ui: &mut Ui, o: &mut Overlay) -> bool {
             }
         });
         divider(ui);
-        setting_row(ui, "Desktop mode", "Add  mangohud %command%  to a game's launch options in Steam.", |ui| {
+        setting_row(ui, "Desktop mode", "Copy the launch option and paste it into the game's launch options in Steam. Replace one copied before Beta 0.21.5: it can't show processor power.", |ui| {
             if button(ui, Some(icon::COPY), "Copy", Kind::Secondary).clicked() {
-                ui.ctx().copy_text("mangohud %command%".into());
+                ui.ctx().copy_text(overlay::LAUNCH_OPTION.into());
                 copied = true;
             }
         });

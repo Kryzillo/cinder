@@ -439,7 +439,10 @@ Design an overlay with a live preview of your screen, then show it over your gam
 for you.
 
 - In Steam's Game Mode (Steam Deck, SteamOS), pick which of the four levels of Steam's Performance Overlay shows
-  your layout. On a normal desktop, put `mangohud %command%` in the game's Launch Options in Steam.
+  your layout. On a normal desktop, click **Copy** beside **Desktop mode** and paste it into the game's Launch Options in
+  Steam: `PRESSURE_VESSEL_FILESYSTEMS_RO=/run/cinder mangohud %command%`. The first part lets the game's container read
+  Cinder's readings; with `mangohud %command%` alone, processor power shows a hyphen, and so does total
+  power with a separate graphics card.
 - A MangoHud config you already had is set aside as `MangoHud.conf.bak-<number>` (or `presets.conf.bak-<number>`) in
   the same folder, not overwritten. **Remove**, and uninstalling Cinder, delete Cinder's files and put the newest copy
   that was set aside back; without one, Steam's own layouts come back.

@@ -1,6 +1,6 @@
 //! The in-game overlay. SteamOS's Performance Overlay is MangoHud, which takes a user layout for any of
 //! Steam's overlay levels from MangoHud/presets.conf in ~/.config (or $XDG_CONFIG_HOME); desktop-mode games started
-//! with `mangohud %command%` read MangoHud.conf there. Both get the layout designed on the Game overlay page.
+//! with `LAUNCH_OPTION` read MangoHud.conf there. Both get the layout designed on the Game overlay page.
 
 use crate::settings::{config_dir, save_atomic};
 use crate::tune::STATUS_FILE;
@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// What a desktop-mode game needs in Steam's launch options. Steam runs games in a container (pressure-vessel) without
+/// the helper's folder, where the power lines could only show a hyphen; the variable adds it, for reading.
+pub const LAUNCH_OPTION: &str = "PRESSURE_VESSEL_FILESYSTEMS_RO=/run/cinder mangohud %command%";
 
 const MARK: &str = "# Written by Cinder";
 const OLD_MARK: &str = "# Written by HW Stats"; // files written before the rename
@@ -320,7 +324,7 @@ fn bodies(o: &Overlay, fahrenheit: bool, gpu_power: Option<&str>, integrated: bo
     let head = format!("{MARK}. Change it on Cinder's Game overlay page; edits made here get replaced.\n");
     [
         format!("{head}# Steam's Performance Overlay, level {level}. Other levels keep Steam's layouts.\n[preset {level}]\n{lines}\n"),
-        format!("{head}# Desktop-mode games with the launch option: mangohud %command%\n{lines}\n"),
+        format!("{head}# Desktop-mode games with the launch option: {LAUNCH_OPTION}\n{lines}\n"),
     ]
 }
 
@@ -390,6 +394,12 @@ mod tests {
         assert!(at("fps") < at("frametime") && at("frametime") < at("frame_timing"));
         assert!(!has("gpu_mem_temp") && !has("core_load") && !has("gpu_stats=0") && !has("temp_fahrenheit"));
         assert!(o[at("custom_text=CPU power") + 1].starts_with("exec=cat /run/cinder/status.json 2>/dev/null | awk -F'\"cpu_w\":'"));
+    }
+
+    #[test]
+    fn the_launch_option_shares_the_helpers_folder() {
+        let dir = Path::new(STATUS_FILE).parent().unwrap().display();
+        assert_eq!(LAUNCH_OPTION, format!("PRESSURE_VESSEL_FILESYSTEMS_RO={dir} mangohud %command%"));
     }
 
     #[test]
