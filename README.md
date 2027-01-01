@@ -619,12 +619,12 @@ All changes are a draft until you click **Apply**.
 
 ## Download
 
-**Latest: Beta 0.21.3**
+**Latest: Beta 0.21.4**
 
 | | |
 |---|---|
-| **Windows 10/11** (x64) | [Installer](https://github.com/Kryzillo/cinder/releases/download/v0.21.3/Cinder-0.21.3-Setup-x64.exe) · [Portable zip](https://github.com/Kryzillo/cinder/releases/download/v0.21.3/Cinder-0.21.3-windows-x64-portable.zip) |
-| **Linux** (x86-64) | [Cinder-0.21.3-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v0.21.3/Cinder-0.21.3-linux-x86_64.tar.gz): extract it, open `cinder` and click Install (or run `./install.sh`) |
+| **Windows 10/11** (x64) | [Installer](https://github.com/Kryzillo/cinder/releases/download/v0.21.4/Cinder-0.21.4-Setup-x64.exe) · [Portable zip](https://github.com/Kryzillo/cinder/releases/download/v0.21.4/Cinder-0.21.4-windows-x64-portable.zip) |
+| **Linux** (x86-64) | [Cinder-0.21.4-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v0.21.4/Cinder-0.21.4-linux-x86_64.tar.gz): extract it, open `cinder` and click Install (or run `./install.sh`) |
 
 - **Linux** needs glibc 2.34 or newer. That means Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9 or SteamOS 3.5, or any
   later version of those. The speed test and updates use the system's `curl`, and alerts use `notify-send`;
@@ -647,7 +647,7 @@ All changes are a draft until you click **Apply**.
     `net localgroup "Performance Log Users" <account> /delete` as administrator (the group's name is translated on
     Windows in other languages).
 
-[Checksums](https://github.com/Kryzillo/cinder/releases/download/v0.21.3/SHA256SUMS.txt) ·
+[Checksums](https://github.com/Kryzillo/cinder/releases/download/v0.21.4/SHA256SUMS.txt) ·
 [What's new](CHANGELOG.md) · [All releases](https://github.com/Kryzillo/cinder/releases)
 
 ### Updating
