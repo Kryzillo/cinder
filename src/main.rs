@@ -200,6 +200,9 @@ fn main() -> eframe::Result {
     }
 
     let safe = diag::safe_mode();
+    if diag::cut_short() {
+        diag::log("the last run ended without closing: it crashed or was ended, or the PC went down");
+    }
     diag::log(&format!("{NAME} starting{}", if safe.is_some() { " in safe mode" } else { "" }));
     let result = run(safe);
     if let Err(e) = &result {

@@ -1401,6 +1401,8 @@ pub struct Feeder {
     /// Whether the GPU's temperature and its usage were ever read, and for how many passes in a row one hasn't been since.
     gpu_seen: [bool; 2],
     gpu_blank: u32,
+    /// Clocks and voltage are held at stock after a crash: said once in the log.
+    held: bool,
     /// Which game is running (game sessions), and each program's disk activity (drive activity): passes of their own.
     detector: crate::sessions::Detector,
     procio: crate::procio::ProcIo,
@@ -1415,6 +1417,7 @@ impl Feeder {
         let (sampler, info) = sys::Sampler::new(pref.as_deref(), ctl.safe);
         let driver = if info.gpu_driver.is_empty() { String::new() } else { format!(" ({})", info.gpu_driver) };
         crate::diag::log(&format!("hardware: {} · {}{driver} · {}", info.cpu_name, info.gpu_name, info.os));
+        crate::diag::log_tune();
         let sensors = sampler.sensors();
         // read before the lock is taken: these can be megabytes
         let (storage, sessions, history) = (crate::storage::Activity::load(ctl), crate::sessions::Recorder::load(), crate::history::History::load());
@@ -1422,7 +1425,7 @@ impl Feeder {
         g.info = info;
         (g.storage, g.sessions, g.history) = (storage, sessions, history);
         drop(g);
-        Feeder { sampler, procs: procs::ProcSampler::new(), sensors, cfg_path: crate::settings::tune_path(), tick: 0, recording: false, visible: false, gpu_seen: [false; 2], gpu_blank: 0, detector: Default::default(), procio: Default::default(), #[cfg(windows)] boot: boot_time() }
+        Feeder { sampler, procs: procs::ProcSampler::new(), sensors, cfg_path: crate::settings::tune_path(), tick: 0, recording: false, visible: false, gpu_seen: [false; 2], gpu_blank: 0, held: false, detector: Default::default(), procio: Default::default(), #[cfg(windows)] boot: boot_time() }
     }
 
     pub fn tick(&mut self, shared: &Mutex<Shared>, ctl: &Control) {
@@ -1462,6 +1465,11 @@ impl Feeder {
         let helper = helper_status();
         #[cfg(windows)]
         let helper = helper.or_else(|| crate::nvtask::merge(win_tuning.then(sys::adlx::status), win_nvidia.then(crate::nvtask::status)));
+        let held = helper.as_ref().is_some_and(|h| h["safe_start"] == true);
+        if held && !std::mem::replace(&mut self.held, held) {
+            crate::diag::log("clocks and voltage are held at stock after a crash or a graphics card reset, until the tune is applied again");
+        }
+        self.held = held;
         let helper_cpu_w = helper_cpu_w(helper.as_ref());
         let visible = ctl.visible();
         // (speeds from behind a hidden window can be a minute old, and a fan chip just found has none yet)

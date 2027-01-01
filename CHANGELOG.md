@@ -3,6 +3,19 @@
 Version numbers: before 1.0.0 the releases are called **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before 0.19.0 were numbered 3.0.0-beta.N.
 
+## Beta 0.21.6
+
+Not released yet.
+
+- Crashes and errors (Linux): a graphics card that was reset and came back is one entry, with the program it was working
+  for and what the card complained about. Before, the first failed step was listed as "couldn't bring the card back".
+- PCIe errors and program crashes in the seconds after a graphics card's reset are said to come from it, instead of
+  being listed as serious hardware errors. Entries an older version saved are put right.
+- A PC that was reset or lost power is listed as that again on systems that keep few old logs, like SteamOS.
+- The last full minute before a crash is no longer lost from the sensor log: each minute is written to the drive at once.
+- cinder.log says which tune was saved, when clocks are held at stock after a crash or a reset, when a run ended without closing,
+  and which serious errors the system logged.
+
 ## Beta 0.21.5
 
 Released 2027-01-01.

@@ -468,7 +468,7 @@ fn a_command_has_a_time_and_a_size_limit() {
 #[ignore = "reads this PC's logs"]
 fn live_logs() {
     let start = Instant::now();
-    let (shared, mut store) = (Mutex::new(Shared::default()), Store::default());
+    let (shared, mut store) = (Mutex::new(Shared::default()), std::env::var_os("CINDER_LIVE_LIST").map_or_else(Store::default, |p| Store::load_from(p.into())));
     pass(&shared, &mut store, crate::sys::crashes::READERS, crate::tune::unix_now);
     let first = start.elapsed();
     let events = store.events.clone();
@@ -486,6 +486,9 @@ fn live_logs() {
         *k = (k.0 + 1, k.1 + e.count);
     }
     println!("(entries in the list, times): {kinds:#?}");
+    for e in g.crashes.events.iter().filter(|e| e.kind != Kind::Program || e.why.contains("reset")) {
+        println!("{} · {:?} · {} · {} times · {} facts", crate::diag::utc(e.last / 1000), e.severity, e.title, e.count, e.facts.len());
+    }
     println!("drivers: {:#?}", crate::sys::crashes::drivers());
 }
 
@@ -532,4 +535,74 @@ fn live_sensor_log_and_report() {
     }
     assert!(files.iter().any(|f| f.0.starts_with("sensor-log-") && f.1.contains("\"cpu_pct\"")));
     println!("{}", files[0].1.split("\nSystem: ").next().unwrap());
+}
+
+/// A reset as amdgpu logs it on a recent kernel (the lines a scan asks for: warnings and worse).
+const RESET_LINES: [(u64, &str); 12] = [
+    (0, "amdgpu 0000:03:00.0: ring gfx_0.0.0 timeout, signaled seq=1, emitted seq=3"),
+    (1, "amdgpu 0000:03:00.0:  Process Example Game pid 99 thread vkd3d_queue pid 100"),
+    (2, "amdgpu 0000:03:00.0: Starting gfx_0.0.0 ring reset"),
+    (3, "[drm:gfx_v11_0_bad_op_irq [amdgpu]] *ERROR* Illegal opcode in command stream"),
+    (1990, "amdgpu 0000:03:00.0: failed to reset legacy queue"),
+    (2000, "amdgpu 0000:03:00.0: Ring gfx_0.0.0 reset failed"),
+    (5200, "amdgpu 0000:03:00.0: PCIe Bus Error: severity=Correctable"),
+    (5201, "amdgpu 0000:03:00.0: PCIe Bus Error: severity=Uncorrectable (Non-Fatal)"),
+    (5202, "snd_hda_intel 0000:03:00.1: PCIe Bus Error: severity=Uncorrectable (Non-Fatal)"),
+    (5300, "nvme 0000:01:00.0: PCIe Bus Error: severity=Uncorrected (Fatal), type=Transaction Layer"),
+    (5400, "amdgpu 0000:03:00.0: [drm] device wedged, but no recovery needed"),
+    (60_000, "amdgpu 0000:03:00.0: PCIe Bus Error: severity=Uncorrectable (Non-Fatal)"),
+];
+
+#[test]
+fn a_reset_that_worked_is_one_event_and_what_it_caused_is_said_to_be_that() {
+    let kernel = || kernel_lines(RESET_LINES.iter().map(|(ms, l)| (T + ms, l.to_string())));
+    let crash = |ms: u64, name: &str| program(T + ms, "SIGABRT".into(), "A program crashed", "", name, "");
+    let mut s = Store::default();
+    s.take(kernel());
+    s.take(vec![crash(5000, "a"), crash(40_000, "b")]);
+    let gpu: Vec<_> = s.events.iter().filter(|e| e.kind == Kind::Gpu).collect();
+    assert_eq!(gpu.len(), 1, "{gpu:?}");
+    assert_eq!((gpu[0].severity, gpu[0].count, gpu[0].title.as_str(), gpu[0].program.as_str(), fact(gpu[0], "The card said")), (Severity::Medium, 1, RESET.0, "Example Game (vkd3d_queue)", "Illegal opcode in command stream"));
+    let aer: Vec<_> = s.events.iter().filter(|e| e.code == "AER").map(|e| (fact(e, "PCIe address"), e.severity, e.title.contains("was reset"), e.count)).collect();
+    assert_eq!(aer, [("0000:03:00.0", Severity::Low, true, 2), ("0000:03:00.1", Severity::Low, true, 1), ("0000:01:00.0", Severity::Critical, false, 1), ("0000:03:00.0", Severity::Medium, false, 1)], "another device, and the card at another time, keep their own");
+    let why = |name: &str| s.events.iter().find(|e| e.program == name).unwrap().why.contains("graphics card's reset");
+    assert!(why("a") && !why("b"));
+    // the connection itself failing, a program's own fault with no reset, and a repeat hours later are not excused
+    let mut t = Store::default();
+    t.take(vec![kernel_line(T, RESET_LINES[0].1).unwrap(), kernel_line(T + 3000, "amdgpu 0000:03:00.0: PCIe Bus Error: severity=Uncorrected (Fatal)").unwrap(), crash(5000, "a"), crash(9_000_000, "a")]);
+    assert!(t.events.iter().any(|e| e.code == "AER" && e.severity == Severity::Critical));
+    assert!(t.events.iter().filter(|e| e.program == "a").all(|e| e.count == 2 && !e.why.contains("reset")));
+    let mut t = Store::default();
+    t.take(vec![kernel_line(T, "NVRM: Xid (PCI:0000:01:00): 31, pid=1234, name=x, Ch 00000018").unwrap(), crash(1000, "a")]);
+    assert!(t.events.iter().all(|e| !e.why.contains("card's reset")));
+    // read again: whole, and from between the reset and what it caused
+    let first = s.events.clone();
+    s.take(kernel());
+    s.take(kernel().into_iter().filter(|e| e.at > T + 3000).chain([crash(5000, "a")]).collect());
+    assert_eq!(s.events, first);
+    // a card that really didn't come back is still said to be that
+    for line in ["amdgpu 0000:03:00.0: [drm] device wedged, needs recovery", "amdgpu 0000:03:00.0: amdgpu: ASIC reset failed with error, -62 for drm dev, 0000:03:00.0"] {
+        assert_eq!(kernel_line(T, line).unwrap().severity, Severity::Critical, "{line}");
+    }
+    assert_eq!(stuck_on("amdgpu 0000:03:00.0: amdgpu: Process information: process example.exe pid 9 thread example.exe pid 9").as_deref(), Some("example.exe"));
+}
+
+#[test]
+fn what_an_older_cinder_saved_about_a_reset_is_put_right() {
+    let d = folder("older");
+    let path = d.join("crash-history.json");
+    let gpu = |ms: u64, line: &str| kernel_line(T + ms, line).unwrap();
+    let old = |ms: u64, severity, address: &str| Event { severity, count: 10, last: T + ms + 200, ..Event::new(T + ms, Kind::Hardware, severity, (Part::Pcie, Confidence::High, "x"), "AER", "Hardware error: a PCIe device or slot", "x") }.fact("PCIe address", address);
+    let failed = |ms: u64, line: &str| Event { severity: Severity::Critical, title: "The graphics driver couldn't bring the card back".into(), ..gpu(ms, line) };
+    let mut store = Store { path: Some(path.clone()), ..Default::default() };
+    store.events = vec![gpu(0, RESET_LINES[0].1), failed(2000, RESET_LINES[5].1), old(5000, Severity::Low, "0000:03:00.0"), old(5001, Severity::Critical, "0000:03:00.0"), failed(90_000, "[drm:amdgpu_device_gpu_recover [amdgpu]] *ERROR* GPU Recovery Failed: -110")];
+    store.events.push(Event { last: T + 9_000_000, ..old(5100, Severity::Critical, "0000:03:00.1") });
+    store.save(T / 1000);
+    let s = Store::load_from(path.clone());
+    assert_eq!(s.events.iter().map(|e| (e.at - T, e.last - T, e.severity, e.count)).collect::<Vec<_>>(), [(0, 2000, Severity::Medium, 1), (5000, 5201, Severity::Low, 20), (90_000, 90_000, Severity::Critical, 1), (5100, 9_000_000, Severity::Critical, 10)]);
+    // once put right it stays as it is
+    let mut again = Store { path: Some(path.clone()), events: s.events.clone(), ..Default::default() };
+    again.save(T / 1000);
+    assert_eq!(Store::load_from(path).events, s.events);
+    let _ = std::fs::remove_dir_all(&d);
 }

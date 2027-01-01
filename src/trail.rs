@@ -217,7 +217,8 @@ fn append(path: &Path, line: &Line) -> std::io::Result<()> {
     if last != *b"\n" {
         text.insert(0, '\n');
     }
-    f.write_all(text.as_bytes())
+    f.write_all(text.as_bytes())?;
+    f.sync_data() // (the minute before a crash is the one that matters, and it would still be in memory)
 }
 
 /// The log's files, oldest day first: for the test report.

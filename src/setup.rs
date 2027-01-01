@@ -586,7 +586,7 @@ exit 0"#;
         }
         let _ = fs::remove_dir(old);
         refresh_menus();
-        crate::diag::log("installed");
+        crate::diag::log(&format!("installed {}", crate::NAME));
         Ok(dir)
     }
 

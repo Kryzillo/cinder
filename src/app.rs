@@ -728,6 +728,7 @@ impl App {
             match job {
                 Job::SetupNeeded(n) => self.setup_needed = n,
                 Job::Apply(setup::Restart::Ok) => {
+                    diag::log_tune();
                     #[cfg(windows)]
                     let status = crate::nvtask::merge(WIN_TUNING.load(Relaxed).then(crate::sys::adlx::status), WIN_NVIDIA.load(Relaxed).then(crate::nvtask::status));
                     #[cfg(not(windows))]

@@ -25,7 +25,35 @@ pub fn log(msg: &str) {
     }
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(f, "{} {msg}", stamp(false));
+        // a PC that is reset right after would lose the lines that say why. On a thread: the window may be waiting on this one
+        let _ = std::thread::Builder::new().spawn(move || f.sync_data());
     }
+}
+
+/// The run before this one wrote no last word: Cinder crashed or was ended, or the PC went down. Asked before this
+/// start is logged.
+pub fn cut_short() -> bool {
+    fs::read(settings::log_dir().join("cinder.log")).is_ok_and(|b| ended_open(&String::from_utf8_lossy(&b)))
+}
+
+fn ended_open(log: &str) -> bool {
+    let last = log.lines().rev().take_while(|l| !l.contains(" starting")).collect::<Vec<_>>();
+    let started = last.len() < log.lines().count();
+    started && !last.iter().any(|l| [" closing", " crashed: ", "couldn't open the window", "desktop session ended", "closed on an error"].iter().any(|end| l.contains(end)))
+}
+
+/// Logs the saved tune, if it can be read.
+pub fn log_tune() {
+    if let Ok(tune) = crate::tune::load_config(&settings::tune_path(), None) {
+        log(&tune_line(&tune));
+    }
+}
+
+/// The saved tune's numbers for the log: which clocks and limits the PC was to run with when something went wrong. Numbers
+/// only: the card's ID and anything typed is text.
+fn tune_line(tune: &serde_json::Map<String, serde_json::Value>) -> String {
+    let set: Vec<String> = tune.iter().filter(|(_, v)| v.is_number()).map(|(k, v)| format!("{k} {v}")).collect();
+    format!("saved tune: {}", if set.is_empty() { "no numbers set".into() } else { set.join(", ") })
 }
 
 /// Every panic writes crash-<time>.txt next to the log (the release build aborts right after, so this is the record).
@@ -262,7 +290,7 @@ fn summary(info: &Info, crashes: &crate::crashes::Crashes, now: u64) -> String {
 }
 
 /// "2026-12-29 14:03 UTC".
-fn utc(unix: u64) -> String {
+pub fn utc(unix: u64) -> String {
     let ((y, m, d), s) = (crate::history::date_of((unix / 86400) as i64), unix % 86400);
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", s / 3600, s % 3600 / 60)
 }
@@ -980,5 +1008,23 @@ mod tests {
         assert_eq!(storage_counts(&dir), "  drive activity history: 2 monthly files, 4 KB\n");
         assert_eq!(storage_counts(&dir.join("missing")), "  drive activity history: 0 monthly files, 0 KB\n");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_run_without_a_last_word_is_noticed() {
+        let log = |tail: &str| format!("2027-01-15 08:00:00 Cinder Beta 0.1.0 starting\n2027-01-15 08:00:01 drawing with x\n{tail}");
+        assert!(ended_open(&log("")) && ended_open(&log("2027-01-15 08:01:00 installed\n")));
+        for end in ["closing", "crashed: x", "the connection to the desktop session ended: x", "the window closed on an error: x", "closing\n2027-01-15 08:02:00 game sessions: save failed"] {
+            assert!(!ended_open(&log(&format!("2027-01-15 08:01:00 {end}\n"))), "{end}");
+        }
+        assert!(!ended_open("") && !ended_open("2027-01-15 08:00:00 installed\n"), "nothing ran before");
+        assert!(ended_open(&format!("{}{}", log("2027-01-15 08:01:00 closing\n"), log(""))), "only the last run counts");
+    }
+
+    #[test]
+    fn the_tunes_line_is_numbers_only() {
+        let tune = serde_json::json!({"sclk_max": 3000, "power_w": 300, "card": "1002:744c", "name": "Someone's", "zero_rpm": true});
+        assert_eq!(tune_line(tune.as_object().unwrap()), "saved tune: power_w 300, sclk_max 3000");
+        assert_eq!(tune_line(&Default::default()), "saved tune: no numbers set");
     }
 }

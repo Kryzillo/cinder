@@ -2,13 +2,13 @@
 //! journal, the boots that ended without a shutdown, and the kernel's own crash dumps (pstore). Read with journalctl, which
 //! shows an account what it may see. Only named fields are asked for: never a command line, an environment or a folder.
 
-use crate::crashes::{Found, Ran, Reader, coredump, field, journal_ms, kernel_line, run, unclean};
+use crate::crashes::{Found, Ran, Reader, coredump, field, journal_ms, kernel_line, kernel_lines, run, unclean};
 use crate::health::Gap;
 use serde_json::Value;
 use std::process::Command;
 use std::time::Duration;
 
-pub const READERS: &[Reader] = &[("Kernel messages", |since| kernel(since, &journal)), ("Restarts", |_| earlier_boots()), ("Program crashes", |since| dumps(since, &journal)), ("Kernel crash dumps", |_| pstore(super::root()))];
+pub const READERS: &[Reader] = &[("Kernel messages", |since| kernel(since, &journal)), ("Restarts", earlier_boots), ("Program crashes", |since| dumps(since, &journal)), ("Kernel crash dumps", |_| pstore(super::root()))];
 
 /// Lines read of one log at a time, and bytes.
 const LINES: usize = 5000;
@@ -81,7 +81,10 @@ fn kernel(since: u64, call: &dyn Fn(&[&str]) -> Said) -> Found {
         return Found { gap, ..Default::default() };
     }
     // (not -k: that is this boot's messages only)
-    let read = |what: &[&str], call: &dyn Fn(&[&str]) -> Said| gave(ask(what, "MESSAGE", since, call), |v| kernel_line(journal_ms(v, "__REALTIME_TIMESTAMP")?, &field(v, "MESSAGE")));
+    let read = |what: &[&str], call: &dyn Fn(&[&str]) -> Said| match ask(what, "MESSAGE", since, call) {
+        Ok((entries, full)) => Found { events: kernel_lines(entries.iter().filter_map(|v| Some((journal_ms(v, "__REALTIME_TIMESTAMP")?, field(v, "MESSAGE"))))), full, gap: Gap::None },
+        Err(gap) => Found { gap, ..Default::default() },
+    };
     let mut found = read(&["_TRANSPORT=kernel", "-p", "4"], call);
     if found.gap == Gap::None {
         // (finding nothing is an error too, but with -q a silent one; a journalctl that can't search says so. A journal file
@@ -128,20 +131,22 @@ fn boot_list(out: &[u8], call: &dyn Fn(&[&str]) -> Said) -> Vec<(String, u64)> {
 }
 
 /// How the boots before this one ended doesn't change while Cinder runs: asked once, and again only after a failure.
-fn earlier_boots() -> Found {
+/// SteamOS keeps few boots: when none of them ended cleanly, an answer within the last 30 days (`since` is later than a
+/// first scan's) still says that this PC's log has notes of shutting down.
+fn earlier_boots(since: u64) -> Found {
     static KNOWN: std::sync::Mutex<Option<Found>> = std::sync::Mutex::new(None);
     let mut known = KNOWN.lock().unwrap();
     if let Some(found) = &*known {
         return found.clone();
     }
-    let found = boots(&journal, &boot_id());
+    let found = boots(&journal, &boot_id(), since > crate::tune::unix_now().saturating_sub(crate::crashes::FIRST_S) + 60);
     if !matches!(found.gap, Gap::Failed(_)) {
         *known = Some(found.clone());
     }
     found
 }
 
-fn boots(call: &dyn Fn(&[&str]) -> Said, this: &str) -> Found {
+fn boots(call: &dyn Fn(&[&str]) -> Said, this: &str, noted: bool) -> Found {
     if let Some(gap) = closed(call) {
         return Found { gap, ..Default::default() };
     }
@@ -161,7 +166,7 @@ fn boots(call: &dyn Fn(&[&str]) -> Said, this: &str) -> Found {
         Ok((ends, _)) => ends.iter().map(|v| field(v, "_BOOT_ID")).collect::<Vec<_>>(),
         Err(gap) => return Found { gap, ..Default::default() },
     };
-    unclean(&list, &ended).map_or_else(|| missing("This system's log has no notes of shutting down, so a clean end can't be told from a crash."), |events| Found { events, ..Default::default() })
+    unclean(&list, &ended, noted).map_or_else(|| missing("This system's log has no notes of shutting down, so a clean end can't be told from a crash."), |events| Found { events, ..Default::default() })
 }
 
 /// The dumps the kernel saved while it crashed, where this account may see them (on most systems only an administrator).
@@ -225,7 +230,7 @@ mod tests {
     fn a_log_this_account_may_not_read_is_never_a_log_without_errors() {
         // (made-up answers of journalctl)
         let refused = |_: &[&str]| -> Said { Ok((Vec::new(), HINT.into(), true)) };
-        for found in [kernel(0, &refused), boots(&refused, "x"), dumps(0, &refused)] {
+        for found in [kernel(0, &refused), boots(&refused, "x", false), dumps(0, &refused)] {
             assert!(matches!(found.gap, Gap::Restricted(_)) && found.events.is_empty(), "{:?}", found.gap);
         }
         assert!(matches!(kernel(0, &|_| Ok((Vec::new(), "No journal files were opened due to insufficient permissions.".into(), false))).gap, Gap::Restricted(_)));
@@ -302,15 +307,17 @@ mod tests {
                     }
                 }
             };
-            let found = boots(&call(true), &id('c'));
+            let found = boots(&call(true), &id('c'), false);
             assert_eq!((found.gap, found.events.len()), (Gap::None, 1), "{list}");
             assert_eq!((found.events[0].kind, found.events[0].down), (Kind::Shutdown, Some((now - 5000) * 1000)));
             // a system that never notes a shutdown can't be asked this
-            assert!(matches!(boots(&call(false), &id('c')).gap, Gap::Unsupported(why) if why.contains("no notes of shutting down")));
+            assert!(matches!(boots(&call(false), &id('c'), false).gap, Gap::Unsupported(why) if why.contains("no notes of shutting down")));
+            // unless it has answered before: then both earlier starts ended without one
+            assert_eq!(boots(&call(false), &id('c'), true).events.len(), 2);
         }
         // only this start in the log (as on the SteamOS PC this was written with), and junk
         for list in [r#"[{"index":0,"boot_id":"c","first_entry":1,"last_entry":1800000000000000}]"#, "", "\u{0}\u{1}", "{}"] {
-            assert!(matches!(boots(&|a| if a[0] == "--list-boots" { said(list) } else { said("{}") }, "c").gap, Gap::Unsupported(_)), "{list:?}");
+            assert!(matches!(boots(&|a| if a[0] == "--list-boots" { said(list) } else { said("{}") }, "c", true).gap, Gap::Unsupported(_)), "{list:?}");
         }
     }
 

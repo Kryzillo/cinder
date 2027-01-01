@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 const EVERY: Duration = Duration::from_secs(600);
 /// How far back the first scan looks, and how much of the time before the last one is read again: a log can be a
 /// moment behind. What is read twice is counted once (`Store::take`).
-const FIRST_S: u64 = 30 * 86400;
+pub const FIRST_S: u64 = 30 * 86400;
 const OVERLAP_S: u64 = 120;
 /// Events kept; an event's repeats within a day are one event with a count.
 const KEEP: usize = 500;
@@ -31,6 +31,8 @@ const DAY_MS: u64 = 86_400_000;
 const RESTART_MS: u64 = 600_000;
 /// One incident writes several lines at once: those count once.
 const BURST_MS: u64 = 10_000;
+/// A program that crashed this soon after the graphics card was reset most likely went down with it.
+const FALLOUT_MS: u64 = 15_000;
 /// The longest text kept of anything a log said, and the most facts per event.
 const CLIP: usize = 200;
 const FACTS: usize = 14;
@@ -170,9 +172,11 @@ impl Event {
     }
 
     /// The same thing happening again, to the same device. (Older kernels name the graphics card in only some of the
-    /// lines about one reset: there, no name is no other card.)
+    /// lines about one reset: there, no name is no other card. The same goes for the program, during that reset.)
     fn same(&self, e: &Event) -> bool {
-        (self.kind, self.part, self.severity, &self.code, &self.title, &self.program, &self.module) == (e.kind, e.part, e.severity, &e.code, &e.title, &e.program, &e.module)
+        let one_reset = self.kind == Kind::Gpu && (self.program.is_empty() || e.program.is_empty()) && (self.at.saturating_sub(BURST_MS)..=self.last + BURST_MS).contains(&e.at);
+        (self.kind, self.part, self.severity, &self.code, &self.title, &self.module) == (e.kind, e.part, e.severity, &e.code, &e.title, &e.module)
+            && (self.program == e.program || one_reset)
             && ["Drive", "Controller", "PCIe address", "Memory module", "Card", "Module"].iter().all(|n| {
                 let (a, b) = (self.value(n), e.value(n));
                 a == b || (self.kind == Kind::Gpu && (a.is_empty() || b.is_empty()))
@@ -198,6 +202,8 @@ fn clip(s: &str) -> String {
 fn file_name(path: &str) -> String {
     clip(path.rsplit(['\\', '/']).next().unwrap_or(""))
 }
+
+const RESET: (&str, &str) = ("The graphics card stopped answering and was reset", "The driver restarted the card. The screen can go black for a moment, and the program that was drawing often closes.");
 
 /// One log, as a scan found it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -347,7 +353,7 @@ impl Store {
                     crate::diag::log(&format!("crash history: {unread} entries unreadable"));
                     (Some(format!("{unread} saved crashes and errors couldn't be read and are left out.{}", kept(copied))), copied)
                 };
-                let mut s = Store { seen: file.seen, since: file.since, cleared: file.cleared, viewed: file.viewed, events, load_error, path: keep.then_some(path), ..Default::default() };
+                let mut s = Store { seen: file.seen, since: file.since, cleared: file.cleared, viewed: file.viewed, events: corrected(events), load_error, path: keep.then_some(path), ..Default::default() };
                 s.trim();
                 s
             }
@@ -377,7 +383,12 @@ impl Store {
     fn take(&mut self, mut found: Vec<Event>) {
         found.sort_by_key(|e| e.at);
         found.retain(|e| e.last / 1000 > self.cleared);
-        found.into_iter().for_each(|e| self.add(e));
+        // (the saved resets too: a scan can start between a reset and what came of it)
+        let resets = resets(found.iter().chain(&self.events));
+        for mut e in found {
+            fallout(&mut e, &resets);
+            self.add(e);
+        }
         self.trim();
     }
 
@@ -418,12 +429,17 @@ impl Store {
                 let one = matches!(e.kind, Kind::Gpu | Kind::Storage | Kind::Kernel | Kind::Limit) && e.at.abs_diff(o.last) <= BURST_MS;
                 o.count = if one { o.count } else { o.count.saturating_add(1) };
                 if e.at > o.last {
-                    if e.kind == Kind::Gpu && e.value("PCIe address").is_empty() {
-                        e.facts.extend(o.facts.iter().filter(|f| f.0 == "PCIe address").cloned());
+                    // one reset's lines each say a part of it
+                    if e.kind == Kind::Gpu {
+                        let missing: Vec<_> = o.facts.iter().filter(|f| (one || f.0 == "PCIe address") && e.value(&f.0).is_empty()).cloned().collect();
+                        e.facts.extend(missing);
                     }
-                    (o.last, o.facts) = (e.at, e.facts);
+                    (o.last, o.facts, o.why) = (e.at, e.facts, e.why);
                 }
                 o.at = o.at.min(e.at);
+                if o.program.is_empty() {
+                    o.program = e.program;
+                }
             }
             None => self.events.push(e),
         }
@@ -437,6 +453,57 @@ impl Store {
             self.events.remove(i);
         }
     }
+}
+
+/// The PCIe slot of an event's device: its address without the function, as a graphics card's sound is part of the card.
+fn slot(e: &Event) -> Option<&str> {
+    e.value("PCIe address").rsplit_once('.').map(|(slot, _)| slot)
+}
+
+/// When graphics cards were reset and came back, and in which slot (empty: the log didn't say). Not every error a driver
+/// logs about a card is one.
+fn resets<'a>(events: impl Iterator<Item = &'a Event>) -> Vec<(u64, String)> {
+    events.filter(|e| e.kind == Kind::Gpu && (e.title.contains("was reset") || e.title.contains("restarted"))).flat_map(|e| [e.at, e.last].map(|at| (at, slot(e).unwrap_or("").to_string()))).collect()
+}
+
+/// What a graphics card's reset brings about by itself is said to be that: errors on the card's own PCIe connection,
+/// and programs that crash right after it.
+fn fallout(e: &mut Event, resets: &[(u64, String)]) {
+    // (a saved entry can hold a day of repeats: all of them, or it stays)
+    let after = |at: &u64, ms: u64| *at <= e.at && e.last <= at + ms;
+    if e.code == "AER" && !e.value("The log's line").contains("(Fatal)") && slot(e).is_some_and(|s| resets.iter().any(|(at, card)| card == s && after(at, BURST_MS))) {
+        e.severity = Severity::Low;
+        e.title = "PCIe errors while the graphics card was reset".into();
+        e.text = "The card's connection reported errors in the seconds after it stopped answering and was reset. A reset can cause these by itself.".into();
+        e.why = "The kernel names the PCIe connection, but the card was being reset at that moment. Errors at other times would point to the card, its slot or a riser cable.".into();
+    } else if e.kind == Kind::Program && resets.iter().any(|(at, _)| after(at, FALLOUT_MS)) {
+        e.why = "It crashed within seconds of the graphics card's reset, which can take down every program that draws. Most likely a result of that, not a fault of its own.".into();
+    }
+}
+
+/// Up to Beta 0.21.5 a reset's first step that failed was saved as the card not coming back, and what the reset brought
+/// about as hardware errors. Put right as the list is loaded; a list without them stays as it is.
+fn corrected(mut events: Vec<Event>) -> Vec<Event> {
+    for e in events.iter_mut().filter(|e| e.code == "amdgpu" && e.severity == Severity::Critical) {
+        let line = e.value("The log's line");
+        if (line.contains("Ring ") || line.contains("ring ")) && line.contains("reset failed") {
+            (e.severity, e.title, e.text) = (Severity::Medium, RESET.0.into(), RESET.1.into());
+        }
+    }
+    let resets = resets(events.iter());
+    let mut out: Vec<Event> = Vec::new();
+    for mut e in events {
+        fallout(&mut e, &resets);
+        let burst = e.kind == Kind::Gpu || e.title.starts_with("PCIe errors while");
+        match out.iter_mut().find(|o| burst && o.same(&e) && e.at <= o.last + BURST_MS && o.at <= e.last + BURST_MS) {
+            Some(o) => {
+                o.count = if e.kind == Kind::Gpu { o.count.max(e.count) } else { o.count.saturating_add(e.count) };
+                (o.at, o.last) = (o.at.min(e.at), o.last.max(e.last));
+            }
+            None => out.push(e),
+        }
+    }
+    out
 }
 
 /// What reading one log gave.
@@ -532,6 +599,11 @@ fn pass(shared: &Mutex<Shared>, store: &mut Store, readers: &[Reader], clock: fn
         (clicked, g.crashes.cleared, g.crashes.viewed)
     };
     store.events.retain(|e| e.last / 1000 > store.cleared);
+    // the serious new ones also go in Cinder's own log, beside what it did then. Never a program's name: that log is sent along
+    let new = |e: &&Event| e.severity != Severity::Low && (e.hardware() || e.kind.restart()) && now.abs_diff(e.last / 1000) < 86400 && !before.iter().any(|o| o.same(e) && o.last == e.last);
+    for e in store.events.iter().filter(new).take(10) {
+        crate::diag::log(&format!("in the system's log, {}: {}{}", crate::diag::utc(e.last / 1000), e.title, if e.code.is_empty() { String::new() } else { format!(" [{}]", e.code) }));
+    }
     // (nor may one that ran ahead when the list was looked at; what is listed with a later time stays seen)
     store.viewed = store.viewed.min(store.events.iter().map(|e| e.last / 1000).max().unwrap_or(0).max(now));
     // saved on a change, and once a day for how far the logs were read: reading a day of them twice costs nothing
@@ -945,6 +1017,39 @@ const XIDS: &[(u32, &str, Severity, Confidence)] = &[
     (120, "The card's own controller failed.", Severity::Medium, Confidence::Medium),
 ];
 
+/// What the kernel's lines mean, in the order they were logged. amdgpu names the program whose work the card was stuck on
+/// in a line of its own, after the one that says so: it goes with that event.
+#[cfg(any(target_os = "linux", test))]
+pub fn kernel_lines(lines: impl Iterator<Item = (u64, String)>) -> Vec<Event> {
+    let mut out: Vec<Event> = Vec::new();
+    for (at, line) in lines {
+        match (kernel_line(at, &line), out.last_mut()) {
+            (Some(e), _) => out.push(e),
+            (None, Some(e)) if e.code == "amdgpu" && at.abs_diff(e.at) <= BURST_MS => {
+                if let Some(program) = stuck_on(&line) {
+                    e.program = program;
+                } else if let Some((_, said)) = line.split_once("*ERROR* ").filter(|(_, s)| s.contains(" in command stream")) {
+                    // ("Illegal opcode in command stream": it was sent work it can't read)
+                    *e = std::mem::take(e).fact("The card said", said);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// "amdgpu 0000:03:00.0:  Process example.exe pid 12 thread vkd3d_queue pid 34" as "example.exe (vkd3d_queue)"; older
+/// kernels write "Process information: process example.exe pid …".
+#[cfg(any(target_os = "linux", test))]
+fn stuck_on(line: &str) -> Option<String> {
+    let (_, rest) = line.split_once("Process information: process ").or_else(|| line.split_once(" Process "))?;
+    let (program, rest) = rest.split_once(" pid ")?;
+    let thread = rest.split_once(" thread ")?.1.rsplit_once(" pid ")?.0.trim();
+    let program = file_name(program);
+    (!program.is_empty()).then(|| if thread.is_empty() || thread == program { program.clone() } else { format!("{program} ({})", clip(thread)) })
+}
+
 /// What one line of the kernel's log means; None for a line that is none of Cinder's business. A program's name in it
 /// is cut off or, for one the kernel ended, kept as the program.
 #[cfg(any(target_os = "linux", test))]
@@ -996,6 +1101,8 @@ pub fn kernel_line(at: u64, line: &str) -> Option<Event> {
         let pcie = (Part::Pcie, Confidence::High, "The kernel names the PCIe connection. The device, its slot, a riser cable or the board can be behind it.");
         let e = if rest.starts_with("Correct") {
             ev(Kind::Hardware, Severity::Low, pcie, "AER", "Hardware error corrected: a PCIe device or slot", fixed, line)
+        } else if rest.contains("(Non-Fatal)") {
+            ev(Kind::Hardware, Severity::Medium, pcie, "AER", "Hardware error: a PCIe device or slot", "One transfer over the connection failed and couldn't be corrected. The connection itself kept working.", line)
         } else {
             ev(Kind::Hardware, Severity::Critical, pcie, "AER", "Hardware error: a PCIe device or slot", bad, line)
         };
@@ -1011,13 +1118,15 @@ pub fn kernel_line(at: u64, line: &str) -> Option<Event> {
     let gpu = (Part::Gpu, Confidence::High, "The graphics driver named the card. The driver, a program, its power or unstable clocks can be behind it.");
     let driver = ["amdgpu", "i915", "xe", "nouveau", "radeon"].into_iter().find(|d| line.trim_start().starts_with(&format!("{d} ")) || has(&format!("[{d}]")));
     if let Some(driver) = driver {
-        let failed = has("reset failed") || has("Recovery Failed") || has("device wedged") || has("declared wedged") || has("GPU is lost");
+        // one ring that can't be reset isn't the end: amdgpu then resets the whole card, and says so if that fails too
+        let ring = (has("Ring ") || has("ring ")) && has("reset failed");
+        let failed = (has("reset failed") && !ring) || has("Recovery Failed") || (has("device wedged") && !has("device wedged, but")) || has("declared wedged") || has("GPU is lost");
         // (i915 names the program after ", in", xe after " in": it ends there)
         let said = upto(" in ").trim_end_matches(',');
         // i915's "Resetting chip for …" and "Resetting rcs0 for …"
         let resetting = line.split_once("Resetting ").is_some_and(|(_, r)| r.split(' ').nth(1) == Some("for"));
-        if failed || has("GPU reset begin") || has("GPU HANG") || (has("ring ") && has(" timeout")) || has("ngine reset") || has("Timedout job") || resetting {
-            let (severity, title, text) = if failed { (Severity::Critical, "The graphics driver couldn't bring the card back", "The card stopped answering and resetting it didn't help. It usually works again after a restart.") } else if has("soft recovered") || has("Timedout job") { (Severity::Medium, "The graphics card took too long, and its work was ended", "The driver ended the work the card was stuck on. The program that was drawing can close.") } else { (Severity::Medium, "The graphics card stopped answering and was reset", "The driver restarted the card. The screen can go black for a moment, and the program that was drawing often closes.") };
+        if failed || ring || has("GPU reset begin") || has("GPU HANG") || (has("ring ") && has(" timeout")) || has("ngine reset") || has("Timedout job") || resetting {
+            let (severity, title, text) = if failed { (Severity::Critical, "The graphics driver couldn't bring the card back", "The card stopped answering and resetting it didn't help. It usually works again after a restart.") } else if has("soft recovered") || has("Timedout job") { (Severity::Medium, "The graphics card took too long, and its work was ended", "The driver ended the work the card was stuck on. The program that was drawing can close.") } else { (Severity::Medium, RESET.0, RESET.1) };
             return ev(Kind::Gpu, severity, gpu, driver, title, text, said).map(|e| e.fact("PCIe address", pci()));
         }
     }
@@ -1098,12 +1207,12 @@ pub fn coredump(v: &serde_json::Value) -> Option<Event> {
 
 /// The boots that ended without a word of shutting down, each at the time of its last entry. `boots`: each boot's id and
 /// its last entry (ms), oldest first, the present one last; `ended`: the ids with a shutdown note. None where no earlier
-/// boot has one: such a log can't tell the two apart.
+/// boot has one, unless this PC's log is known to have had them (`noted`): such a log can't tell the two apart.
 #[cfg(any(target_os = "linux", test))]
-pub fn unclean(boots: &[(String, u64)], ended: &[String]) -> Option<Vec<Event>> {
+pub fn unclean(boots: &[(String, u64)], ended: &[String], noted: bool) -> Option<Vec<Event>> {
     let past = &boots[..boots.len().saturating_sub(1)];
     let clean = |id: &String| ended.contains(id);
-    past.iter().any(|b| clean(&b.0)).then(|| past.iter().filter(|b| !clean(&b.0)).map(|b| Event {
+    (noted || past.iter().any(|b| clean(&b.0))).then(|| past.iter().filter(|b| !clean(&b.0)).map(|b| Event {
         down: Some(b.1),
         from: vec![("boot".into(), b.1)],
         ..Event::new(b.1, Kind::Shutdown, Severity::Medium, (Part::Unknown, Confidence::Low, "The log just stops. A power cut, a freeze, the reset button or a hardware fault all look the same there."), "", "The PC may have gone down without shutting down", "The system's log ends without a word of shutting down. It lost power, froze or was reset, or its last lines weren't saved in time.")
