@@ -303,6 +303,8 @@ fn shots() {
             d.rows.insert(3, crate::overlay::Row { id: "sensor".into(), on: true, sensor: Some(sensor) });
         }
     }
+    let overlay = h.state().overlay.draft.clone().unwrap_or_default();
+    h.state_mut().settings.overlay_profiles = vec![crate::settings::OverlayProfile { name: "Racing".into(), overlay }, crate::settings::OverlayProfile { name: "Minimal".into(), overlay: Default::default() }];
     shoot(&mut h, "overlay-custom");
     h.set_size(vec2(760.0, 520.0)); // the minimum window
     shoot(&mut h, "overlay-small");

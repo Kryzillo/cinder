@@ -7,6 +7,11 @@ counts changes made between releases. The betas before 0.19.0 were numbered 3.0.
 
 Not released yet.
 
+- The Game overlay page has four **ready-made layouts**: FPS, Basic, Detailed and Everything. They turn the lines and
+  their readings on and off and keep your position, size and colors. On Linux, the old Level 1 to 4 buttons only chose
+  where Steam's Game Mode shows your layout and did nothing on the desktop; that choice is now a menu marked **Game Mode
+  only**.
+- **Save as profile** on the Game overlay page keeps a layout under a name, to load again later.
 - Linux: in games started by Steam on the normal desktop, the overlay's **processor power** showed a hyphen, and so did
   **total power** with a separate graphics card, because Steam's container hid Cinder's readings from the game. The launch
   option on the Game overlay page now shares them. **Copy it again** for games you set up before.

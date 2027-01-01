@@ -431,6 +431,11 @@ Design an overlay with a live preview of your screen, then show it over your gam
   graphics card name and time of day. Each line can be switched on or off and moved up or down.
 - **Extra readings** on a line: graphics card temperatures, fan, clock, power and voltage; processor clock; VRAM
   clock; swap; frame time.
+- **Ready-made layouts**: FPS, Basic, Detailed and Everything turn the lines and their readings on and off. Position,
+  size, colors and the order of the lines stay. Everything has a line for each processor thread, so with many threads it
+  can be taller than a small screen: the preview shows it, and **Load per CPU thread** turns those lines off.
+- **Profiles**: **Save as profile** keeps the layout in the editor under a name. Click a profile to load it, then
+  **Apply**; its × deletes it. Saving under the same name replaces the profile.
 - **Any sensor** from the Sensors page as its own line, with your own label.
 - **Layout and look**: eight positions plus a pixel offset, vertical or horizontal, readings per line, text size,
   background opacity, rounded corners, text outline and eight colors.
@@ -438,8 +443,8 @@ Design an overlay with a live preview of your screen, then show it over your gam
 **On Linux** the overlay is drawn by MangoHud, which has to be installed; Cinder writes MangoHud's settings files
 for you.
 
-- In Steam's Game Mode (Steam Deck, SteamOS), pick which of the four levels of Steam's Performance Overlay shows
-  your layout. On a normal desktop, click **Copy** beside **Desktop mode** and paste it into the game's Launch Options in
+- In Steam's Game Mode (Steam Deck, SteamOS), **Game Mode only** sets which of the four levels of Steam's Performance
+  Overlay shows your layout. It has no effect on the desktop. On a normal desktop, click **Copy** beside **Desktop mode** and paste it into the game's Launch Options in
   Steam: `PRESSURE_VESSEL_FILESYSTEMS_RO=/run/cinder mangohud %command%`. The first part lets the game's container read
   Cinder's readings; with `mangohud %command%` alone, processor power shows a hyphen, and so does total
   power with a separate graphics card.

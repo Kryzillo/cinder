@@ -292,8 +292,8 @@ fn src_label(s: Src) -> &'static str {
 }
 
 /// "Preset 3": the first number nothing in `list` has, as saving under a name in use replaces what's there.
-fn free_name(prefix: &str, list: &[Preset]) -> String {
-    (1..=list.len() + 1).map(|n| format!("{prefix} {n}")).find(|name| list.iter().all(|p| p.name != *name)).unwrap_or_default()
+pub(super) fn free_name<'a>(prefix: &str, taken: impl ExactSizeIterator<Item = &'a String> + Clone) -> String {
+    (1..=taken.len() + 1).map(|n| format!("{prefix} {n}")).find(|name| taken.clone().all(|t| t != name)).unwrap_or_default()
 }
 
 pub fn header_actions(app: &mut App, ui: &mut Ui, data: &mut Shared) {
@@ -307,7 +307,7 @@ pub fn header_actions(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             }
             if button(ui, Some(icon::BOOKMARK_SIMPLE), "Save as preset", Kind::Ghost).clicked() {
                 app.tuning.naming = true;
-                app.tuning.preset_name = free_name("Preset", &app.settings.presets);
+                app.tuning.preset_name = free_name("Preset", app.settings.presets.iter().map(|p| &p.name));
             }
         }
         1 => {
@@ -316,7 +316,7 @@ pub fn header_actions(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             }
             if button(ui, Some(icon::BOOKMARK_SIMPLE), "Save as profile", Kind::Ghost).clicked() {
                 app.tuning.naming = true;
-                app.tuning.preset_name = free_name("Profile", &app.settings.cpu_presets);
+                app.tuning.preset_name = free_name("Profile", app.settings.cpu_presets.iter().map(|p| &p.name));
             }
         }
         _ => {
@@ -826,12 +826,19 @@ pub(super) fn chip(ui: &mut Ui, label: &str, selected: bool, deletable: bool) ->
     let p = ui.painter();
     let (fill, stroke) = if selected { (mix(pal().card, pal().accent, 0.22), pal().accent_fg) } else if hovered { (pal().raised_hi, pal().border_hi) } else { (pal().raised, pal().border) };
     p.rect(rect, 16, fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    if focus_visible(&resp) {
+        p.rect_stroke(rect.expand(2.0), 18, Stroke::new(2.0, pal().accent_fg), egui::StrokeKind::Outside);
+    }
     p.galley(pos2(rect.left() + 14.0, rect.center().y - g.size().y / 2.0), g, pal().text);
     let mut deleted = false;
     if deletable {
         let xr = Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y), vec2(20.0, 20.0));
-        let x = ui.interact(xr, resp.id.with("x"), Sense::click()).on_hover_text("Delete preset");
+        let x = ui.interact(xr, resp.id.with("x"), Sense::click()).on_hover_text(format!("Delete {label}"));
+        x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Delete {label}")));
         let p = ui.painter();
+        if focus_visible(&x) {
+            p.circle_stroke(xr.center(), 11.0, Stroke::new(2.0, pal().accent_fg));
+        }
         if x.hovered() {
             p.circle_filled(xr.center(), 10.0, pal().hover);
         }
@@ -1281,7 +1288,7 @@ fn fan_gpu_c(helper: Option<&Value>, live: bool, shown: f32) -> f32 {
 /// A name dialog's text box; true when Enter was pressed in it. It takes the focus when nothing has it (a widget
 /// behind the dialog loses it). Taking it every frame would undo Enter before it's noticed here, and keep Tab from the
 /// dialog's buttons.
-fn name_box(ui: &mut Ui, edit: egui::TextEdit) -> bool {
+pub(super) fn name_box(ui: &mut Ui, edit: egui::TextEdit) -> bool {
     let edit = ui.add(edit.desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)).font(regular(BODY)));
     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     if ui.memory(|m| m.focused().is_none()) {
@@ -2265,7 +2272,7 @@ mod tests {
     fn a_suggested_name_is_never_one_in_use() {
         let named = |names: &[&str]| -> Vec<Preset> { names.iter().map(|n| Preset { name: n.to_string(), cfg: Cfg::new() }).collect() };
         for (have, want) in [(&[][..], "Preset 1"), (&["Preset 2"], "Preset 1"), (&["Preset 1", "Preset 2"], "Preset 3"), (&["Quiet", "Preset 1", "Preset 3"], "Preset 2")] {
-            assert_eq!(free_name("Preset", &named(have)), want, "{have:?}");
+            assert_eq!(free_name("Preset", named(have).iter().map(|p| &p.name)), want, "{have:?}");
         }
     }
 

@@ -243,6 +243,13 @@ pub struct Preset {
     pub cfg: serde_json::Map<String, serde_json::Value>,
 }
 
+/// A saved overlay layout under a name the user chose.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct OverlayProfile {
+    pub name: String,
+    pub overlay: crate::overlay::Overlay,
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -260,6 +267,7 @@ pub struct Settings {
     pub fan_names: std::collections::BTreeMap<String, String>,
     /// The in-game overlay as last applied.
     pub overlay: crate::overlay::Overlay,
+    pub overlay_profiles: Vec<OverlayProfile>,
     /// Windows: the overlay is switched on (Cinder draws it there; on Linux, Steam and MangoHud decide).
     pub overlay_on: bool,
     /// The graphics card the app shows (its PCI address), when there's more than one. None = the fastest.
@@ -332,6 +340,7 @@ impl Default for Settings {
             cpu_presets: Vec::new(),
             fan_names: Default::default(),
             overlay: Default::default(),
+            overlay_profiles: Vec::new(),
             overlay_on: false,
             gpu: None,
             amd_tuning: false,
@@ -390,6 +399,7 @@ impl Settings {
             // where, not serde's own words: they quote what's there, which can be a name, and the log goes in test reports
             .map_err(|e| (format!("line {}, column {}", e.line(), e.column()), true))?;
         s.overlay = s.overlay.normalized();
+        s.overlay_profiles = s.overlay_profiles.into_iter().map(|p| OverlayProfile { overlay: p.overlay.normalized(), ..p }).collect();
         Ok(Some(s))
     }
 

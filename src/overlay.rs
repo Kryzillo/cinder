@@ -56,6 +56,9 @@ pub const PARTS: [(&str, &str, &str); 13] = [
     ("fps", "frametime", "Frame time"),
 ];
 
+/// The ready-made layouts, from one line to all of them: see [`Overlay::set_amount`].
+pub const AMOUNTS: [&str; 4] = ["1 FPS", "2 Basic", "3 Detailed", "4 Everything"];
+
 /// Windows draws the overlay itself (src/hud.rs) from outside the game, so it has no game details (FPS comes from
 /// Windows' own records, src/fps.rs). The processor's power and temperature are offered there too: they show once
 /// this PC has the reading (the hardware service), and the Game overlay page says why until then.
@@ -193,6 +196,34 @@ impl Overlay {
         }
         self.level = self.level.clamp(1, 4);
         self
+    }
+
+    /// Show what the ready-made layout `i` of [`AMOUNTS`] shows. The look, the order of the lines and the sensors the
+    /// user added stay; only the last one shows those.
+    pub fn set_amount(&mut self, i: usize) {
+        let start = Overlay::default();
+        let (rows, parts): (Vec<&str>, Vec<&str>) = match i {
+            0 => (vec!["fps"], vec![]),
+            1 => (vec!["fps", "gpu_stats", "cpu_stats"], vec!["gpu_temp", "cpu_temp"]),
+            2 => (start.rows.iter().filter(|r| r.on).map(|r| r.id.as_str()).collect(), start.parts.iter().map(String::as_str).collect()),
+            _ => (ROWS.iter().map(|r| r.0).filter(|id| row_ok(id)).chain(["sensor"]).collect(), PARTS.iter().map(|p| p.1).filter(|p| part_ok(p)).collect()),
+        };
+        self.rows.iter_mut().for_each(|r| r.on = rows.contains(&r.id.as_str()));
+        self.parts = parts.into_iter().map(String::from).collect();
+    }
+
+    /// Which ready-made layout this shows the same as, if any.
+    pub fn amount(&self) -> Option<usize> {
+        (0..AMOUNTS.len()).find(|&i| {
+            let mut o = self.clone();
+            o.set_amount(i);
+            o == *self
+        })
+    }
+
+    /// This layout in place of `now`. Steam's level stays: it's where a layout shows, not part of it.
+    pub fn in_place_of(&self, now: &Overlay) -> Overlay {
+        Overlay { level: now.level, ..self.clone() }
     }
 
     pub fn shows(&self, id: &str) -> bool {
@@ -394,6 +425,28 @@ mod tests {
         assert!(at("fps") < at("frametime") && at("frametime") < at("frame_timing"));
         assert!(!has("gpu_mem_temp") && !has("core_load") && !has("gpu_stats=0") && !has("temp_fahrenheit"));
         assert!(o[at("custom_text=CPU power") + 1].starts_with("exec=cat /run/cinder/status.json 2>/dev/null | awk -F'\"cpu_w\":'"));
+    }
+
+    #[test]
+    fn ready_made_layouts_keep_the_look_and_the_users_lines() {
+        let mut o = Overlay { level: 3, font_size: 40, position: "bottom-right".into(), ..Default::default() };
+        assert_eq!(o.amount(), Some(2), "a new layout is the detailed one");
+        o.rows.insert(0, sensor("/sys/x/temp1_input", "AIO"));
+        o.rows.swap(1, 2);
+        let order: Vec<String> = o.rows.iter().map(|r| r.id.clone()).collect();
+        let mut shown = vec![];
+        for i in 0..AMOUNTS.len() {
+            o.set_amount(i);
+            assert_eq!(o.amount(), Some(i));
+            assert_eq!((o.level, o.font_size, o.position.as_str()), (3, 40, "bottom-right"));
+            assert!(o.rows.iter().map(|r| &r.id).eq(&order) && o.rows[0].sensor.is_some());
+            assert_eq!(o.rows[0].on, i == 3);
+            shown.push(o.rows.iter().filter(|r| r.on).count() + o.parts.len());
+        }
+        assert!(shown[0] == 1 && shown.is_sorted_by(|a, b| a < b), "{shown:?}");
+        o.parts.remove("gpu_fan");
+        assert_eq!(o.amount(), None, "changed by hand");
+        assert_eq!(o.in_place_of(&Overlay::default()).level, 1);
     }
 
     #[test]

@@ -462,7 +462,7 @@ fn without_names(json: &[u8]) -> Vec<u8> {
     if let Some(f) = v.get_mut("fan_names").and_then(|f| f.as_object_mut()) {
         f.values_mut().for_each(|n| *n = "<name>".into());
     }
-    for key in ["presets", "cpu_presets"] {
+    for key in ["presets", "cpu_presets", "overlay_profiles"] {
         for p in v.get_mut(key).and_then(|p| p.as_array_mut()).into_iter().flatten().filter_map(|p| p.as_object_mut()) {
             p.insert("name".into(), "<name>".into());
         }
@@ -470,10 +470,14 @@ fn without_names(json: &[u8]) -> Vec<u8> {
     for t in v.get_mut("net_targets").and_then(|t| t.as_array_mut()).into_iter().flatten().filter_map(|t| t.as_object_mut()).filter(|t| t.get("host").is_none_or(|h| h != crate::netmon::GATEWAY)) {
         t.insert("host".into(), "<name>".into());
     }
-    let rows = v.pointer_mut("/overlay/rows").and_then(|r| r.as_array_mut());
-    for s in rows.into_iter().flatten().filter_map(|r| r.get_mut("sensor")).filter_map(|s| s.as_object_mut()) {
-        s.insert("label".into(), "<name>".into());
-    }
+    let nameless = |o: &mut serde_json::Value| {
+        let rows = o.get_mut("rows").and_then(|r| r.as_array_mut());
+        for s in rows.into_iter().flatten().filter_map(|r| r.get_mut("sensor")).filter_map(|s| s.as_object_mut()) {
+            s.insert("label".into(), "<name>".into());
+        }
+    };
+    v.get_mut("overlay").into_iter().for_each(nameless);
+    v.get_mut("overlay_profiles").and_then(|p| p.as_array_mut()).into_iter().flatten().filter_map(|p| p.get_mut("overlay")).for_each(nameless);
     serde_json::to_vec_pretty(&v).unwrap_or_default()
 }
 
@@ -893,6 +897,8 @@ mod tests {
         assert!(!out.contains("Alex") && out.contains("dark") && out.contains("\"x\": 1"), "{out}");
         let out = String::from_utf8(without_names(br#"{"cpu_presets":[{"name":"Alex's quiet","cfg":{"cpu_pl1_w":80}}]}"#)).unwrap();
         assert!(!out.contains("Alex") && out.contains("80"), "{out}");
+        let out = String::from_utf8(without_names(br#"{"overlay_profiles":[{"name":"Alex","overlay":{"font_size":33,"rows":[{"id":"s","sensor":{"label":"Alex's pump"}}]}}]}"#)).unwrap();
+        assert!(!out.contains("Alex") && out.contains("33"), "{out}");
         let out = String::from_utf8(without_names(br#"{"net_targets":[{"host":"gateway","port":null},{"host":"nas.alex.example","port":8443}]}"#)).unwrap();
         assert!(!out.contains("alex") && out.contains("gateway") && out.contains("<name>"), "{out}");
         let out = String::from_utf8(without_key(br#"{"events":[{"activity":"Some Game","secs":3}],"open":[{"activity":null}]}"#, "activity")).unwrap();

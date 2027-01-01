@@ -3,12 +3,12 @@
 //! the same layout itself (src/hud.rs), with this page's layout code.
 
 use super::prefs::divider;
-use super::tuning::{setting_row, slider_row};
+use super::tuning::{self, setting_row, slider_row};
 use crate::app::App;
 use crate::fps::Frames;
-use crate::overlay::{self, Overlay, PARTS, POSITIONS, ROWS, Row, SensorRef};
+use crate::overlay::{self, AMOUNTS, Overlay, PARTS, POSITIONS, ROWS, Row, SensorRef};
 use crate::sampler::{Reading, Sensor, Shared, m};
-use crate::settings::Settings;
+use crate::settings::{OverlayProfile, Settings};
 use crate::theme::*;
 use crate::widgets::*;
 use egui::epaint::Mesh;
@@ -20,6 +20,8 @@ use std::sync::Arc;
 #[derive(Default)]
 pub struct OverlayUi {
     pub draft: Option<Overlay>,
+    /// The name being typed for a new profile; Some opens the box.
+    naming: Option<String>,
     /// Whether Cinder's overlay files are in place; None = look again.
     written: Option<bool>,
     screen: Option<Vec2>,
@@ -46,7 +48,8 @@ pub fn header_actions(app: &mut App, ui: &mut Ui) {
         return;
     }
     if button(ui, Some(icon::ARROW_COUNTER_CLOCKWISE), "Default layout", Kind::Secondary).on_hover_text("Load the starting layout into the editor").clicked() {
-        app.overlay.draft = Some(Overlay::default());
+        let start = Overlay::default().in_place_of(draft(app));
+        app.overlay.draft = Some(start);
     }
     if !cfg!(windows) && written(app) && button(ui, Some(icon::X), "Remove", Kind::Ghost).on_hover_text("Delete the overlay files so Steam's own layouts come back").clicked() {
         match overlay::remove() {
@@ -87,7 +90,7 @@ fn apply(app: &mut App, data: &Shared, o: Overlay) {
         Ok(aside) => {
             app.overlay.written = Some(true);
             let kept = if aside { ". Your own MangoHud file is set aside until you click Remove" } else { "" };
-            app.toast(format!("Overlay set: level {} in Game Mode, the launch option on the desktop{kept}", o.level), true);
+            app.toast(format!("Overlay set. On the desktop, games need the launch option; in Game Mode, pick Steam's level {}{kept}", o.level), true);
             app.settings.overlay = o;
             app.settings.overlay_lost = false;
             app.sync_settings();
@@ -196,6 +199,15 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
         }
     }
     let mut o = draft(app).clone();
+    let (save, gone) = layouts_card(ui, &mut o, &mut app.settings.overlay_profiles);
+    if save {
+        app.overlay.naming = Some(tuning::free_name("Profile", app.settings.overlay_profiles.iter().map(|p| &p.name)));
+    }
+    if let Some(gone) = gone {
+        app.sync_settings();
+        app.toast(format!("Deleted profile “{gone}”"), true);
+    }
+    ui.add_space(GAP);
     if !cfg!(windows) {
         if where_card(ui, &mut o) {
             app.toast("Copied", true);
@@ -208,6 +220,82 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &Shared) {
     ui.add_space(GAP);
     look_card(ui, &mut o);
     app.overlay.draft = Some(o);
+    profile_dialog(app, ui);
+}
+
+/// The ready-made layouts and the saved profiles; picking one fills the editor. Returns whether to save the
+/// editor's as a profile, and the name of a profile just deleted.
+fn layouts_card(ui: &mut Ui, o: &mut Overlay, profiles: &mut Vec<OverlayProfile>) -> (bool, Option<String>) {
+    card(ui, |ui| {
+        card_title(ui, icon::BOOKMARKS_SIMPLE, "Layouts", "Load one, then apply");
+        ui.add_space(12.0);
+        let mut i = o.amount().unwrap_or(usize::MAX); // none is marked once the lines were changed by hand
+        setting_row(ui, "How much it shows", "Turns the lines below and their readings on and off. Position, size and colors stay.", |ui| {
+            if segmented(ui, "ov-amount", &mut i, &AMOUNTS) {
+                o.set_amount(i);
+            }
+        });
+        divider(ui);
+        let mut save = false;
+        let hint = if profiles.is_empty() { "Save this layout under a name to switch between layouts quickly." } else { "" };
+        setting_row(ui, "Profiles", hint, |ui| save = button(ui, Some(icon::BOOKMARK_SIMPLE), "Save as profile", Kind::Secondary).clicked());
+        if profiles.is_empty() {
+            return (save, None);
+        }
+        ui.add_space(6.0);
+        let gone = ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            let mut remove = None;
+            for (i, p) in profiles.iter().enumerate() {
+                let loaded = p.overlay.in_place_of(o);
+                let (r, x) = tuning::chip(ui, &p.name, loaded == *o, true);
+                if x {
+                    remove = Some(i);
+                } else if r.clicked() {
+                    *o = loaded;
+                }
+            }
+            remove.map(|i| profiles.remove(i).name)
+        });
+        (save, gone.inner)
+    })
+}
+
+fn profile_dialog(app: &mut App, ui: &mut Ui) {
+    let Some(mut name) = app.overlay.naming.take() else { return };
+    let resp = modal("overlay-profile").show(ui.ctx(), |ui| {
+        ui.set_width(360.0);
+        ui.label(RichText::new("Save as profile").font(semibold(TITLE)).color(pal().text));
+        ui.add_space(4.0);
+        ui.label(RichText::new("Saves the layout in the editor: its lines, position, size and colors. A profile with the same name is replaced.").font(regular(BODY)).color(pal().text2));
+        ui.add_space(14.0);
+        let enter = tuning::name_box(ui, egui::TextEdit::singleline(&mut name));
+        ui.add_space(18.0);
+        let mut done = None;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let ok = !name.trim().is_empty();
+            if ui.add_enabled_ui(ok, |ui| button(ui, None, "Save", Kind::Primary)).inner.clicked() || (enter && ok) {
+                done = Some(true);
+            }
+            if button(ui, None, "Cancel", Kind::Secondary).clicked() {
+                done = Some(false);
+            }
+        });
+        done
+    });
+    if resp.inner == Some(true) {
+        let name: String = name.trim().chars().take(40).collect();
+        let overlay = draft(app).clone();
+        let list = &mut app.settings.overlay_profiles;
+        match list.iter_mut().find(|p| p.name == name) {
+            Some(p) => p.overlay = overlay,
+            None => list.push(OverlayProfile { name: name.clone(), overlay }),
+        }
+        app.sync_settings();
+        app.toast(format!("Saved profile “{name}”"), true);
+    } else if resp.inner.is_none() && !resp.should_close() {
+        app.overlay.naming = Some(name);
+    }
 }
 
 /// Windows: the switch, and what to expect. Cinder draws the overlay in a window above the game, so nothing is
@@ -269,19 +357,20 @@ fn where_card(ui: &mut Ui, o: &mut Overlay) -> bool {
     card(ui, |ui| {
         card_title(ui, icon::GAME_CONTROLLER, "Where it shows", "");
         ui.add_space(12.0);
-        let mut i = (o.level.clamp(1, 4) - 1) as usize;
-        let hint = format!("On a Steam Deck or SteamOS: Quick Access (···) › Performance › Performance Overlay Level {}. The other levels keep Steam's layouts.", i + 1);
-        setting_row(ui, "Game Mode", &hint, |ui| {
-            if segmented(ui, "ov-level", &mut i, &["Level 1", "Level 2", "Level 3", "Level 4"]) {
-                o.level = i as u8 + 1;
-            }
-        });
-        divider(ui);
         setting_row(ui, "Desktop mode", "Copy the launch option and paste it into the game's launch options in Steam. Replace one copied before Beta 0.21.5: it can't show processor power.", |ui| {
             if button(ui, Some(icon::COPY), "Copy", Kind::Secondary).clicked() {
                 ui.ctx().copy_text(overlay::LAUNCH_OPTION.into());
                 copied = true;
             }
+        });
+        divider(ui);
+        let hint = format!("No effect on the desktop. On a Steam Deck or SteamOS, your layout shows at this level: Quick Access (···) › Performance › Performance Overlay Level {}. The other levels keep Steam's layouts.", o.level);
+        setting_row(ui, "Game Mode only", &hint, |ui| {
+            egui::ComboBox::from_id_salt("ov-level").icon(caret).selected_text(format!("Steam's level {}", o.level)).width(150.0).show_ui(ui, |ui| {
+                for level in 1..=4 {
+                    ui.selectable_value(&mut o.level, level, format!("Steam's level {level}"));
+                }
+            });
         });
     });
     copied
@@ -1127,5 +1216,55 @@ mod tests {
         (picked.path, picked.chip, picked.name) = (String::new(), "NVMe · Example SSD 1TB".into(), "Drive · Composite".into());
         assert_eq!(shown(&data, &picked), "41°C");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The ready-made layouts and the profiles, with the mouse and the keyboard, in Cinder's own window.
+    #[test]
+    fn layouts_are_picked_saved_loaded_and_deleted() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1320.0, 900.0)).with_accessibility_check(false).build_eframe(|cc| {
+            let mut app = App::build(&cc.egui_ctx, false, None);
+            app.page = crate::app::Page::Overlay;
+            (app.settings.overlay, app.settings.overlay_profiles) = Default::default();
+            app
+        });
+        h.run_steps(3);
+        let click = |h: &mut egui_kittest::Harness<App>, label: &str| {
+            h.get_by_label(label).click();
+            h.run_steps(3);
+        };
+        let shown = |h: &egui_kittest::Harness<App>| h.state().overlay.draft.as_ref().unwrap().amount();
+        assert_eq!(shown(&h), Some(2));
+        click(&mut h, "1 FPS");
+        assert_eq!((shown(&h), h.state().settings.overlay.amount()), (Some(0), Some(2)), "only the editor changes until Apply");
+        click(&mut h, "Save as profile");
+        h.event(egui::Event::Text(" small".into()));
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(h.state().overlay.naming.is_none());
+        let saved = |h: &egui_kittest::Harness<App>| h.state().settings.overlay_profiles.iter().map(|p| (p.name.clone(), p.overlay.amount())).collect::<Vec<_>>();
+        assert_eq!(saved(&h), [("Profile 1 small".to_string(), Some(0))]);
+        // loading it brings its lines back, and leaves Steam's level as it is now
+        click(&mut h, "4 Everything");
+        h.state_mut().overlay.draft.as_mut().unwrap().level = 4;
+        click(&mut h, "Profile 1 small");
+        assert_eq!((shown(&h), h.state().overlay.draft.as_ref().unwrap().level), (Some(0), 4));
+        // the same name again replaces it
+        click(&mut h, "2 Basic");
+        h.state_mut().overlay.naming = Some("Profile 1 small".into());
+        h.run_steps(3);
+        click(&mut h, "Save");
+        assert_eq!(saved(&h), [("Profile 1 small".to_string(), Some(1))]);
+        // kept in settings.json, and read back from it
+        let back: Settings = serde_json::from_slice(&serde_json::to_vec(&h.state().settings).unwrap()).unwrap();
+        assert!(back.overlay_profiles == h.state().settings.overlay_profiles);
+        click(&mut h, "Default layout");
+        assert_eq!((shown(&h), h.state().overlay.draft.as_ref().unwrap().level), (Some(2), 4));
+        click(&mut h, "Delete Profile 1 small");
+        assert!(saved(&h).is_empty());
+        // the tests share a home: leave no settings behind in it
+        h.state_mut().settings.overlay = Overlay::default();
+        h.state_mut().sync_settings();
     }
 }
