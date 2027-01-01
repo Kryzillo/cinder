@@ -7,10 +7,14 @@ counts changes made between releases. The betas before 0.19.0 were numbered 3.0.
 
 Not released yet.
 
-- Pointing at a game in the library shows its **last session** (average FPS, 1% low, and the average GPU and CPU usage)
-  over a blurred copy of its cover, with a large green **Play** button. Play asks the game's launcher to start it. GOG
+- Pointing at a game in the library shows its **last session** (average FPS, 1% low, and the average GPU and CPU usage and
+  temperature)
+  over a blurred copy of its cover, with a green **Play** button. Play asks the game's launcher to start it. GOG
   games on Windows, Roblox's own app and games you added yourself are started directly. For Minecraft: Java Edition,
   Escape from Tarkov and Arena it opens their launcher.
+- A game's own page has its **cover** and a **Play** button, beside its time played, sessions and last time played.
+- A session **opens right under its row**, on a game's page and in the Sessions tab, instead of below the whole list.
+- The library is sorted by **last played** unless you pick another order. Games never played here come last, by name.
 - Clicking the page you're on in the sidebar takes you **back to its start**: out of a game, a drive or another tab, and up
   to the top.
 - The **version** is shown beside Cinder's name at the top left.

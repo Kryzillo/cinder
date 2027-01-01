@@ -187,7 +187,8 @@ processors and every motherboard chip are written and checked against simulated 
 
 **Library**: the games installed on this PC, in one place.
 
-- Point at a game for its last session's average FPS, 1% low, and average GPU and CPU usage, and a **Play** button. Play
+- Point at a game for its last session's average FPS, 1% low, and average GPU and CPU usage and temperature, and
+  a **Play** button (also on the game's own page). Play
   asks the game's launcher to start it; GOG games on Windows, Roblox's own app and games you added yourself are started
   directly.
 - Read from the launchers' own files on this PC: Steam on Linux and Windows (every library folder, on every
@@ -239,8 +240,8 @@ processors and every motherboard chip are written and checked against simulated 
   - The setup is one file, `~/.config/environment.d/60-cinder-fps.conf`. Switching off **Settings → Frame rates in game
     sessions**, or uninstalling Cinder, removes it. While it's set up, Steam's log is written to memory (`/tmp`) whether
     or not Cinder runs, up to about 40 MB for an hour at 144 FPS; Cinder clears it while it runs.
-- Open a game for its total time played and its sessions; open a session for its figures and graphs, or put two
-  sessions side by side. The Sessions tab lists every session, sorted by newest, longest, game or highest FPS.
+- Open a game for its total time played and its sessions. A session opens under its own row, with its figures and
+  graphs, and can be put side by side with another. The Sessions tab lists every session, sorted by newest, longest, game or highest FPS.
 - A game still running when Cinder closes is kept up to that moment and marked cut short; if Cinder crashes or is
   killed, the last minute at most is lost. The last 500 sessions are kept, and you can delete one, one game's or all of them.
 

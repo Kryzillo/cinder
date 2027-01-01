@@ -281,7 +281,7 @@ pub struct App {
     pub key_note: Option<String>,
     pub query: String,
     /// The page goes to its top with the next frame.
-    to_top: bool,
+    pub(crate) to_top: bool,
     pub busy: Option<&'static str>,
     pub setup_needed: bool,
     /// Windows: the hardware service as a thread last found it, every 2 s. The pages are drawn under the lock on
@@ -972,6 +972,7 @@ impl App {
                     self.games = Default::default();
                     self.library_ui.restart();
                     self.sessions_ui.unask();
+                    self.sessions_ui.close();
                 }
                 Page::Drives => self.drives_tab = 0,
                 Page::Health => (self.health_ui.section, self.health_ui.open) = Default::default(),
@@ -1660,7 +1661,9 @@ impl eframe::App for App {
                 pages::overlay::footer(self, ui, &data);
                 pages::overlay::preview(self, ui, &data);
             }
-            let mut area = egui::ScrollArea::vertical().id_salt(self.page).auto_shrink([false, false]);
+            // the Games page's tabs and its games' pages each keep their own place
+            let view = (self.page == Page::Games).then(|| (self.games.tab, self.games.open.clone()));
+            let mut area = egui::ScrollArea::vertical().id_salt((self.page, view)).auto_shrink([false, false]);
             if std::mem::take(&mut self.to_top) {
                 area = area.vertical_scroll_offset(0.0);
             }

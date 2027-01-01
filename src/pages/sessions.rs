@@ -26,9 +26,11 @@ pub struct SessionsUi {
     of_game: Option<String>,
     with_fps: bool,
     cut_short: bool,
-    /// The game view: the session that's open, and the one it is compared with.
+    /// The session that's open in a list, and the one it is compared with.
     open: Option<u64>,
     compare: Option<u64>,
+    /// The session whose row to bring into view: opening one closes another, which moves the rows.
+    reveal: Option<u64>,
     /// The comparison offers every game's sessions, not only this game's.
     any_game: bool,
     /// What a dialog is asking about.
@@ -46,6 +48,20 @@ pub struct SessionsUi {
 }
 
 impl SessionsUi {
+    /// Folds up the session that's open.
+    pub fn close(&mut self) {
+        (self.open, self.compare, self.reveal) = (None, None, None);
+    }
+
+    /// Back in the Sessions tab from a game's page: the session that's open is in view there too. One that is still being
+    /// recorded isn't in that list.
+    pub fn back(&mut self, data: &Shared) {
+        match self.open.filter(|id| data.sessions.list.iter().any(|s| s.id == *id)) {
+            Some(id) => self.reveal = Some(id),
+            None => self.close(),
+        }
+    }
+
     /// Drops a question that is open.
     pub fn unask(&mut self) {
         self.asking = None;
@@ -81,6 +97,8 @@ struct Env {
 enum Act {
     /// Open this game's history.
     Game(String),
+    /// Start this game.
+    Play(String),
     /// Open this event on the Thermal history page.
     Event((u64, u8, bool)),
     AllowFps,
@@ -421,7 +439,8 @@ pub fn game(app: &mut App, ui: &mut Ui, data: &mut Shared, id: &str) {
     let in_library = app.lib.lock().ok().and_then(|lib| lib.get(id).map(|g| g.name.clone()));
     let name = in_library.or_else(|| data.sessions.open.iter().map(|l| &l.s).chain(data.sessions.list.iter().rev()).find(|s| s.game == id).map(|s| s.name.clone()));
     let env = env(app);
-    let acts = game_page(&mut app.sessions_ui, ui, data, &env, id, name.as_deref());
+    let top = crate::pages::games::top(app, ui.ctx(), id);
+    let acts = game_page(&mut app.sessions_ui, ui, data, &env, id, name.as_deref(), &top);
     run(app, ui, acts);
 }
 
@@ -435,7 +454,8 @@ fn run(app: &mut App, ui: &Ui, acts: Vec<Act>) {
     }
     for act in acts {
         match act {
-            Act::Game(id) => app.games.open = Some(id),
+            Act::Game(id) => (app.games.open, app.to_top) = (Some(id), true),
+            Act::Play(id) => crate::pages::games::play(app, ui.ctx(), &id),
             Act::Event(key) => {
                 app.history.open_event(key);
                 app.page = Page::History;
@@ -567,7 +587,9 @@ fn list_head(ui: &mut Ui, with_game: bool) {
 
 /// A row of a list of sessions. A click opens it.
 fn session_row(ui: &mut Ui, s: &Session, fps: Option<FpsStats>, live: bool, open: bool, with_game: bool, env: &Env) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
+    // (its own id: rows change places as sessions open and close, and the keyboard stays on this one)
+    let resp = ui.interact(rect, ui.scope_id().with(("session", s.id)), Sense::click());
     let when = if live { "Playing now".to_string() } else { date(s.when, env.today) };
     let lasted = format!("{}{}", span(if live { env.now.saturating_sub(s.start) } else { s.secs() }), if live { " so far" } else if s.cut_short { ", cut short" } else { "" });
     let rate = fps.map_or("Not recorded".to_string(), |f| shown(f.avg, Unit::Fps, false));
@@ -599,6 +621,37 @@ fn session_row(ui: &mut Ui, s: &Session, fps: Option<FpsStats>, live: bool, open
     }
     p.text(pos2(rect.right(), rect.center().y), Align2::RIGHT_CENTER, if open { icon::CARET_DOWN } else { icon::CARET_RIGHT }, regular(14.0), pal().text3);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A list's rows, newest or whichever first, each with its session under it when it's open.
+fn session_rows<'a>(state: &mut SessionsUi, ui: &mut Ui, data: &Shared, env: &Env, rows: impl Iterator<Item = (&'a Session, Option<FpsStats>, bool)>, with_game: bool, acts: &mut Vec<Act>) {
+    for (s, fps, live) in rows {
+        let open = state.open == Some(s.id);
+        let row = session_row(ui, s, fps, live, open, with_game, env);
+        if state.reveal == Some(s.id) {
+            state.reveal = None;
+            // left where it is when it and what opened under it are in sight
+            let (top, view) = (row.rect.top(), ui.clip_rect());
+            if top < view.top() || row.rect.bottom() > view.bottom() || (open && top > view.center().y) {
+                ui.scroll_to_rect(row.rect.expand2(vec2(0.0, 8.0)), Some(Align::TOP));
+            }
+        }
+        if row.clicked() {
+            (state.open, state.compare, state.reveal) = ((!open).then_some(s.id), None, Some(s.id));
+        }
+        if open {
+            ui.scope(|ui| {
+                ui.add_space(10.0);
+                open_session(state, ui, data, env, s.id, with_game, acts);
+                ui.add_space(6.0);
+                if button(ui, Some(icon::CARET_UP), "Close this session", Kind::Ghost).clicked() {
+                    (state.open, state.compare, state.reveal) = (None, None, Some(s.id));
+                    row.request_focus();
+                }
+                ui.add_space(10.0);
+            });
+        }
+    }
 }
 
 /// Asks before forgetting anything, and forgets on a yes.
@@ -709,12 +762,7 @@ fn page(state: &mut SessionsUi, ui: &mut Ui, data: &mut Shared, env: &Env) -> Ve
         }
         ui.add_space(6.0);
         list_head(ui, true);
-        for s in shown {
-            if session_row(ui, s, s.fps, false, false, true, env).clicked() {
-                (state.open, state.compare) = (Some(s.id), None);
-                acts.push(Act::Game(s.game.clone()));
-            }
-        }
+        session_rows(state, ui, data, env, shown.into_iter().map(|s| (s, s.fps, false)), true, &mut acts);
     });
     if env.record {
         ui.add_space(GAP);
@@ -857,7 +905,7 @@ fn add_card(state: &mut SessionsUi, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>)
 
 // ---------------------------------------------------------------- one game
 
-fn game_page(state: &mut SessionsUi, ui: &mut Ui, data: &mut Shared, env: &Env, id: &str, name: Option<&str>) -> Vec<Act> {
+fn game_page(state: &mut SessionsUi, ui: &mut Ui, data: &mut Shared, env: &Env, id: &str, name: Option<&str>, top: &crate::pages::games::Top) -> Vec<Act> {
     let mut acts = Vec::new();
     notices(ui, data, env);
     let sessions = &data.sessions;
@@ -866,17 +914,43 @@ fn game_page(state: &mut SessionsUi, ui: &mut Ui, data: &mut Shared, env: &Env, 
     let past: Vec<&Session> = sessions.list.iter().rev().filter(|s| s.game == id).collect();
     let count = past.len() + live.is_some() as usize;
     card(ui, |ui| {
-        card_title(ui, icon::GAME_CONTROLLER, name.unwrap_or("A game that's no longer in the library"), "");
         let played: u64 = past.iter().map(|s| s.secs()).sum::<u64>() + live.map_or(0, |l| env.now.saturating_sub(l.s.start));
         let last = if live.is_some() { "Now".to_string() } else { past.first().map_or("No session kept".to_string(), |s| date(s.when, env.today)) };
         let rows = [("Time played", if count == 0 { "None recorded".to_string() } else { span(played) }), ("Sessions", count.to_string()), ("Last played", last)];
-        crate::pages::kv_rows(ui, &rows);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 20.0;
+            let (cover, resp) = ui.allocate_exact_size(vec2(124.0, 186.0), Sense::hover());
+            match &top.cover {
+                Some(picture) => {
+                    let size = picture.resolution_vec2();
+                    let fit = size * (cover.width() / size.x).min(cover.height() / size.y);
+                    egui::Image::from_texture(picture).corner_radius(10).paint_at(ui, Rect::from_center_size(cover.center(), fit));
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, "The game's cover"));
+                }
+                None => {
+                    ui.painter().rect(cover, 10, pal().raised, Stroke::new(1.0, pal().border), egui::StrokeKind::Inside);
+                    ui.painter().text(cover.center(), Align2::CENTER_CENTER, icon::GAME_CONTROLLER, regular(36.0), pal().text3);
+                }
+            }
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(RichText::new(name.unwrap_or("A game that's no longer in the library")).font(semibold(20.0)).color(pal().text)).truncate());
+                ui.scope(|ui| crate::pages::kv_rows(ui, &rows));
+                ui.add_space(6.0);
+                if top.starts {
+                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(180.0), crate::pages::games::PLAY_H), Sense::hover());
+                    let p = ui.painter().clone();
+                    if crate::pages::games::play_button(ui, &p, rect, 0.0, name.unwrap_or_default(), live.is_some(), top.starting, Some(ui.scope_id().with("play")), pal().accent_fg) {
+                        acts.push(Act::Play(id.to_string()));
+                    }
+                } else if top.known {
+                    ui.add(egui::Label::new(RichText::new("Cinder doesn't know how to start this game.").font(regular(SMALL)).color(pal().text3)).wrap());
+                }
+            });
+        });
         ui.add_space(6.0);
         ui.add(egui::Label::new(RichText::new(format!("Counted from the sessions kept here: time played while Cinder was closed isn't in it, and only the newest {} sessions of all games are kept.", crate::sessions::KEEP)).font(regular(SMALL)).color(pal().text3)).wrap());
     });
     ui.add_space(GAP);
-    // the session that's open: the one asked for if it is this game's, else nothing until one is picked
-    let chosen = state.open.filter(|open| live.is_some_and(|l| l.s.id == *open) || past.iter().any(|s| s.id == *open));
     card(ui, |ui| {
         card_title(ui, icon::LIST_BULLETS, "Sessions", if count == 0 { "" } else { "newest first · click one to open it" });
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -889,99 +963,100 @@ fn game_page(state: &mut SessionsUi, ui: &mut Ui, data: &mut Shared, env: &Env, 
         ui.add_space(6.0);
         list_head(ui, false);
         let rows = live.map(|l| (&l.s, l.detail.frames.stats(), true)).into_iter().chain(past.iter().map(|s| (*s, s.fps, false)));
-        for (s, fps, is_live) in rows {
-            let open = chosen == Some(s.id);
-            if session_row(ui, s, fps, is_live, open, false, env).clicked() {
-                (state.open, state.compare) = ((!open).then_some(s.id), None);
-            }
-        }
+        session_rows(state, ui, data, env, rows, false, &mut acts);
     });
+    dialog(state, ui, data, &mut acts);
+    acts
+}
+
+/// A session's figures and graphs, or it and the one it's compared with. `with_game`: the list has every game's
+/// sessions, so there is a way to this one's game.
+fn open_session(state: &mut SessionsUi, ui: &mut Ui, data: &Shared, env: &Env, id: u64, with_game: bool, acts: &mut Vec<Act>) {
+    let sessions = &data.sessions;
+    let live = sessions.open.iter().find(|l| l.s.id == id);
     // the open session as it is filed (a live one with its figures so far), and its graphs
-    let is_live = live.is_some_and(|l| chosen == Some(l.s.id));
     let dir = sessions.dir();
     // the file of a session that has just closed may still be an older copy (`Recorder::last`)
     let graphs = |id: u64| match sessions.last.as_ref().filter(|d| d.id == id) {
         Some(d) => Some(Ok(d.clone())),
         None => state.graphs(ui.ctx(), dir.as_deref(), id),
     };
-    let picked: Option<(Session, Graphs)> = match live.filter(|_| is_live) {
+    let picked: Option<(Session, Graphs)> = match live {
         Some(l) => Some((Session { fps: l.detail.frames.stats(), end: env.now, ..l.s.clone() }, Some(Ok(Arc::new(l.graphs()))))),
-        None => past.iter().find(|s| chosen == Some(s.id)).map(|s| ((*s).clone(), graphs(s.id))),
+        None => sessions.list.iter().find(|s| s.id == id).map(|s| (s.clone(), graphs(s.id))),
     };
-    if let Some((a, a_graphs)) = picked {
-        // what it can be compared with: this game's other sessions, or every game's
-        let others: Vec<&Session> = sessions.list.iter().rev().filter(|s| s.id != a.id && (state.any_game || s.game == id)).collect();
-        let b: Option<(Session, Graphs)> = state.compare.and_then(|c| others.iter().find(|s| s.id == c)).map(|s| ((*s).clone(), graphs(s.id)));
-        ui.add_space(GAP);
-        session_card(state, ui, &a, is_live, &others, b.as_ref().map(|b| &b.0), env);
-        ui.add_space(GAP);
-        match &b {
-            None => {
-                fps_card(ui, &a, env);
+    let Some((a, a_graphs)) = picked else { return };
+    // what it can be compared with: this game's other sessions, or every game's
+    let others: Vec<&Session> = sessions.list.iter().rev().filter(|s| s.id != a.id && (state.any_game || s.game == a.game)).collect();
+    let b: Option<(Session, Graphs)> = state.compare.and_then(|c| others.iter().find(|s| s.id == c)).map(|s| ((*s).clone(), graphs(s.id)));
+    ui.spacing_mut().item_spacing.y = ITEM_GAP;
+    session_controls(state, ui, &a, live.is_some(), &others, b.as_ref().map(|b| &b.0), env);
+    if with_game && button(ui, Some(icon::GAME_CONTROLLER), "Show this game", Kind::Secondary).clicked() {
+        state.reveal = Some(id);
+        acts.push(Act::Game(a.game.clone()));
+    }
+    ui.add_space(6.0);
+    ui.spacing_mut().item_spacing.y = 0.0; // the cards keep their own distance
+    match &b {
+        None => {
+            fps_card(ui, &a, env);
+            ui.add_space(GAP);
+            readings_card(ui, &a, env);
+            ui.add_space(GAP);
+            if cores_card(ui, &a.cores) {
                 ui.add_space(GAP);
-                readings_card(ui, &a, env);
-                ui.add_space(GAP);
-                if cores_card(ui, &a.cores) {
-                    ui.add_space(GAP);
-                }
-                graph_cards(ui, &a, &a_graphs, None, env);
-                ui.add_space(GAP);
-                throttle_card(ui, &a, data, env, &mut acts);
-                ui.add_space(GAP);
-                hardware_card(ui, &a);
             }
-            Some((b, b_graphs)) => {
-                // the earlier session first, whichever of the two was opened: differences and arrows read forward in time
-                let ((first, first_graphs), second) = if a.start <= b.start { ((&a, &a_graphs), (b, b_graphs)) } else { ((b, b_graphs), (&a, &a_graphs)) };
-                compare_card(ui, first, second.0, env);
-                ui.add_space(GAP);
-                graph_cards(ui, first, first_graphs, Some(second), env);
-            }
+            graph_cards(ui, &a, &a_graphs, None, env);
+            ui.add_space(GAP);
+            throttle_card(ui, &a, data, env, acts);
+            ui.add_space(GAP);
+            hardware_card(ui, &a);
+        }
+        Some((b, b_graphs)) => {
+            // the earlier session first, whichever of the two was opened: differences and arrows read forward in time
+            let ((first, first_graphs), second) = if a.start <= b.start { ((&a, &a_graphs), (b, b_graphs)) } else { ((b, b_graphs), (&a, &a_graphs)) };
+            compare_card(ui, first, second.0, env);
+            ui.add_space(GAP);
+            graph_cards(ui, first, first_graphs, Some(second), env);
         }
     }
-    dialog(state, ui, data, &mut acts);
-    acts
 }
 
-/// The open session's title, when it ran, and the controls: compare with another, delete.
-fn session_card(state: &mut SessionsUi, ui: &mut Ui, a: &Session, live: bool, others: &[&Session], b: Option<&Session>, env: &Env) {
-    card(ui, |ui| {
-        let title = if live { "Playing now".to_string() } else { date(a.when, env.today) };
-        card_title(ui, icon::TIMER, &title, &format!("{}{}", span(a.secs()), if live { " so far" } else { "" }));
-        if a.cut_short {
-            note(ui, icon::WARNING, pal().warn, "Cut short: Cinder stopped while the game was running, so this record ends where it was last written down, not where the game ended.");
-        }
-        if live {
-            ui.add(egui::Label::new(RichText::new("Still being recorded: the figures and graphs are as of now.").font(regular(BODY)).color(pal().text2)).wrap());
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(12.0, 8.0);
-            ui.label(RichText::new("Compare with").font(regular(BODY)).color(pal().text2));
-            let label = |s: &Session| format!("{} · {}{}", date(s.when, env.today), span(s.secs()), if state.any_game { format!(" · {}", s.name) } else { String::new() });
-            let chosen = b.map_or("Nothing".to_string(), label);
-            let mut pick = None;
-            egui::ComboBox::from_id_salt("session-compare").width(260.0).icon(caret).selected_text(chosen).show_ui(ui, |ui| {
-                if ui.selectable_label(b.is_none(), "Nothing").clicked() {
-                    pick = Some(None);
-                }
-                for s in others {
-                    if ui.selectable_label(b.is_some_and(|b| b.id == s.id), label(s)).clicked() {
-                        pick = Some(Some(s.id));
-                    }
-                }
-            });
-            if let Some(pick) = pick {
-                state.compare = pick;
+/// What to know about the open session, and its controls: compare with another, delete.
+fn session_controls(state: &mut SessionsUi, ui: &mut Ui, a: &Session, live: bool, others: &[&Session], b: Option<&Session>, env: &Env) {
+    if a.cut_short {
+        note(ui, icon::WARNING, pal().warn, "Cut short: Cinder stopped while the game was running, so this record ends where it was last written down, not where the game ended.");
+    }
+    if live {
+        ui.add(egui::Label::new(RichText::new("Still being recorded: the figures and graphs are as of now.").font(regular(BODY)).color(pal().text2)).wrap());
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(12.0, 8.0);
+        ui.label(RichText::new("Compare with").font(regular(BODY)).color(pal().text2));
+        let label = |s: &Session| format!("{} · {}{}", date(s.when, env.today), span(s.secs()), if state.any_game { format!(" · {}", s.name) } else { String::new() });
+        let chosen = b.map_or("Nothing".to_string(), label);
+        let mut pick = None;
+        egui::ComboBox::from_id_salt("session-compare").width(260.0).icon(caret).selected_text(chosen).show_ui(ui, |ui| {
+            if ui.selectable_label(b.is_none(), "Nothing").clicked() {
+                pick = Some(None);
             }
-            switch(ui, &mut state.any_game, "Other games' sessions too");
-            if !live && button(ui, Some(icon::TRASH), "Delete this session", Kind::Ghost).clicked() {
-                state.asking = Some(Ask::One(a.id));
+            for s in others {
+                if ui.selectable_label(b.is_some_and(|b| b.id == s.id), label(s)).clicked() {
+                    pick = Some(Some(s.id));
+                }
             }
         });
-        if others.is_empty() {
-            ui.label(RichText::new(if state.any_game { "There is no other session to compare with yet." } else { "This game has no other session to compare with yet." }).font(regular(SMALL)).color(pal().text3));
+        if let Some(pick) = pick {
+            state.compare = pick;
+        }
+        switch(ui, &mut state.any_game, "Other games' sessions too");
+        if !live && button(ui, Some(icon::TRASH), "Delete this session", Kind::Ghost).clicked() {
+            state.asking = Some(Ask::One(a.id));
         }
     });
+    if others.is_empty() {
+        ui.label(RichText::new(if state.any_game { "There is no other session to compare with yet." } else { "This game has no other session to compare with yet." }).font(regular(SMALL)).color(pal().text3));
+    }
 }
 
 fn lines_card(ui: &mut Ui, mark: &str, title: &str, detail: &str, lines: &[Line], f: bool, foot: &str) {
@@ -1619,7 +1694,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         for width in [1100.0, 1000.0, 600.0] {
-            let view = |state: &mut SessionsUi, data: &mut Shared, env: &Env, id: &str, name: Option<&str>| texts(&ctx, width, |ui| _ = game_page(state, ui, data, env, id, name));
+            let view = |state: &mut SessionsUi, data: &mut Shared, env: &Env, id: &str, name: Option<&str>| texts(&ctx, width, |ui| _ = game_page(state, ui, data, env, id, name, &Default::default()));
             // a game with nothing recorded, and one the library no longer has
             let (mut state, mut data) = (SessionsUi::default(), Shared::default());
             let t = view(&mut state, &mut data, &env(true, FpsWhy::Linux), "example-racing-4", Some("Example Racing 4"));
@@ -1717,6 +1792,108 @@ mod tests {
             assert!(has(&view(&mut state, &mut data, &on, "example-racing-4", Some("Example Racing 4")), "Clear Example Racing 4's history?"));
             assert_eq!(data.sessions.list.len(), 8, "asking changes nothing");
         }
+    }
+
+    /// One frame of a page in a window 800 px high that scrolls: what it asks for, and its texts with their places.
+    fn scrolled(ctx: &egui::Context, events: Vec<egui::Event>, mut draw: impl FnMut(&mut Ui) -> Vec<Act>) -> (Vec<Act>, Vec<(String, Rect)>) {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))), events, ..Default::default() };
+        let mut acts = Vec::new();
+        let mut out = ctx.run_ui(input, |ui| _ = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| acts.extend(draw(ui))));
+        out.textures_delta.clear();
+        (acts, out.shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect())
+    }
+
+    #[test]
+    fn a_session_opens_under_its_own_row() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        // years of playing: 300 sessions of one game
+        let mut data = Shared::default();
+        let now = crate::tune::unix_now();
+        data.sessions.list = (1..=300).map(|n| Session { id: n, game: "example".into(), name: "Example".into(), start: now - 400_000 + n * 1000, end: now - 400_000 + n * 1000 + n * 60, when: [2026, 1, 1, 1, 1, 0], ..Default::default() }).collect();
+        let top = crate::pages::games::Top { known: true, starts: true, ..Default::default() };
+        let on = env(true, FpsWhy::Ran);
+        for tab in [false, true] {
+            let mut state = SessionsUi::default();
+            let mut go = |state: &mut SessionsUi, events| scrolled(&ctx, events, |ui| if tab { page(state, ui, &mut data, &on) } else { game_page(state, ui, &mut data, &on, "example", Some("Example"), &top) });
+            let click = |at: Pos2| [true, false].map(|pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            let place = |t: &[(String, Rect)], what: &str| t.iter().find(|(s, _)| s == what).map(|(_, r)| *r);
+            let mut settle = |state: &mut SessionsUi, go: &mut dyn FnMut(&mut SessionsUi, Vec<egui::Event>) -> (Vec<Act>, Vec<(String, Rect)>)| (0..90).map(|_| go(state, Vec::new())).last().unwrap().1;
+            settle(&mut state, &mut go);
+            // far down the list
+            state.reveal = Some(150);
+            let t = settle(&mut state, &mut go);
+            let (row, next) = (place(&t, &span(150 * 60)).unwrap(), place(&t, &span(149 * 60)).unwrap());
+            assert!((0.0..760.0).contains(&row.top()) && (next.top() - row.top() - 42.0).abs() < 1.0, "{tab}: {row:?} {next:?}");
+            for e in click(row.center()) {
+                go(&mut state, vec![egui::Event::PointerMoved(row.center()), e]);
+            }
+            assert_eq!(state.open, Some(150));
+            let t = settle(&mut state, &mut go);
+            let (row, under) = (place(&t, &span(150 * 60)).unwrap(), place(&t, "Compare with").unwrap());
+            assert!(under.top() > row.bottom() && under.top() - row.bottom() < 60.0 && (0.0..780.0).contains(&under.top()), "{tab}: right under its row: {row:?} {under:?}");
+            assert!(place(&t, &span(149 * 60)).is_none_or(|next| next.top() > under.bottom() + 500.0), "{tab}: the next row is below it all");
+            // another one further down, with this one open above it: its row stays in sight as the first folds up
+            (state.open, state.reveal) = (Some(100), Some(100));
+            let t = settle(&mut state, &mut go);
+            let row = place(&t, &span(100 * 60)).unwrap();
+            assert!((0.0..400.0).contains(&row.top()), "{tab}: {row:?}");
+            // and the way to fold it up from its end is back at its row
+            let end = (0..400).find_map(|_| {
+                let t = go(&mut state, vec![egui::Event::PointerMoved(pos2(500.0, 400.0)), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -60.0), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Unknown }]).1;
+                place(&t, "Close this session").filter(|r| r.top() < 600.0)
+            });
+            assert!(end.is_some(), "{tab}");
+            let at = place(&settle(&mut state, &mut go), "Close this session").unwrap().center();
+            for e in click(at) {
+                go(&mut state, vec![egui::Event::PointerMoved(at), e]);
+            }
+            assert_eq!(state.open, None);
+            let row = place(&settle(&mut state, &mut go), &span(100 * 60)).unwrap();
+            assert!((0.0..760.0).contains(&row.top()), "{tab}: {row:?}");
+            assert_eq!(state.reveal, None);
+            // the keyboard is on that row, and stays on a row while one above it opens or closes
+            let focused = || ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|r| r.rect);
+            assert!(focused().is_some_and(|r| r.contains(row.center())), "{tab}: {:?} {row:?}", focused());
+            state.open = Some(102);
+            let row = place(&settle(&mut state, &mut go), &span(100 * 60));
+            assert!(row.is_none_or(|row| focused().is_some_and(|r| r.contains(row.center()))), "{tab}");
+        }
+    }
+
+    #[test]
+    fn back_in_the_tab_the_open_session_is_in_view() {
+        let mut data = Shared::default();
+        crate::sessions::demo_on(&mut data, true);
+        let (live, past) = (data.sessions.open[0].s.id, data.sessions.list[0].id);
+        let mut state = SessionsUi { open: Some(past), ..Default::default() };
+        state.back(&data);
+        assert_eq!((state.open, state.reveal), (Some(past), Some(past)));
+        // (the one being recorded would unfold by itself once it ends)
+        state.open = Some(live);
+        state.back(&data);
+        assert_eq!((state.open, state.reveal), (None, None));
+    }
+
+    #[test]
+    fn a_games_page_has_its_cover_and_play() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let (mut state, mut data, on) = (SessionsUi::default(), Shared::default(), env(true, FpsWhy::Ran));
+        let ready = crate::pages::games::Top { known: true, starts: true, ..Default::default() };
+        let mut draw = |top: &crate::pages::games::Top, events| scrolled(&ctx, events, |ui| game_page(&mut state, ui, &mut data, &on, "example", Some("Example"), top));
+        let at = draw(&ready, Vec::new()).1.iter().find(|t| t.0 == "Play").unwrap().1.center();
+        let events = |pressed| vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }];
+        draw(&ready, events(true));
+        let (acts, t) = draw(&ready, events(false));
+        assert!(matches!(&acts[..], [Act::Play(id)] if id == "example"));
+        for what in ["Time played", "Sessions", "Last played"] {
+            assert!(t.iter().any(|t| t.0 == what), "{t:?}");
+        }
+        let says = |t: Vec<(String, Rect)>, what: &str| t.iter().any(|t| t.0.contains(what));
+        assert!(says(draw(&crate::pages::games::Top { starting: true, ..ready }, Vec::new()).1, "Starting…"));
+        assert!(says(draw(&crate::pages::games::Top { known: true, ..Default::default() }, Vec::new()).1, "doesn't know how to start"));
+        assert!(!says(draw(&Default::default(), Vec::new()).1, "to start"), "a game the library no longer has");
     }
 
     #[test]

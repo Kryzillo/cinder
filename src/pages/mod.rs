@@ -45,6 +45,9 @@ pub fn games_page(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     if let Some(id) = app.games.open.clone() {
         if button(ui, Some(icon::ARROW_LEFT), "Back to Games", Kind::Ghost).clicked() {
             app.games.open = None;
+            if app.games.tab == 1 {
+                app.sessions_ui.back(data);
+            }
         }
         ui.add_space(GAP);
         sessions::game(app, ui, data, &id);

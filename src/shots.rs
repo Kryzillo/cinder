@@ -594,6 +594,7 @@ fn feature_shots() {
         h.run_steps(3);
         let at = egui_kittest::kittest::Queryable::get_all_by_label(&h, game).next().unwrap().rect().center();
         h.event(egui::Event::PointerMoved(at));
+        h.run_steps(30); // (the panel has come in)
         shoot(&mut h, name);
         h.event(egui::Event::PointerGone);
     }
@@ -610,6 +611,7 @@ fn feature_shots() {
     h.set_size(vec2(760.0, 4200.0));
     shoot(&mut h, "sessions-compare-light-narrow");
     (h.state_mut().games.open, h.state_mut().games.tab) = (None, 1);
+    h.state_mut().sessions_ui.close();
     h.set_size(vec2(760.0, 1500.0));
     shoot(&mut h, "sessions-tab-light-narrow");
     h.state_mut().settings.appearance = 2;

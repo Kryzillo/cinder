@@ -26,8 +26,10 @@ pub type Played = (u64, u64);
 /// What a tile shows under the pointer.
 #[derive(Clone, Copy, Default)]
 struct Recent {
-    /// The last finished session: average FPS, 1% low, and the average use of the graphics card and the processor (%).
-    last: Option<[Option<f32>; 4]>,
+    /// The last finished session: average FPS, 1% low, then the graphics card's and the processor's average use (%)
+    /// and average temperature (°C).
+    last: Option<[Option<f32>; 6]>,
+    fahrenheit: bool,
     /// A session of it is open now.
     playing: bool,
 }
@@ -36,7 +38,7 @@ struct Recent {
 const TILE_W: f32 = 150.0;
 /// The name, launcher and playtime lines under a cover.
 const TEXT_H: f32 = 64.0;
-const SORTS: [&str; 4] = ["Name", "Last played", "Playtime", "Launcher"];
+const SORTS: [&str; 4] = ["Last played", "Name", "Playtime", "Launcher"];
 /// How many covers stay decoded (a few screens' worth), and how many are decoded at once.
 const MAX_COVERS: usize = 64;
 const MAX_DECODING: usize = 4;
@@ -177,6 +179,15 @@ pub struct LibraryUi {
 }
 
 impl LibraryUi {
+    /// The game whose Play was just pressed: a launcher takes a while to bring it up.
+    fn starting(&self, ctx: &egui::Context) -> Option<String> {
+        let id = self.started.as_ref().filter(|(_, at)| at.elapsed() < STARTING).map(|(id, _)| id.clone());
+        if id.is_some() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+        id
+    }
+
     /// Back to the library itself, whole.
     pub fn restart(&mut self) {
         self.hidden = 0;
@@ -216,14 +227,14 @@ fn history(data: &Shared) -> HashMap<&str, Played> {
 }
 
 /// A game's last session and whether it's running now.
-fn recent(data: &Shared, id: &str) -> Recent {
+fn recent(data: &Shared, fahrenheit: bool, id: &str) -> Recent {
     let avg = |s: &crate::sessions::Session, key| s.stat(key).map(|s| s.avg);
     let last = data.sessions.list.iter().filter(|s| s.game == id).max_by_key(|s| s.end);
-    Recent { last: last.map(|s| [s.fps.map(|f| f.avg), s.fps.and_then(|f| f.low1), avg(s, "gpu_use"), avg(s, "cpu_use")]), playing: data.sessions.open.iter().any(|l| l.s.game == id) }
+    Recent { last: last.map(|s| [s.fps.map(|f| f.avg), s.fps.and_then(|f| f.low1), avg(s, "gpu_use"), avg(s, "cpu_use"), avg(s, "gpu_temp"), avg(s, "cpu_temp")]), fahrenheit, playing: data.sessions.open.iter().any(|l| l.s.game == id) }
 }
 
 /// Starts a game of the library.
-fn play(app: &mut App, ctx: &egui::Context, id: &str) {
+pub fn play(app: &mut App, ctx: &egui::Context, id: &str) {
     let Some((name, start)) = games::lock(&app.lib).get(id).and_then(|g| Some((g.name.clone(), g.starts()?))) else { return };
     app.toast(format!("Starting “{name}”…"), true);
     app.library_ui.started = Some((id.to_string(), Instant::now()));
@@ -258,7 +269,7 @@ pub fn header_actions(app: &mut App, ui: &mut Ui, _data: &mut Shared) {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
-    let recorded = history(data);
+    let (recorded, fahrenheit) = (history(data), app.settings.fahrenheit);
     #[cfg(test)]
     let fake = app.library_ui.fake_played.clone();
     let played = |id: &str| {
@@ -267,7 +278,7 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
         let found = found.or(fake.get(id).copied());
         found
     };
-    let out = page(&mut app.library_ui, ui, &app.lib, &played, &|id| recent(data, id), &crate::sessions::Detector::seen, crate::tune::unix_now());
+    let out = page(&mut app.library_ui, ui, &app.lib, &played, &|id| recent(data, fahrenheit, id), &crate::sessions::Detector::seen, crate::tune::unix_now());
     if let Some(id) = &out.play {
         play(app, ui.ctx(), id);
     }
@@ -276,6 +287,9 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     }
     if out.open.is_some() {
         app.games.open = out.open;
+        app.sessions_ui.close();
+        app.to_top = true;
+        ui.ctx().clear_animations(); // its tile is at rest when the library is back
     }
 }
 
@@ -357,74 +371,118 @@ enum Hit {
     Play,
 }
 
-/// Over a cover the pointer is on: the last session's figures in its upper half and Play in its lower one, on the
-/// cover out of focus. Returns whether Play was pressed.
-fn hover_panel(ui: &mut Ui, cover: Rect, soft: Option<&TextureHandle>, g: &Game, recent: Recent, starting: bool, id: egui::Id) -> bool {
+/// How tall a Play button is.
+pub const PLAY_H: f32 = 38.0;
+
+/// Over a cover the pointer is on: the last session's figures and Play under them, on the cover out of focus. `t`: how
+/// far it has come in (0 to 1). Without an `id` it is on its way out, and only drawn. Returns whether Play was pressed.
+fn hover_panel(ui: &mut Ui, cover: Rect, soft: Option<&TextureHandle>, g: &Game, recent: Recent, starting: bool, id: Option<egui::Id>, t: f32) -> bool {
     // the same in both themes: the picture is darkened until white reads on any of them
     const TEXT: Color32 = Color32::WHITE;
-    let p = ui.painter().clone();
     if let Some(soft) = soft {
-        egui::Image::from_texture(soft).corner_radius(10).paint_at(ui, cover);
+        egui::Image::from_texture(soft).uv(zoomed(t)).corner_radius(10).tint(Color32::WHITE.gamma_multiply(t)).paint_at(ui, cover);
     }
-    p.rect_filled(cover, 10, Color32::from_black_alpha(if soft.is_some() { 140 } else { 200 }));
-    let (top, bottom) = cover.split_top_bottom_at_fraction(0.5);
-    let top = Rect::from_min_max(top.min + vec2(12.0, 10.0), top.max - vec2(12.0, 2.0));
-    let Some(last) = recent.last else {
-        let mut job = LayoutJob::simple("No sessions yet".into(), medium(BODY), TEXT, top.width());
-        job.halign = Align::Center;
-        let text = p.layout_job(job);
-        p.galley(pos2(top.center().x, top.center().y - text.size().y / 2.0), text, TEXT);
-        return play_button(ui, bottom, g, recent, starting, id);
+    // each line comes in a little after the one above it, from a little below its place
+    let come = |n: usize| {
+        let t = egui::emath::easing::cubic_out((t * 1.6 - n as f32 * 0.1).clamp(0.0, 1.0));
+        let mut p = ui.painter().clone();
+        p.multiply_opacity(t);
+        (p, (1.0 - t) * 10.0)
     };
-    let whole = |v: Option<f32>, unit: &str| v.filter(|v| v.is_finite()).map_or("—".to_string(), |v| format!("{v:.0}{unit}"));
-    let rows = [("Average FPS", whole(last[0], "")), ("1% low", whole(last[1], "")), ("GPU usage", whole(last[2], "%")), ("CPU usage", whole(last[3], "%"))];
-    let step = (top.height() / 5.0).min(26.0);
-    let y = |n: usize| top.top() + step * (n as f32 + 0.5);
-    p.text(pos2(top.left(), y(0)), egui::Align2::LEFT_CENTER, "Last session", medium(SMALL), TEXT.gamma_multiply(0.75));
-    for (n, (name, value)) in rows.iter().enumerate() {
-        p.text(pos2(top.left(), y(n + 1)), egui::Align2::LEFT_CENTER, *name, regular(SMALL), TEXT);
-        p.text(pos2(top.right(), y(n + 1)), egui::Align2::RIGHT_CENTER, value, semibold(BODY), TEXT);
-    }
-    play_button(ui, bottom, g, recent, starting, id)
-}
-
-/// The Play button that fills `half` of a cover, or why there is none.
-fn play_button(ui: &mut Ui, half: Rect, g: &Game, recent: Recent, starting: bool, id: egui::Id) -> bool {
-    let p = ui.painter().clone();
-    let rect = Rect::from_min_max(half.min + vec2(10.0, 4.0), half.max - vec2(10.0, 10.0));
-    if g.starts().is_none() {
-        let mut job = LayoutJob::simple("Cinder doesn't know how to start this game".into(), regular(SMALL), Color32::WHITE, rect.width());
+    come(0).0.rect_filled(cover, 10, Color32::from_black_alpha(if soft.is_some() { 140 } else { 200 }));
+    let play = Rect::from_min_max(pos2(cover.left() + 10.0, cover.bottom() - 10.0 - PLAY_H), cover.max - vec2(10.0, 10.0));
+    let top = Rect::from_min_max(cover.min + vec2(12.0, 8.0), pos2(cover.right() - 12.0, play.top() - 6.0));
+    let centered = |p: &egui::Painter, rect: Rect, text: &str, font| {
+        let mut job = LayoutJob::simple(text.into(), font, TEXT, rect.width());
         job.halign = Align::Center;
         let text = p.layout_job(job);
-        p.galley(pos2(rect.center().x, rect.center().y - text.size().y / 2.0), text, Color32::WHITE);
+        p.galley(pos2(rect.center().x, rect.center().y - text.size().y / 2.0), text, TEXT);
+    };
+    if let Some(last) = recent.last {
+        let whole = |v: Option<f32>, unit: &str| v.filter(|v| v.is_finite()).map_or("—".to_string(), |v| format!("{v:.0}{unit}"));
+        let heat = |v: Option<f32>| v.filter(|v| v.is_finite()).map_or("—".to_string(), |v| temp(v, recent.fahrenheit));
+        let rows = [("Average FPS", whole(last[0], "")), ("1% low", whole(last[1], "")), ("GPU usage", whole(last[2], "%")), ("CPU usage", whole(last[3], "%")), ("GPU temp", heat(last[4])), ("CPU temp", heat(last[5]))];
+        let step = (top.height() / 7.0).min(28.0);
+        let y = |n: usize| top.top() + step * (n as f32 + 0.5);
+        let (p, off) = come(0);
+        p.text(pos2(top.left(), y(0) + off), egui::Align2::LEFT_CENTER, "Last session", medium(SMALL), TEXT.gamma_multiply(0.75));
+        for (n, (name, value)) in rows.iter().enumerate() {
+            let (p, off) = come(n + 1);
+            p.text(pos2(top.left(), y(n + 1) + off), egui::Align2::LEFT_CENTER, *name, regular(SMALL), TEXT);
+            p.text(pos2(top.right(), y(n + 1) + off), egui::Align2::RIGHT_CENTER, value, semibold(BODY), TEXT);
+        }
+    } else {
+        let (p, off) = come(1);
+        centered(&p, top.translate(vec2(0.0, off)), "No sessions yet", medium(BODY));
+    }
+    let (p, off) = come(3);
+    if g.starts().is_none() {
+        centered(&p, play, "Cinder doesn't know how to start this game", regular(SMALL));
         return false;
     }
-    let (label, ready) = match (recent.playing, starting) {
+    play_button(ui, &p, play, off, &g.name, recent.playing, starting, id, TEXT)
+}
+
+/// The part of a cover that is drawn: it comes a little closer under the pointer.
+fn zoomed(t: f32) -> Rect {
+    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)).shrink(0.035 * t)
+}
+
+/// A game's Play button, drawn with `p` and `down` px below `rect`. Without an `id` it is only drawn. `ring`: the
+/// color that shows it has the keyboard. Returns whether it was pressed.
+#[allow(clippy::too_many_arguments)]
+pub fn play_button(ui: &mut Ui, p: &egui::Painter, rect: Rect, down: f32, name: &str, playing: bool, starting: bool, id: Option<egui::Id>, ring: Color32) -> bool {
+    let (label, ready) = match (playing, starting) {
         (true, _) => ("Playing", false),
         (_, true) => ("Starting…", false),
         _ => ("Play", true),
     };
     // (it takes the clicks while it rests too: a double click's second one isn't for the tile under it)
-    let resp = ui.interact(rect, id, Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ready, format!("{label} {}", g.name)));
-    let (fill, _, fg) = button_colors(pal(), Kind::Go, true, resp.hovered() && ready, resp.is_pointer_button_down_on());
-    p.rect_filled(rect, 10, if ready { fill } else { fill.gamma_multiply(0.5) });
-    if focus_visible(&resp) {
-        p.rect_stroke(rect.expand(2.0), 12, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
+    let resp = id.map(|id| ui.interact(rect, id, Sense::click()));
+    let on = resp.as_ref().filter(|_| ready);
+    let (hovered, held) = (on.is_some_and(|r| r.hovered()), on.is_some_and(|r| r.is_pointer_button_down_on()));
+    let grow = id.map_or(0.0, |id| ui.ctx().animate_bool_with_time(id.with("grow"), hovered && !held, 0.12));
+    let rect = rect.translate(vec2(0.0, down)).expand(1.5 * grow);
+    let (fill, _, fg) = button_colors(pal(), Kind::Go, true, hovered, held);
+    p.rect_filled(rect, 9, if ready { fill } else { fill.gamma_multiply(0.5) });
+    if resp.as_ref().is_some_and(focus_visible) {
+        p.rect_stroke(rect.expand(2.0), 11, Stroke::new(2.0, ring), StrokeKind::Outside);
     }
+    // the triangle and the word, centered as one
     let fg = if ready { fg } else { Color32::WHITE };
-    let c = rect.center();
+    let text = p.layout_no_wrap(label.into(), semibold(TITLE), fg);
+    let mark = if ready { 20.0 } else { 0.0 };
+    let (left, y) = (rect.center().x - (mark + text.size().x) / 2.0, rect.center().y);
     if ready {
-        let tip = c - vec2(0.0, 13.0);
-        p.add(egui::Shape::convex_polygon(vec![tip + vec2(-10.0, -14.0), tip + vec2(15.0, 0.0), tip + vec2(-10.0, 14.0)], fg, Stroke::NONE));
+        p.add(egui::Shape::convex_polygon(vec![pos2(left, y - 7.0), pos2(left + 12.0, y), pos2(left, y + 7.0)], fg, Stroke::NONE));
     }
-    p.text(c + vec2(0.0, if ready { 18.0 } else { 0.0 }), egui::Align2::CENTER_CENTER, label, semibold(TITLE), fg);
-    if !ready {
-        return false;
+    p.galley(pos2(left + mark, y - text.size().y / 2.0), text, fg);
+    let Some(resp) = resp else { return false };
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ready, format!("{label} {name}")));
+    let pressed = ready && resp.clicked();
+    if ready {
+        resp.on_hover_cursor(CursorIcon::PointingHand);
     }
-    let pressed = resp.clicked();
-    resp.on_hover_cursor(CursorIcon::PointingHand);
     pressed
+}
+
+/// What the top of a game's history shows of the library's entry.
+#[derive(Default)]
+pub struct Top {
+    pub cover: Option<TextureHandle>,
+    /// The library has the game, and knows how to start it.
+    pub known: bool,
+    pub starts: bool,
+    pub starting: bool,
+}
+
+pub fn top(app: &mut App, ctx: &egui::Context, id: &str) -> Top {
+    let Some(g) = games::lock(&app.lib).get(id).cloned() else { return Top::default() };
+    let state = &mut app.library_ui;
+    state.covers.collect(ctx);
+    let cover = g.art.as_deref().and_then(|file| state.covers.get(ctx, file, g.source == games::Source::Battlestate)).map(|[cover, _]| cover);
+    let starting = state.starting(ctx).is_some_and(|s| s == id);
+    Top { cover, known: true, starts: g.starts().is_some(), starting }
 }
 
 /// One game's tile in `rect`: its cover, or its name where there's no cover to show, then its name, launcher and
@@ -439,6 +497,10 @@ fn tile(ui: &mut Ui, covers: &mut Covers, rect: Rect, g: &Game, place: &str, his
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &g.name));
     let cover = Rect::from_min_size(rect.min, vec2(rect.width(), rect.height() - TEXT_H));
     let over = resp.contains_pointer() || keyed || focus_visible(&resp);
+    // under the pointer the cover grows a little, comes closer, and its panel comes in over it; away from it, back again
+    let t = ui.ctx().animate_bool_with_time(id.with("over"), over, 0.28);
+    let eased = egui::emath::easing::cubic_out(t);
+    let (still, cover) = (cover, cover.expand(3.0 * eased));
     let p = ui.painter().clone();
     p.rect(cover, 10, pal().raised, Stroke::new(1.0, if resp.hovered() { pal().border_hi } else { pal().border }), StrokeKind::Inside);
     let art = g.art.as_deref().and_then(|file| covers.get(ui.ctx(), file, g.source == games::Source::Battlestate));
@@ -447,23 +509,26 @@ fn tile(ui: &mut Ui, covers: &mut Covers, rect: Rect, g: &Game, place: &str, his
             // whole and undistorted (a square or wide picture was made upright when it was read)
             let size = texture.resolution_vec2();
             let fit = size * (cover.width() / size.x).min(cover.height() / size.y);
-            egui::Image::from_texture(texture).corner_radius(10).paint_at(ui, Rect::from_center_size(cover.center(), fit));
+            egui::Image::from_texture(texture).uv(zoomed(eased)).corner_radius(10).paint_at(ui, Rect::from_center_size(cover.center(), fit));
         }
-        None if over => {} // the panel's text is there
+        None if t >= 1.0 => {} // the panel's text is there
         None => {
+            let mut p = p.clone();
+            p.multiply_opacity(1.0 - t);
             let mut job = LayoutJob::simple(g.name.clone(), semibold(TITLE), pal().text2, cover.width() - 28.0);
             (job.halign, job.wrap.max_rows) = (Align::Center, 5);
             let galley = p.layout_job(job);
             p.galley(pos2(cover.center().x, cover.center().y - galley.size().y / 2.0), galley, pal().text2);
         }
     }
-    let play = over && hover_panel(ui, cover, art.as_ref().map(|a| &a[1]), g, recent(&g.id), starting, ids[1]);
+    let play = (over || t > 0.0) && hover_panel(ui, cover, art.as_ref().map(|a| &a[1]), g, recent(&g.id), starting, over.then_some(ids[1]), t);
+    let (lifted, cover) = (cover, still);
     // on top of the tile, so a click on it is its own
     let dots = Rect::from_min_size(pos2(rect.right() - 26.0, cover.bottom() + 5.0), vec2(26.0, 26.0));
     let menu = ui.interact(dots, ids[2], Sense::click());
     menu.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Options for {}", g.name)));
     if focus_visible(&resp) {
-        p.rect_stroke(cover.expand(2.0), 12, Stroke::new(2.0, pal().accent_fg), StrokeKind::Outside);
+        p.rect_stroke(lifted.expand(2.0), 12, Stroke::new(2.0, pal().accent_fg), StrokeKind::Outside);
     }
     let (x, y, w) = (rect.left() + 2.0, cover.bottom() + 9.0, rect.width() - 4.0);
     let cut = one_line(&p, pos2(x, y), &g.name, semibold(BODY), pal().text, w - 28.0);
@@ -653,7 +718,7 @@ fn page(state: &mut LibraryUi, ui: &mut Ui, lib: &Lib, history: &dyn Fn(&str) ->
     let mut shown: Vec<(&Game, Option<Played>)> = view.games.iter().filter(wanted).map(|g| (g, history(&g.id))).collect();
     match state.sort {
         // games never played here come last, by name
-        1 => shown.sort_by_key(|(_, p)| std::cmp::Reverse(p.map(|p| p.1))),
+        0 => shown.sort_by_key(|(_, p)| std::cmp::Reverse(p.map(|p| p.1))),
         2 => shown.sort_by_key(|(_, p)| std::cmp::Reverse(p.map(|p| p.0))),
         3 => shown.sort_by_key(|(g, _)| g.source),
         _ => {}
@@ -670,11 +735,7 @@ fn page(state: &mut LibraryUi, ui: &mut Ui, lib: &Lib, history: &dyn Fn(&str) ->
     let w = ((width - GAP * (cols as f32 - 1.0)) / cols as f32).floor();
     let h = (w * 1.5).round() + TEXT_H;
     let mut options = None;
-    // a launcher takes a while to bring its game up
-    let starting = state.started.as_ref().filter(|(_, at)| at.elapsed() < STARTING).map(|(id, _)| id.clone());
-    if starting.is_some() {
-        ui.ctx().request_repaint_after(Duration::from_secs(1));
-    }
+    let starting = state.starting(ui.ctx());
     for line in shown.chunks(cols) {
         let (row, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
         for (n, (g, p)) in line.iter().enumerate() {
@@ -1016,7 +1077,7 @@ mod tests {
     }
 
     fn played_before(id: &str) -> Recent {
-        Recent { last: (id == "steam:1").then_some([Some(142.4), Some(97.6), Some(88.2), None]), playing: id == "steam:2" }
+        Recent { last: (id == "steam:1").then_some([Some(142.4), Some(97.6), Some(88.2), None, Some(70.6), Some(81.2)]), fahrenheit: false, playing: id == "steam:2" }
     }
 
     #[test]
@@ -1035,29 +1096,29 @@ mod tests {
         };
         let cover = tile(&d, "Steam");
         frame(&ctx, 1100.0, &mut state, &lib, vec![Event::PointerMoved(cover.center_top() + vec2(0.0, 30.0))]);
-        let d = frame(&ctx, 1100.0, &mut state, &lib, Vec::new());
-        for text in ["Last session", "Average FPS", "142", "1% low", "98", "GPU usage", "88%", "CPU usage", "—", "Play"] {
+        let d = settle(&ctx, 1100.0, &mut state, &lib);
+        for text in ["Last session", "Average FPS", "142", "1% low", "98", "GPU usage", "88%", "CPU usage", "—", "GPU temp", "71 °C", "CPU temp", "81 °C", "Play"] {
             assert!(cover.shrink(8.0).contains_rect(d.at(text)), "{text:?} at {:?} in {cover:?}", d.at(text));
         }
-        assert!(d.at("Play").top() > cover.center().y && d.at("CPU usage").bottom() < cover.center().y, "figures above, Play below");
-        // the upper half still opens the game's history, the lower one starts it
+        assert!(d.at("Play").top() > d.at("CPU temp").bottom() && d.at("Play").top() > cover.bottom() - 10.0 - PLAY_H, "figures above, Play below");
+        // the figures still open the game's history, the button starts it
         let d = click(&ctx, 1100.0, &mut state, &lib, cover.center_top() + vec2(0.0, 30.0));
         assert_eq!((d.out.open.as_deref(), d.out.play), (Some("steam:1"), None));
-        let d = click(&ctx, 1100.0, &mut state, &lib, cover.center_bottom() - vec2(0.0, 30.0));
+        let d = click(&ctx, 1100.0, &mut state, &lib, cover.center_bottom() - vec2(0.0, 25.0));
         assert_eq!((d.out.open, d.out.play.as_deref()), (None, Some("steam:1")));
         // pressed: it rests for a while, and a click there does nothing else
         state.started = Some(("steam:1".into(), Instant::now()));
-        let d = click(&ctx, 1100.0, &mut state, &lib, cover.center_bottom() - vec2(0.0, 30.0));
+        let d = click(&ctx, 1100.0, &mut state, &lib, cover.center_bottom() - vec2(0.0, 25.0));
         assert!(d.has("Starting…") && d.out.play.is_none() && d.out.open.is_none() && !d.texts.contains(&"Play".into()), "{:?}", d.texts);
         // one Cinder can't start says so, and one never played has no figures
         let cover = tile(&d, "Epic");
         frame(&ctx, 1100.0, &mut state, &lib, vec![Event::PointerMoved(cover.center())]);
-        let d = frame(&ctx, 1100.0, &mut state, &lib, Vec::new());
+        let d = settle(&ctx, 1100.0, &mut state, &lib);
         assert!(d.has("No sessions yet") && d.has("doesn't know how to start") && !d.has("Last session"), "{:?}", d.texts);
         // running already
         let name = d.at("Example Tactics");
         frame(&ctx, 1100.0, &mut state, &lib, vec![Event::PointerMoved(name.center())]);
-        let d = frame(&ctx, 1100.0, &mut state, &lib, Vec::new());
+        let d = settle(&ctx, 1100.0, &mut state, &lib);
         assert!(d.has("Playing") && !d.texts.contains(&"Play".into()), "{:?}", d.texts);
     }
 
@@ -1073,7 +1134,7 @@ mod tests {
             frame(&ctx, 1100.0, &mut state, &lib, vec![key(k, shift)]).out.play.or(frame(&ctx, 1100.0, &mut state, &lib, Vec::new()).out.play)
         };
         // Tab through the page, trying Enter's stand-in (Space) only where Play has the focus
-        let at_play = |ctx: &egui::Context| ctx.memory(|m| m.focused()).is_some_and(|id| ctx.read_response(id).is_some_and(|r| r.rect.height() > 60.0 && r.rect.width() > r.rect.height()));
+        let at_play = |ctx: &egui::Context| ctx.memory(|m| m.focused()).is_some_and(|id| ctx.read_response(id).is_some_and(|r| (r.rect.height() - PLAY_H).abs() < 0.5 && r.rect.width() > 100.0));
         let mut met = 0;
         for _ in 0..40 {
             press(egui::Key::Tab, false);
@@ -1147,6 +1208,11 @@ mod tests {
             }
         }
         drawn
+    }
+
+    /// The page once what moves has come to rest.
+    fn settle(ctx: &egui::Context, width: f32, state: &mut LibraryUi, lib: &Lib) -> Drawn {
+        (0..40).map(|_| frame(ctx, width, state, lib, Vec::new())).last().unwrap()
     }
 
     /// A click at `at`: the pointer goes there, presses, and lets go.
@@ -1253,7 +1319,7 @@ mod tests {
             let per_row = d.covers.iter().filter(|c| c.top() == d.covers[0].top()).count();
             assert_eq!(per_row, if width >= 1100.0 { 5 } else { 3 }, "{width}");
             assert!(d.covers.iter().all(|c| c.width() >= TILE_W && (c.height() - c.width() * 1.5).abs() < 1.0), "{width}: {:?}", d.covers);
-            assert!(d.has("Search games") && d.has("Sort: Name") && d.has("All launchers") && d.has("All drives") && d.has("Hidden (1)"), "{width}: {:?}", d.texts);
+            assert!(d.has("Search games") && d.has("Sort: Last played") && d.has("All launchers") && d.has("All drives") && d.has("Hidden (1)"), "{width}: {:?}", d.texts);
             assert!(!d.has("Example Kart"), "a hidden game is out of the library");
             // a game two launchers share names both; one installed twice says where each install is
             assert!(d.has("Epic Games + GOG") && d.has(&format!("Steam · {}", DRIVES[0].1)) && d.has(&format!("Epic Games · {}", DRIVES[1].1)), "{width}: {:?}", d.texts);
@@ -1264,12 +1330,14 @@ mod tests {
             assert_eq!(d.texts.iter().filter(|t| *t == "Example Tactics").count(), 2);
 
             // by name, the two installs of one game sit side by side
+            state.sort = 1;
+            let d = draw(&ctx, width, &mut state, &lib);
             let order = |d: &Drawn| -> Vec<String> { d.covers.iter().map(|c| d.placed.iter().find(|(_, r)| c.contains(r.center())).unwrap().0.clone()).collect() };
             assert_eq!(order(&d)[..4], ["Example Quest", "Example Racing 4", "Example Racing 4", "Example Rogue with a name far too long for any tile to show whole"]);
             // the most played and the last played first; games never played here last, by name
             state.sort = 2;
             assert_eq!(order(&draw(&ctx, width, &mut state, &lib))[..4], ["Example Racing 4", "Example Quest", "Example Tactics", "Example Racing 4"]);
-            state.sort = 1;
+            state.sort = 0;
             let d = draw(&ctx, width, &mut state, &lib);
             assert!(d.has("Sort: Last played"));
             assert_eq!(order(&d)[..3], ["Example Racing 4", "Example Tactics", "Example Quest"]);

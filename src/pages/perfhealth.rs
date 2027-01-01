@@ -61,7 +61,10 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     for act in acts {
         match act {
             Act::Mark(id, on) => data.sessions.new_settings_after(id, on),
-            Act::Sessions(id) => (app.games.open, app.page) = (Some(id), Page::Games),
+            Act::Sessions(id) => {
+                (app.games.open, app.page, app.to_top) = (Some(id), Page::Games, true);
+                app.sessions_ui.close();
+            }
             Act::Save => app.sync_settings(),
         }
     }
