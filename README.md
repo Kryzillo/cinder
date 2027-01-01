@@ -20,7 +20,7 @@ Live sensors, drive health, game sessions, an in-game overlay, and controls for 
 
 <img src="assets/readme/overview.png" width="100%" alt="Cinder's Overview page: processor and graphics card temperature, usage, power and clocks, a load bar for every thread, memory, total power, fans, drives and network">
 
-<p align="center"><sub>Every picture on this page is Cinder Beta 0.21.4 on real PCs: Linux, except the battery page, which is Windows 11.</sub></p>
+<p align="center"><sub>Every picture on this page is Cinder on real PCs: Linux, except the battery page, which is Windows 11.</sub></p>
 
 ---
 
@@ -108,7 +108,7 @@ Pick the readings, their order, colors, size and position, with a live preview. 
 
 <img src="assets/readme/game-overlay.png" width="100%" alt="The Game overlay editor: switches for graphics card, processor, power and memory lines next to a preview of the overlay on an example scene">
 
-<img src="assets/readme/overlay-in-game.webp" width="100%" alt="The overlay in the corner of a driving game on Linux: graphics card usage, temperatures and power, processor usage and temperature, memory, 60 FPS and a frame time graph">
+<img src="assets/readme/overlay-in-game.webp" width="100%" alt="The overlay in the corner of a shooter on Linux: graphics card usage, temperatures, clock and power, processor usage, temperature and power, total power, memory, 54 FPS, a frame time graph and the resolution">
 
 On Windows, Cinder draws the overlay in its own window and puts nothing inside the game. On Linux, MangoHud draws it, also in
 Steam's Game Mode.
