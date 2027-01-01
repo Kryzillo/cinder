@@ -294,19 +294,13 @@ pub fn tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
     let cs = data.cpu.clone();
     let n = fit_cols(ui.available_width());
     let compared = app.tuning.cpu.cmp.is_some();
-    // three columns with a comparison: the profiles go above the clocks, which are the shortest column by as much
-    let beside = cs.is_some() && n == 3 && compared;
-    let mut gone = None;
-    if !beside {
-        gone = profiles_card(ui, &mut app.settings.cpu_presets, t, 0.0);
-        ui.add_space(GAP);
-    }
+    let gone = profiles_card(ui, &mut app.settings.cpu_presets, t);
+    ui.add_space(GAP);
     const LIVE: usize = 0;
     const COMPARE: usize = 1;
     const POWER: usize = 2;
     const CLOCK: usize = 3;
     const LIMITS: usize = 4;
-    const PROFILES: usize = 5;
     let (stock, mut again) = (cs.as_ref().map(|cs| stock_of(data, cs)).unwrap_or_default(), false);
     let can_again = super::tuning::can_apply_again(app);
     // (`round_ui`: a card starting between two of egui's steps has its widgets marked "Unaligned" in a debug build)
@@ -314,7 +308,6 @@ pub fn tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
         (POWER, Some(cs), extra) => power_card(ui, t, cs, &stock, data, hw.as_ref(), extra),
         (CLOCK, Some(cs), extra) => clock_card(ui, t, cs, &stock, data, extra),
         (LIMITS, Some(cs), extra) => again = limits_card(ui, data, cs, &stock, setup_needed, can_again, extra),
-        (PROFILES, _, extra) => gone = profiles_card(ui, &mut app.settings.cpu_presets, t, extra),
         (COMPARE, _, extra) => before_after_card(ui, &mut app.tuning.cpu, data, setup_needed, f, extra),
         (_, _, extra) => live_card(ui, data, cs.as_ref(), setup_needed, f, extra),
     };
@@ -322,17 +315,14 @@ pub fn tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
     // By the saved limits, not the ones being edited: no card moves from under the pointer
     let limited = data.tune_saved.as_ref().is_ok_and(|saved| saved.contains_key("cpu_pl1_w") || saved.contains_key("cpu_pl2_w"));
     // without limits set the sliders' cards are short, and on Windows too: the table gets a row of its own
-    let limits_below = n == 2 && !limited && cs.as_ref().is_some_and(|cs| compared || cs.open_top);
+    let limits_below = n > 1 && !limited && cs.as_ref().is_some_and(|cs| compared || cs.open_top);
+    let right = if n == 3 { 1.5 } else { 1.0 }; // as on the Graphics tab
     let cols: &[(f32, &[usize])] = match (cs.is_some(), n) {
         (false, _) => &[(1.0, &[LIVE])],
         // the sliders come first and on the left, as on the Graphics tab
         (_, 1) => &[(1.0, &[POWER, CLOCK, LIVE, COMPARE, LIMITS])],
-        (_, 2) if limits_below => &[(1.0, &[POWER, CLOCK]), (1.0, &[LIVE, COMPARE])],
-        (_, 2) => &[(1.0, &[POWER, CLOCK]), (1.0, &[LIVE, COMPARE, LIMITS])],
-        _ if beside && !limited => &[(1.0, &[POWER, COMPARE]), (1.0, &[PROFILES, CLOCK]), (1.0, &[LIVE, LIMITS])],
-        _ if beside => &[(1.0, &[POWER, LIMITS]), (1.0, &[PROFILES, CLOCK]), (1.0, &[LIVE, COMPARE])],
-        _ if limited => &[(1.0, &[POWER, COMPARE]), (1.0, &[CLOCK]), (1.0, &[LIVE, LIMITS])],
-        _ => &[(1.0, &[POWER, LIMITS]), (1.0, &[CLOCK]), (1.0, &[LIVE, COMPARE])],
+        _ if limits_below => &[(1.0, &[POWER, CLOCK]), (right, &[LIVE, COMPARE])],
+        _ => &[(1.0, &[POWER, CLOCK]), (right, &[LIVE, COMPARE, LIMITS])],
     };
     // spare height goes below the clocks: above them, a clock limit switched on would move its own switch
     balance(ui, "cpu-cards", cols, &[CLOCK], &mut draw);
@@ -372,8 +362,8 @@ pub fn tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
 }
 
 /// Saved processor profiles as chips; picking one fills the editor. Returns the name of a profile just deleted.
-fn profiles_card(ui: &mut Ui, presets: &mut Vec<Preset>, t: &mut Tune, extra: f32) -> Option<String> {
-    card_taller(ui, extra, |ui| {
+fn profiles_card(ui: &mut Ui, presets: &mut Vec<Preset>, t: &mut Tune) -> Option<String> {
+    card(ui, |ui| {
         card_title(ui, icon::BOOKMARKS_SIMPLE, "Profiles", "Processor settings · load one, then apply");
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
@@ -609,7 +599,8 @@ fn power_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: 
 }
 
 fn clock_card(ui: &mut Ui, t: &mut Tune, cs: &CpuState, stock: &CpuStock, data: &Shared, extra: f32) {
-    let (more, foot) = spread(extra, 1 + cs.groups.len().min(2));
+    // (not where a switch shows a slider, which takes the spare height: its switch would move)
+    let (more, foot) = if cs.open_top { (10.0, extra) } else { spread(extra, 1 + cs.groups.len().min(2)) };
     let gap = 14.0 + more;
     card_taller(ui, foot, |ui| {
         let ty = card_title(ui, icon::CPU, "Clocks", "");
@@ -1201,9 +1192,9 @@ mod tests {
         out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.clone(), t.visual_bounding_rect())) } else { None }).filter(|t| !t.0.text().trim().is_empty()).collect()
     }
 
-    /// A clock limit switched on or off on Windows, where that shows or hides its slider: the card with the switch stays.
+    /// A clock limit switched on or off on Windows, where that shows or hides its slider: the switch stays where it is.
     #[test]
-    fn a_clock_limit_switched_on_doesnt_move_its_own_card() {
+    fn a_clock_limit_switched_on_doesnt_move_its_switch() {
         let ctx = egui::Context::default();
         for width in [700.0, 1024.0, 1624.0] {
             let (mut app, mut data) = (App::build(&ctx, false, None), Shared::default());
@@ -1212,18 +1203,20 @@ mod tests {
             let cs = data.cpu.as_mut().unwrap();
             (cs.pl1_uw, cs.pl2_uw, cs.tdp_w, cs.open_top) = (None, None, None, true);
             cs.epps.clear();
-            let mut drawn = |limit| {
+            let mut drawn = |p, e| {
                 if let Some(d) = app.tuning.draft.as_mut() {
-                    (d.cpu_p_max, d.cpu_e_max) = (limit, limit);
+                    (d.cpu_p_max, d.cpu_e_max) = (p, e);
                 }
                 let texts = placed(&mut app, &mut data, width);
                 let top = |title: &str| texts.iter().find(|t| t.0.text() == title).unwrap().1.top();
-                (top("Clocks"), texts.len())
+                (["Clocks", "Limit: p-core max clock", "Limit: e-core max clock"].map(top), texts.len())
             };
-            drawn(None);
-            let (off, on) = (drawn(None), drawn(Some(3000)));
-            assert!(on.1 > off.1, "the sliders show");
-            assert_eq!(off.0, on.0, "{width}");
+            drawn(None, None);
+            let limit = Some(3000);
+            let (off, p, e, both) = (drawn(None, None), drawn(limit, None), drawn(None, limit), drawn(limit, limit));
+            assert!(both.1 > e.1 && e.1 > off.1, "the sliders show");
+            // (the second switch is under the first one's slider)
+            assert_eq!((off.0, off.0[..2] == p.0[..2], p.0), (e.0, true, both.0), "{width}");
         }
     }
 
@@ -1265,7 +1258,7 @@ mod tests {
                 }
                 let at = |title: &str| cards.iter().find(|c| texts.iter().any(|t| t.0.text() == title && c.contains_rect(t.1))).unwrap().min;
                 let (power, clocks, now) = (at("Power limits"), at("Clocks"), at("Right now"));
-                assert!(power.x < 1.0 && (clocks.x < now.x || (clocks.x == now.x && clocks.y < now.y)), "{state} at {width}: the sliders aren't on the left");
+                assert!(power.x < 1.0 && clocks.x < 1.0 && (clocks.x < now.x || (clocks.x == now.x && clocks.y < now.y)), "{state} at {width}: the sliders aren't on the left");
                 let table = cards.iter().find(|c| texts.iter().any(|t| t.0.text() == "Limits side by side" && c.contains_rect(t.1))).unwrap();
                 let cut: Vec<&str> = texts.iter().filter(|t| t.0.elided && table.contains_rect(t.1)).map(|t| t.0.text()).collect();
                 assert!(cut.is_empty(), "{state} at {width}: {cut:?}");
@@ -1567,7 +1560,7 @@ mod tests {
             let mut presets = vec![Preset { name: "Daily".into(), cfg: saved.cpu_only() }];
             for setup_needed in [false, true] {
                 ctx.run_ui(Default::default(), |ui| {
-                    assert_eq!(profiles_card(ui, &mut presets, &mut t, 0.0), None);
+                    assert_eq!(profiles_card(ui, &mut presets, &mut t), None);
                     live_card(ui, data, data.cpu.as_ref(), setup_needed, false, 0.0);
                     cores_card(ui, data, setup_needed, true);
                     if let Some(cs) = &data.cpu {

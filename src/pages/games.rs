@@ -371,25 +371,28 @@ enum Hit {
     Play,
 }
 
+/// How many seconds a cover's panel takes to come in: any longer and pointing at one game after another feels slow.
+const OVER: f32 = 0.14;
+/// How far a cover grows to each side under the pointer.
+const GROW: f32 = 3.0;
+
 /// How tall a Play button is.
 pub const PLAY_H: f32 = 38.0;
 
 /// Over a cover the pointer is on: the last session's figures and Play under them, on the cover out of focus. `t`: how
 /// far it has come in (0 to 1). Without an `id` it is on its way out, and only drawn. Returns whether Play was pressed.
-fn hover_panel(ui: &mut Ui, cover: Rect, soft: Option<&TextureHandle>, g: &Game, recent: Recent, starting: bool, id: Option<egui::Id>, t: f32) -> bool {
+fn hover_panel(ui: &mut Ui, [still, cover]: [Rect; 2], soft: Option<&TextureHandle>, g: &Game, recent: Recent, starting: bool, id: Option<egui::Id>, t: f32) -> bool {
     // the same in both themes: the picture is darkened until white reads on any of them
     const TEXT: Color32 = Color32::WHITE;
+    // all of it fades in at once, where it will be when the cover has grown: text only moves by whole pixels, which
+    // looks like stutter
+    let mut p = ui.painter().clone();
+    p.multiply_opacity(t);
     if let Some(soft) = soft {
-        egui::Image::from_texture(soft).uv(zoomed(t)).corner_radius(10).tint(Color32::WHITE.gamma_multiply(t)).paint_at(ui, cover);
+        p.add(picture(soft, cover, t));
     }
-    // each line comes in a little after the one above it, from a little below its place
-    let come = |n: usize| {
-        let t = egui::emath::easing::cubic_out((t * 1.6 - n as f32 * 0.1).clamp(0.0, 1.0));
-        let mut p = ui.painter().clone();
-        p.multiply_opacity(t);
-        (p, (1.0 - t) * 10.0)
-    };
-    come(0).0.rect_filled(cover, 10, Color32::from_black_alpha(if soft.is_some() { 140 } else { 200 }));
+    p.add(growing(cover, Color32::from_black_alpha(if soft.is_some() { 140 } else { 200 }), t));
+    let cover = still.expand(GROW);
     let play = Rect::from_min_max(pos2(cover.left() + 10.0, cover.bottom() - 10.0 - PLAY_H), cover.max - vec2(10.0, 10.0));
     let top = Rect::from_min_max(cover.min + vec2(12.0, 8.0), pos2(cover.right() - 12.0, play.top() - 6.0));
     let centered = |p: &egui::Painter, rect: Rect, text: &str, font| {
@@ -404,23 +407,29 @@ fn hover_panel(ui: &mut Ui, cover: Rect, soft: Option<&TextureHandle>, g: &Game,
         let rows = [("Average FPS", whole(last[0], "")), ("1% low", whole(last[1], "")), ("GPU usage", whole(last[2], "%")), ("CPU usage", whole(last[3], "%")), ("GPU temp", heat(last[4])), ("CPU temp", heat(last[5]))];
         let step = (top.height() / 7.0).min(28.0);
         let y = |n: usize| top.top() + step * (n as f32 + 0.5);
-        let (p, off) = come(0);
-        p.text(pos2(top.left(), y(0) + off), egui::Align2::LEFT_CENTER, "Last session", medium(SMALL), TEXT.gamma_multiply(0.75));
+        p.text(pos2(top.left(), y(0)), egui::Align2::LEFT_CENTER, "Last session", medium(SMALL), TEXT.gamma_multiply(0.75));
         for (n, (name, value)) in rows.iter().enumerate() {
-            let (p, off) = come(n + 1);
-            p.text(pos2(top.left(), y(n + 1) + off), egui::Align2::LEFT_CENTER, *name, regular(SMALL), TEXT);
-            p.text(pos2(top.right(), y(n + 1) + off), egui::Align2::RIGHT_CENTER, value, semibold(BODY), TEXT);
+            p.text(pos2(top.left(), y(n + 1)), egui::Align2::LEFT_CENTER, *name, regular(SMALL), TEXT);
+            p.text(pos2(top.right(), y(n + 1)), egui::Align2::RIGHT_CENTER, value, semibold(BODY), TEXT);
         }
     } else {
-        let (p, off) = come(1);
-        centered(&p, top.translate(vec2(0.0, off)), "No sessions yet", medium(BODY));
+        centered(&p, top, "No sessions yet", medium(BODY));
     }
-    let (p, off) = come(3);
     if g.starts().is_none() {
         centered(&p, play, "Cinder doesn't know how to start this game", regular(SMALL));
         return false;
     }
-    play_button(ui, &p, play, off, &g.name, recent.playing, starting, id, TEXT)
+    play_button(ui, &p, play, &g.name, recent.playing, starting, id, TEXT)
+}
+
+/// A cover's shape on its way to or from `t` = 1: between whole pixels while it grows, or its edges jump from one to the
+/// next, and on them at rest, where it's sharp.
+fn growing(rect: Rect, fill: Color32, t: f32) -> egui::epaint::RectShape {
+    egui::epaint::RectShape::filled(rect, 10, fill).with_round_to_pixels(t <= 0.0 || t >= 1.0)
+}
+
+fn picture(texture: &TextureHandle, rect: Rect, t: f32) -> egui::epaint::RectShape {
+    growing(rect, Color32::WHITE, t).with_texture(texture.id(), zoomed(t))
 }
 
 /// The part of a cover that is drawn: it comes a little closer under the pointer.
@@ -428,10 +437,10 @@ fn zoomed(t: f32) -> Rect {
     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)).shrink(0.035 * t)
 }
 
-/// A game's Play button, drawn with `p` and `down` px below `rect`. Without an `id` it is only drawn. `ring`: the
+/// A game's Play button, drawn with `p` in `rect`. Without an `id` it is only drawn. `ring`: the
 /// color that shows it has the keyboard. Returns whether it was pressed.
 #[allow(clippy::too_many_arguments)]
-pub fn play_button(ui: &mut Ui, p: &egui::Painter, rect: Rect, down: f32, name: &str, playing: bool, starting: bool, id: Option<egui::Id>, ring: Color32) -> bool {
+pub fn play_button(ui: &mut Ui, p: &egui::Painter, rect: Rect, name: &str, playing: bool, starting: bool, id: Option<egui::Id>, ring: Color32) -> bool {
     let (label, ready) = match (playing, starting) {
         (true, _) => ("Playing", false),
         (_, true) => ("Starting…", false),
@@ -442,7 +451,7 @@ pub fn play_button(ui: &mut Ui, p: &egui::Painter, rect: Rect, down: f32, name: 
     let on = resp.as_ref().filter(|_| ready);
     let (hovered, held) = (on.is_some_and(|r| r.hovered()), on.is_some_and(|r| r.is_pointer_button_down_on()));
     let grow = id.map_or(0.0, |id| ui.ctx().animate_bool_with_time(id.with("grow"), hovered && !held, 0.12));
-    let rect = rect.translate(vec2(0.0, down)).expand(1.5 * grow);
+    let rect = rect.expand(1.5 * grow);
     let (fill, _, fg) = button_colors(pal(), Kind::Go, true, hovered, held);
     p.rect_filled(rect, 9, if ready { fill } else { fill.gamma_multiply(0.5) });
     if resp.as_ref().is_some_and(focus_visible) {
@@ -497,31 +506,33 @@ fn tile(ui: &mut Ui, covers: &mut Covers, rect: Rect, g: &Game, place: &str, his
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &g.name));
     let cover = Rect::from_min_size(rect.min, vec2(rect.width(), rect.height() - TEXT_H));
     let over = resp.contains_pointer() || keyed || focus_visible(&resp);
+    // (even, not eased: it starts at once both ways, and turns back midway without a jump)
     // under the pointer the cover grows a little, comes closer, and its panel comes in over it; away from it, back again
-    let t = ui.ctx().animate_bool_with_time(id.with("over"), over, 0.28);
-    let eased = egui::emath::easing::cubic_out(t);
-    let (still, cover) = (cover, cover.expand(3.0 * eased));
+    let t = ui.ctx().animate_bool_with_time(id.with("over"), over, OVER);
+    let (still, cover) = (cover, cover.expand(GROW * t));
     let p = ui.painter().clone();
-    p.rect(cover, 10, pal().raised, Stroke::new(1.0, if resp.hovered() { pal().border_hi } else { pal().border }), StrokeKind::Inside);
+    let mut back = growing(cover, pal().raised, t);
+    (back.stroke, back.stroke_kind) = (Stroke::new(1.0, if resp.hovered() { pal().border_hi } else { pal().border }), StrokeKind::Inside);
+    p.add(back);
     let art = g.art.as_deref().and_then(|file| covers.get(ui.ctx(), file, g.source == games::Source::Battlestate));
     match &art {
         Some([texture, _]) => {
             // whole and undistorted (a square or wide picture was made upright when it was read)
             let size = texture.resolution_vec2();
             let fit = size * (cover.width() / size.x).min(cover.height() / size.y);
-            egui::Image::from_texture(texture).uv(zoomed(eased)).corner_radius(10).paint_at(ui, Rect::from_center_size(cover.center(), fit));
+            p.add(picture(texture, Rect::from_center_size(cover.center(), fit), t));
         }
         None if t >= 1.0 => {} // the panel's text is there
         None => {
             let mut p = p.clone();
             p.multiply_opacity(1.0 - t);
-            let mut job = LayoutJob::simple(g.name.clone(), semibold(TITLE), pal().text2, cover.width() - 28.0);
+            let mut job = LayoutJob::simple(g.name.clone(), semibold(TITLE), pal().text2, still.width() - 28.0);
             (job.halign, job.wrap.max_rows) = (Align::Center, 5);
             let galley = p.layout_job(job);
-            p.galley(pos2(cover.center().x, cover.center().y - galley.size().y / 2.0), galley, pal().text2);
+            p.galley(pos2(still.center().x, still.center().y - galley.size().y / 2.0), galley, pal().text2);
         }
     }
-    let play = (over || t > 0.0) && hover_panel(ui, cover, art.as_ref().map(|a| &a[1]), g, recent(&g.id), starting, over.then_some(ids[1]), t);
+    let play = (over || t > 0.0) && hover_panel(ui, [still, cover], art.as_ref().map(|a| &a[1]), g, recent(&g.id), starting, over.then_some(ids[1]), t);
     let (lifted, cover) = (cover, still);
     // on top of the tile, so a click on it is its own
     let dots = Rect::from_min_size(pos2(rect.right() - 26.0, cover.bottom() + 5.0), vec2(26.0, 26.0));

@@ -465,6 +465,8 @@ fn feature_shots() {
     h.state_mut().page = Page::Tuning;
     h.set_size(vec2(1320.0, 2400.0));
     shoot(&mut h, "cputune");
+    h.set_size(vec2(1920.0, 1080.0)); // 4K at 200%
+    shoot(&mut h, "cputune-wide");
     h.state_mut().settings.appearance = 1;
     h.set_size(vec2(760.0, 3200.0));
     shoot(&mut h, "cputune-light-narrow");

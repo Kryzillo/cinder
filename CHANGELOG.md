@@ -13,6 +13,7 @@ Not released yet.
   only**.
 - **Save as profile** on the Game overlay page keeps a layout under a name, to load again later.
 - Tuning: the processor's sliders are on the left, like the graphics card's.
+- Games: pointing at a game shows its figures and **Play** twice as fast, and the movement is smoother.
 - Linux: in games started by Steam on the normal desktop, the overlay's **processor power** showed a hyphen, and so did
   **total power** with a separate graphics card, because Steam's container hid Cinder's readings from the game. The launch
   option on the Game overlay page now shares them. **Copy it again** for games you set up before.

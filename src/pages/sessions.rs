@@ -939,7 +939,7 @@ fn game_page(state: &mut SessionsUi, ui: &mut Ui, data: &mut Shared, env: &Env, 
                 if top.starts {
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(180.0), crate::pages::games::PLAY_H), Sense::hover());
                     let p = ui.painter().clone();
-                    if crate::pages::games::play_button(ui, &p, rect, 0.0, name.unwrap_or_default(), live.is_some(), top.starting, Some(ui.scope_id().with("play")), pal().accent_fg) {
+                    if crate::pages::games::play_button(ui, &p, rect, name.unwrap_or_default(), live.is_some(), top.starting, Some(ui.scope_id().with("play")), pal().accent_fg) {
                         acts.push(Act::Play(id.to_string()));
                     }
                 } else if top.known {
