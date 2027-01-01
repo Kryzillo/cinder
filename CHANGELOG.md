@@ -12,6 +12,7 @@ Not released yet.
   where Steam's Game Mode shows your layout and did nothing on the desktop; that choice is now a menu marked **Game Mode
   only**.
 - **Save as profile** on the Game overlay page keeps a layout under a name, to load again later.
+- Tuning: the processor's sliders are on the left, like the graphics card's.
 - Linux: in games started by Steam on the normal desktop, the overlay's **processor power** showed a hyphen, and so did
   **total power** with a separate graphics card, because Steam's container hid Cinder's readings from the game. The launch
   option on the Game overlay page now shares them. **Copy it again** for games you set up before.

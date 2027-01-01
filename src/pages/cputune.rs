@@ -321,18 +321,25 @@ pub fn tab(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune) {
     // about as tall as each other in every state (a comparison made or not, limits set or stock); `balance` does the rest.
     // By the saved limits, not the ones being edited: no card moves from under the pointer
     let limited = data.tune_saved.as_ref().is_ok_and(|saved| saved.contains_key("cpu_pl1_w") || saved.contains_key("cpu_pl2_w"));
+    // without limits set the sliders' cards are short, and on Windows too: the table gets a row of its own
+    let limits_below = n == 2 && !limited && cs.as_ref().is_some_and(|cs| compared || cs.open_top);
     let cols: &[(f32, &[usize])] = match (cs.is_some(), n) {
         (false, _) => &[(1.0, &[LIVE])],
-        (_, 1) => &[(1.0, &[LIVE, POWER, CLOCK, COMPARE, LIMITS])],
-        // (without sliders the power card is a few lines, and on Windows the clocks are short too)
-        (_, 2) if !limited && (compared || cs.as_ref().is_some_and(|cs| cs.open_top)) => &[(1.0, &[LIVE, POWER, COMPARE]), (1.0, &[CLOCK, LIMITS])],
-        (_, 2) => &[(1.0, &[LIVE, COMPARE, LIMITS]), (1.0, &[POWER, CLOCK])],
-        _ if beside && !limited => &[(1.0, &[LIVE, LIMITS]), (1.0, &[POWER, COMPARE]), (1.0, &[PROFILES, CLOCK])],
-        _ if beside => &[(1.0, &[LIVE, COMPARE]), (1.0, &[POWER, LIMITS]), (1.0, &[PROFILES, CLOCK])],
-        _ if limited => &[(1.0, &[LIVE, LIMITS]), (1.0, &[POWER, COMPARE]), (1.0, &[CLOCK])],
-        _ => &[(1.0, &[LIVE, COMPARE]), (1.0, &[POWER, LIMITS]), (1.0, &[CLOCK])],
+        // the sliders come first and on the left, as on the Graphics tab
+        (_, 1) => &[(1.0, &[POWER, CLOCK, LIVE, COMPARE, LIMITS])],
+        (_, 2) if limits_below => &[(1.0, &[POWER, CLOCK]), (1.0, &[LIVE, COMPARE])],
+        (_, 2) => &[(1.0, &[POWER, CLOCK]), (1.0, &[LIVE, COMPARE, LIMITS])],
+        _ if beside && !limited => &[(1.0, &[POWER, COMPARE]), (1.0, &[PROFILES, CLOCK]), (1.0, &[LIVE, LIMITS])],
+        _ if beside => &[(1.0, &[POWER, LIMITS]), (1.0, &[PROFILES, CLOCK]), (1.0, &[LIVE, COMPARE])],
+        _ if limited => &[(1.0, &[POWER, COMPARE]), (1.0, &[CLOCK]), (1.0, &[LIVE, LIMITS])],
+        _ => &[(1.0, &[POWER, LIMITS]), (1.0, &[CLOCK]), (1.0, &[LIVE, COMPARE])],
     };
-    balance(ui, "cpu-cards", cols, &[], &mut draw);
+    // spare height goes below the clocks: above them, a clock limit switched on would move its own switch
+    balance(ui, "cpu-cards", cols, &[CLOCK], &mut draw);
+    if limits_below {
+        ui.add_space(GAP);
+        balance(ui, "cpu-limits", &[(1.0, &[LIMITS])], &[], &mut draw);
+    }
     if cs.is_none() {
         ui.add_space(GAP);
         let why = if cfg!(windows) { "Windows didn't answer for its power plan, so there's nothing to set here. The readings above still work." } else { "Linux doesn't offer adjustable power or clock limits for it. The readings above still work." };
@@ -1194,6 +1201,32 @@ mod tests {
         out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.clone(), t.visual_bounding_rect())) } else { None }).filter(|t| !t.0.text().trim().is_empty()).collect()
     }
 
+    /// A clock limit switched on or off on Windows, where that shows or hides its slider: the card with the switch stays.
+    #[test]
+    fn a_clock_limit_switched_on_doesnt_move_its_own_card() {
+        let ctx = egui::Context::default();
+        for width in [700.0, 1024.0, 1624.0] {
+            let (mut app, mut data) = (App::build(&ctx, false, None), Shared::default());
+            demo(&mut app, &mut data);
+            data.tune_saved = Ok(Cfg::new());
+            let cs = data.cpu.as_mut().unwrap();
+            (cs.pl1_uw, cs.pl2_uw, cs.tdp_w, cs.open_top) = (None, None, None, true);
+            cs.epps.clear();
+            let mut drawn = |limit| {
+                if let Some(d) = app.tuning.draft.as_mut() {
+                    (d.cpu_p_max, d.cpu_e_max) = (limit, limit);
+                }
+                let texts = placed(&mut app, &mut data, width);
+                let top = |title: &str| texts.iter().find(|t| t.0.text() == title).unwrap().1.top();
+                (top("Clocks"), texts.len())
+            };
+            drawn(None);
+            let (off, on) = (drawn(None), drawn(Some(3000)));
+            assert!(on.1 > off.1, "the sliders show");
+            assert_eq!(off.0, on.0, "{width}");
+        }
+    }
+
     /// No hole in a card: between its controls or at its foot, at every number of columns and in every state.
     #[test]
     fn the_cards_have_no_large_gaps_at_any_width() {
@@ -1201,7 +1234,7 @@ mod tests {
         crate::theme::install(&ctx);
         // with a power-limit control, on Linux without one, and on Windows, which has none and no known top clocks
         for (state, compared, limited, control, windows) in [("compared", true, true, true, false), ("limited", false, true, true, false), ("stock", false, false, true, false), ("compared, stock power", true, false, true, false), ("no control", false, false, false, false), ("no control, compared", true, false, false, false), ("Windows", false, false, false, true), ("Windows, compared", true, false, false, true)] {
-            for width in [804.0, 834.0, 1024.0, 1204.0, 1404.0, 1624.0, 2264.0] {
+            for width in [700.0, 804.0, 834.0, 1024.0, 1204.0, 1404.0, 1624.0, 2264.0] {
                 let (mut app, mut data) = (App::build(&ctx, false, None), Shared::default());
                 demo(&mut app, &mut data);
                 if !compared {
@@ -1230,6 +1263,9 @@ mod tests {
                     }
                     assert!(card.bottom() - y < 125.0, "{state} at {width}: {} px of nothing at the foot of {card:?}", card.bottom() - y);
                 }
+                let at = |title: &str| cards.iter().find(|c| texts.iter().any(|t| t.0.text() == title && c.contains_rect(t.1))).unwrap().min;
+                let (power, clocks, now) = (at("Power limits"), at("Clocks"), at("Right now"));
+                assert!(power.x < 1.0 && (clocks.x < now.x || (clocks.x == now.x && clocks.y < now.y)), "{state} at {width}: the sliders aren't on the left");
                 let table = cards.iter().find(|c| texts.iter().any(|t| t.0.text() == "Limits side by side" && c.contains_rect(t.1))).unwrap();
                 let cut: Vec<&str> = texts.iter().filter(|t| t.0.elided && table.contains_rect(t.1)).map(|t| t.0.text()).collect();
                 assert!(cut.is_empty(), "{state} at {width}: {cut:?}");
