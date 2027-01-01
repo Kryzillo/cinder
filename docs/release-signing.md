@@ -90,7 +90,7 @@ many people have downloaded the files.
 4. On GitHub, under Settings → Secrets and variables → Actions: the secret `SIGNPATH_API_TOKEN` (a token of a SignPath
    user who may only submit) and the variable `SIGNPATH_ORGANIZATION_ID`. The variable switches signing on.
 5. Before the first signed tag, change every text that says the files aren't code-signed: README.md (Download and Code
-   signing policy), packaging/windows/README.txt (it goes into the portable zip), TESTING.md, SUPPORT_MATRIX.md,
+   signing policy), docs/user-guide.md, packaging/windows/README.txt (it goes into the portable zip), TESTING.md, SUPPORT_MATRIX.md,
    RELEASE_PLAN.md and docs/windows-driver (install.md, limits.md, signing.md).
 
 ### At each release

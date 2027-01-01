@@ -60,4 +60,5 @@ heading is the only emoji. No commit hashes and nothing internal. Nothing said t
 5. Push, wait for CI, then push the tag. CI makes the draft.
 6. Try the draft's own files and look at the page. The owner signs it with `tools/sign_release.sh v<version>`
    ([release-signing.md](../release-signing.md)); without that, Cinder won't install it. Then publish it. Afterwards open the page and every download link once.
-7. Point README.md's Download section at the new files, if it is a full release.
+7. If it is a full release, update README.md: the Latest update section, and the version, links and commands under Download.
+   Change the version under the first picture only when the pictures are replaced.
