@@ -535,6 +535,7 @@ All changes are a draft until you click **Apply**.
   has not run on a real board yet. It needs PawnIO, the hardware service and one of 8 Nuvoton chips. What differs:
   - Fans follow your settings only while Cinder is open, minimized included. Within about 20 seconds of closing it they
     are back on the motherboard's control.
+  - Never use it on a pump, and leave it off on a PC you depend on.
   - The slowest speed is 20%. A fan that stands still for 10 seconds goes back to the motherboard.
   - A fan that isn't turning, or that the BIOS runs at a fixed speed, is left alone.
   - Of the graphics cards only an NVIDIA card's temperature can be followed.
