@@ -13,34 +13,41 @@ motherboard readings, crashes and errors, battery, performance over time and net
 
 ### Hardware checks
 
-Pre-release 2 changed how Cinder writes fan speeds, tunes and power limits. Those changes are checked by automatic tests
-with made-up files and stand-ins for the drivers; none has run on real hardware yet (SUPPORT_MATRIX.md, "Written but
-untested"). All but number 8 should pass first. The order is by how much harm a fault would do; how to do each one is in
+Pre-release 2 changed how Cinder writes fan speeds, tunes and power limits. Automatic tests check those changes with made-up
+files and stand-ins for the drivers. What has run on real hardware is marked **Done** below, with what is left
+(SUPPORT_MATRIX.md has the details; "the owner reports" there means by hand, without a log). All but number 8 should pass first. The order is by how much harm a fault would do; how to do each one is in
 TESTING.md.
 
 1. **Case fans go back to the motherboard**, also from 100%, and Cinder takes them over again after a sleep. A fault
    leaves a fan too slow, or stopped, with nobody watching the temperature.
+   **Done** on the SteamOS PC (2026-12-27).
    ([Case fans](TESTING.md#case-fans-linux))
 2. **A tune that crashed the PC isn't put back at the next start**: on Linux after a crash and after a driver reset, on
    Windows also after uninstalling and installing again. A fault can crash the PC at every start.
+   **Done** on the SteamOS PC. Left: a Radeon on Windows.
    ([Tuning a graphics card](TESTING.md#tuning-a-graphics-card))
 3. **A tune goes to the right card, and only that one**: one Radeon each of the RX 400/500/Vega, RX 5000/6000 and RX
    7000/9000 kind on Linux, one Radeon on Windows, a card swapped for another, and a PC with two cards.
+   **Done** with an RX 7900 XTX on Linux. Left: everything else in this list.
    ([Tuning a graphics card](TESTING.md#tuning-a-graphics-card),
    [PCs with two graphics cards](TESTING.md#pcs-with-two-graphics-cards))
 4. **The background service after an update**: from 0.19.2 and from pre-release 1, with an encrypted home folder, on
    Ubuntu 22.04 or a relative, and on a Ryzen laptop or Steam Deck, which must be left alone.
+   **Done** on an Ubuntu 22.04 virtual machine with an encrypted home (2026-12-27). Left: a Ryzen laptop or Steam Deck.
    ([Background service](TESTING.md#background-service-linux))
 5. **Processor limits** hold, and stock comes back: Intel and AMD on Linux, one real PC on Windows.
+   **Done** with Intel on Linux and on Windows. Left: AMD on Linux.
    ([Processor tuning](TESTING.md#processor-tuning))
-6. **A stress test stops at its temperature limit**, and ends when the PC slept.
+6. **A stress test stops at its temperature limit**, and ends when the PC slept. **Done** on the SteamOS PC.
    ([Stress tests](TESTING.md#stress-tests))
 7. **Formatting a USB stick** on Linux and on a real Windows PC, with the second password prompt canceled and with an
    attempt to close Cinder in the middle. ([Formatting a drive](TESTING.md#formatting-a-drive))
 8. **An update between two versions that both have the updater**, on Linux and on a real Windows PC. From a pre-release
-   to Beta 0.20.0 it worked on the Windows and Ubuntu test VMs; a real Windows PC is still to do. Try it again on both
+   to Beta 0.20.0 it worked on the Windows and Ubuntu test VMs; on the
+   MSI laptop 0.21.2 updated to 0.21.3. Left: one that checks the signature, on a real Windows PC and on Linux. Try it again on both
    systems as soon as 1.0.0 is up, before telling anyone about it. ([Updates](TESTING.md#updates))
 9. **Uninstalling on Windows with a tuned Radeon**: the card is back at AMD's defaults and the uninstaller finishes.
+   Linux passed on 2026-12-27. Left: Windows.
    ([Tuning a graphics card](TESTING.md#tuning-a-graphics-card))
 10. **Health and the drive benchmark on a real Windows PC with an NVMe drive**, beside CrystalDiskInfo and
     CrystalDiskMark. On the MSI laptop the saved health figures matched the drive's own log and a small benchmark ran well
@@ -49,6 +56,8 @@ TESTING.md.
     ([Laptops](TESTING.md#laptops))
 12. **Readings and everyday use**: one NVIDIA card, one Ryzen processor and one Intel graphics chip on Linux and on
     Windows; a real game's session; signing in and out; the window on GNOME.
+    **Done**: game sessions on both systems. A tester with an NVIDIA card and a Ryzen processor reports that tuning works. Left: a
+    test report from that PC, and the rest.
     ([Try it](TESTING.md#2-try-it), [Game sessions](TESTING.md#game-sessions),
     [Starting and closing](TESTING.md#starting-and-closing))
 13. **Hardware readings on Windows** (Beta 0.21.0 pre-release 1): on a real Intel desktop, a real AMD desktop, a board
@@ -60,14 +69,15 @@ TESTING.md.
     sensors](TESTING.md#hardware-sensors-windows), [docs/windows-driver/testing.md](docs/windows-driver/testing.md))
 14. **Beta 0.21.0's new parts**: the new pages in Cinder's own window on a real PC; a laptop charging and on
     battery; a connected Wi-Fi, a pulled cable and a sleep; a crash of a real PC and what is shown before it; one
-    real game over six sessions or more on Windows; voltage names beside the firmware's page on any listed board. None
-    of these has been seen yet, except in a Windows virtual machine (the pages, a blue screen, a pulled cable). ([Crashes and errors](TESTING.md#crashes-and-errors), [Performance over
+    real game over six sessions or more on Windows; voltage names beside the firmware's page on any listed board. On the
+    MSI laptop the owner reports that battery, Wi-Fi and sleep work. Left: six sessions of one game there, a crash, a pulled
+    cable and voltage names; a blue screen and a pulled cable were only seen in a Windows virtual machine. ([Crashes and errors](TESTING.md#crashes-and-errors), [Performance over
     time](TESTING.md#performance-over-time), [Laptops](TESTING.md#laptops), [Network
     diagnostics](TESTING.md#network-diagnostics), [Motherboard sensors](TESTING.md#motherboard-sensors-and-fan-names))
 
 NVIDIA tuning stays marked beta and off by default until an NVIDIA card has passed its checks, and so does AMD tuning on
-Windows. If nobody with such a card turns up, 1.0.0 can ship with them that
-way.
+Windows. 1.0.0 can ship with them that way. One tester reports that tuning works with an NVIDIA card; its checks
+in TESTING.md aren't ticked off yet.
 
 ### Building and publishing
 

@@ -251,7 +251,7 @@ Software's Tuning page is reset first.
 - [ ] RX 7900 XTX: does Thermal history record events while the hotspot is between 100 and 106 °C and the clock isn't
       dropping? Those would be false.
 
-NVIDIA tuning (beta, Windows and Linux) has never run on a real NVIDIA card. It may have bugs, and a bad setting can
+NVIDIA tuning (beta, Windows and Linux) has worked for one tester, whose card and settings aren't recorded. It may have bugs, and a bad setting can
 crash or freeze your PC. It's off until you turn on **Settings → Experimental Features → NVIDIA GPU tuning (beta)**; then use the Tuning page.
 
 - [ ] Before you turn it on: are the card's temperature, power, clocks, fan and memory readings right?

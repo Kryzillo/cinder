@@ -54,10 +54,10 @@ actually been tested, and [TESTING.md](TESTING.md) says how to try it and report
 | Game sessions | Yes, with frame rates after a one-time setup (games started by Steam only); two real Steam games had them, and a game from Heroic was recorded without | Two real games on one laptop (one from Steam, one from the rebuilt Epic Games launcher with anti-cheat): sessions with frame rates, after the one-time FPS permission; otherwise a VM with a stand-in for a game |
 
 **Beta** and **experimental** parts stay off until you turn them on in **Settings → Experimental Features**. AMD tuning on
-Windows has worked on one tester's card. NVIDIA tuning, and the motherboard's sensor chip and case fan control on Windows, have not run on
-real hardware yet. **Written, not yet run on real hardware** means the code is there and is checked against
+Windows has worked on one tester's card, and another tester reports that tuning works with an NVIDIA card. The motherboard's sensor chip and
+case fan control on Windows have not run on real hardware yet. **Written, not yet run on real hardware** means the code is there and is checked against
 simulated hardware only. Testers are wanted; [docs/windows-driver/testing.md](docs/windows-driver/testing.md) says what
-to check. No connected Wi-Fi or real hardware error has been seen by the new parts on either system, and a blue
+to check. No real hardware error has been seen by the new parts on either system, and a blue
 screen and a pulled cable only in a Windows virtual machine. **Tested on a VM only** means it has run on Windows and worked, but only in a virtual machine with one
 virtual SATA disk and no graphics card, without administrator rights: never on a real Windows PC, a real drive or a
 real game. None of the last six rows needs root or administrator rights, except frame rates in game sessions on

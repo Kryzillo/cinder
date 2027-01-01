@@ -43,6 +43,9 @@ Nothing is compiled for a specific CPU model.
 | Windows 11 VM and SteamOS PC, the published Beta 0.21.3 files, 2026-12-31 | As above; the PC's real installation was left alone | Checksums and the release's signature; 0.21.3 over 0.21.2 (on the PC in a throwaway home folder), `--version` and `--self-test`; on the VM also the portable copy and a silent uninstall. Then the update from inside Cinder: on the VM the published 0.21.2 to 0.21.3, clicked in its window; on the PC 0.21.3's own code, labeled as an older version, which checks the signature. | Pass: settings unchanged, and on the VM the new version opened by itself. Not run: a real Windows PC, or a Windows copy that checks the signature. |
 | SteamOS PC, Windows 11 VM and the MSI laptop above, Beta 0.21.4 (builds of the source, before it was published) | Same | The automatic tests (984 on Linux, 884 on Windows). Installed over the version before on the PC and the laptop. On both, by the owner, by hand: the library and its Play button; Roblox (Sober on the PC, the Xbox app's edition on the laptop); on the laptop, Arena in the library and played once. On the VM: the setup program 16 times in a row, most of them over a running Cinder. | Pass: settings unchanged on the laptop, and the owner reports that games start from Play on both. Which launchers were tried wasn't written down. |
 | Windows 11 VM and SteamOS PC, the published Beta 0.21.4 files, 2026-12-31 | As above; the PC's real installation was left alone | Checksums and the release's signature; on the VM 0.21.4 over 0.21.3, `--self-test`, the portable copy's window and a silent uninstall; on the PC an install in a throwaway home folder with `--self-test`. Then on the VM the update from inside Cinder, from the published 0.21.3, clicked in its window. | Pass: 0.21.3 accepted the signature, settings unchanged, and the new version opened by itself. Not run: that update on Linux or on a real Windows PC. |
+| The SteamOS PC above, reported by its owner on 2026-12-31 | Same | By hand, from the release plan: a graphics tune after a crash (check 2), the tune on its Radeon RX 7900 XTX (3), processor limits (5), and a stress test's temperature limit (6). | The owner reports that all four work. Cinder's own log of 2026-12-27 has a graphics test stopped after 39 s at the hotspot's limit. |
+| The MSI laptop above, reported by its owner on 2026-12-31 | Same | By hand: an update from inside Cinder, processor limits, and everyday use (battery, Wi-Fi, sleep, games). | The owner reports that all three work. The log shows the update: the published 0.21.2 to 0.21.3, which opened by itself 6 s later. 0.21.2 doesn't check signatures yet. |
+| A second tester's PC, reported on 2026-12-31 | An NVIDIA graphics card and an AMD Ryzen processor; models, system and Cinder version not recorded | Tuning. | Reported to work well. Which settings were tried isn't recorded, and no test report was sent. |
 | Windows 11 VM, Beta 0.21.1 (a build of the source, before it was published) | The same virtual machine, with PawnIO and the hardware service | The automatic tests. Then **Uninstall…** in Settings → Troubleshooting, with the setup program run as an ordinary user and as administrator, and the portable copy's row. | Pass: 835 tests. Cinder closed by itself first; the program, its shortcuts, Open at login, the logs and, after Windows' permission prompt, the hardware service were gone; settings, recorded data and PawnIO stayed. Installed as administrator, Windows asked before the uninstaller started, and saying no left everything in place. Not run here: a tuned graphics card, or NVIDIA tuning's background task. |
 | The MSI laptop above, Beta 0.21.1 (the same build) | Same | The setup program over Beta 0.21.0 as an ordinary user, the hardware service updated, then **Uninstall…** by its owner, by hand. | Pass: settings unchanged by the update, and the service read the processor. The owner reports that uninstalling works. |
 | Windows 11 VM and SteamOS PC, the published Beta 0.21.1 files | As above; the PC's real installation was left alone | Checksums; Beta 0.21.0, then 0.21.1 over it (on the PC in a throwaway home folder); `--version` and `--self-test`; on the VM also the window, then **Uninstall…** without the hardware service. | Pass; settings unchanged by the update, and nothing of the program left after uninstalling. Not run: the update from inside Cinder. |
@@ -262,9 +265,9 @@ A reading its own list calls wrong or a guess is left out.
   - Every motherboard chip on Windows, and every chip but the NCT6798D on Linux. Every board's voltage names.
   - A real kernel panic, hardware error or graphics driver reset, and a crash of a real PC of any kind (a blue screen
     was caused on purpose in a virtual machine: Cinder named it and showed the readings from before it).
-  - A battery that charges or discharges, two batteries, a battery taken out; any Linux laptop.
+  - Two batteries, a battery taken out; any Linux laptop. (On the MSI laptop the owner reports that the battery works.)
   - A real game compared over time, on either system.
-  - A connected Wi-Fi, a changed link speed, a sleep while latency is monitored, and every network notification. A
+  - A changed link speed, a sleep while latency is monitored, and every network notification. A
     cable was only pulled in the virtual machine: no loss was counted, and it went on by itself afterwards.
 - **Pre-release 1 of Beta 0.21.0, Linux changes**, checked with made-up files; no run on a real PC is recorded
   here yet: the background service's status
@@ -311,16 +314,16 @@ A reading its own list calls wrong or a guess is left out.
     processors with built-in graphics, Intel graphics, NVIDIA cards, and every Windows source (AMD's and Intel's
     drivers, NVIDIA's, firmware thermal zones). Naming the game that was running.
   - Tuning → Processor: core voltage and Intel's limit reasons (they need the changed background service), power
-    limits locked by firmware, AMD processors. On Windows: a real processor obeying the limit, and which kind of
+    limits locked by firmware, AMD processors. On Windows: which kind of
     core the two clock settings reach on a processor with P-cores and E-cores.
-  - Stress tests: a full test from the page on a real Linux desktop; stopping at a real temperature limit; the
+  - Stress tests: the
     graphics test on NVIDIA or Intel cards, on a PC with two graphics cards, on a real Windows graphics card; a real
     driver reset, crash or hang (only simulated ones).
   - Variable refresh: the card on screen on a real desktop; a monitor's rate seen varying; GNOME, wlroots, gamescope
     and X11 sessions; NVIDIA's and AMD's Windows drivers (written against their headers, checked against stand-ins
     only); Windows' own setting; the frame rate against the range.
-- **Beta 0.20.0's updates**: any update on a real PC. On a real Windows PC SmartScreen or an antivirus program may have
-  a say about the unsigned setup program.
+- **Updates**: one that checks the release's signature, on a real Windows PC. (Without that check, 0.21.2 to 0.21.3 worked on
+  the MSI laptop.)
 - **Changing the game overlay's keybind on Windows** (Beta 0.20.0), with a real game in front.
 - **Beta 0.20.0's health, drive and game features.** Run so far only as listed above (end to end on one Linux PC
   with three NVMe drives, without its window, and on a Windows VM with one virtual SATA disk and no graphics
@@ -365,7 +368,7 @@ These have code paths but have never been run on the real thing:
   reasons). Only a stand-in library was used here. A tester with a GeForce RTX 4060 on Windows reported that the card's
   power is missing; not looked into yet.
 - **NVIDIA tuning (beta)** on Linux and Windows (beta.18, off by default): power limit, core and memory clock offsets
-  and the fan curve, through NVML. No NVIDIA card has run it yet. Its limits, and the calls that set power, clocks and
+  and the and the fan curve, through NVML. One tester reports that tuning works on a PC with an NVIDIA card; the model, the system and the settings tried aren't recorded. Its limits, and the calls that set power, clocks and
   fans, are checked by unit tests against a stand-in for the driver.
 - **AMD graphics cards' own sensors on Windows** (ADL sensor log: temperatures, clocks, fan, power, voltage and
   memory-controller load; usage and VRAM stay with Windows' counters). Up to beta.12 Cinder never read them, most
