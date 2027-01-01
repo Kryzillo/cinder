@@ -20,7 +20,7 @@ Live sensors, drive health, game sessions, an in-game overlay, and controls for 
 
 <img src="assets/readme/overview.png" width="100%" alt="Cinder's Overview page: processor and graphics card temperature, usage, power and clocks, a load bar for every thread, memory, total power, fans, drives and network">
 
-<p align="center"><sub>Every picture on this page is Cinder Beta 0.21.4 running on a real Linux PC.</sub></p>
+<p align="center"><sub>Every picture on this page is Cinder Beta 0.21.4 on real PCs: Linux, except the battery page, which is Windows 11.</sub></p>
 
 ---
 
@@ -108,6 +108,8 @@ Pick the readings, their order, colors, size and position, with a live preview. 
 
 <img src="assets/readme/game-overlay.png" width="100%" alt="The Game overlay editor: switches for graphics card, processor, power and memory lines next to a preview of the overlay on an example scene">
 
+<img src="assets/readme/overlay-in-game.webp" width="100%" alt="The overlay in the corner of a driving game on Linux: graphics card usage, temperatures and power, processor usage and temperature, memory, 60 FPS and a frame time graph">
+
 On Windows, Cinder draws the overlay in its own window and puts nothing inside the game. On Linux, MangoHud draws it, also in
 Steam's Game Mode.
 
@@ -139,6 +141,8 @@ See a drive's wear, temperature limits and errors before they become a problem. 
 memory, and the crashes and errors in your system's logs.
 
 <img src="assets/readme/drive-health.png" width="100%" alt="The health of a Samsung SSD 980 PRO: 1% of its lifetime used, 28.5 TB written, temperature limits and no errors">
+
+<img src="assets/readme/battery-windows.png" width="100%" alt="The Battery page on a Windows laptop: 95% charged, 23.4% wear, 72.8 Wh full charge of the original 95 Wh, voltage and time on battery">
 
 **Thermal history** keeps a record of when your processor or graphics card was held back, for how long, and which
 game was running. It needs hardware that reports this; AMD desktop processors don't.
