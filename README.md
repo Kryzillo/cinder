@@ -56,14 +56,14 @@ Cinder itself is in beta and has run on only a few PCs so far; AMD Ryzen process
 
 ## Latest update
 
-### Cinder Beta 0.21.4
+### Cinder Beta 0.21.5
 
-Released December 31, 2026. The game library can now start your games, and it finds more of them.
+Released January 1, 2027. The game overlay is quicker to set up, and it can show more in Steam games on Linux.
 
-- **Play from Cinder**: point at a cover to see your last session's FPS, usage and temperatures, then click **Play**.
-- **More games found**: Roblox, Minecraft: Java Edition and, on Windows, Escape from Tarkov and Arena.
-- **Sessions open in place**, and the library starts with what you played last.
-- **Fixed**: on Windows, games whose anti-cheat hides them from other programs could be missed.
+- **Ready-made overlay layouts**: FPS, Basic, Detailed or Everything.
+- **Overlay profiles**: save a layout under a name and switch between them.
+- **Processor sliders are on the left** in Tuning, like the graphics card's.
+- **Fixed**: on Linux, the overlay can now show processor power in games started by Steam. Copy the launch option again on the Game overlay page.
 
 **Experimental**
 
@@ -106,7 +106,7 @@ and from Steam, Heroic, Legendary, Sober and the Minecraft launcher on Linux. Yo
 
 Pick the readings, their order, colors, size and position, with a live preview. Any sensor can be a line of its own.
 
-<img src="assets/readme/game-overlay.png" width="100%" alt="The Game overlay editor: switches for graphics card, processor, power and memory lines next to a preview of the overlay on an example scene">
+<img src="assets/readme/game-overlay.png" width="100%" alt="The Game overlay editor: ready-made layouts, profiles and the readings to show, next to a preview of the overlay on an example scene">
 
 <img src="assets/readme/overlay-in-game.webp" width="100%" alt="The overlay in the corner of a shooter on Linux: graphics card usage, temperatures, clock and power, processor usage, temperature and power, total power, memory, 54 FPS, a frame time graph and the resolution">
 
@@ -169,17 +169,17 @@ the lag is your network.
 
 ## Download
 
-**Cinder Beta 0.21.4** · [Release page](https://github.com/Kryzillo/cinder/releases/tag/v0.21.4) ·
+**Cinder Beta 0.21.5** · [Release page](https://github.com/Kryzillo/cinder/releases/tag/v0.21.5) ·
 [Latest release](https://github.com/Kryzillo/cinder/releases/latest) ·
 [All releases](https://github.com/Kryzillo/cinder/releases) ·
-[Checksums](https://github.com/Kryzillo/cinder/releases/download/v0.21.4/SHA256SUMS.txt)
+[Checksums](https://github.com/Kryzillo/cinder/releases/download/v0.21.5/SHA256SUMS.txt)
 
 If Cinder is already open, quit it first (Ctrl+Q).
 
 ### Windows
 
-- **[Installer](https://github.com/Kryzillo/cinder/releases/download/v0.21.4/Cinder-0.21.4-Setup-x64.exe)** (recommended): run it. It needs no administrator rights.
-- **[Portable ZIP](https://github.com/Kryzillo/cinder/releases/download/v0.21.4/Cinder-0.21.4-windows-x64-portable.zip)**: unpack it and open `cinder.exe`.
+- **[Installer](https://github.com/Kryzillo/cinder/releases/download/v0.21.5/Cinder-0.21.5-Setup-x64.exe)** (recommended): run it. It needs no administrator rights.
+- **[Portable ZIP](https://github.com/Kryzillo/cinder/releases/download/v0.21.5/Cinder-0.21.5-windows-x64-portable.zip)**: unpack it and open `cinder.exe`.
 
 Cinder isn't code-signed yet, so Windows may say "Windows protected your PC". Click **More info**, then **Run anyway**.
 
@@ -188,11 +188,11 @@ Cinder isn't code-signed yet, so Windows may say "Windows protected your PC". Cl
 
 ### Linux
 
-- **[Cinder-0.21.4-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v0.21.4/Cinder-0.21.4-linux-x86_64.tar.gz)**: unpack it, open `cinder` and click **Install**. Or use a terminal:
+- **[Cinder-0.21.5-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v0.21.5/Cinder-0.21.5-linux-x86_64.tar.gz)**: unpack it, open `cinder` and click **Install**. Or use a terminal:
 
 ```bash
-tar -xzf Cinder-0.21.4-linux-x86_64.tar.gz
-cd Cinder-0.21.4-linux-x86_64
+tar -xzf Cinder-0.21.5-linux-x86_64.tar.gz
+cd Cinder-0.21.5-linux-x86_64
 ./install.sh
 ```
 
@@ -202,7 +202,7 @@ Don't use `sudo`: Cinder installs for your account only.
 
 ### Check your download
 
-Put [SHA256SUMS.txt](https://github.com/Kryzillo/cinder/releases/download/v0.21.4/SHA256SUMS.txt) next to the file you downloaded.
+Put [SHA256SUMS.txt](https://github.com/Kryzillo/cinder/releases/download/v0.21.5/SHA256SUMS.txt) next to the file you downloaded.
 
 On Linux, this should print `OK`:
 
@@ -213,7 +213,7 @@ sha256sum -c --ignore-missing SHA256SUMS.txt
 On Windows, compare this with the line in the file:
 
 ```powershell
-Get-FileHash .\Cinder-0.21.4-Setup-x64.exe
+Get-FileHash .\Cinder-0.21.5-Setup-x64.exe
 ```
 
 The checksums are also [signed with Cinder's own key](docs/release-signing.md#checking-a-download-by-hand). Cinder checks that
