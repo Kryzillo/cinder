@@ -171,7 +171,8 @@ to do it for you.
 
 ## Removing PawnIO
 
-Cinder never removes PawnIO by itself, not even when Cinder is uninstalled. Remove Cinder's service first (above): the
+Cinder never removes PawnIO without asking. Uninstalling Cinder asks whether to remove it too. To remove it and keep
+Cinder, remove Cinder's service first (above): the
 card then has **Remove PawnIO…**, which opens Windows' list of apps (**Settings → Apps → Installed apps**). Choose
 **PawnIO → Uninstall** there. If you keep the service, close Cinder first and wait a quarter of a minute. Other monitoring programs
 on your PC may use PawnIO too; they lose their readings when it is gone. Restarting the PC afterwards does no harm.
@@ -193,7 +194,9 @@ a box of its own.
   ```
 
   Then delete the folder `C:\Program Files\Cinder\Hardware` in File Explorer; Windows asks for permission.
-- PawnIO stays either way.
+- If PawnIO is installed and the service is gone, the uninstaller then asks whether to remove PawnIO too. **No** is the
+  default, as other programs may use it. Yes brings up Windows' permission prompt once more. A silent uninstall from a
+  script (`/SILENT`) doesn't ask, and leaves PawnIO.
 - The service is the whole PC's. If another Windows account on the PC has its own Cinder, that one loses the
   service too, and can set it up again.
 

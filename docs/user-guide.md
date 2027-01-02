@@ -628,8 +628,8 @@ The files are under [Download](../README.md#download).
     which removes the background service and the boot option if you set them up. Then delete the folder.
   - On Windows use Uninstall in Cinder's Settings (since Beta 0.21.1) or Windows' Settings → Apps. That also deletes the covers Cinder downloaded, and puts back the processor settings and an AMD graphics card that Cinder
     tuned. If you set up NVIDIA tuning, Windows asks for permission to remove its background task: say yes, or the task
-    stays on the PC. The same goes for the hardware service, with a prompt of its own. PawnIO is never removed by
-    Cinder: remove it from Windows' list of apps if you want it gone.
+    stays on the PC. The same goes for the hardware service, with a prompt of its own. Then it asks
+    whether to remove PawnIO too: keep it if another monitoring or fan control program uses it.
   - The Windows portable copy: if you tuned the graphics card or the processor, click **Stock settings**, then
     **Apply** on that tab first, and turn off NVIDIA tuning and Open at login. If you set up the hardware service,
     click **Remove** on the Hardware sensors card in Settings. Then quit Cinder and delete its folder.

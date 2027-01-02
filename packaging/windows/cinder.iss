@@ -229,6 +229,32 @@ end;
 // (Program Files\Cinder\Hardware) goes the same way, through the app's --hw-remove and a permission prompt of its
 // own; it serves every account, so there's no asking whose it is. --fps-undo asks the same way for the permission to
 // count frames, when this account has it. PawnIO itself stays: other programs may use it, and it has its own uninstaller.
+// PawnIO may have come with Cinder's setup program, but other programs can use it: the user decides. Not asked when a
+// script uninstalls silently; Cinder's own Uninstall button does too, and adds /PAWNIO=ask.
+procedure OfferDriverRemoval;
+var
+  Exe: String;
+  Code: Integer;
+begin
+  Exe := ExpandConstant('{commonpf64}\PawnIO\uninstall.exe');
+  if UninstallSilent and (ExpandConstant('{param:PAWNIO|}') <> 'ask') then
+    Exit;
+  // (a hardware service that is still there uses it)
+  if not FileExists(Exe) or FileExists(ExpandConstant('{commonpf64}\Cinder\Hardware\cinder.exe')) then
+    Exit;
+  if MsgBox('Remove PawnIO too?' + #13#10#13#10 + 'It''s the driver that read this PC''s sensors for Cinder. Keep it if you use another monitoring or fan control program: some of them need it.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
+    Exit;
+  // (not from its own folder, which is what '' means: it couldn't delete that then)
+  if not ShellExec('runas', Exe, '-uninstall -silent', ExpandConstant('{win}'), SW_HIDE, ewWaitUntilTerminated, Code) then
+  begin
+    if Code = 1223 then { the user said no to Windows }
+      Exit;
+  end
+  else if (Code = 0) or (Code = 3010) then
+    Exit;
+  MsgBox('PawnIO couldn''t be removed (code ' + IntToStr(Code) + '). You can remove it in Windows'' Settings > Apps > Installed apps.', mbError, MB_OK);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code: Integer;
@@ -249,5 +275,6 @@ begin
         // (not a suppressible one: Cinder's own Uninstall button starts this with /SUPPRESSMSGBOXES)
         if Code = 19 then
           MsgBox('The motherboard did not take a case fan back. Restart the PC now to put it back on the motherboard''s control.', mbError, MB_OK);
+    OfferDriverRemoval;
   end;
 end;

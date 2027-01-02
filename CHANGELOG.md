@@ -11,6 +11,7 @@ Not released yet.
   power**, which installs the PawnIO driver and Cinder's hardware service. Both are ticked at first, and Windows asks for
   permission once. Both can still be turned on and off in Cinder.
 - Settings has **Remove PawnIO…** once Cinder's hardware service is removed. It opens Windows' list of apps.
+- Uninstalling Cinder on Windows asks whether to remove PawnIO too.
 - Cinder looks for updates every 12 hours while it's open, not only when it starts. "Later" puts off that version only.
 - Frame rates on Windows are one switch on the Sessions tab and the Game overlay page. Windows asks for permission once and
   they count at once: no more signing out. Cinder now lets your account read only the records it needs, instead of adding

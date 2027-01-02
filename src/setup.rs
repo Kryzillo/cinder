@@ -123,7 +123,7 @@ mod other {
             let exe = Some(dir.join("uninstall.exe")).filter(|p| p.exists()).unwrap_or_else(|| dir.join("unins000.exe"));
             // /SILENT: Cinder has asked already; the progress window stays. Not from Cinder's own folder, which
             // couldn't be deleted while a program works in it
-            let started = std::process::Command::new(&exe).args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]).current_dir(std::env::temp_dir()).spawn();
+            let started = std::process::Command::new(&exe).args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/PAWNIO=ask"]).current_dir(std::env::temp_dir()).spawn();
             started.map_err(|e| format!("Couldn't start Cinder's uninstaller: {e}. Try Windows' Settings > Apps > Installed apps"))?;
             crate::diag::log("uninstalling");
             Ok(())
