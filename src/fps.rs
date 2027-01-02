@@ -5,7 +5,8 @@
 //! those records and counts them for the program in front.
 //!
 //! Windows only lets administrators and members of its "Performance Log Users" group listen, so a one-time setup
-//! (one Windows permission prompt) adds the user's account to that group; it counts from the next sign-in.
+//! (one Windows permission prompt) lets the user's account listen to just the records Cinder reads, and that counts at
+//! once. (Up to Beta 0.21.5 it joined the group, which took a new sign-in; those accounts still may.)
 
 use std::sync::atomic::{AtomicBool, AtomicU32};
 
@@ -58,6 +59,9 @@ pub static STATE: AtomicU32 = AtomicU32::new(0);
 pub const RUNNING: u32 = u32::MAX;
 /// Linux: the user hasn't set the counter up (`allow`). 0 there: set up, and it starts with the next session.
 pub const NOT_SET_UP: u32 = u32::MAX - 1;
+/// Beside the switch that gives the permission, and what it lets happen.
+pub const ASKS: &str = "Windows asks for permission once.";
+pub const LETS: &str = "Lets programs on this Windows account read when other programs draw frames and how much they send over the network. Uninstalling Cinder takes it back.";
 /// Windows' ERROR_ACCESS_DENIED.
 pub const DENIED: u32 = 5;
 /// How the last try to start the counter went, kept after the counter is stopped again: 0 never tried, else as
@@ -68,6 +72,10 @@ pub static TRIED: AtomicU32 = AtomicU32::new(0);
 pub static WANTED: AtomicBool = AtomicBool::new(false);
 /// The Games page wants to know whether the counter may run: the overlay's thread tries once.
 pub static PROBE: AtomicBool = AtomicBool::new(false);
+
+/// The permission was just given: what was refused before is worth another try (the Network page's list).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub static ALLOWED: AtomicBool = AtomicBool::new(false);
 
 /// Frame times kept per program: four seconds' worth at 1000 FPS, so a reader that comes with every sample (five
 /// seconds apart at the slowest) loses nothing a game really draws.
@@ -266,6 +274,18 @@ mod win {
         wide(&format!("{name} {id}"))
     }
 
+    /// The ids Cinder's traces go by, which is what an account is let to start. Windows runs one trace to an id at a
+    /// time, whoever started it: two for each Cinder (frames, and the Network page's list), for three signed-in accounts.
+    const IDS: [GUID; 6] = {
+        let mut ids = [GUID::from_u128(0x5b0f6c1e_2f7a_4d0c_9a64_7c1de2b3f010); 6];
+        let mut i = 0;
+        while i < ids.len() {
+            ids[i].data4[7] += i as u8;
+            i += 1;
+        }
+        ids
+    };
+
     /// The session's settings: Windows' struct with the name behind it, as StartTrace and ControlTrace want it.
     fn props(name: &str) -> Vec<u64> {
         let size = size_of::<EVENT_TRACE_PROPERTIES>() + session(name).len() * 2;
@@ -309,20 +329,25 @@ mod win {
         pub fn listen(source: &'static Source) -> Result<Trace, u32> {
             let mut name = session(source.name);
             let stop = || stop_named(source.name);
-            let props = || {
+            let props = |id: GUID| {
                 let mut p = props(source.name);
                 // SAFETY: the buffer starts with the struct
                 let s = unsafe { &mut *p.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>() };
+                s.Wnode.Guid = id;
                 (s.BufferSize, s.MaximumBuffers) = source.buffers;
                 p
             };
             // SAFETY: every pointer is to a local that outlives its call; the callback is a plain function
             unsafe {
                 let mut session = CONTROLTRACE_HANDLE { Value: 0 };
-                let mut err = StartTraceW(&mut session, name.as_ptr(), props().as_mut_ptr().cast());
-                if err == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS {
-                    stop();
-                    err = StartTraceW(&mut session, name.as_ptr(), props().as_mut_ptr().cast());
+                // one of this name that is left over goes first: then "already exists" can only mean that the id is taken
+                stop();
+                let mut err = 0;
+                for id in IDS {
+                    err = StartTraceW(&mut session, name.as_ptr(), props(id).as_mut_ptr().cast());
+                    if err != windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS {
+                        break;
+                    }
                 }
                 if err != 0 {
                     return Err(err);
@@ -402,7 +427,7 @@ mod win {
         sid_ok(&sid).then_some(sid)
     }
 
-    /// The one-time setup: Windows asks for permission, then this account may listen from its next sign-in.
+    /// The one-time setup: Windows asks for permission, then this account may listen.
     pub fn allow() -> Result<(), String> {
         let sid = my_sid().ok_or("Cinder couldn't read this Windows account's id, so FPS isn't set up.")?;
         crate::nvtask::run_elevated(&format!("--fps-setup {sid}")).map_err(|code| match code {
@@ -411,47 +436,165 @@ mod win {
         })
     }
 
-    /// The elevated mode `--fps-setup <account SID>`. None for any other start.
+    /// The modes `--fps-setup <account SID>` and `--fps-remove <account SID>` (both elevated), and `--fps-undo`, with
+    /// which the uninstaller takes back what this account was given, if it was. None for any other start.
     pub fn run_mode(args: &[String]) -> Option<i32> {
-        if args.first()? != "--fps-setup" {
-            return None;
-        }
-        Some(match args.get(1).filter(|s| args.len() == 2 && sid_ok(s)) {
-            Some(sid) => join_group(sid) as i32,
-            None => 10,
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        Some(match args[..] {
+            ["--fps-setup", sid] if sid_ok(sid) => with_sid(sid, give) as i32,
+            ["--fps-remove", sid] if sid_ok(sid) => with_sid(sid, take_back) as i32,
+            ["--fps-setup" | "--fps-remove", ..] => 10,
+            ["--fps-undo"] => match my_sid().filter(|sid| with_sid(sid, |me| given(me) as u32) == 1) {
+                Some(sid) => crate::nvtask::run_elevated(&format!("--fps-remove {sid}")).err().unwrap_or(0) as i32,
+                None => 0,
+            },
+            _ => return None,
         })
     }
 
-    /// Elevated: add the account to Performance Log Users (found by its SID; its name differs by language).
-    /// Returns 0, or Windows' error code.
-    fn join_group(sid: &str) -> u32 {
-        use windows_sys::Win32::Foundation::{ERROR_MEMBER_IN_ALIAS, GetLastError, LocalFree};
-        use windows_sys::Win32::NetworkManagement::NetManagement::{LOCALGROUP_MEMBERS_INFO_0, NetLocalGroupAddMembers};
+    /// Runs `what` with the account as Windows holds it, its SID in binary.
+    fn with_sid(sid: &str, what: impl FnOnce(&[u8]) -> u32) -> u32 {
+        use windows_sys::Win32::Foundation::{GetLastError, LocalFree};
         use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
-        use windows_sys::Win32::Security::LookupAccountSidW;
-        // SAFETY: Windows allocates the two SIDs, which are freed below; the name buffers are larger than any group name
-        unsafe {
-            let (mut group, mut member) = (null_mut(), null_mut());
-            if ConvertStringSidToSidW(wide("S-1-5-32-559").as_ptr(), &mut group) == 0 || ConvertStringSidToSidW(wide(sid).as_ptr(), &mut member) == 0 {
-                let err = GetLastError().max(1);
-                LocalFree(group);
+        use windows_sys::Win32::Security::GetLengthSid;
+        let mut p = null_mut();
+        // SAFETY: Windows allocates the SID and says its length; it's copied, then freed
+        let bytes = unsafe {
+            if ConvertStringSidToSidW(wide(sid).as_ptr(), &mut p) == 0 {
+                return GetLastError().max(1);
+            }
+            let bytes = std::slice::from_raw_parts(p.cast::<u8>(), GetLengthSid(p) as usize).to_vec();
+            LocalFree(p);
+            bytes
+        };
+        what(&bytes)
+    }
+
+    /// What an account needs: on Cinder's own traces to start one, ask how it does and read its records; on each of
+    /// Windows' providers only to have it write to such a trace. Nothing on any other provider or trace.
+    fn rights() -> impl Iterator<Item = (GUID, u32)> {
+        const WMIGUID_QUERY: u32 = 1;
+        let providers = FRAMES.events.iter().chain(crate::sys::net::TCPIP.events);
+        IDS.into_iter().map(|id| (id, WMIGUID_QUERY | TRACELOG_CREATE_REALTIME | TRACELOG_GUID_ENABLE | TRACELOG_ACCESS_REALTIME)).chain(providers.map(|p| (p.0, TRACELOG_GUID_ENABLE)))
+    }
+
+    /// One line of the rules Windows keeps for a provider or a trace: allowed or denied, which rights, and who (a SID).
+    type Rule = (bool, u32, Vec<u8>);
+
+    /// The rules for `id`: its own, or the ones Windows has for all that have none. Err: Windows' error code, or 1 for
+    /// rules of a kind this doesn't know.
+    fn rules(id: &GUID) -> Result<Vec<Rule>, u32> {
+        use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
+        use windows_sys::Win32::Security::{ACE_HEADER, ACL, GetAce, GetSecurityDescriptorDacl};
+        let mut size = 4096u32;
+        for _ in 0..3 {
+            let mut b = vec![0u64; size as usize / 8 + 1];
+            size = b.len() as u32 * 8;
+            // SAFETY: the buffer holds `size` bytes; Windows checks the descriptor it fills in before walking it, and
+            // each entry says its own length
+            unsafe {
+                match EventAccessQuery(id, b.as_mut_ptr().cast(), &mut size) {
+                    0 => {}
+                    ERROR_MORE_DATA | 122 => continue,
+                    e => return Err(e),
+                }
+                let (mut there, mut acl, mut default) = (0, null_mut::<ACL>(), 0);
+                if GetSecurityDescriptorDacl(b.as_mut_ptr().cast(), &mut there, &mut acl, &mut default) == 0 || there == 0 || acl.is_null() {
+                    return Err(1);
+                }
+                return (0..(*acl).AceCount as u32)
+                    .map(|i| {
+                        let mut ace = null_mut();
+                        if GetAce(acl, i, &mut ace) == 0 {
+                            return Err(1);
+                        }
+                        let h = &*ace.cast::<ACE_HEADER>();
+                        // ACCESS_ALLOWED_ACE and ACCESS_DENIED_ACE: the header, the rights, then the SID
+                        let bytes = std::slice::from_raw_parts(ace.cast::<u8>(), h.AceSize as usize);
+                        match (h.AceType, bytes.get(4..8), bytes.get(8..)) {
+                            (kind @ (0 | 1), Some(mask), Some(sid)) if sid.len() >= 8 => Ok((kind == 0, u32::from_le_bytes([mask[0], mask[1], mask[2], mask[3]]), sid[..(8 + 4 * sid[1] as usize).min(sid.len())].to_vec())),
+                            _ => Err(1),
+                        }
+                    })
+                    .collect();
+            }
+        }
+        Err(1)
+    }
+
+    /// Whether this account was let in by `give` (and not only through a group), or that can't be told.
+    fn given(me: &[u8]) -> bool {
+        rights().any(|(id, _)| rules(&id).map_or(true, |r| r.iter().any(|r| r.2 == me)))
+    }
+
+    /// Elevated: adds this account's rights to Windows' rules, which stay as they are. 0, or Windows' error code.
+    fn give(me: &[u8]) -> u32 {
+        for (id, rights) in rights() {
+            if rules(&id).is_ok_and(|r| r.iter().any(|r| r.0 && r.1 & rights == rights && r.2 == me)) {
+                continue;
+            }
+            // SAFETY: the id and the SID outlive the call
+            let err = unsafe { EventAccessControl(&id, EventSecurityAddDACL as u32, me.as_ptr() as _, rights, true) };
+            if err != 0 {
                 return err;
             }
-            let (mut name, mut domain) = ([0u16; 512], [0u16; 512]);
-            let (mut n, mut d, mut kind) = (512, 512, 0);
-            let err = if LookupAccountSidW(null(), group, name.as_mut_ptr(), &mut n, domain.as_mut_ptr(), &mut d, &mut kind) == 0 {
-                GetLastError().max(1)
-            } else {
-                let info = LOCALGROUP_MEMBERS_INFO_0 { lgrmi0_sid: member };
-                match NetLocalGroupAddMembers(null(), name.as_ptr(), 0, (&raw const info).cast(), 1) {
-                    ERROR_MEMBER_IN_ALIAS => 0, // already a member
-                    e => e,
+        }
+        0
+    }
+
+    /// Elevated: takes this account's rights out again. An id whose rules are then the ones Windows has for all goes back
+    /// to those; one that somebody else has rules for (another account's Cinder) keeps the rest.
+    fn take_back(me: &[u8]) -> u32 {
+        // an id nobody has rules for
+        let usual = rules(&GUID::from_u128(0x5b0f6c1e_2f7a_4d0c_9a64_7c1de2b3f0ff));
+        let mut failed = 0;
+        for (id, _) in rights() {
+            let all = match rules(&id) {
+                Ok(all) => all,
+                Err(e) => {
+                    failed = failed.max(e);
+                    continue;
                 }
             };
-            LocalFree(group);
-            LocalFree(member);
-            err
+            let rest: Vec<&Rule> = all.iter().filter(|r| r.2 != me).collect();
+            if rest.len() == all.len() {
+                continue;
+            }
+            // SAFETY: the id and the SIDs outlive the calls
+            let err = unsafe {
+                if usual.as_ref().is_ok_and(|u| u.iter().eq(rest.iter().copied())) {
+                    EventAccessRemove(&id)
+                } else {
+                    // the first one clears the list
+                    rest.iter().enumerate().fold(0, |err, (i, r)| {
+                        let how = if i == 0 { EventSecuritySetDACL } else { EventSecurityAddDACL };
+                        err.max(EventAccessControl(&id, how as u32, r.2.as_ptr() as _, r.1, r.0))
+                    })
+                }
+            };
+            failed = failed.max(err);
         }
+        failed
+    }
+
+    /// By hand as an administrator, on a PC for tests: gives an account that isn't this one its rights and takes them back.
+    #[test]
+    #[ignore = "changes Windows' rules for its own records, and puts them back"]
+    fn rights_are_given_and_taken_back() {
+        let all = || rights().map(|(id, _)| rules(&id).unwrap()).collect::<Vec<_>>();
+        let before = all();
+        let (a, b) = ("S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002");
+        let run = |sid: &str, f: fn(&[u8]) -> u32| with_sid(sid, f);
+        let has = |sid: &str| with_sid(sid, |me| given(me) as u32) == 1;
+        assert!(!has(a) && !has(b));
+        assert_eq!((run(a, give), run(a, give), run(b, give)), (0, 0, 0));
+        assert!(has(a) && has(b));
+        assert!(all().iter().zip(&before).all(|(now, was)| now.len() == was.len() + 2 && now.starts_with(was)), "one line for each account, after the ones there were");
+        assert_eq!(run(a, take_back), 0);
+        assert!(!has(a) && has(b), "the other account's stay");
+        assert_eq!(run(b, take_back), 0);
+        assert!(!has(b));
+        assert_eq!(all(), before);
     }
 }
 

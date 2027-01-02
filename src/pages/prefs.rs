@@ -49,7 +49,13 @@ pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
 }
 
 fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
-    let mut changed = false;
+    // first, to be found at once. (Only Windows ever looks at the hardware service: there, what the other pages are
+    // missing sends the user to this card)
+    if app.hw.lock().unwrap().1 != 0 {
+        hw_card(app, ui);
+        ui.add_space(GAP);
+    }
+    let mut changed = experimental_card(app, ui, data);
     let s = &mut app.settings;
     let ctx = ui.ctx().clone();
     let mut toast: Option<(String, bool)> = None;
@@ -91,12 +97,6 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             }
         });
     });
-    // (only Windows ever looks: there, what the other pages are missing sends the user to this card)
-    if app.hw.lock().unwrap().1 != 0 {
-        ui.add_space(GAP);
-        hw_card(app, ui);
-    }
-    let s = &mut app.settings;
     ui.add_space(GAP);
     card(ui, |ui| {
         card_title(ui, icon::BELL, "Alerts", "Desktop notifications while Cinder is open");
@@ -229,7 +229,6 @@ fn body(app: &mut App, ui: &mut Ui, data: &mut Shared) {
             });
         });
     }
-    changed |= experimental_card(app, ui, data);
     ui.add_space(GAP);
     card(ui, |ui| {
         card_title(ui, icon::LIFEBUOY, "Troubleshooting", "");
@@ -344,12 +343,12 @@ const PORTABLE_REMOVE: &str = "This is the portable copy, so you remove it by de
 const HW_ABOUT: &str = "Windows only gives the processor's temperature and power, and the fan speeds, to a kernel driver. \
     Cinder uses PawnIO for that, a signed driver you install yourself from pawnio.eu, and a small background service of its own that reads the sensors and runs while Cinder is open. It sets case fan speeds only with Case fan control on, below, and never a power limit or voltage. \
     Nothing is installed or set up until you click a button here. \
-    These readings are new and have been run on one Intel laptop so far. \
+    These readings are new and have been run on one Intel laptop and one AMD Ryzen desktop so far. \
     Before updating or removing PawnIO, close Cinder: its service keeps PawnIO open until about 15 seconds after Cinder closes.";
 const HW_BOARD: &str = "Motherboard sensors (beta)";
 const HW_FANS: &str = "Case fan control (beta)";
 const HW_FANS_ABOUT: &str = "Fixed speeds and curves for case fans while Cinder is open. Not yet tried on a real board. Don't use it on a pump or together with other fan software. Windows asks for permission when you change this.";
-const HW_BOARD_WARNING: &str = "Reads fan speeds, temperatures and voltages from the motherboard's sensor chip. Not yet tried on a real board. Don't use it together with the board maker's fan software.";
+const HW_BOARD_WARNING: &str = "Reads fan speeds, temperatures and voltages from the motherboard's sensor chip. Tried on one real board so far. Don't use it together with the board maker's fan software.";
 
 /// Everything in Cinder that is still being tested, with its switches, in one box. A graphics card's switch is there only
 /// with such a card in the PC, or while it's on, so it can always be turned off. No box when there's nothing to switch.
@@ -366,7 +365,6 @@ fn experimental_card(app: &mut App, ui: &mut Ui, data: &mut Shared) -> bool {
     }
     let ctx = ui.ctx().clone();
     let mut changed = false;
-    ui.add_space(GAP);
     let r = ui.scope(|ui| card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -398,7 +396,7 @@ fn experimental_card(app: &mut App, ui: &mut Ui, data: &mut Shared) -> bool {
             } else {
                 "Before you turn this off, click Stock settings, then Apply: otherwise the tune stays until the PC restarts."
             };
-            row(ui, "NVIDIA GPU tuning (beta)", &format!("Power limit, clock offsets and fan curve. Not yet confirmed on a real card, so start with small changes. {off}"), |ui| {
+            row(ui, "NVIDIA GPU tuning (beta)", &format!("Power limit, clock offsets and fan curve. Tried on one real card so far, so start with small changes. {off}"), |ui| {
                 if toggle(ui, &mut app.settings.nvidia_tuning, "NVIDIA GPU tuning (beta)").changed() {
                     changed = true;
                     crate::pages::tuning::nvidia_switched(app, &ctx, data);
@@ -435,6 +433,7 @@ fn experimental_card(app: &mut App, ui: &mut Ui, data: &mut Shared) -> bool {
             }
         }
     })).response;
+    ui.add_space(GAP);
     // over a few frames, as the Updates card does
     if app.show_experimental > 0 {
         app.show_experimental -= 1;
@@ -944,7 +943,7 @@ fn the_hardware_sensors_card_offers_only_what_the_state_allows() {
         assert!(has(d, "Hardware sensors") && has(d, "a signed driver you install yourself from pawnio.eu") && has(d, "sets case fan speeds only with Case fan control on, below, and never a power limit or voltage"), "{d:?}");
         // no more than is true: nothing here ran on real hardware, the service does write one lock bit on Nuvoton
         // chips (so no "only reads"), and PawnIO can't be updated under an open Cinder
-        assert!(has(d, "have been run on one Intel laptop so far") && has(d, "Before updating or removing PawnIO, close Cinder") && !has(d, "only reads"), "{d:?}");
+        assert!(has(d, "have been run on one Intel laptop and one AMD Ryzen desktop so far") && has(d, "Before updating or removing PawnIO, close Cinder") && !has(d, "only reads"), "{d:?}");
         assert!(!has(d, HW_BOARD), "that switch is under Experimental Features: {d:?}");
         assert!(has(d, state), "{state}: {d:?}");
         for button in ["Get PawnIO…", "Set up…", "Update…", "Remove"] {

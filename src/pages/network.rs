@@ -82,11 +82,7 @@ fn page(app: &mut App, ui: &mut Ui, data: &Shared) -> Vec<Rect> {
     }
     boxed(ui, &mut |ui| changed |= latency_card(ui, &mut app.net_ui, &mut app.settings, &live, now, range));
     boxed(ui, &mut |ui| events_card(ui, &mut app.net_ui, shown.map(|a| a.name.as_str()), &live, now, range));
-    #[cfg(windows)]
-    let allowed = app.overlay.fps_allowed;
-    #[cfg(not(windows))]
-    let allowed = false;
-    let r = boxed(ui, &mut |ui| allow |= programs_card(ui, &live.programs, allowed));
+    let r = boxed(ui, &mut |ui| allow |= programs_card(ui, &live.programs));
     if ui.is_rect_visible(r) {
         mon.list_drawn();
     }
@@ -115,7 +111,7 @@ fn problem(ui: &mut Ui, text: &str) {
 }
 
 /// A setting's row as Settings has it. In a space of no height: the row centers in what there is, which grows from there.
-fn setting(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
+pub(super) fn setting(ui: &mut Ui, title: &str, desc: &str, control: impl FnOnce(&mut Ui)) {
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), Layout::top_down(Align::Min), |ui| super::prefs::row(ui, title, desc, control));
 }
 
@@ -559,16 +555,14 @@ fn events_card(ui: &mut Ui, state: &mut NetUi, adapter: Option<&str>, live: &Liv
 
 const PROGRAM_COLS: [(&str, f32); 5] = [("PID", 62.0), ("Down", 78.0), ("Up", 78.0), ("Total", 78.0), ("Connections", 86.0)];
 
-/// Returns whether the permission was asked for. `allowed`: it was given since Cinder started, and Windows wants a new
-/// sign-in for it.
-fn programs_card(ui: &mut Ui, p: &Programs, allowed: bool) -> bool {
+/// Returns whether the permission was asked for.
+fn programs_card(ui: &mut Ui, p: &Programs) -> bool {
     let mut allow = false;
     card_title(ui, icon::APP_WINDOW, "Programs using the network", "Read only while this list is on the screen");
     match p.known {
-        Known::Counts(5) if allowed => note(ui, "The permission is given. Sign out of Windows and back in to see how much each program moves; until then only its connections are shown."),
         Known::Counts(5) => {
-            let why = "Windows only tells accounts in its Performance Log Users group how much each program moves. It's the same permission Cinder's FPS counter uses. Cinder can add your account (Windows asks for permission). Programs you run can then read Windows' performance records too, and your account stays in the group until you take it out, also after uninstalling Cinder. It takes effect when you next sign in to Windows.";
-            setting(ui, "Traffic needs a one-time permission", why, |ui| allow = button(ui, None, "Allow…", Kind::Primary).clicked());
+            let why = format!("{} Frame rates in games use the same permission.", crate::fps::ASKS);
+            setting(ui, "Traffic of each program", &why, |ui| allow = toggle(ui, &mut false, "Traffic of each program").on_hover_text(crate::fps::LETS).changed());
         }
         Known::Counts(0) => note(ui, "This system doesn't say how much each program moves, so only connections are shown."),
         Known::Counts(code) => note(ui, &format!("Windows refused to say how much each program moves (code {code}), so only connections are shown.")),
@@ -913,7 +907,7 @@ mod tests {
     fn the_programs_card_says_what_it_cant_see() {
         let mut app = app();
         demo(&mut app, true, 0);
-        for (known, what) in [(Known::Bytes, "184"), (Known::Counts(5), "one-time permission"), (Known::Counts(0), "This system doesn't say"), (Known::Counts(1450), "(code 1450)"), (Known::Nothing, "couldn't be read")] {
+        for (known, what) in [(Known::Bytes, "184"), (Known::Counts(5), "Windows asks for permission once."), (Known::Counts(0), "This system doesn't say"), (Known::Counts(1450), "(code 1450)"), (Known::Nothing, "couldn't be read")] {
             let mut live = netmon::demo(&app.settings.net_targets);
             live.programs.known = known;
             if known != Known::Bytes {

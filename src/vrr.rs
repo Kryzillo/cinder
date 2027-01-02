@@ -607,7 +607,7 @@ pub fn diagnose(m: &Monitor, fps: &Fps) -> Diagnosis {
     let fps_line = match fps {
         Fps::NoSource => "Not counted: counting frames isn't set up. The Games page's Sessions tab offers it.".into(),
         Fps::Off => "Not counted: Cinder's frame counter is off. It runs while the game overlay shows FPS or frame times (Game overlay page), and during a game session that records frame rates.".into(),
-        Fps::Denied => "Not counted: Windows hasn't let this account count frames yet. That takes Allow FPS… on the Game overlay page once, then signing out of Windows and back in.".into(),
+        Fps::Denied => "Not counted: Windows hasn't let this account count frames yet. Turn on Frame rates on the Game overlay page.".into(),
         Fps::Failed(code) => format!("Not counted: Windows refused to count frames (code {code})."),
         Fps::Quiet if !cfg!(windows) => "No game whose frames Cinder counts is drawing right now. It counts during a game session.".into(),
         Fps::Quiet => "No program other than Cinder is drawing frames right now.".into(),
@@ -927,7 +927,7 @@ mod tests {
         assert!(d.fps_line.starts_with("87 FPS, inside the 48–165 Hz range") && d.fps_line.contains("game.exe"), "{}", d.fps_line);
         assert_eq!((d.fps, d.refresh), (Some(87.4), Some(165.0)));
         // no rate: the line says why, and how to get one
-        for (fps, word) in [(Fps::NoSource, "Sessions tab"), (Fps::stopped(0), "Game overlay page"), (Fps::Off, "during a game session"), (Fps::stopped(5), "Allow FPS… on the Game overlay page once, then signing out of Windows and back in"), (Fps::stopped(1450), "refused to count frames (code 1450)"), (Fps::Quiet, "drawing")] {
+        for (fps, word) in [(Fps::NoSource, "Sessions tab"), (Fps::stopped(0), "Game overlay page"), (Fps::Off, "during a game session"), (Fps::stopped(5), "Turn on Frame rates on the Game overlay page"), (Fps::stopped(1450), "refused to count frames (code 1450)"), (Fps::Quiet, "drawing")] {
             let d = diagnose(&m, &fps);
             assert!(d.fps.is_none() && d.place.is_none() && d.fps_line.contains(word), "{}", d.fps_line);
         }

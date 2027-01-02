@@ -30,9 +30,6 @@ pub struct OverlayUi {
     card: Option<std::path::PathBuf>,
     /// The window is too narrow for the side-by-side preview: show() puts it above the editor.
     stacked: bool,
-    /// Windows: the FPS permission was given in this run; it counts from the next sign-in.
-    #[cfg(windows)]
-    pub fps_allowed: bool,
 }
 
 fn draft(app: &mut App) -> &mut Overlay {
@@ -248,7 +245,7 @@ fn layouts_card(ui: &mut Ui, o: &mut Overlay, profiles: &mut Vec<OverlayProfile>
             let mut remove = None;
             for (i, p) in profiles.iter().enumerate() {
                 let loaded = p.overlay.in_place_of(o);
-                let (r, x) = tuning::chip(ui, &p.name, loaded == *o, true);
+                let (r, x) = tuning::chip_of(ui, &p.name, loaded == *o, true, 44.0);
                 if x {
                     remove = Some(i);
                 } else if r.clicked() {
@@ -326,14 +323,9 @@ fn windows_card(app: &mut App, ui: &mut Ui) {
         #[cfg(windows)]
         match crate::fps::STATE.load(std::sync::atomic::Ordering::Relaxed) {
             0 | crate::fps::RUNNING => {}
-            crate::fps::DENIED if app.overlay.fps_allowed => {
-                divider(ui);
-                ui.label(RichText::new("FPS is allowed. Sign out of Windows and back in to start it; until then it shows a dash.").font(regular(SMALL)).color(pal().text2));
-            }
             crate::fps::DENIED => {
                 divider(ui);
-                let why = "Windows only lets accounts in its Performance Log Users group count a game's frames. Cinder can add your account (Windows asks for permission). Programs you run can then read Windows' performance records too, and your account stays in the group until you take it out, also after uninstalling Cinder. It takes effect when you next sign in to Windows (if you already allowed it, sign out and back in); until then FPS shows a dash.";
-                setting_row(ui, "FPS needs a one-time permission", why, |ui| allow = button(ui, None, "Allow FPS…", Kind::Primary).clicked());
+                setting_row(ui, "Frame rates", crate::fps::ASKS, |ui| allow = toggle(ui, &mut false, "Frame rates").on_hover_text(crate::fps::LETS).changed());
             }
             code => {
                 divider(ui);

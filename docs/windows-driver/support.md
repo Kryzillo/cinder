@@ -4,7 +4,7 @@ For Cinder Beta 0.21.0 pre-release 1, written 2026-12-28 from the code; section 
 and the rows it touches in section 5 brought up to Beta 0.21.0 itself on 2026-12-29. Each part names the file and the list
 in it that it was taken from, so that it can be checked.
 
-**Of the Windows readings below, only the Intel processor's have run on real hardware, and on one PC**: one Intel laptop (Core i7-12800HX; `testing.md`, "Results").
+**Of the Windows readings below, only these have run on real hardware**: the processor's on one Intel laptop (Core i7-12800HX) and one AMD desktop (Ryzen 5 5600), and the ITE IT8688E chip on that desktop's board (`testing.md`, "Results").
 Everything else is compiled and unit-tested against simulated hardware. "Supported" in this document means "the code is written for it and its tests are for it", and
 nothing more. The only other real hardware any of Cinder's hardware code has run on is one Linux PC (Intel Core i7-12700KF,
 ASUS board with a Nuvoton NCT6798D), and only for what Linux reads there.
@@ -129,8 +129,8 @@ instruction that needs no driver.
 
 ## 3. Motherboard sensor chips
 
-Off until switched on (Settings → Experimental Features), and in beta: no chip on this list has been read by
-this code on a real board.
+Off until switched on (Settings → Experimental Features), and in beta: one chip on this list, the ITE IT8688E, has
+been read by this code on a real board.
 
 The exact list (`superio::SUPPORTED`): the chip's name, the id it answers with, and how many fan inputs are read.
 
@@ -283,7 +283,7 @@ a processor model or chip.
 | ITE IT8620E | Fan speeds, temperatures and voltages, where the kernel has a driver for the chip: unit-tested against simulated hardware, not run on real hardware. Fan control: not supported | unit-tested against simulated hardware, not run on real hardware |
 | ITE IT8628E | as IT8620E | unit-tested against simulated hardware, not run on real hardware |
 | ITE IT8686E | as IT8620E | unit-tested against simulated hardware, not run on real hardware |
-| ITE IT8688E | as IT8620E | unit-tested against simulated hardware, not run on real hardware |
+| ITE IT8688E | as IT8620E | read on one real board (Gigabyte B550M AORUS PRO-P); the values were not checked against another program |
 | ITE IT8689E | as IT8620E | unit-tested against simulated hardware, not run on real hardware |
 | Any other sensor chip | Sensors rows where the kernel has a driver for it; fans on Overview too for the chips in SUPPORT_MATRIX.md's table: unit-tested against simulated hardware, not run on real hardware | not supported |
 

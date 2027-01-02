@@ -3,9 +3,26 @@
 Version numbers: before 1.0.0 the releases are called **Beta 0.N.P**, where N is the number of the beta release and P
 counts changes made between releases. The betas before 0.19.0 were numbered 3.0.0-beta.N.
 
-## Beta 0.21.6
+## Beta 0.21.7
 
 Not released yet.
+
+- Frame rates on Windows are one switch on the Sessions tab and the Game overlay page. Windows asks for permission once and
+  they count at once: no more signing out. Cinder now lets your account read only the records it needs, instead of adding
+  it to a Windows group, and uninstalling takes that back. The Network page's traffic for each program uses the same
+  permission.
+- NVIDIA cards whose driver gives no power the usual way (RTX 4060 for one) are asked for the driver's two other power
+  readings. Where there is none at all, the Overview says "Not reported", and the test report says what the driver
+  answered.
+- Windows: a thermal zone that gives a reason to limit while every zone's limit is at 100% no longer counts as limiting the
+  processor. Some desktop boards do that all day, which filled the thermal history.
+- The message about an NVIDIA tune that couldn't be applied says where NVIDIA tuning is turned on.
+- Settings starts with Hardware sensors (PawnIO) and Experimental Features.
+- Saved overlay profiles are bigger buttons.
+
+## Beta 0.21.6
+
+Not released on its own.
 
 - Crashes and errors (Linux): a graphics card that was reset and came back is one entry, with the program it was working
   for and what the card complained about. Before, the first failed step was listed as "couldn't bring the card back".

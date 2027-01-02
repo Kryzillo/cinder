@@ -372,7 +372,7 @@ fn gpu_card(ui: &mut Ui, data: &Shared, f: bool) {
         // NVIDIA and Intel don't report the memory bus
         ("Usage", num(v[m::GPU_USE], 0), "%", if v[m::GPU_MEM_BUSY].is_finite() { format!("Memory bus {}%", num(v[m::GPU_MEM_BUSY], 0)) } else { String::new() }, None),
         // Windows gives no limit in watts for AMD and Intel cards
-        ("Power", num(v[m::GPU_W], 0), "W", if s.gpu_cap_w.is_finite() { format!("Max {} of {} W", num(max(m::GPU_W), 0), num(s.gpu_cap_w, 0)) } else { format!("Max {} W", num(max(m::GPU_W), 0)) }, None),
+        ("Power", num(v[m::GPU_W], 0), "W", if !data.stats[m::GPU_W].max.is_finite() && v[ti].is_finite() { "Not reported".into() } else if s.gpu_cap_w.is_finite() { format!("Max {} of {} W", num(max(m::GPU_W), 0), num(s.gpu_cap_w, 0)) } else { format!("Max {} W", num(max(m::GPU_W), 0)) }, None),
         // always in whole MHz, never GHz: small steps matter when tuning
         ("Core clock", num(v[m::GPU_SCLK], 0), "MHz", format!("Max {} MHz", num(max(m::GPU_SCLK), 0)), None),
     ]);

@@ -295,6 +295,8 @@ struct Gpu {
     amd_bits: Option<(u64, u64)>,
     /// Intel: the driver's throttle reason files, where it makes them.
     gt: Option<throttle::IntelGt>,
+    /// NVIDIA: asked for the power the usual call doesn't give.
+    nv_power: crate::nvpower::Power,
 }
 
 impl Gpu {
@@ -323,7 +325,8 @@ impl Gpu {
             _ => Kind::Other,
         };
         let gt = if matches!(kind, Kind::Intel { .. }) { throttle::IntelGt::open(&f.card, &f.dev) } else { None };
-        Gpu { f, hw, kind, energy: None, fan: f32::NAN, amd: throttle::Amd::default(), amd_bits: None, gt }
+        let nv_power = crate::nvpower::Power::new(f.key.clone());
+        Gpu { f, hw, kind, energy: None, fan: f32::NAN, amd: throttle::Amd::default(), amd_bits: None, gt, nv_power }
     }
 
     /// Where this card's throttle reasons come from, or why it gives none (for the Thermal history page).
@@ -405,6 +408,10 @@ impl Gpu {
             }
             Kind::Nvidia(Some((nv, d))) => {
                 nvidia_sample(nv, *d, s);
+                // (with no temperature either, the driver isn't answering at all)
+                if s.v[m::GPU_W].is_nan() && s.v[m::GPU_EDGE].is_finite() {
+                    s.v[m::GPU_W] = self.nv_power.watts();
+                }
                 return; // the proprietary driver has no hwmon
             }
             Kind::Nvidia(None) => return,
@@ -1106,10 +1113,11 @@ impl Sampler {
 
     pub fn refresh_sensors(&mut self, list: &mut [Sensor]) {
         let mut nv = None;
-        if let Some(Gpu { kind: Kind::Nvidia(Some((n, d))), f, .. }) = &self.gpu
+        if let Some(Gpu { kind: Kind::Nvidia(Some((n, d))), f, nv_power, .. }) = &self.gpu
             && !asleep(&f.dev)
         {
-            nv = Some([n.temp(*d), n.power_w(*d), n.clock_mhz(*d, nvml::GRAPHICS), n.clock_mhz(*d, nvml::MEM), n.fan_pct(*d)]);
+            let w = Some(n.power_w(*d)).filter(|w| w.is_finite()).unwrap_or_else(|| nv_power.watts());
+            nv = Some([n.temp(*d), w, n.clock_mhz(*d, nvml::GRAPHICS), n.clock_mhz(*d, nvml::MEM), n.fan_pct(*d)]);
         }
         let mut nv_i = 0;
         let gpu_fan = self.gpu.as_ref().and_then(|g| Some((g.hw.as_ref()?.file_name()?.to_owned(), g.fan)));

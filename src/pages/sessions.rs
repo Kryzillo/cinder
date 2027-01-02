@@ -81,9 +81,8 @@ enum Ask {
 struct Env {
     /// Settings → Game sessions is on.
     record: bool,
-    /// Whether frames can be counted now, and whether the "Allow FPS" step was done in this run.
+    /// Whether frames can be counted now.
     fps: FpsWhy,
-    fps_allowed: bool,
     fahrenheit: bool,
     /// The sessions were recorded by Windows: what holds its processor back is known from thermal zones only.
     windows: bool,
@@ -102,6 +101,8 @@ enum Act {
     /// Open this event on the Thermal history page.
     Event((u64, u8, bool)),
     AllowFps,
+    /// Settings → Frame rates in game sessions, on or off.
+    KeepFps(bool),
     /// Add this running program to the library.
     Add(Seen),
     Toast(String),
@@ -397,11 +398,7 @@ fn env(app: &App) -> Env {
     let fps = crate::sessions::fps_why(s.games_fps, crate::fps::STATE.load(Relaxed), crate::fps::TRIED.load(Relaxed));
     // asking for the running programs keeps the process pass going, so only while their list is open
     let seen = if app.sessions_ui.adding { crate::sessions::Detector::seen() } else { Vec::new() };
-    #[cfg(windows)]
-    let fps_allowed = app.overlay.fps_allowed;
-    #[cfg(not(windows))]
-    let fps_allowed = false;
-    Env { record: s.games_record, fps, fps_allowed, fahrenheit: s.fahrenheit, windows: cfg!(windows), seen, now: crate::tune::unix_now(), today: crate::sys::local_time() }
+    Env { record: s.games_record, fps, fahrenheit: s.fahrenheit, windows: cfg!(windows), seen, now: crate::tune::unix_now(), today: crate::sys::local_time() }
 }
 
 /// Buttons at the right of the page's title while this tab, or a game's history, is open.
@@ -422,7 +419,7 @@ pub fn header_actions(app: &mut App, ui: &mut Ui, data: &mut Shared) {
 pub fn show(app: &mut App, ui: &mut Ui, data: &mut Shared) {
     // Windows says whether Cinder may count frames only when asked: asked once, so the card below can say it
     #[cfg(windows)]
-    if !app.sessions_ui.probed && app.settings.games_record && app.settings.games_fps {
+    if !app.sessions_ui.probed && app.settings.games_record {
         app.sessions_ui.probed = true;
         if crate::fps::TRIED.load(std::sync::atomic::Ordering::Relaxed) == 0 {
             crate::fps::PROBE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -459,6 +456,15 @@ fn run(app: &mut App, ui: &Ui, acts: Vec<Act>) {
             Act::Event(key) => {
                 app.history.open_event(key);
                 app.page = Page::History;
+            }
+            Act::KeepFps(on) => {
+                app.settings.games_fps = on;
+                app.sync_settings();
+                // one click for both, where Windows' permission is missing as well
+                #[cfg(windows)]
+                if on && crate::fps::TRIED.load(std::sync::atomic::Ordering::Relaxed) == crate::fps::DENIED {
+                    app.allow_fps(&ui.ctx().clone());
+                }
             }
             Act::AllowFps => {
                 #[cfg(windows)]
@@ -781,6 +787,21 @@ fn about_card(ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
             return; // no session is recorded, with frame rates or without: `notices` says so
         }
         let small = |ui: &mut Ui, text: &str, color: Color32| _ = ui.add(egui::Label::new(RichText::new(text).font(regular(BODY)).color(color)).wrap());
+        if env.windows {
+            // one switch: it stands for the setting and for Windows' permission, which it asks for when that's missing
+            crate::pages::prefs::divider(ui);
+            let mut on = !matches!(env.fps, FpsWhy::Off | FpsWhy::Denied);
+            let about = if env.fps == FpsWhy::Denied { crate::fps::ASKS } else { "" };
+            crate::pages::network::setting(ui, "Frame rates", about, |ui| {
+                if toggle(ui, &mut on, "Frame rates").on_hover_text(crate::fps::LETS).changed() {
+                    acts.push(if env.fps == FpsWhy::Denied { Act::AllowFps } else { Act::KeepFps(on) });
+                }
+            });
+            if let FpsWhy::Failed(code) = env.fps {
+                small(ui, &format!("Windows refused to count frames (code {code}), so sessions are recorded without frame rates."), pal().warn);
+            }
+            return;
+        }
         match env.fps {
             FpsWhy::Unknown => {}
             FpsWhy::Linux => {
@@ -792,21 +813,9 @@ fn about_card(ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
                 }
             }
             FpsWhy::Off => small(ui, "Frame rates aren't being recorded: Settings → Frame rates in game sessions is off.", pal().text2),
-            FpsWhy::Waiting if !env.windows => small(ui, "FPS is set up. Restart the PC once so Steam starts counting. If this still shows after a restart, your desktop doesn't pass on ~/.config/environment.d, and Steam's games can't be counted.", pal().text2),
-            FpsWhy::Ran if !env.windows => small(ui, "Frame rates are recorded for games started by Steam (not its Flatpak or Snap), as its overlay notes them (the overlay has to be on for the game). Games from other launchers aren't counted.", pal().text2),
-            FpsWhy::Waiting => small(ui, "Frame rates are recorded once Windows' frame counter starts, which it does when a game is seen.", pal().text2),
-            FpsWhy::Ran => small(ui, "Frame rates are recorded from Windows' own record of every frame; nothing is put inside the game.", pal().text2),
-            FpsWhy::Denied if env.fps_allowed => small(ui, "FPS is allowed. Sign out of Windows and back in to start it; until then sessions are recorded without frame rates.", pal().text2),
-            FpsWhy::Denied => {
-                crate::pages::prefs::divider(ui);
-                let why = "Sessions are being recorded without frame rates: Windows only lets accounts in its Performance Log Users group count a game's frames. Cinder can add your account (Windows asks for permission). Programs you run can then read Windows' performance records too, and your account stays in the group until you take it out, also after uninstalling Cinder. It takes effect the next time you sign in.";
-                ui.label(RichText::new("Frame rates need a one-time permission").font(medium(BODY)).color(pal().text));
-                small(ui, why, pal().text3);
-                if button(ui, None, "Allow FPS…", Kind::Primary).clicked() {
-                    acts.push(Act::AllowFps);
-                }
-            }
-            FpsWhy::Failed(code) => small(ui, &format!("Windows refused to count frames (code {code}), so sessions are recorded without frame rates."), pal().warn),
+            FpsWhy::Waiting => small(ui, "FPS is set up. Restart the PC once so Steam starts counting. If this still shows after a restart, your desktop doesn't pass on ~/.config/environment.d, and Steam's games can't be counted.", pal().text2),
+            FpsWhy::Ran => small(ui, "Frame rates are recorded for games started by Steam (not its Flatpak or Snap), as its overlay notes them (the overlay has to be on for the game). Games from other launchers aren't counted.", pal().text2),
+            FpsWhy::Denied | FpsWhy::Failed(_) => {} // Windows only
         }
     });
 }
@@ -1440,7 +1449,7 @@ mod tests {
     use egui::Pos2;
 
     fn env(record: bool, fps: FpsWhy) -> Env {
-        Env { record, fps, fps_allowed: false, fahrenheit: false, windows: false, seen: Vec::new(), now: crate::tune::unix_now(), today: crate::sys::local_time() }
+        Env { record, fps, fahrenheit: false, windows: false, seen: Vec::new(), now: crate::tune::unix_now(), today: crate::sys::local_time() }
     }
 
     /// Every text a view draws at this width (two passes: egui sizes things on the first), after checking that each
@@ -1622,14 +1631,16 @@ mod tests {
             assert!(has(&t, "Restart the PC once") && !has(&t, "Windows") && !has(&t, "Set up FPS"), "{width}: {t:?}");
             let t = tab(&mut state, &mut data, &env(true, FpsWhy::Ran));
             assert!(has(&t, "as its overlay notes them") && !has(&t, "Windows"), "{width}: {t:?}");
-            // Windows, not allowed yet: the one-time permission, with its button; allowed but not signed in again; refused
-            let t = tab(&mut state, &mut data, &env(true, FpsWhy::Denied));
-            assert!(has(&t, "Frame rates need a one-time permission") && has(&t, "Allow FPS…") && has(&t, "Performance Log Users") && has(&t, "until you take it out, also after uninstalling Cinder."), "{width}: {t:?}");
-            let t = tab(&mut state, &mut data, &Env { fps_allowed: true, ..env(true, FpsWhy::Denied) });
-            assert!(has(&t, "FPS is allowed. Sign out of Windows and back in") && !has(&t, "Allow FPS…"), "{width}: {t:?}");
-            assert!(has(&tab(&mut state, &mut data, &env(true, FpsWhy::Failed(1450))), "Windows refused to count frames (code 1450)"));
+            // Windows: one switch, which says that Windows asks where it hasn't yet, and no more words than that
+            let windows = |why| Env { windows: true, ..env(true, why) };
+            let t = tab(&mut state, &mut data, &windows(FpsWhy::Denied));
+            assert!(has(&t, "Frame rates") && has(&t, "Windows asks for permission once.") && !has(&t, "sign") && !has(&t, "Performance Log Users"), "{width}: {t:?}");
+            for why in [FpsWhy::Ran, FpsWhy::Waiting, FpsWhy::Off] {
+                let t = tab(&mut state, &mut data, &windows(why));
+                assert!(has(&t, "Frame rates") && !has(&t, "Windows"), "{width} {why:?}: {t:?}");
+            }
+            assert!(has(&tab(&mut state, &mut data, &windows(FpsWhy::Failed(1450))), "Windows refused to count frames (code 1450)"));
             assert!(has(&tab(&mut state, &mut data, &env(true, FpsWhy::Off)), "Settings → Frame rates in game sessions is off"));
-            assert!(has(&tab(&mut state, &mut data, &Env { windows: true, ..env(true, FpsWhy::Ran) }), "Windows' own record of every frame"));
             // files that couldn't be read or written are said at the top
             data.sessions.load_error = Some("The list of saved game sessions couldn't be read (it was damaged) and is left out.".into());
             assert!(has(&tab(&mut state, &mut data, &env(true, FpsWhy::Linux)), "couldn't be read (it was damaged)"));

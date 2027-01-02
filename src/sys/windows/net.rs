@@ -227,7 +227,7 @@ pub fn wifi() -> Result<Vec<(GUID, Wifi)>, u32> {
 
 static SEEN: Mutex<Option<tcpip::Seen>> = Mutex::new(None);
 
-static TCPIP: fps::Source = fps::Source { name: "Cinder Net", events: &[(GUID::from_u128(0x2f07e2ee_15db_40f1_90ef_9d7ba282188a), &tcpip::IDS)], buffers: (128, 128), on_event, forget };
+pub static TCPIP: fps::Source = fps::Source { name: "Cinder Net", events: &[(GUID::from_u128(0x2f07e2ee_15db_40f1_90ef_9d7ba282188a), &tcpip::IDS)], buffers: (128, 128), on_event, forget };
 
 fn forget() {
     *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -265,6 +265,10 @@ impl Source {
     pub fn look(&mut self, _first: bool) -> Look {
         // ended from outside (another tool, or another Cinder that started): once more
         if self.trace.as_ref().is_some_and(|t| t.as_ref().is_ok_and(|t| t.ended())) {
+            self.trace = None;
+        }
+        // refused before, and the permission was given since
+        if self.trace.as_ref().is_some_and(|t| t.as_ref().is_err_and(|e| *e == fps::DENIED)) && fps::ALLOWED.swap(false, std::sync::atomic::Ordering::Relaxed) {
             self.trace = None;
         }
         // (not while Windows signs out: the trace would outlive Cinder)

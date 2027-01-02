@@ -1022,6 +1022,9 @@ pub fn adl_throttle(pct: [Option<i32>; 6]) -> (u8, u64) {
 pub fn zone_throttle(reasons: &[f64], passive: &[f64]) -> (Throttle, Option<(Level, &'static str)>) {
     // anything but the documented values is a misread counter, not a reason
     let bits = reasons.iter().filter(|r| (0.0..=3.0).contains(*r)).fold(0, |all, r| all | *r as u8);
+    // some desktop boards' firmware gives a reason all day: with every zone's limit at 100%, nothing is held back
+    // (Windows leaves out a zone whose limit it couldn't read, so as many limits as reasons)
+    let bits = if !passive.is_empty() && passive.len() >= reasons.len() && passive.iter().all(|p| (99.5..=100.0).contains(p)) { 0 } else { bits };
     let thr = if !reasons.is_empty() {
         Throttle { can: why::THERMAL | why::CURRENT, now: if bits & 1 != 0 { why::THERMAL } else { 0 } | if bits & 2 != 0 { why::CURRENT } else { 0 } }
     } else {
@@ -1923,6 +1926,10 @@ mod tests {
         assert_eq!(zone_throttle(&[2.0, 0.0], &[]), (Throttle { can: all, now: why::CURRENT }, zone));
         assert_eq!(zone_throttle(&[2.0, 1.0], &[]), (Throttle { can: all, now: all }, zone));
         assert_eq!(zone_throttle(&[3.0], &[]), (Throttle { can: all, now: all }, zone));
+        // a reason beside limits that are all at 100%: no zone holds anything back (a desktop board that always gives one)
+        assert_eq!(zone_throttle(&[1.0], &[100.0]), (Throttle::default(), None));
+        // …but not when one zone's limit is missing
+        assert_eq!(zone_throttle(&[1.0, 0.0], &[100.0]), (Throttle { can: all, now: why::THERMAL }, zone));
         // a misread counter is no reason
         assert_eq!(zone_throttle(&[f64::NAN, -1.0, 4096.0, 1e300], &[10.0]), (Throttle::default(), None));
         // only the limit (older Windows): passive cooling below 100% is a zone shedding heat

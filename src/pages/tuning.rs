@@ -723,7 +723,10 @@ fn nv_power_card(ui: &mut Ui, t: &mut Tune, nv: &NvState, data: &Shared, extra: 
             Some((lo, hi)) => {
                 let mut v = t.nv_power_w.or(nv.power_default).or(nv.power_w).unwrap_or(hi).clamp(lo, hi);
                 let stock = nv.power_default.map_or("—".into(), |s| s.to_string());
-                let hint = format!("{}Stock {stock} W · drawing {} W now", in_force(t.nv_power_w, nv.power_w, v, " W"), num(data.now.v[m::GPU_W], 0));
+                // (some cards don't report it)
+                let w = data.now.v[m::GPU_W];
+                let drawing = if w.is_finite() { format!(" · drawing {} W now", num(w, 0)) } else { String::new() };
+                let hint = format!("{}Stock {stock} W{drawing}", in_force(t.nv_power_w, nv.power_w, v, " W"));
                 if slider_row(ui, "Power limit", &mut v, (lo, hi), 5, nv.power_default, "W", &hint) {
                     t.nv_power_w = Some(v);
                 }
@@ -818,21 +821,27 @@ fn presets(app: &mut App, ui: &mut Ui, data: &Shared, t: &mut Tune, extra: f32) 
 
 /// Preset chip; returns the response and whether its delete button was clicked.
 pub(super) fn chip(ui: &mut Ui, label: &str, selected: bool, deletable: bool) -> (egui::Response, bool) {
+    chip_of(ui, label, selected, deletable, 32.0)
+}
+
+/// `chip` in another height; its padding goes with it.
+pub(super) fn chip_of(ui: &mut Ui, label: &str, selected: bool, deletable: bool, h: f32) -> (egui::Response, bool) {
     let g = galley(ui.painter(), label, medium(BODY), pal().text);
     let extra = if deletable { 22.0 } else { 0.0 };
-    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 28.0 + extra, 32.0), Sense::click());
+    let pad = h * 0.4375;
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + pad * 2.0 + extra, h), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, label));
     let hovered = resp.hovered();
     let p = ui.painter();
     let (fill, stroke) = if selected { (mix(pal().card, pal().accent, 0.22), pal().accent_fg) } else if hovered { (pal().raised_hi, pal().border_hi) } else { (pal().raised, pal().border) };
-    p.rect(rect, 16, fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    p.rect(rect, h / 2.0, fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
     if focus_visible(&resp) {
-        p.rect_stroke(rect.expand(2.0), 18, Stroke::new(2.0, pal().accent_fg), egui::StrokeKind::Outside);
+        p.rect_stroke(rect.expand(2.0), h / 2.0 + 2.0, Stroke::new(2.0, pal().accent_fg), egui::StrokeKind::Outside);
     }
-    p.galley(pos2(rect.left() + 14.0, rect.center().y - g.size().y / 2.0), g, pal().text);
+    p.galley(pos2(rect.left() + pad, rect.center().y - g.size().y / 2.0), g, pal().text);
     let mut deleted = false;
     if deletable {
-        let xr = Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y), vec2(20.0, 20.0));
+        let xr = Rect::from_center_size(pos2(rect.right() - pad - 3.0, rect.center().y), vec2(20.0, 20.0));
         let x = ui.interact(xr, resp.id.with("x"), Sense::click()).on_hover_text(format!("Delete {label}"));
         x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Delete {label}")));
         let p = ui.painter();

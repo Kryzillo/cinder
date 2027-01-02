@@ -351,6 +351,19 @@ hibernation.
 One thing this run showed that the design did not know: Windows itself offers the package's power on this laptop
 through its energy meter counters, without any driver.
 
+### One tester's PC: an AMD desktop (2027-01-01)
+
+From a test report of Beta 0.21.5: Ryzen 5 5600, Gigabyte B550M AORUS PRO-P, GeForce RTX 4060, Windows 11 Home, PawnIO
+2.2.0. The self-test passed and the service reported no errors.
+
+- Processor: temperature 67 to 82 °C, its die 63 to 67 °C, power 29 to 54 W. Believable, not compared with another program.
+- Motherboard (ITE IT8688E): six temperatures, nine voltages and four running fans. One temperature follows the processor's.
+  Not compared with another program.
+- Graphics card: NVIDIA's driver gave no power reading. Beta 0.21.7 also asks for the driver's two other power readings;
+  whether this card has those isn't known yet.
+- One of Windows' thermal zones gave a reason to limit for hours while the processor ran at full clock. Beta 0.21.7 goes by
+  the zones' limits as well, and logs what they say.
+
 ### Pre-release 3
 
 - **The Linux PC** (ASUS TUF GAMING Z690-PLUS WIFI D4, Nuvoton NCT6798D, kernel 7.3.9): every row of the sensor chip

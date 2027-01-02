@@ -58,7 +58,7 @@ Please check these and note anything strange:
       at the top of the page and set the game to borderless or windowed mode. Does it show over the game, in the
       place and colors you picked? Does Alt+Shift+F9 hide and show it, and after you give it other keys in
       **Settings → Keybinds**, do those do it in the game and the old ones no longer? Does the game still get all your clicks and
-      keys? For FPS, click **Allow FPS…** on the page, say yes to Windows, then sign out and back in. Does the FPS
+      keys? For FPS, turn on **Frame rates** on the page and say yes to Windows. Does the FPS
       line match the game's own counter or another tool's?
 - [ ] **Display → Variable refresh rate**: for each screen, do "Supported by", "Switched on" and "In use now" match
       what you know about it (FreeSync or G-SYNC in the monitor's menu, the setting in your graphics driver or
@@ -369,7 +369,7 @@ Once a finished version newer than yours is out (or a pre-release, with **Downlo
 ### Health
 
 The **Health** page only reads. This page, the **Activity** and **Benchmark** tabs of Drives, and the Games page need
-neither your password nor administrator rights, with one exception: on Windows, **Allow FPS…** brings up Windows' own
+neither your password nor administrator rights, with one exception: on Windows, **Frame rates** brings up Windows' own
 permission prompt, once. If Cinder asks for either anywhere else on these pages, please report it. On Windows these
 pages have only run on a virtual machine with one virtual disk and no graphics card, never on a real PC, a real drive
 or a real game, so every answer from a Windows PC is useful.
@@ -553,8 +553,8 @@ The **Games** page, **Sessions** tab, and each game's own view.
       on the desktop and in Game Mode. Is the session's average FPS close to another counter's? Then switch
       **Frame rates in game sessions** off in Settings: is `~/.config/environment.d/60-cinder-fps.conf` gone?
 - [ ] Linux: was a Windows game you start through Heroic, or added by hand, detected at all?
-- [ ] Windows: the Sessions tab offers **Allow FPS…** if you haven't allowed it for the overlay already; say yes
-      to Windows, sign out and back in, and play. Are the session's average FPS and 1% low close to the game's own
+- [ ] Windows: turn on **Frame rates** on the Sessions tab, say yes to Windows if it asks, and play, without
+      signing out. Are the session's average FPS and 1% low close to the game's own
       counter or another tool's?
 - [ ] A game that starts through a launcher window or an anti-cheat program: one session for the game, none for
       the launcher?
@@ -675,7 +675,8 @@ backed up to OneDrive or another cloud service, that service will copy the repor
     remove it, in a prompt of its own. If you say no, it stays on the PC;
     [docs/windows-driver/install.md](docs/windows-driver/install.md) says how to remove it by hand. PawnIO is never
     removed by Cinder: uninstall it from Windows' list of apps if you want it gone.
-  - If you clicked **Allow FPS…**, your account stays in Windows' group for reading performance data. To take it out,
+  - If you let Cinder count frames, the uninstaller asks Windows' permission to take that back.
+  - If you clicked **Allow FPS…** in Beta 0.21.5 or older, your account stays in Windows' group for reading performance data. To take it out,
     open a terminal as administrator and run `net localgroup "Performance Log Users" <your account> /delete` (the
     group's name is translated on Windows in other languages).
   - The portable version: if you tuned something, click **Stock settings**, then **Apply** on that tab of the Tuning

@@ -421,7 +421,7 @@ mod tests {
         let slow = Monitor { mode: Some((2560, 1440, 60.0)), ..crate::vrr::demo().remove(0) };
         let texts = drawn(1024.0, &[slow], false, &Fps::Rate(100.0, "game.exe".into()));
         assert!(has(&texts, "100 FPS, above the refresh rate") && has(&texts, "Not at this refresh rate"), "{texts:#?}");
-        for (fps, what) in [(Fps::Off, "frame counter is off"), (Fps::Denied, "Allow FPS"), (Fps::Failed(1450), "code 1450"), (Fps::Quiet, if cfg!(windows) { "No program other than Cinder" } else { "during a game session" })] {
+        for (fps, what) in [(Fps::Off, "frame counter is off"), (Fps::Denied, "Turn on Frame rates"), (Fps::Failed(1450), "code 1450"), (Fps::Quiet, if cfg!(windows) { "No program other than Cinder" } else { "during a game session" })] {
             assert!(has(&drawn(1024.0, &crate::vrr::demo()[..1], false, &fps), what), "{what}");
         }
         // a monitor that says nothing at all still gets its card, with unknowns

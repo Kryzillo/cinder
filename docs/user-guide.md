@@ -14,8 +14,8 @@ Every page and feature in detail. For a short introduction with pictures, see th
 |---|---|---|
 | Graphics card readings (AMD, NVIDIA, Intel) | Yes | Yes |
 | Processor usage and clocks (AMD, Intel) | Yes | Yes |
-| Processor temperature and power | Yes (power needs the [background service](#tuning) on most PCs) | Run on one Intel laptop; other Intel and all AMD processors not yet. Needs the [PawnIO driver, which you install yourself, and Cinder's hardware service](#hardware-sensors-on-windows); without them, no |
-| Motherboard sensors and case-fan speeds | Yes, where Linux has a driver for the board's chip; read on one real board (Nuvoton NCT6798D) | Experimental, off by default, not yet run on real hardware: fan speeds, temperatures and voltages on 13 Nuvoton and ITE chips, with PawnIO and the hardware service |
+| Processor temperature and power | Yes (power needs the [background service](#tuning) on most PCs) | Run on one Intel laptop and one AMD Ryzen 5 5600 desktop; others not yet. Needs the [PawnIO driver, which you install yourself, and Cinder's hardware service](#hardware-sensors-on-windows); without them, no |
+| Motherboard sensors and case-fan speeds | Yes, where Linux has a driver for the board's chip; read on one real board (Nuvoton NCT6798D) | Experimental, off by default, read on one real board so far (ITE IT8688E): fan speeds, temperatures and voltages on 13 Nuvoton and ITE chips, with PawnIO and the hardware service |
 | Memory, drives, network, displays, processes | Yes | Yes |
 | Game overlay | Yes, drawn by [MangoHud](https://github.com/flightlessmango/MangoHud) | Yes, in Cinder's own window above the game |
 | Tuning AMD Radeon graphics cards | Yes | Beta, off by default |
@@ -38,8 +38,8 @@ Every page and feature in detail. For a short introduction with pictures, see th
 | Game sessions | Yes, with frame rates after a one-time setup (games started by Steam only); two real Steam games had them, and a game from Heroic was recorded without | Two real games on one laptop (one from Steam, one from the rebuilt Epic Games launcher with anti-cheat): sessions with frame rates, after the one-time FPS permission; otherwise a VM with a stand-in for a game |
 
 **Beta** and **experimental** parts stay off until you turn them on in **Settings → Experimental Features**. AMD tuning on
-Windows has worked on one tester's card, and another tester reports that tuning works with an NVIDIA card. The motherboard's sensor chip and
-case fan control on Windows have not run on real hardware yet. **Written, not yet run on real hardware** means the code is there and is checked against
+Windows has worked on one tester's card, and another tester reports that tuning works with an NVIDIA card. The motherboard's sensor chip has been read on one
+real board on Windows; case fan control there has not run on real hardware yet. **Written, not yet run on real hardware** means the code is there and is checked against
 simulated hardware only. Testers are wanted; [docs/windows-driver/testing.md](windows-driver/testing.md) says what
 to check. No real hardware error has been seen by the new parts on either system, and a blue
 screen and a pulled cable only in a Windows virtual machine. **Tested on a VM only** means it has run on Windows and worked, but only in a virtual machine with one
@@ -212,8 +212,8 @@ processors and every motherboard chip are written and checked against simulated 
   picked in Settings, its graphics readings have a gap.
 - **Frame rates**: average FPS, 1% low, 0.1% low and frame-time percentiles, counted from about 20 seconds into the
   session. Where there are none, a session says "FPS not recorded" and why. Nothing missing is ever shown as 0.
-  - On Windows they come from Windows' own record of every frame. They need the one-time permission the overlay's FPS
-    counter needs (the Sessions tab offers it) and signing out and back in.
+  - On Windows they come from Windows' own record of every frame. Windows asks for permission once, when you turn on
+    **Frame rates** on the Sessions tab, and they count at once. The overlay's FPS uses the same permission.
   - On Linux, click **Set up FPS** on the Sessions tab once and restart the PC. Games started by Steam are counted by
     Steam's own overlay, which has to be on for the game; Valve doesn't document that log, so a Steam update could end
     it. Games from other launchers (Heroic, Sober, the Minecraft launcher, Lutris, Bottles) and from Steam's Flatpak and Snap aren't counted: that
@@ -463,7 +463,8 @@ for you.
 - It works over borderless and windowed games. A game in exclusive fullscreen hides it, because Windows then shows
   nothing but the game; the page names a game that did this. Choose Borderless or Fullscreen windowed in that game.
 - FPS is counted for the game in front: Direct3D 9 to 12, Vulkan and OpenGL games, including Microsoft Store games.
-  It needs a one-time permission (the page explains it) and signing out and back in.
+  Windows asks for permission once, when you turn on **Frame rates** on the page, and it counts at once. It lets
+  programs on your Windows account read when other programs draw frames and how much they send over the network.
 
 ### Tuning
 
@@ -631,7 +632,9 @@ The files are under [Download](../README.md#download).
   - The Windows portable copy: if you tuned the graphics card or the processor, click **Stock settings**, then
     **Apply** on that tab first, and turn off NVIDIA tuning and Open at login. If you set up the hardware service,
     click **Remove** on the Hardware sensors card in Settings. Then quit Cinder and delete its folder.
-  - If you used **Allow FPS…** on Windows, your account stays in Windows' Performance Log Users group. To leave it, run
+  - On Windows, uninstalling also takes back the permission to count frames, with a prompt of its own. For the portable
+    copy, run `cinder.exe --fps-undo` in its folder before you delete it.
+  - If you used **Allow FPS…** in Beta 0.21.5 or older, your account stays in Windows' Performance Log Users group. To leave it, run
     `net localgroup "Performance Log Users" <account> /delete` as administrator (the group's name is translated on
     Windows in other languages).
 

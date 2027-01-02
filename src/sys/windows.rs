@@ -521,12 +521,20 @@ enum Vendor {
 struct Gpu {
     a: Adapter,
     vendor: Vendor,
+    /// NVIDIA: asked for the power the usual call doesn't give.
+    nv_power: crate::nvpower::Power,
 }
 
 impl Gpu {
     fn open(a: Adapter, safe: bool) -> Gpu {
         let vendor = Self::vendor(&a, safe);
-        Gpu { a, vendor }
+        let nv_power = Self::nv_power(&a);
+        Gpu { a, vendor, nv_power }
+    }
+
+    /// (`nvidia` goes by the bus alone too: a card is the first device on its own)
+    fn nv_power(a: &Adapter) -> crate::nvpower::Power {
+        crate::nvpower::Power::new(format!("0000:{:02x}:00.0", a.bus))
     }
 
     /// The installed driver's version: NVIDIA's own number where its library answers, else Windows'.
@@ -540,7 +548,9 @@ impl Gpu {
     /// Takes this card's entry from `found` and opens its library again. Gives its driver's version; None for a card
     /// that isn't listed (its driver is still installing), which stays as it was until the next try.
     fn reopen(&mut self, mut found: Vec<Adapter>, safe: bool) -> Option<String> {
-        self.vendor = Vendor::Basic; // closed first: NVML counts its sessions, and a second one would reuse the dead one
+        // closed first: NVML counts its sessions, and a second one would reuse the dead one
+        self.vendor = Vendor::Basic;
+        self.nv_power = Self::nv_power(&self.a);
         let listed = found.iter().position(|a| a.key == self.a.key);
         if let Some(i) = listed {
             close_adapter(std::mem::replace(&mut self.a, found.swap_remove(i)).handle);
@@ -580,7 +590,13 @@ impl Gpu {
     fn sample(&self, s: &mut Sample) -> Option<(u8, u64)> {
         let v = &mut s.v;
         match &self.vendor {
-            Vendor::Nvidia(nv, d) => nvidia_sample(nv, *d, s),
+            Vendor::Nvidia(nv, d) => {
+                nvidia_sample(nv, *d, s);
+                // (with no temperature either, the driver isn't answering at all)
+                if s.v[m::GPU_W].is_nan() && s.v[m::GPU_EDGE].is_finite() {
+                    s.v[m::GPU_W] = self.nv_power.watts();
+                }
+            }
             Vendor::Amd(l, i) => {
                 // Windows' own readings first: ADL replaces what it reports, and they stay if it stops answering
                 self.d3d(v);
@@ -693,6 +709,7 @@ pub struct Sampler {
     gpu_mem: Option<Counter>,
     /// Windows' thermal zones (the PC's firmware): why each is throttling and how far, where the PC has any.
     zone_reasons: Option<Counter>,
+    zone_said: bool,
     zone_limit: Option<Counter>,
     gpu: Option<Gpu>,
     others: Vec<Adapter>,
@@ -776,7 +793,7 @@ impl Sampler {
         let (dimms, dimm_slots) = memory_modules();
         let g = gpu.as_ref();
         let gpu_name = match g {
-            Some(Gpu { vendor: Vendor::Nvidia(nv, d), a }) => nv.name(*d).unwrap_or_else(|| a.name.clone()),
+            Some(Gpu { vendor: Vendor::Nvidia(nv, d), a, .. }) => nv.name(*d).unwrap_or_else(|| a.name.clone()),
             Some(g) => g.a.name.clone(),
             None => "No graphics card found".into(),
         };
@@ -863,12 +880,16 @@ impl Sampler {
             safe,
             gpu_in_cpu,
             hw_status: None,
+            zone_said: false,
             board: Vec::new(),
         };
         // the Sensors page lists what this PC actually reports
         let probe = s.sample(false, None);
         // Intel's power is the difference of two energy readings: none yet, but it has its row
         let intel_w = matches!(&s.gpu, Some(Gpu { vendor: Vendor::Intel(g), .. }) if g.has_power());
+        if matches!(&s.gpu, Some(Gpu { vendor: Vendor::Nvidia(..), .. })) && probe.v[m::GPU_W].is_nan() {
+            info.missing.push("Graphics card power: NVIDIA's driver doesn't report it for this card".into());
+        }
         s.sensor_idx = SENSORS.iter().map(|x| x.2).filter(|i| probe.v[*i].is_finite() || (intel_w && *i == m::GPU_W)).collect();
         // where throttle reasons come from on this PC, or why there are none, going by what the first reading gave.
         // Zones are the PC's, not the processor's: having them is no word on the processor either way
@@ -921,7 +942,7 @@ impl Sampler {
 
     /// The NVIDIA card's tuning controls (reading them needs no administrator; NVIDIA tuning's task applies them).
     pub fn nv_tune(&self) -> Option<crate::tune::NvState> {
-        let Some(Gpu { a, vendor: Vendor::Nvidia(nv, d) }) = &self.gpu else { return None };
+        let Some(Gpu { a, vendor: Vendor::Nvidia(nv, d), .. }) = &self.gpu else { return None };
         let pci = nv.devices().into_iter().find(|x| x.2 == a.bus)?.1;
         Some(crate::tune::nv_state(nv, *d, &pci))
     }
@@ -1004,7 +1025,12 @@ impl Sampler {
         let values = |c: Option<Counter>| -> Vec<f64> { pdh.map_or_else(Vec::new, |q| q.array(c)).into_iter().map(|z| z.1).collect() };
         // a zone is the firmware's heat control, not the processor's word: it only stands in the processor's place
         // while the service doesn't read the processor's own reasons (which `merge_helper` then adds)
-        file_zone(&mut s, zone_throttle(&values(self.zone_reasons), &values(self.zone_limit)), self.hw_status.as_ref().is_some_and(|st| st.cpu_why_can != 0 || st.cpu_missed));
+        let (reasons, passive) = (values(self.zone_reasons), values(self.zone_limit));
+        if !self.zone_said && reasons.iter().any(|r| *r != 0.0) {
+            self.zone_said = true; // once, for the test report: some firmware gives a reason all the time
+            crate::diag::log(&format!("a thermal zone gives a reason to limit: reasons {reasons:?}, limits in percent {passive:?}"));
+        }
+        file_zone(&mut s, zone_throttle(&reasons, &passive), self.hw_status.as_ref().is_some_and(|st| st.cpu_why_can != 0 || st.cpu_missed));
         if let Some(g) = &self.gpu {
             let amd = g.sample(&mut s);
             let luid = g.a.luid.as_str();

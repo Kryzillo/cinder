@@ -4,7 +4,7 @@ Documents for Cinder Beta 0.21.0 pre-release 1, which adds hardware readings on 
 a small Windows service of Cinder's own. Pre-release 3 added the sensor chip's voltages; what that changed is in
 [support.md](support.md), section 3, [limits.md](limits.md), section 3, and [testing.md](testing.md), "Pre-release 3".
 
-Only the Intel processor readings have run on real Windows hardware, on one Intel laptop (Core i7-12800HX; `testing.md`, "Results"). Every Windows hardware path is compiled and unit-tested against
+Only the processor readings and one motherboard chip have run on real Windows hardware: one Intel laptop (Core i7-12800HX) and one AMD desktop (Ryzen 5 5600, ITE IT8688E; `testing.md`, "Results"). Every Windows hardware path is compiled and unit-tested against
 simulated hardware; the service, its set-up and its removal have also run against a real PawnIO in a virtual
 machine that has no sensors (`testing.md`, "Results").
 

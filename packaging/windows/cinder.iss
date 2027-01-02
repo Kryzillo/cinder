@@ -131,7 +131,8 @@ end;
 // inside the app, and NVIDIA tuning's background task, which lives in Program Files (so Windows asks for permission;
 // saying no leaves it, see TESTING.md), unless it's there for another Windows account's Cinder. The hardware service
 // (Program Files\Cinder\Hardware) goes the same way, through the app's --hw-remove and a permission prompt of its
-// own; it serves every account, so there's no asking whose it is. PawnIO itself stays: the user installed it.
+// own; it serves every account, so there's no asking whose it is. --fps-undo asks the same way for the permission to
+// count frames, when this account has it. PawnIO itself stays: the user installed it.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code: Integer;
@@ -141,6 +142,7 @@ begin
     StopCinder;
     Exec(ExpandConstant('{app}\cinder.exe'), '--cpu-restore', '', SW_HIDE, ewWaitUntilTerminated, Code);
     Exec(ExpandConstant('{app}\cinder.exe'), '--amd-restore', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Exec(ExpandConstant('{app}\cinder.exe'), '--fps-undo', '', SW_HIDE, ewWaitUntilTerminated, Code);
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Cinder');
     if FileExists(ExpandConstant('{commonpf64}\Cinder\NVIDIA\cinder.exe')) then
       if Exec(ExpandConstant('{app}\cinder.exe'), '--nvidia-mine', '', SW_HIDE, ewWaitUntilTerminated, Code) then

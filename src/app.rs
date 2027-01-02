@@ -119,7 +119,7 @@ pub enum Job {
     /// Windows: NVIDIA tuning's background task set up (true) or removed.
     #[cfg(windows)]
     Nvidia(bool, Result<(), String>),
-    /// Windows: the overlay's frame counter was allowed (this account joined Performance Log Users).
+    /// Windows: the frame counter was allowed.
     #[cfg(windows)]
     Fps(Result<(), String>),
     /// Windows: the hardware service was set up or removed, or not: what was asked, and how it went.
@@ -767,8 +767,10 @@ impl App {
                 #[cfg(windows)]
                 Job::Fps(r) => match r {
                     Ok(()) => {
-                        self.overlay.fps_allowed = true;
-                        self.toast("Done. Sign out of Windows and back in, and the overlay shows FPS.", true);
+                        // tried at once: it counts from now on
+                        crate::fps::ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
+                        crate::fps::PROBE.store(true, std::sync::atomic::Ordering::Relaxed);
+                        self.toast("FPS is on", true);
                     }
                     Err(e) => self.toast(e, false),
                 },
@@ -1464,9 +1466,9 @@ impl App {
 /// What cinder.iss's uninstaller does.
 const UNINSTALL_WINDOWS: &str = "Closes Cinder and removes it, its shortcuts, start at login, logs, crash reports and downloaded game covers.\n\n\
     The processor's power settings go back to what they were, and an AMD card Cinder tuned goes back to AMD's defaults.\n\n\
-    If NVIDIA tuning or the hardware service is set up, Windows asks for permission to remove each: say no, and it stays on this PC. \
+    If NVIDIA tuning, the hardware service or frame rates are set up, Windows asks for permission to remove each: say no, and it stays on this PC. \
     Every account on this PC shares the hardware service.\n\n\
-    PawnIO isn't removed, nor is the permission from Allow FPS….\n\n\
+    PawnIO isn't removed.\n\n\
     Your settings and what Cinder recorded stay in case you reinstall.";
 
 /// What a stress test does to the PC, said before every one starts. `blind`: this PC reports none of the

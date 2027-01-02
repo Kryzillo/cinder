@@ -11,8 +11,8 @@ security concerns have their own section, and the recommended next steps are at 
 ## 1. Almost nothing has run on real Windows hardware
 
 Every Windows hardware path is compiled and unit-tested against simulated hardware. The Intel processor readings have run on one Intel laptop (Core i7-12800HX; `testing.md`, "Results"), where
-the power agreed with Windows' own meter. Nothing else has run on a PC with real registers, and nothing at all with
-a real sensor chip or real fans. The
+the power agreed with Windows' own meter. The AMD readings and one sensor chip (ITE IT8688E) have run on one tester's
+desktop, where nobody checked the values against another program. Nothing has set a real fan. The
 service, its set-up and removal, and its conversation with a real PawnIO have run in a virtual machine that has no
 sensors (`testing.md`, "Results"); no reading came out of that run. The automated tests prove that the code does what the references say. They cannot prove
 that the references are right for a given PC, or that a real chip behaves like the simulated one (`testing.md`).
@@ -141,7 +141,7 @@ cards' "No fan speeds: see Settings" were not.
 
 ## 3. Motherboard sensor chip
 
-- **Experimental and off by default.** No chip on the list has been read by this code on a real board.
+- **Experimental and off by default.** One chip on the list, the ITE IT8688E, has been read by this code on a real board.
 - **Case fan control has never moved a real fan.** The registers are the Linux driver's, and which headers a board has
   is worked out as that driver does; both were checked against its source and a simulated chip only.
 - **A crash can leave a fan at its last speed** until the service runs again. Windows restarts it after 1, 10 and then 60 seconds;
@@ -333,7 +333,7 @@ None is fully met: on Windows only the Intel processor's registers have been rea
 | # | Objective | Where it stands |
 |---|---|---|
 | 1 | A secure, optional kernel driver | Partly. PawnIO is signed, optional and installed by the user. Cinder's service takes no input, keeps its files where only administrators can write, and limits who may do what to it. Unit-tested; the open concerns are below. |
-| 2 | CPU temperature on Windows | Partly. Written for Intel family 6 and AMD families 17h, 19h and 1Ah; run on one Intel laptop, the rest on simulated hardware only. |
+| 2 | CPU temperature on Windows | Partly. Written for Intel family 6 and AMD families 17h, 19h and 1Ah; run on one Intel laptop and one Ryzen 5 5600, the rest on simulated hardware only. |
 | 3 | CPU power | Partly, on the same footing. From the processor's energy counter only; nothing is worked out from usage or clock. |
 | 4 | CPU voltage and clocks where reliable | Partly. Intel's requested voltage, labeled "Requested voltage". AMD's is not shown, on purpose. |
 | 5 | Motherboard and case fan RPM | Partly. Thirteen chips, opt-in, experimental, never run on a board. A read that fails is "no reading", never 0. |

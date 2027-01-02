@@ -31,6 +31,7 @@ mod net;
 mod netmon;
 mod netprocs;
 mod nvml;
+mod nvpower;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows' NVIDIA display state; compiled and tested everywhere
 mod nvapi;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows' NVIDIA tuning task; its pure parts are tested everywhere

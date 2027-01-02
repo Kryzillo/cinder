@@ -234,7 +234,7 @@ mod win {
             }
         }
         Restart::Failed(match setup_state(&status(), tune::unix_now()) {
-            Setup::Missing | Setup::Outdated(_) => "NVIDIA tuning isn't set up: the Tuning page has the button".into(),
+            Setup::Missing | Setup::Outdated(_) => "NVIDIA tuning isn't set up: turn it on in Settings, under Experimental Features, then set it up on the Tuning page".into(),
             Setup::OtherAccount => "NVIDIA tuning is set up for another Windows account: the Tuning page has the button".into(),
             _ => "NVIDIA tuning's background task didn't answer. Restarting the PC starts it again".into(),
         })
