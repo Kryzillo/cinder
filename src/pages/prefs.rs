@@ -342,7 +342,7 @@ const PORTABLE_REMOVE: &str = "This is the portable copy, so you remove it by de
 
 const HW_ABOUT: &str = "Windows only gives the processor's temperature and power, and the fan speeds, to a kernel driver. \
     Cinder uses PawnIO for that, a signed driver from pawnio.eu, and a small background service of its own that reads the sensors and runs while Cinder is open. It sets case fan speeds only with Case fan control on, below, and never a power limit or voltage. \
-    Nothing is installed or set up until you click a button here or tick it in Cinder's setup program. \
+    Both come with Cinder's setup program unless you untick them there, or from the buttons here. \
     These readings are new and have been run on one Intel laptop and one AMD Ryzen desktop so far. \
     Before updating or removing PawnIO, close Cinder: its service keeps PawnIO open until about 15 seconds after Cinder closes.";
 const HW_BOARD: &str = "Motherboard sensors (beta)";
@@ -516,7 +516,7 @@ fn hw_action(state: &State) -> Option<&'static str> {
 }
 
 /// Windows: PawnIO and Cinder's hardware service: what they are for, the state they are in, the buttons that state
-/// allows. Nothing is installed without one of the buttons. (Whether it also reads the motherboard's chip is under
+/// allows. (Whether it also reads the motherboard's chip is under
 /// Experimental Features.)
 pub fn hw_card(app: &mut App, ui: &mut Ui) {
     let (found, at) = app.hw.lock().unwrap().clone();
@@ -533,8 +533,12 @@ pub fn hw_card(app: &mut App, ui: &mut Ui) {
         row(ui, &title, &body, |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.add_enabled_ui(idle, |ui| {
-                if found.service.is_some() && button(ui, None, "Remove", Kind::Secondary).on_hover_text("Stops and removes Cinder's hardware service. Windows asks for permission. PawnIO stays: remove it from Windows' list of apps.").clicked() {
+                if found.service.is_some() && button(ui, None, "Remove", Kind::Secondary).on_hover_text("Stops and removes Cinder's hardware service. Windows asks for permission. PawnIO stays: you can remove it here afterwards.").clicked() {
                     app.hw_job(&ctx, HwJob::Remove, board, None);
+                }
+                // (only once the service is gone: it uses PawnIO)
+                if found.driver.is_some() && found.service.is_none() && button(ui, Some(icon::ARROW_SQUARE_OUT), "Remove PawnIO…", Kind::Secondary).on_hover_text("Opens Windows' list of apps: choose PawnIO there, then Uninstall. Other monitoring programs may use it too.").clicked() {
+                    sys::open(std::path::Path::new("ms-settings:appsfeatures"));
                 }
                 if let Some(action) = hw_action(&state) {
                     // PawnIO is the user's to install: its button only opens its site
@@ -946,8 +950,8 @@ fn the_hardware_sensors_card_offers_only_what_the_state_allows() {
         assert!(has(d, "have been run on one Intel laptop and one AMD Ryzen desktop so far") && has(d, "Before updating or removing PawnIO, close Cinder") && !has(d, "only reads"), "{d:?}");
         assert!(!has(d, HW_BOARD), "that switch is under Experimental Features: {d:?}");
         assert!(has(d, state), "{state}: {d:?}");
-        for button in ["Get PawnIO…", "Set up…", "Update…", "Remove"] {
-            assert_eq!(d.iter().any(|t| t == button), button == action, "{button} while {state}: {d:?}");
+        for button in ["Get PawnIO…", "Set up…", "Update…", "Remove", "Remove PawnIO…"] {
+            assert_eq!(d.iter().any(|t| t == button), button == action || (button, action) == ("Remove PawnIO…", "Set up…"), "{button} while {state}: {d:?}");
         }
     }
     // a service left behind after PawnIO was removed can still be removed, beside the way to get PawnIO back
@@ -957,7 +961,7 @@ fn the_hardware_sensors_card_offers_only_what_the_state_allows() {
     }
     let d = crate::pages::tests::texts(&ctx, &mut app, left_behind);
     assert!(has(&d, "PawnIO isn't installed"), "{d:?}");
-    for button in ["Get PawnIO…", "Set up…", "Update…", "Remove"] {
+    for button in ["Get PawnIO…", "Set up…", "Update…", "Remove", "Remove PawnIO…"] {
         assert_eq!(d.iter().any(|t| t == button), matches!(button, "Get PawnIO…" | "Remove"), "{button} without PawnIO: {d:?}");
     }
     let drawn = pages.map(|page| crate::pages::tests::texts(&ctx, &mut app, page));

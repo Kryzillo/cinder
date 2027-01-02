@@ -11,8 +11,8 @@ It gives them only to a kernel driver. Since Beta 0.21.0 Cinder can read them th
   sensor chip.
 - **Case fan control** (in beta, switched on separately): fixed speeds and curves on boards with a Nuvoton chip.
 
-Two things are needed: the **PawnIO** driver and **Cinder's hardware service**. Cinder's setup program installs both if
-you tick **Show processor temperature and power** (since Beta 0.22.0). Or install PawnIO yourself and set up the service
+Two things are needed: the **PawnIO** driver and **Cinder's hardware service**. Cinder's setup program installs both
+unless you untick **Show processor temperature and power** (since Beta 0.22.0). Or install PawnIO yourself and set up the service
 with one click. Without them Cinder works as before, and the pages
 say what is missing.
 
@@ -30,8 +30,8 @@ any of its protections being switched off.
 - Get it from its own site: **https://pawnio.eu/**. In Cinder, **Settings → Hardware sensors → Get PawnIO…** opens
   that page in your browser.
 - Cinder needs **PawnIO 2.2.0 or newer**.
-- Cinder does not contain PawnIO. Its setup program downloads PawnIO 2.2.0 from its author's releases on GitHub only if
-  you tick it, checks the file's SHA-256, and runs PawnIO's own installer without its window. Otherwise you run that
+- Cinder does not contain PawnIO. Its setup program downloads PawnIO 2.2.0 from its author's releases on GitHub
+  unless you untick it, checks the file's SHA-256, and runs PawnIO's own installer without its window. Otherwise you run that
   installer yourself; it asks Windows for administrator permission.
 - Only administrators and Windows itself can use PawnIO. That is why Cinder needs a service of its own in between.
 
@@ -171,8 +171,9 @@ to do it for you.
 
 ## Removing PawnIO
 
-PawnIO is yours, not Cinder's: Cinder never removes it. Remove it like any program: Windows' **Settings → Apps →
-Installed apps → PawnIO → Uninstall**. Close Cinder first and wait a quarter of a minute. Other monitoring programs
+Cinder never removes PawnIO by itself, not even when Cinder is uninstalled. Remove Cinder's service first (above): the
+card then has **Remove PawnIO…**, which opens Windows' list of apps (**Settings → Apps → Installed apps**). Choose
+**PawnIO → Uninstall** there. If you keep the service, close Cinder first and wait a quarter of a minute. Other monitoring programs
 on your PC may use PawnIO too; they lose their readings when it is gone. Restarting the PC afterwards does no harm.
 
 ## What happens when you uninstall Cinder

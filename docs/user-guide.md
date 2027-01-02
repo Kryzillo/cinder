@@ -132,8 +132,8 @@ read them through one if you want it to. **They have run on two real PCs so far*
 desktop; the other processors and motherboard chips are checked against simulated hardware only.
 
 - Two things are needed, both optional: **PawnIO**, a signed driver from [pawnio.eu](https://pawnio.eu/), and Cinder's
-  **hardware service**. Tick **Show processor temperature and power** in Cinder's setup program and it installs both, with
-  one Windows permission prompt. Or install PawnIO yourself and set up the service later in **Settings → Hardware
+  **hardware service**. Cinder's setup program installs both, with one Windows permission prompt, unless you untick
+  **Show processor temperature and power**. Or install PawnIO yourself and set up the service later in **Settings → Hardware
   sensors**. Without them Cinder works as
   before and says what is missing.
 - The service runs with system rights only while Cinder is open. It sets case fan speeds only after you turn **Case fan
@@ -633,8 +633,9 @@ The files are under [Download](../README.md#download).
   - The Windows portable copy: if you tuned the graphics card or the processor, click **Stock settings**, then
     **Apply** on that tab first, and turn off NVIDIA tuning and Open at login. If you set up the hardware service,
     click **Remove** on the Hardware sensors card in Settings. Then quit Cinder and delete its folder.
-  - The Windows setup program has two extras: **Show frame rates (FPS) in games**, ticked, and **Show processor
-    temperature and power**, not ticked. Windows asks for permission once for both. You can turn both on later in Cinder.
+  - The Windows setup program has two extras: **Show frame rates (FPS) in games** and **Show processor
+    temperature and power**, which installs PawnIO. Both are ticked at first: untick what you don't want. Windows asks for
+    permission once for both. You can turn both on or off later in Cinder.
     Updates from inside Cinder never ask about them.
   - On Windows, uninstalling also takes back the permission to count frames, with a prompt of its own. For the portable
     copy, run `cinder.exe --fps-undo` in its folder before you delete it.

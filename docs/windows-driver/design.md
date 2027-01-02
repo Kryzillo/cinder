@@ -110,7 +110,7 @@ The kernel surface is PawnIO's, not Cinder's. What Cinder controls is who can re
    program path. A signed-in user may start it and ask whether it runs; only administrators and SYSTEM may stop,
    change or delete it (`SERVICE_SDDL`). Of SYSTEM's privileges it keeps one, the one for passing through folders
    (`SERVICE_PRIVILEGES`).
-6. **Never silent.** Cinder does not bundle PawnIO. Its setup program has a box for it that isn't ticked; ticked, it
+6. **Never silent.** Cinder does not bundle PawnIO. Its setup program has a box for it, ticked at first, that names it; left ticked, it
    downloads PawnIO's installer from its author's releases, and the elevated step (`src/extras.rs`) runs it only if its
    SHA-256 is the one noted there, from a folder only administrators can write in. A silent run, such as an update from
    inside Cinder, never does this. Setting the service up, updating it and removing it are buttons that bring up Windows' permission prompt; saying no leaves everything as it was. The

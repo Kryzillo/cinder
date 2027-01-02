@@ -22,10 +22,12 @@ Cinder connects to two places by itself, and you can switch each of them off:
   read from there, with no connection. If your settings file is damaged and Cinder has to start over, this stays
   off too until you turn it on again.
 
-Four more happen only when you ask for them:
+The Windows setup program makes one: with **Show processor temperature and power** ticked, as it is at first, it downloads
+PawnIO's installer from its author's releases on GitHub (`github.com` and its download servers). It doesn't if you untick
+that, if PawnIO is there already, or for an update from inside Cinder.
 
-- **The PawnIO tick in the Windows setup program**, off until you tick it, downloads PawnIO's installer from its author's
-  releases on GitHub (`github.com` and its download servers).
+Three more happen only when you ask for them:
+
 - **Download and install** fetches the update from GitHub (`github.com` and its download servers).
 - **Start** on the Network page runs the speed test against Cloudflare's server (`speed.cloudflare.com`), which
   sees your public IP address like any website does.

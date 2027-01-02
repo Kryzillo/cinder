@@ -73,11 +73,12 @@ of version 0.2.12 itself.
 
 ## Why PawnIO is not bundled
 
-Cinder's downloads don't contain PawnIO's installer. The user gets it from pawnio.eu, or ticks it in Cinder's setup program
-(since Beta 0.22.0), which downloads version 2.2.0, unchanged, from its author's releases on GitHub.
+Cinder's downloads don't contain PawnIO's installer. The user gets it from pawnio.eu, or leaves its box ticked in Cinder's setup
+program (since Beta 0.22.0), which downloads version 2.2.0, unchanged, from its author's releases on GitHub.
 
-- The owner's rule is that a driver is never installed silently, and that it is clear why it is needed. So the box isn't
-  ticked at first, names PawnIO and says what it is for, and a silent run of the setup program leaves it out.
+- The owner's rule is that a driver is never installed silently, and that it is clear why it is needed. So the box
+  names PawnIO and says what it is for, and a silent run of the setup program leaves it out. It is ticked at first (the
+  owner's choice): most people wouldn't know the name, and would miss the readings it is for.
 - The file must have the SHA-256 noted in `src/extras.rs`, which is checked after the download and again before it is run. A
   newer PawnIO means a new Cinder version with its checksum.
 - PawnIO's own documentation recommends sending users to pawnio.eu, though its author allows the unchanged

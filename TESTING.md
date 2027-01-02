@@ -157,8 +157,8 @@ monitoring, so skip it if you're unsure.
 
 New in Beta 0.21.0: processor temperature and power, and optionally the motherboard's fan speeds, temperatures and
 voltages. **It has run on two real Windows PCs, an Intel laptop and a Ryzen desktop**, and read one motherboard chip (ITE
-IT8688E). It needs the PawnIO driver from [pawnio.eu](https://pawnio.eu/) and Cinder's hardware service: tick **Show
-processor temperature and power** in Cinder's setup program, or install PawnIO yourself and use **Settings → Hardware
+IT8688E). It needs the PawnIO driver from [pawnio.eu](https://pawnio.eu/) and Cinder's hardware service: leave **Show
+processor temperature and power** ticked in Cinder's setup program, or install PawnIO yourself and use **Settings → Hardware
 sensors → Set up…** (one Windows permission prompt). It sets nothing unless you turn on case fan control. [docs/windows-driver/install.md](docs/windows-driver/install.md) explains
 every step and how to remove it all again; [docs/windows-driver/testing.md](docs/windows-driver/testing.md) has the
 full checks for each kind of PC. The short version:

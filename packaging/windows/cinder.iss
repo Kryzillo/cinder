@@ -47,7 +47,7 @@ Name: "autostart"; Description: "Open Cinder when I sign in"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 ; not for a silent run, which is an update from inside Cinder (Ticked, below)
 Name: "fps"; Description: "Show frame rates (FPS) in games"; GroupDescription: "Extras (Windows asks for permission once):"
-Name: "hw"; Description: "Show processor temperature and power: installs PawnIO, a signed driver from pawnio.eu"; GroupDescription: "Extras (Windows asks for permission once):"; Flags: unchecked
+Name: "hw"; Description: "Show processor temperature and power (installs PawnIO, the signed driver that reads them)"; GroupDescription: "Extras (Windows asks for permission once):"
 
 [Files]
 Source: "..\..\dist\windows\cinder.exe"; DestDir: "{app}"; Flags: ignoreversion
