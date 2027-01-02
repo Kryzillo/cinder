@@ -1499,7 +1499,7 @@ mod tests {
         }
         let has = |drawn: &[String], what: &str| drawn.iter().any(|t| t.contains(what));
         // no PawnIO, then PawnIO without the service: each missing reading says so, and where to go
-        for (drawn, want) in [(crate::pages::tests::texts(&ctx, &mut app, page::<0>), "Needs PawnIO, a signed driver you install yourself"), (crate::pages::tests::texts(&ctx, &mut app, page::<1>), "Needs Cinder's hardware service, which isn't set up")] {
+        for (drawn, want) in [(crate::pages::tests::texts(&ctx, &mut app, page::<0>), "Needs PawnIO, a signed driver from pawnio.eu"), (crate::pages::tests::texts(&ctx, &mut app, page::<1>), "Needs Cinder's hardware service, which isn't set up")] {
             for note in ["Temperature and power: ", "What's holding the processor back: ", "Voltage: ", "Temperature for each core: ", "What they are set to: "] {
                 assert!(drawn.iter().any(|t| t.starts_with(&format!("{note}{want}")) && t.contains("Settings → Hardware sensors")), "{note}{want}: {drawn:?}");
             }

@@ -112,7 +112,7 @@ fn body(app: &mut App, ui: &mut Ui, v: &View) {
             (Stage::Available | Stage::Failed(_), Some(Ok(a))) => {
                 let label = if matches!(v.stage, Stage::Failed(_)) { "Try again" } else { "Download and install" };
                 if button(ui, Some(icon::DOWNLOAD_SIMPLE), label, Kind::Primary).on_hover_text(format!("{}, {}, from GitHub", a.name, mb(a.size))).clicked() {
-                    app.update_later = false; // how this goes is worth a notice
+                    app.update_later = None; // how this goes is worth a notice
                     app.update.download(&ctx);
                 }
             }
@@ -144,9 +144,10 @@ fn body(app: &mut App, ui: &mut Ui, v: &View) {
     ui.add_space(8.0);
     divider(ui);
     let mut on = app.settings.update_check;
-    row(ui, "Check when Cinder starts", "Asks GitHub once per start for a newer version. Nothing is downloaded or installed until you say so.", |ui: &mut Ui| {
-        if toggle(ui, &mut on, "Check for updates when Cinder starts").changed() {
+    row(ui, "Check automatically", "Asks GitHub for a newer version when Cinder starts and every 12 hours while it's open. Nothing is downloaded or installed until you say so.", |ui: &mut Ui| {
+        if toggle(ui, &mut on, "Check for updates automatically").changed() {
             app.settings.update_check = on;
+            app.update.auto(on);
             app.sync_settings();
         }
     });

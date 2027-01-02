@@ -45,6 +45,9 @@ RestartApplications=no
 [Tasks]
 Name: "autostart"; Description: "Open Cinder when I sign in"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+; not for a silent run, which is an update from inside Cinder (Ticked, below)
+Name: "fps"; Description: "Show frame rates (FPS) in games"; GroupDescription: "Extras (Windows asks for permission once):"
+Name: "hw"; Description: "Show processor temperature and power: installs PawnIO, a signed driver from pawnio.eu"; GroupDescription: "Extras (Windows asks for permission once):"; Flags: unchecked
 
 [Files]
 Source: "..\..\dist\windows\cinder.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -112,10 +115,103 @@ begin
   RegWriteStringValue(HKEY_CURRENT_USER, UninstallKey, 'QuietUninstallString', '"' + Dir + NewName + '.exe" /SILENT');
 end;
 
+// PawnIO's installer, from its author's releases. src/extras.rs checks the same SHA-256 again before it runs it.
+const
+  DriverUrl = 'https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe';
+  DriverSha = '1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032';
+
+var
+  DownloadPage: TDownloadWizardPage;
+  NoDriver: Boolean;
+
+function Ticked(Task: String): Boolean;
+begin
+  Result := not WizardSilent and WizardIsTaskSelected(Task);
+end;
+
+// PawnIO as new as Cinder needs it is on this PC already
+function HasDriver: Boolean;
+var
+  Text: String;
+  Version, Needed: Int64;
+begin
+  Result := RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO', 'DisplayVersion', Text)
+    and StrToVersion(Text, Version) and StrToVersion('2.2.0.0', Needed) and (ComparePackedVersion(Version, Needed) >= 0);
+end;
+
+procedure InitializeWizard;
+begin
+  DownloadPage := CreateDownloadPage('Downloading PawnIO', 'The driver comes from its author''s page on GitHub.', nil);
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if (CurPageID <> wpReady) or not Ticked('hw') then
+    Exit;
+  NoDriver := False;
+  if HasDriver then
+    Exit;
+  DownloadPage.Clear;
+  DownloadPage.Add(DriverUrl, 'PawnIO_setup.exe', DriverSha);
+  DownloadPage.Show;
+  try
+    try
+      DownloadPage.Download;
+    except
+      NoDriver := True;
+      Log('PawnIO: ' + GetExceptionMessage);
+      MsgBox('PawnIO couldn''t be downloaded, so Cinder is installed without it. You can add it later in Cinder, under Settings > Hardware sensors.', mbInformation, MB_OK);
+    end;
+  finally
+    DownloadPage.Hide;
+  end;
+end;
+
+// The ticked extras: Cinder leaves out what is there already and asks Windows once for the rest
+procedure SetUpExtras;
+var
+  Args, Said: String;
+  Code: Integer;
+begin
+  Args := '';
+  if Ticked('fps') then
+    Args := Args + ' fps';
+  if Ticked('hw') and not NoDriver then
+  begin
+    Args := Args + ' hw';
+    if FileExists(ExpandConstant('{tmp}\PawnIO_setup.exe')) then
+      Args := Args + ' "' + ExpandConstant('{tmp}\PawnIO_setup.exe') + '"';
+  end;
+  if Args = '' then
+    Exit;
+  WizardForm.StatusLabel.Caption := 'Setting up the extras...';
+  if not Exec(ExpandConstant('{app}\cinder.exe'), '--setup-extras' + Args, '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
+    Exit;
+  // 1223: the user said no at Windows' prompt
+  if (Code = 0) or (Code = 1223) then
+    Exit;
+  Said := '';
+  if Code and 1 <> 0 then
+    Said := Said + 'Frame rates couldn''t be turned on. You can turn them on in Cinder, under Games > Sessions.' + #13#10;
+  if Code and 2 <> 0 then
+    Said := Said + 'PawnIO couldn''t be installed. You can add it in Cinder, under Settings > Hardware sensors.' + #13#10;
+  if Code and 4 <> 0 then
+    Said := Said + 'Cinder''s hardware service couldn''t be set up. You can set it up in Cinder, under Settings > Hardware sensors.' + #13#10;
+  if Code and 8 <> 0 then
+    Said := Said + 'Restart the PC to finish installing PawnIO.' + #13#10;
+  if (Said = '') or (Code < 0) or (Code > 15) then
+    Said := 'The extras couldn''t be set up (code ' + IntToStr(Code) + '). You can set them up in Cinder.';
+  MsgBox(Said, mbInformation, MB_OK);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
+  begin
     RenameUninstaller('unins000', 'uninstall');
+    SetUpExtras;
+  end;
 end;
 
 // an update over a running Cinder (it opens at sign-in)
@@ -132,7 +228,7 @@ end;
 // saying no leaves it, see TESTING.md), unless it's there for another Windows account's Cinder. The hardware service
 // (Program Files\Cinder\Hardware) goes the same way, through the app's --hw-remove and a permission prompt of its
 // own; it serves every account, so there's no asking whose it is. --fps-undo asks the same way for the permission to
-// count frames, when this account has it. PawnIO itself stays: the user installed it.
+// count frames, when this account has it. PawnIO itself stays: other programs may use it, and it has its own uninstaller.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code: Integer;

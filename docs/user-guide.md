@@ -14,7 +14,7 @@ Every page and feature in detail. For a short introduction with pictures, see th
 |---|---|---|
 | Graphics card readings (AMD, NVIDIA, Intel) | Yes | Yes |
 | Processor usage and clocks (AMD, Intel) | Yes | Yes |
-| Processor temperature and power | Yes (power needs the [background service](#tuning) on most PCs) | Run on one Intel laptop and one AMD Ryzen 5 5600 desktop; others not yet. Needs the [PawnIO driver, which you install yourself, and Cinder's hardware service](#hardware-sensors-on-windows); without them, no |
+| Processor temperature and power | Yes (power needs the [background service](#tuning) on most PCs) | Run on one Intel laptop and one AMD Ryzen 5 5600 desktop; others not yet. Needs the [PawnIO driver and Cinder's hardware service](#hardware-sensors-on-windows); without them, no |
 | Motherboard sensors and case-fan speeds | Yes, where Linux has a driver for the board's chip; read on one real board (Nuvoton NCT6798D) | Experimental, off by default, read on one real board so far (ITE IT8688E): fan speeds, temperatures and voltages on 13 Nuvoton and ITE chips, with PawnIO and the hardware service |
 | Memory, drives, network, displays, processes | Yes | Yes |
 | Game overlay | Yes, drawn by [MangoHud](https://github.com/flightlessmango/MangoHud) | Yes, in Cinder's own window above the game |
@@ -128,12 +128,13 @@ Everything important on one page:
 ### Hardware sensors on Windows
 
 Windows gives the processor's temperature and power, and the case fans' speeds, only to a kernel driver. Cinder can
-read them through one if you want it to. **Only the Intel processor readings have run on a real PC, one laptop**: AMD
-processors and every motherboard chip are written and checked against simulated hardware only.
+read them through one if you want it to. **They have run on two real PCs so far**, an Intel laptop and a Ryzen
+desktop; the other processors and motherboard chips are checked against simulated hardware only.
 
-- Two things are needed, both optional, and Cinder installs neither by itself: **PawnIO**, a signed driver you
-  install yourself from [pawnio.eu](https://pawnio.eu/), and Cinder's **hardware service**, which you set up in
-  **Settings → Hardware sensors** with one click and one Windows permission prompt. Without them Cinder works as
+- Two things are needed, both optional: **PawnIO**, a signed driver from [pawnio.eu](https://pawnio.eu/), and Cinder's
+  **hardware service**. Tick **Show processor temperature and power** in Cinder's setup program and it installs both, with
+  one Windows permission prompt. Or install PawnIO yourself and set up the service later in **Settings → Hardware
+  sensors**. Without them Cinder works as
   before and says what is missing.
 - The service runs with system rights only while Cinder is open. It sets case fan speeds only after you turn **Case fan
   control** on, never a power limit or voltage, and takes no commands from other programs. Cinder switches no Windows protection off and needs none off.
@@ -590,7 +591,7 @@ All changes are a draft until you click **Apply**.
   the names of the programs using the drives, game sessions, their frame rates, the sensor log and health
   alerts. All are on to begin with, and Cinder never sends what they keep anywhere.
 - Choose which graphics card to show on a PC with more than one.
-- **Updates**: Cinder asks GitHub once each time it starts whether a newer stable version is out (or a
+- **Updates**: Cinder asks GitHub when it starts, and every 12 hours while it's open, whether a newer stable version is out (or a
   pre-release, with **Download pre-release versions** on), and shows a notice if there is one (**Settings → Updates** has
   both switches). **Check for updates** there looks again. Nothing is
   downloaded until you click **Download and install**, and nothing changes until you then click **Restart and
@@ -632,6 +633,9 @@ The files are under [Download](../README.md#download).
   - The Windows portable copy: if you tuned the graphics card or the processor, click **Stock settings**, then
     **Apply** on that tab first, and turn off NVIDIA tuning and Open at login. If you set up the hardware service,
     click **Remove** on the Hardware sensors card in Settings. Then quit Cinder and delete its folder.
+  - The Windows setup program has two extras: **Show frame rates (FPS) in games**, ticked, and **Show processor
+    temperature and power**, not ticked. Windows asks for permission once for both. You can turn both on later in Cinder.
+    Updates from inside Cinder never ask about them.
   - On Windows, uninstalling also takes back the permission to count frames, with a prompt of its own. For the portable
     copy, run `cinder.exe --fps-undo` in its folder before you delete it.
   - If you used **Allow FPS…** in Beta 0.21.5 or older, your account stays in Windows' Performance Log Users group. To leave it, run

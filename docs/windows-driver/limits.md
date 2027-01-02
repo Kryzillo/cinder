@@ -332,7 +332,7 @@ None is fully met: on Windows only the Intel processor's registers have been rea
 
 | # | Objective | Where it stands |
 |---|---|---|
-| 1 | A secure, optional kernel driver | Partly. PawnIO is signed, optional and installed by the user. Cinder's service takes no input, keeps its files where only administrators can write, and limits who may do what to it. Unit-tested; the open concerns are below. |
+| 1 | A secure, optional kernel driver | Partly. PawnIO is signed, optional and installed by the user, or by Cinder's setup program if the user ticks it. Cinder's service takes no input, keeps its files where only administrators can write, and limits who may do what to it. Unit-tested; the open concerns are below. |
 | 2 | CPU temperature on Windows | Partly. Written for Intel family 6 and AMD families 17h, 19h and 1Ah; run on one Intel laptop and one Ryzen 5 5600, the rest on simulated hardware only. |
 | 3 | CPU power | Partly, on the same footing. From the processor's energy counter only; nothing is worked out from usage or clock. |
 | 4 | CPU voltage and clocks where reliable | Partly. Intel's requested voltage, labeled "Requested voltage". AMD's is not shown, on purpose. |

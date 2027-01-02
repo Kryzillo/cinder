@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 const REPO: &str = crate::pages::prefs::REPO;
 const API: &str = "https://api.github.com/repos/Kryzillo/cinder/releases?per_page=100";
@@ -855,6 +855,14 @@ fn finish(pid: u32, exe: &Path, hash: &str, version: &str, tasks: &str) -> Resul
     }
 }
 
+/// How long Cinder waits between the checks it makes by itself.
+const EVERY: Duration = Duration::from_secs(12 * 3600);
+
+/// Never checked, `EVERY` ago or longer, or the clock was set back since.
+fn due(last: Option<SystemTime>, now: SystemTime) -> bool {
+    last.is_none_or(|t| now.duration_since(t).map_or(true, |d| d >= EVERY))
+}
+
 // ---- the state the window shows ----
 
 #[derive(Clone, Debug, PartialEq)]
@@ -888,6 +896,8 @@ struct Inner {
     view: Mutex<View>,
     stop: AtomicBool,
     started: AtomicBool,
+    /// Settings → Updates: Cinder checks by itself.
+    auto: AtomicBool,
     /// Pre-releases count too (Settings → Updates).
     pre: AtomicBool,
     /// What `unpack` left, its checksum, and the lock that goes with it.
@@ -907,7 +917,7 @@ impl Default for Updater {
 impl Updater {
     fn with(net: Box<dyn Net>) -> Self {
         let view = View { stage: Stage::Idle, found: None, latest: None, checked: None };
-        Updater(Arc::new(Inner { view: Mutex::new(view), stop: AtomicBool::new(false), started: AtomicBool::new(false), pre: AtomicBool::new(false), staged: Mutex::new(None), net }))
+        Updater(Arc::new(Inner { view: Mutex::new(view), stop: AtomicBool::new(false), started: AtomicBool::new(false), auto: AtomicBool::new(false), pre: AtomicBool::new(false), staged: Mutex::new(None), net }))
     }
 
     fn lock(&self) -> MutexGuard<'_, View> {
@@ -929,14 +939,31 @@ impl Updater {
         *self.lock() = v;
     }
 
-    /// The one check a launch makes by itself. Off the window's thread, and silent unless something newer is out.
-    /// Cinder opens at login, often before the network is up: only while GitHub can't be reached or doesn't answer in
-    /// time does it try again, three times.
-    pub fn check_at_start(&self, ctx: &egui::Context) {
-        if !self.0.started.swap(true, Relaxed) {
-            let (me, ctx) = (self.clone(), ctx.clone());
-            std::thread::spawn(move || me.check_now(&ctx, &[15, 30, 60]));
+    /// Whether Cinder checks by itself from now on.
+    pub fn auto(&self, on: bool) {
+        self.0.auto.store(on, Relaxed);
+    }
+
+    /// The checks Cinder makes by itself while `auto` is on: one at the start, and one every `EVERY` for as long as it
+    /// stays open. Off the window's thread, and silent unless something newer is out. Cinder opens at login, often
+    /// before the network is up: only while GitHub can't be reached or doesn't answer in time does it try again, three
+    /// times.
+    pub fn check_by_itself(&self, ctx: &egui::Context) {
+        if self.0.started.swap(true, Relaxed) {
+            return;
         }
+        let (me, ctx) = (self.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let mut last = None;
+            loop {
+                if me.0.auto.load(Relaxed) && due(last, SystemTime::now()) {
+                    last = Some(SystemTime::now());
+                    me.check_now(&ctx, &[15, 30, 60]);
+                }
+                // looked at often, by the clock: a sleep doesn't count the time a PC was asleep
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        });
     }
 
     /// "Check for updates".
@@ -945,7 +972,8 @@ impl Updater {
         std::thread::spawn(move || me.check_now(&ctx, &[]));
     }
 
-    /// `again`: seconds to wait before each further try while this PC is offline.
+    /// `again`: seconds to wait before each further try while this PC is offline (only for the checks Cinder makes by
+    /// itself).
     fn check_now(&self, ctx: &egui::Context, again: &[u64]) {
         let mut waits = again.iter();
         loop {
@@ -963,14 +991,15 @@ impl Updater {
             let found = check(&*self.0.net, family, std::env::consts::ARCH, self.0.pre.load(Relaxed));
             let offline = matches!(&found, Err(e) if e.offline);
             self.checked(found, copy, &installed());
+            let left = self.view();
             ctx.request_repaint();
             match waits.next().filter(|_| offline) {
                 Some(s) => std::thread::sleep(Duration::from_secs(*s)),
                 None => return,
             }
-            // the user looked in the meantime (a failure with a release to it is a download's, not this check's)
+            // the user looked, or downloaded what was found before, or switched these checks off in the meantime
             let v = self.view();
-            if !matches!(v.stage, Stage::Failed(_)) || v.found.is_some() {
+            if (v.stage, v.checked) != (left.stage, left.checked) || !self.0.auto.load(Relaxed) {
                 return;
             }
         }

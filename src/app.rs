@@ -235,8 +235,8 @@ pub struct App {
     pub overlay: pages::overlay::OverlayUi,
     /// Looking for, downloading and installing a newer Cinder (in the background).
     pub update: crate::update::Updater,
-    /// "Later" on the update notice: it stays away until the next start.
-    pub update_later: bool,
+    /// "Later" on the update notice: this version's stays away until the next start.
+    pub update_later: Option<semver::Version>,
     pub closing_for_update: bool,
     /// Why the update that Cinder last closed for didn't happen.
     pub update_failed: Option<String>,
@@ -427,15 +427,14 @@ impl App {
         let update = crate::update::Updater::default();
         if live {
             update.pre_releases(settings.update_pre);
-            let (tx, ctx2, update, check) = (jobs.0.clone(), ctx.clone(), update.clone(), settings.update_check);
+            update.auto(settings.update_check);
+            let (tx, ctx2, update) = (jobs.0.clone(), ctx.clone(), update.clone());
             std::thread::spawn(move || {
                 if let Some((text, ok)) = update.after_restart() {
                     let _ = tx.send(Job::Updated(text, ok));
                     ctx2.request_repaint();
                 }
-                if check {
-                    update.check_at_start(&ctx2);
-                }
+                update.check_by_itself(&ctx2);
             });
         }
         let app = App {
@@ -448,7 +447,7 @@ impl App {
             tuning: Default::default(),
             overlay: Default::default(),
             update,
-            update_later: false,
+            update_later: None,
             closing_for_update: false,
             update_failed: None,
             settings_error,
@@ -1273,11 +1272,12 @@ impl App {
         let Some(new) = v.found.map(|r| r.version) else { return };
         let mine = env!("CARGO_PKG_VERSION");
         let clicked = match v.stage {
-            Stage::Available if !self.update_later => {
+            // ("Later" is about this version: a PC that stays on still hears of the next one)
+            Stage::Available if self.update_later.as_ref() != Some(&new) => {
                 notice(ui, icon::DOWNLOAD_SIMPLE, "Update available", &format!("Cinder {new} is out. You have {mine}."), &[VIEW_UPDATE, "Later"], true)
             }
             // (a check that failed has no release to it, and stays silent)
-            Stage::Failed(why) if !self.update_later => notice(ui, icon::WARNING_CIRCLE, "Update failed", &why, &[VIEW_UPDATE, "Later"], true),
+            Stage::Failed(why) if self.update_later.as_ref() != Some(&new) => notice(ui, icon::WARNING_CIRCLE, "Update failed", &why, &[VIEW_UPDATE, "Later"], true),
             Stage::Ready => notice(ui, icon::ARROW_CLOCKWISE, "Restart to finish updating", &format!("Cinder {new} is downloaded. You're still running {mine}."), &[VIEW_UPDATE], true),
             _ => None,
         };
@@ -1287,7 +1287,7 @@ impl App {
                 self.query.clear();
                 self.show_update = 4;
             }
-            Some(_) => self.update_later = true,
+            Some(_) => self.update_later = Some(new),
             None => {}
         }
     }

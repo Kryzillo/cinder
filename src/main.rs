@@ -14,6 +14,7 @@ mod diag;
 mod display;
 mod drivekey;
 mod edid;
+mod extras;
 mod format;
 #[cfg_attr(not(windows), allow(dead_code))] // Windows' frame counter; its counting is tested everywhere
 mod fps;
@@ -97,7 +98,7 @@ fn main() -> eframe::Result {
     // NVIDIA tuning's elevated setup and its scheduled task, the hardware service and its setup, and the updater: no
     // window, nothing else of the app
     #[cfg(windows)]
-    if let Some(code) = nvtask::run_mode(&args).or_else(|| hw::setup::run_mode(&args)).or_else(|| fps::run_mode(&args)).or_else(|| update::run_mode(&args)) {
+    if let Some(code) = nvtask::run_mode(&args).or_else(|| hw::setup::run_mode(&args)).or_else(|| fps::run_mode(&args)).or_else(|| update::run_mode(&args)).or_else(|| extras::run_mode(&args)) {
         std::process::exit(code);
     }
     // the uninstaller: the power plan's processor settings go back to what they were before Cinder changed them

@@ -428,7 +428,7 @@ fn notes_are_plain_words() {
 }
 
 #[test]
-fn a_launch_checks_once_by_itself_and_the_button_checks_again() {
+fn a_launch_checks_by_itself_and_the_button_checks_again() {
     let _g = alone();
     let ctx = egui::Context::default();
     let body = serde_json::to_vec(&[release("v999.0.0", false, false), release("v1000.0.0", false, true)]).unwrap();
@@ -445,17 +445,32 @@ fn a_launch_checks_once_by_itself_and_the_button_checks_again() {
         assert_eq!(net.asked().len(), n);
     };
     assert_eq!(u.view().stage, Stage::Idle);
+    u.auto(true);
     for _ in 0..3 {
-        u.check_at_start(&ctx);
+        u.check_by_itself(&ctx);
     }
     settle(1);
     assert_eq!((u.view().stage, u.view().found.unwrap().version), (Stage::Available, v("999.0.0")));
     u.check(&ctx);
     settle(2);
-    u.check_at_start(&ctx);
+    u.check_by_itself(&ctx);
     settle(2);
     // nothing was downloaded: only the list was asked for
     assert!(net.asked().iter().all(|a| a == API));
+}
+
+#[test]
+fn a_pc_that_stays_on_checks_every_12_hours() {
+    let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let hours = |h: f64| t + Duration::from_secs_f64(h * 3600.0);
+    assert!(due(None, t) && !due(Some(t), t) && !due(Some(t), hours(11.99)) && due(Some(t), hours(12.0)) && due(Some(t), hours(80.0)));
+    assert!(due(Some(hours(1.0)), t), "the clock was set back");
+    // switched off, a start asks nobody
+    let net = Fake::default();
+    let u = Updater::with(Box::new(net.clone()));
+    u.check_by_itself(&egui::Context::default());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(net.asked().is_empty());
 }
 
 #[test]
@@ -465,9 +480,19 @@ fn offline_at_login_tries_again_but_an_answer_ends_it() {
     let tries = |offline: bool| {
         let net = Fake::default().on(API, move || Err(Fail { offline, text: "no".into() }));
         let u = Updater::with(Box::new(net.clone()));
+        u.auto(true);
         u.check_now(&ctx, &[0, 0, 0]);
         assert_eq!((u.view().stage, u.view().checked), (Stage::Failed("no".into()), None));
-        net.asked().len()
+        // the same with a version that was found before (a PC that wakes up without a network)
+        let before = net.asked().len();
+        u.set(View { stage: Stage::Available, found: Some(demo_release("", true)), latest: None, checked: None });
+        u.check_now(&ctx, &[0, 0, 0]);
+        assert_eq!((u.view().stage, u.view().found.is_some(), net.asked().len()), (Stage::Available, true, before * 2));
+        // switched off, it doesn't go on
+        u.auto(false);
+        u.check_now(&ctx, &[0, 0, 0]);
+        assert_eq!(net.asked().len(), before * 2 + 1);
+        before
     };
     assert_eq!((tries(true), tries(false)), (4, 1));
 }

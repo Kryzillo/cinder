@@ -156,13 +156,15 @@ monitoring, so skip it if you're unsure.
 ### Hardware sensors (Windows)
 
 New in Beta 0.21.0: processor temperature and power, and optionally the motherboard's fan speeds, temperatures and
-voltages. **It has run on one real Windows PC, an Intel laptop**, and there only the processor's part: no AMD processor
-and no motherboard chip has been read yet. It needs the PawnIO driver, which you install yourself from
-[pawnio.eu](https://pawnio.eu/), and Cinder's hardware service (**Settings → Hardware sensors → Set up…**, one
-Windows permission prompt). It sets nothing unless you turn on case fan control. [docs/windows-driver/install.md](docs/windows-driver/install.md) explains
+voltages. **It has run on two real Windows PCs, an Intel laptop and a Ryzen desktop**, and read one motherboard chip (ITE
+IT8688E). It needs the PawnIO driver from [pawnio.eu](https://pawnio.eu/) and Cinder's hardware service: tick **Show
+processor temperature and power** in Cinder's setup program, or install PawnIO yourself and use **Settings → Hardware
+sensors → Set up…** (one Windows permission prompt). It sets nothing unless you turn on case fan control. [docs/windows-driver/install.md](docs/windows-driver/install.md) explains
 every step and how to remove it all again; [docs/windows-driver/testing.md](docs/windows-driver/testing.md) has the
 full checks for each kind of PC. The short version:
 
+- [ ] **The setup program's two extras**: with both ticked, does Windows ask once, and do frame rates and the processor's
+      temperature work the first time Cinder opens? Does an update from inside Cinder ask for nothing?
 - [ ] **Without PawnIO**: does the Hardware sensors card say "PawnIO isn't installed", and does everything else in
       Cinder work as before?
 - [ ] **Set up…**: does Windows ask for permission once (it names cinder.exe, from an unknown publisher), and does

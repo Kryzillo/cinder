@@ -6,7 +6,7 @@ For Cinder Beta 0.21.0 pre-release 1, written 2026-12-28.
 
 | Part | Signed? | Who makes and gives it out |
 |---|---|---|
-| The PawnIO driver | Yes, by its author's account: its site calls the official edition digitally signed. Cinder relies on that; it has not been tried on a PC from here. | Its author, from https://pawnio.eu/. The user installs it. Not part of Cinder's downloads. |
+| The PawnIO driver | Yes, by its author's account: its site calls the official edition digitally signed. Cinder relies on that; it has not been tried on a PC from here. | Its author, from https://pawnio.eu/. The user installs it, or Cinder's setup program downloads it when its box is ticked. Not part of Cinder's downloads. |
 | The three PawnIO modules (IntelMSR, AMDFamily17, LpcIO) | Yes, by PawnIO's author. The official driver checks the signature when a module is loaded and runs no others. | Built into Cinder's Windows `cinder.exe`, unchanged, from PawnIO.Modules release 0.2.12. |
 | `cinder.exe`, Cinder's setup program, and the service's copy of `cinder.exe` | **No.** Cinder's downloads are not code-signed. | Cinder's releases page. |
 | A kernel driver of Cinder's own | There is none. Cinder ships no driver, signed, test-signed or unsigned. | |
@@ -73,15 +73,16 @@ of version 0.2.12 itself.
 
 ## Why PawnIO is not bundled
 
-Cinder does not contain PawnIO's installer, does not download it and does not run it. The user gets it from
-pawnio.eu.
+Cinder's downloads don't contain PawnIO's installer. The user gets it from pawnio.eu, or ticks it in Cinder's setup program
+(since Beta 0.22.0), which downloads version 2.2.0, unchanged, from its author's releases on GitHub.
 
-- The owner's rule is that a driver is never installed silently, and that it is clear why it is needed. A driver
-  that arrives with Cinder's setup program is harder to keep to that than one the user fetches by name.
+- The owner's rule is that a driver is never installed silently, and that it is clear why it is needed. So the box isn't
+  ticked at first, names PawnIO and says what it is for, and a silent run of the setup program leaves it out.
+- The file must have the SHA-256 noted in `src/extras.rs`, which is checked after the download and again before it is run. A
+  newer PawnIO means a new Cinder version with its checksum.
 - PawnIO's own documentation recommends sending users to pawnio.eu, though its author allows the unchanged
   installer to be passed on (`research.md`).
-- The user gets the current PawnIO, from its author, and sees whose it is. It stays theirs to update and remove;
-  other programs on the PC may use it too.
+- PawnIO stays the user's to update and remove; other programs on the PC may use it too.
 - PawnIO's official installer comes under its author's own terms, not an open-source license. Cinder's downloads
   stay what `LICENSE` and `THIRD-PARTY-LICENSES.txt` describe.
 

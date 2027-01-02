@@ -341,8 +341,8 @@ const PORTABLE_REMOVE: &str = "This is the portable copy, so you remove it by de
     Your settings stay in %APPDATA%\\Cinder and the logs in %LOCALAPPDATA%\\Cinder: delete those too if you want everything gone.";
 
 const HW_ABOUT: &str = "Windows only gives the processor's temperature and power, and the fan speeds, to a kernel driver. \
-    Cinder uses PawnIO for that, a signed driver you install yourself from pawnio.eu, and a small background service of its own that reads the sensors and runs while Cinder is open. It sets case fan speeds only with Case fan control on, below, and never a power limit or voltage. \
-    Nothing is installed or set up until you click a button here. \
+    Cinder uses PawnIO for that, a signed driver from pawnio.eu, and a small background service of its own that reads the sensors and runs while Cinder is open. It sets case fan speeds only with Case fan control on, below, and never a power limit or voltage. \
+    Nothing is installed or set up until you click a button here or tick it in Cinder's setup program. \
     These readings are new and have been run on one Intel laptop and one AMD Ryzen desktop so far. \
     Before updating or removing PawnIO, close Cinder: its service keeps PawnIO open until about 15 seconds after Cinder closes.";
 const HW_BOARD: &str = "Motherboard sensors (beta)";
@@ -854,7 +854,7 @@ fn the_updates_card_has_a_switch_for_each_thing_cinder_asks_the_internet_for_by_
     let mut app = App::build(&ctx, false, None);
     app.settings = settings::Settings::default();
     let drawn = crate::pages::tests::texts(&ctx, &mut app, show);
-    assert!(drawn.iter().any(|t| t == "Check when Cinder starts"), "{drawn:?}");
+    assert!(drawn.iter().any(|t| t == "Check automatically"), "{drawn:?}");
     // Epic Games is only read on Windows: elsewhere there is nothing to switch
     assert_eq!(drawn.iter().any(|t| t == "Download Epic Games covers"), cfg!(windows), "{drawn:?}");
     // it says when, from where, and what the other side learns
@@ -940,7 +940,7 @@ fn the_hardware_sensors_card_offers_only_what_the_state_allows() {
     let (cards, pages): ([Page; 3], [Page; 3]) = ([card_of::<0>, card_of::<1>, card_of::<2>], [page::<0>, page::<1>, page::<2>]);
     let cards = cards.map(|page| crate::pages::tests::texts(&ctx, &mut app, page));
     for (d, (state, action)) in cards.iter().zip([("PawnIO isn't installed", "Get PawnIO…"), ("Not set up", "Set up…"), ("Running", "Remove")]) {
-        assert!(has(d, "Hardware sensors") && has(d, "a signed driver you install yourself from pawnio.eu") && has(d, "sets case fan speeds only with Case fan control on, below, and never a power limit or voltage"), "{d:?}");
+        assert!(has(d, "Hardware sensors") && has(d, "a signed driver from pawnio.eu") && has(d, "sets case fan speeds only with Case fan control on, below, and never a power limit or voltage"), "{d:?}");
         // no more than is true: nothing here ran on real hardware, the service does write one lock bit on Nuvoton
         // chips (so no "only reads"), and PawnIO can't be updated under an open Cinder
         assert!(has(d, "have been run on one Intel laptop and one AMD Ryzen desktop so far") && has(d, "Before updating or removing PawnIO, close Cinder") && !has(d, "only reads"), "{d:?}");

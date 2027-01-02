@@ -359,9 +359,9 @@ From a test report of Beta 0.21.5: Ryzen 5 5600, Gigabyte B550M AORUS PRO-P, GeF
 - Processor: temperature 67 to 82 °C, its die 63 to 67 °C, power 29 to 54 W. Believable, not compared with another program.
 - Motherboard (ITE IT8688E): six temperatures, nine voltages and four running fans. One temperature follows the processor's.
   Not compared with another program.
-- Graphics card: NVIDIA's driver gave no power reading. Beta 0.21.7 also asks for the driver's two other power readings;
+- Graphics card: NVIDIA's driver gave no power reading. Beta 0.22.0 also asks for the driver's two other power readings;
   whether this card has those isn't known yet.
-- One of Windows' thermal zones gave a reason to limit for hours while the processor ran at full clock. Beta 0.21.7 goes by
+- One of Windows' thermal zones gave a reason to limit for hours while the processor ran at full clock. Beta 0.22.0 goes by
   the zones' limits as well, and logs what they say.
 
 ### Pre-release 3

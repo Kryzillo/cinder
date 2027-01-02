@@ -1,10 +1,10 @@
 //! Windows: setting up, updating and removing the hardware service, and what state it is in. Nothing here happens
-//! without the user asking: PawnIO is installed by the user from its own site, and the service by a button that
-//! brings up Windows' permission prompt.
+//! without the user asking: PawnIO comes from its own site, or its tick in the setup program (src/extras.rs), and the
+//! service by a button that brings up Windows' permission prompt, or that same tick.
 
 use super::status::Status;
 
-/// Where the user gets the driver. Cinder doesn't ship or install it.
+/// Where the user gets the driver. Cinder doesn't ship it; its setup program downloads it if that is ticked.
 pub const PAWNIO_SITE: &str = "https://pawnio.eu/";
 
 /// The oldest PawnIO the service works with: 2.2.0 fixed crashes on older Windows 10 and is what its author asks
@@ -575,6 +575,7 @@ mod win {
         // the exe can stay locked for a moment after the service stopped
         let gone = retry(|| !dir.exists() || fs::remove_dir_all(&dir).is_ok());
         if let Some(parent) = dir.parent() {
+            let _ = fs::remove_dir_all(parent.join("PawnIO setup")); // src/extras.rs, if its clean-up failed
             let _ = fs::remove_dir(parent); // only if it's empty
         }
         match (back, gone) {

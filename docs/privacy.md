@@ -2,11 +2,11 @@
 
 Cinder connects to two places by itself, and you can switch each of them off:
 
-- **The update check** asks GitHub (`api.github.com`) for the list of Cinder's releases, once each time Cinder starts
-  and when you click **Check for updates** or switch **Download pre-release versions**. If GitHub can't be reached at the start, Cinder tries up to three more
+- **The update check** asks GitHub (`api.github.com`) for the list of Cinder's releases, each time Cinder starts,
+  every 12 hours while it stays open, and when you click **Check for updates** or switch **Download pre-release versions**. If GitHub can't be reached, Cinder tries up to three more
   times in the next few minutes. GitHub sees your public IP address and that the program asking is Cinder;
-  nothing about your PC, not even your version, is sent. Turn it off with **Settings → Updates → Check when Cinder
-  starts**. If your settings file is damaged and Cinder has to start over, the check stays off until you turn it on
+  nothing about your PC, not even your version, is sent. Turn it off with **Settings → Updates → Check
+  automatically**. If your settings file is damaged and Cinder has to start over, the check stays off until you turn it on
   again.
 - **Epic Games covers** (Windows only): once each time Cinder starts, after it has read the game library, it fetches
   the cover of each installed Epic Games game whose picture isn't on the PC yet, from Epic's picture server (a host
@@ -22,8 +22,10 @@ Cinder connects to two places by itself, and you can switch each of them off:
   read from there, with no connection. If your settings file is damaged and Cinder has to start over, this stays
   off too until you turn it on again.
 
-Three more happen only when you ask for them:
+Four more happen only when you ask for them:
 
+- **The PawnIO tick in the Windows setup program**, off until you tick it, downloads PawnIO's installer from its author's
+  releases on GitHub (`github.com` and its download servers).
 - **Download and install** fetches the update from GitHub (`github.com` and its download servers).
 - **Start** on the Network page runs the speed test against Cloudflare's server (`speed.cloudflare.com`), which
   sees your public IP address like any website does.

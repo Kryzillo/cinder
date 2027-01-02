@@ -1162,7 +1162,7 @@ pub fn hw_facts(state: &crate::hw::setup::State, live: Option<&crate::hw::status
         }
         None => {
             let gap = match state {
-                State::NoDriver => Gap::Restricted(format!("Needs PawnIO, a signed driver you install yourself, and then Cinder's hardware service: see {WHERE}.")),
+                State::NoDriver => Gap::Restricted(format!("Needs PawnIO, a signed driver from pawnio.eu, and then Cinder's hardware service: see {WHERE}.")),
                 State::OldDriver(v) => Gap::Restricted(format!("PawnIO {v} is too old for Cinder's hardware service. Update it from its site, pawnio.eu: see {WHERE}.")),
                 State::Missing => Gap::Restricted(format!("Needs Cinder's hardware service, which isn't set up: {WHERE} → Set up…")),
                 State::Outdated(v) => Gap::Restricted(format!("The hardware service was set up by Cinder {v} and doesn't read for this version: update it in {WHERE}.")),
@@ -1953,7 +1953,7 @@ mod tests {
         let all = [CpuTemp, CoreTemp, CpuPower, CoreVoltage, LimitReasons, PowerLimits, BoardTemps, CaseFans, FanControl];
         // nothing writes: every reading of the service's is missing for the one reason, which says what to do
         for (found, state, says) in [
-            (service(None, None, None), "Needs more rights", "Needs PawnIO, a signed driver you install yourself"),
+            (service(None, None, None), "Needs more rights", "Needs PawnIO, a signed driver from pawnio.eu"),
             (service(Some("2.1.0"), Some(ours), None), "Needs more rights", "PawnIO 2.1.0 is too old"),
             (service(Some("2.2.0"), None, None), "Needs more rights", "isn't set up: Settings → Hardware sensors → Set up…"),
             (service(Some("2.2.0"), Some("0.20.0"), None), "Needs more rights", "set up by Cinder 0.20.0"),

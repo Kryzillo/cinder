@@ -11,12 +11,13 @@ It gives them only to a kernel driver. Since Beta 0.21.0 Cinder can read them th
   sensor chip.
 - **Case fan control** (in beta, switched on separately): fixed speeds and curves on boards with a Nuvoton chip.
 
-Two things are needed, and Cinder installs neither by itself: the **PawnIO** driver, which you install, and
-**Cinder's hardware service**, which you set up with one click. Without them Cinder works as before, and the pages
+Two things are needed: the **PawnIO** driver and **Cinder's hardware service**. Cinder's setup program installs both if
+you tick **Show processor temperature and power** (since Beta 0.22.0). Or install PawnIO yourself and set up the service
+with one click. Without them Cinder works as before, and the pages
 say what is missing.
 
-**Please read this first:** on a real Windows PC only the Intel processor readings have run, on one laptop. Everything
-else was written from public documentation and other programs' source, and tested against simulated hardware only. It
+**Please read this first:** on real Windows PCs only the processor readings of one Intel laptop and one Ryzen desktop, and that
+desktop's motherboard chip (ITE IT8688E), have run. Everything else was written from public documentation and other programs' source, and tested against simulated hardware only. It
 sets case fan speeds only once you turn that on, and never a power limit or voltage. If you try it, a test report is very welcome, whether it worked or not (see
 "What to send in a bug report").
 
@@ -29,11 +30,14 @@ any of its protections being switched off.
 - Get it from its own site: **https://pawnio.eu/**. In Cinder, **Settings → Hardware sensors → Get PawnIO…** opens
   that page in your browser.
 - Cinder needs **PawnIO 2.2.0 or newer**.
-- Cinder does not contain PawnIO, does not download it and does not install it. You run PawnIO's installer
-  yourself. It asks Windows for administrator permission.
+- Cinder does not contain PawnIO. Its setup program downloads PawnIO 2.2.0 from its author's releases on GitHub only if
+  you tick it, checks the file's SHA-256, and runs PawnIO's own installer without its window. Otherwise you run that
+  installer yourself; it asks Windows for administrator permission.
 - Only administrators and Windows itself can use PawnIO. That is why Cinder needs a service of its own in between.
 
 ## Setting up Cinder's service
+
+With the tick in Cinder's setup program this is done already. Otherwise:
 
 1. Install PawnIO from pawnio.eu.
 2. Open Cinder and go to **Settings**, then the **Hardware sensors** card. It now says **Not set up**: "PawnIO … is

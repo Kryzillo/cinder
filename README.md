@@ -259,7 +259,7 @@ The program is `target/release/cinder`, or `target\release\cinder.exe` on Window
 
 ### Privacy
 
-Cinder needs no account. It makes two connections by itself, and you can turn both off: it asks GitHub for updates, and on
+Cinder needs no account. It makes two connections by itself, and you can turn both off: it asks GitHub for updates (at the start and every 12 hours), and on
 Windows it fetches missing covers of Epic Games games from Epic. [What Cinder stores and sends](docs/privacy.md)
 
 ### Code signing policy

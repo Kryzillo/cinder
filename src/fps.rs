@@ -420,7 +420,7 @@ mod win {
     }
 
     /// This account's SID, from Windows' own `whoami`.
-    fn my_sid() -> Option<String> {
+    pub fn my_sid() -> Option<String> {
         let out = crate::sys::quiet(r"System32\whoami.exe").args(["/user", "/fo", "csv", "/nh"]).output().ok()?;
         let text = String::from_utf8_lossy(&out.stdout);
         let sid = text.trim().rsplit(',').next()?.trim_matches('"').to_string();
@@ -525,6 +525,11 @@ mod win {
     /// Whether this account was let in by `give` (and not only through a group), or that can't be told.
     fn given(me: &[u8]) -> bool {
         rights().any(|(id, _)| rules(&id).map_or(true, |r| r.iter().any(|r| r.2 == me)))
+    }
+
+    /// Whether `sid`'s account has every right already.
+    pub fn is_allowed(sid: &str) -> bool {
+        with_sid(sid, |me| rights().all(|(id, rights)| rules(&id).is_ok_and(|r| r.iter().any(|r| r.0 && r.1 & rights == rights && r.2 == me))) as u32) == 1
     }
 
     /// Elevated: adds this account's rights to Windows' rules, which stay as they are. 0, or Windows' error code.

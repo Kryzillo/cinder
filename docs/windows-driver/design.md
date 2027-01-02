@@ -110,8 +110,10 @@ The kernel surface is PawnIO's, not Cinder's. What Cinder controls is who can re
    program path. A signed-in user may start it and ask whether it runs; only administrators and SYSTEM may stop,
    change or delete it (`SERVICE_SDDL`). Of SYSTEM's privileges it keeps one, the one for passing through folders
    (`SERVICE_PRIVILEGES`).
-6. **Never silent.** Cinder does not download, bundle or install PawnIO. Setting the service up, updating it and
-   removing it are buttons that bring up Windows' permission prompt; saying no leaves everything as it was. The
+6. **Never silent.** Cinder does not bundle PawnIO. Its setup program has a box for it that isn't ticked; ticked, it
+   downloads PawnIO's installer from its author's releases, and the elevated step (`src/extras.rs`) runs it only if its
+   SHA-256 is the one noted there, from a folder only administrators can write in. A silent run, such as an update from
+   inside Cinder, never does this. Setting the service up, updating it and removing it are buttons that bring up Windows' permission prompt; saying no leaves everything as it was. The
    modes behind them (`--hw-setup`, `--hw-setup board`, `--hw-remove`, `--hw-service`) are taken only when they are
    the whole command line. An elevated set-up or removal ends itself after 2 minutes, so that a file another
    program keeps busy can't leave a process with administrator rights waiting for ever.
@@ -187,7 +189,7 @@ driver doesn't give one" on Linux come from the same place.
 
 | Step | How |
 |---|---|
-| Install the driver | The user, from pawnio.eu (the **Get PawnIO…** button opens the page). |
+| Install the driver | The user, from pawnio.eu (the **Get PawnIO…** button opens the page), or the box in Cinder's setup program, which also sets up the service. |
 | Set up the service | Settings → Hardware sensors → **Set up…**: one permission prompt; writes the setting, copies cinder.exe, registers and starts the service. |
 | Detect versions | PawnIO's from its uninstall registry key; the service's from `version.txt`; the status file carries a layout number. The service also asks the driver its version when it opens it. |
 | Start | The app asks Windows to start the service when it opens and after a set-up (no prompt), and at no other time. Not in safe mode. |
