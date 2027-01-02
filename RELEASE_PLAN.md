@@ -1,6 +1,6 @@
 # Release plan
 
-Where Cinder stands for a public release, and what's left. The newest version is Beta 0.21.5 (2027-01-01). 1.0.0 follows
+Where Cinder stands for a public release, and what's left. The newest version is Beta 0.22.0 (2027-01-01). 1.0.0 follows
 once the hardware checks below are done, all but number 8, which needs 1.0.0 itself. Cinder's updater offers
 pre-releases only to those who ask for them in Settings → Updates (since Beta 0.21.2).
 

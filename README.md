@@ -56,14 +56,14 @@ Cinder itself is in beta and has run on only a few PCs so far. The
 
 ## Latest update
 
-### Cinder Beta 0.21.5
+### Cinder Beta 0.22.0
 
-Released January 1, 2027. The game overlay is quicker to set up, and it can show more in Steam games on Linux.
+Released January 1, 2027. Frame rates and processor temperature on Windows are much easier to set up.
 
-- **Ready-made overlay layouts**: FPS, Basic, Detailed or Everything.
-- **Overlay profiles**: save a layout under a name and switch between them.
-- **Processor sliders are on the left** in Tuning, like the graphics card's.
-- **Fixed**: on Linux, the overlay can now show processor power in games started by Steam. Copy the launch option again on the Game overlay page.
+- **Windows setup program**: it can turn on frame rates and install the driver for processor temperature and power. Untick what you don't want.
+- **Frame rates on Windows**: one switch, without signing out.
+- **Update checks every 12 hours** while Cinder is open.
+- **Fixed**: AMD graphics card crashes on Linux are described correctly, and the thermal history on Windows checks whether a limit is real.
 
 **Experimental**
 
@@ -169,17 +169,17 @@ the lag is your network.
 
 ## Download
 
-**Cinder Beta 0.21.5** · [Release page](https://github.com/Kryzillo/cinder/releases/tag/v0.21.5) ·
+**Cinder Beta 0.22.0** · [Release page](https://github.com/Kryzillo/cinder/releases/tag/v0.22.0) ·
 [Latest release](https://github.com/Kryzillo/cinder/releases/latest) ·
 [All releases](https://github.com/Kryzillo/cinder/releases) ·
-[Checksums](https://github.com/Kryzillo/cinder/releases/download/v0.21.5/SHA256SUMS.txt)
+[Checksums](https://github.com/Kryzillo/cinder/releases/download/v0.22.0/SHA256SUMS.txt)
 
 If Cinder is already open, quit it first (Ctrl+Q).
 
 ### Windows
 
-- **[Installer](https://github.com/Kryzillo/cinder/releases/download/v0.21.5/Cinder-0.21.5-Setup-x64.exe)** (recommended): run it. It needs no administrator rights.
-- **[Portable ZIP](https://github.com/Kryzillo/cinder/releases/download/v0.21.5/Cinder-0.21.5-windows-x64-portable.zip)**: unpack it and open `cinder.exe`.
+- **[Installer](https://github.com/Kryzillo/cinder/releases/download/v0.22.0/Cinder-0.22.0-Setup-x64.exe)** (recommended): run it. Windows asks for permission only for the two extras, which you can untick.
+- **[Portable ZIP](https://github.com/Kryzillo/cinder/releases/download/v0.22.0/Cinder-0.22.0-windows-x64-portable.zip)**: unpack it and open `cinder.exe`.
 
 Cinder isn't code-signed yet, so Windows may say "Windows protected your PC". Click **More info**, then **Run anyway**.
 
@@ -188,11 +188,11 @@ Cinder isn't code-signed yet, so Windows may say "Windows protected your PC". Cl
 
 ### Linux
 
-- **[Cinder-0.21.5-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v0.21.5/Cinder-0.21.5-linux-x86_64.tar.gz)**: unpack it, open `cinder` and click **Install**. Or use a terminal:
+- **[Cinder-0.22.0-linux-x86_64.tar.gz](https://github.com/Kryzillo/cinder/releases/download/v0.22.0/Cinder-0.22.0-linux-x86_64.tar.gz)**: unpack it, open `cinder` and click **Install**. Or use a terminal:
 
 ```bash
-tar -xzf Cinder-0.21.5-linux-x86_64.tar.gz
-cd Cinder-0.21.5-linux-x86_64
+tar -xzf Cinder-0.22.0-linux-x86_64.tar.gz
+cd Cinder-0.22.0-linux-x86_64
 ./install.sh
 ```
 
@@ -202,7 +202,7 @@ Don't use `sudo`: Cinder installs for your account only.
 
 ### Check your download
 
-Put [SHA256SUMS.txt](https://github.com/Kryzillo/cinder/releases/download/v0.21.5/SHA256SUMS.txt) next to the file you downloaded.
+Put [SHA256SUMS.txt](https://github.com/Kryzillo/cinder/releases/download/v0.22.0/SHA256SUMS.txt) next to the file you downloaded.
 
 On Linux, this should print `OK`:
 
@@ -213,7 +213,7 @@ sha256sum -c --ignore-missing SHA256SUMS.txt
 On Windows, compare this with the line in the file:
 
 ```powershell
-Get-FileHash .\Cinder-0.21.5-Setup-x64.exe
+Get-FileHash .\Cinder-0.22.0-Setup-x64.exe
 ```
 
 The checksums are also [signed with Cinder's own key](docs/release-signing.md#checking-a-download-by-hand). Cinder checks that
