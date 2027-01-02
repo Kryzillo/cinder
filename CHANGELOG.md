@@ -5,7 +5,7 @@ counts changes made between releases. The betas before 0.19.0 were numbered 3.0.
 
 ## Beta 0.22.0
 
-Not released yet.
+Released 2027-01-01.
 
 - The Windows setup program has two extras: **Show frame rates (FPS) in games** and **Show processor temperature and
   power**, which installs the PawnIO driver and Cinder's hardware service. Both are ticked at first, and Windows asks for

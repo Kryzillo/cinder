@@ -49,7 +49,7 @@ on Linux, tuning needs a background service and the game overlay needs [MangoHud
 - The overlay over games in exclusive fullscreen on Windows
 - Frame rates on Linux for games that Steam didn't start, or with Steam's Flatpak or Snap
 
-Cinder itself is in beta and has run on only a few PCs so far; AMD Ryzen processors on Windows are untested. The
+Cinder itself is in beta and has run on only a few PCs so far. The
 [support matrix](SUPPORT_MATRIX.md) lists what was tested, and a [test report](TESTING.md#4-send-me-a-test-report) from your PC helps a lot.
 
 ---
